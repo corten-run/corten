@@ -112,7 +112,7 @@ pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
         _ => false,
     };
     if alone {
-        headers.insert(header::VARY, HeaderValue::from_static(VARY));
+        headers.insert(header::VARY, const { HeaderValue::from_static(VARY) });
         return;
     }
     let named = |name: &[u8]| {
@@ -125,11 +125,11 @@ pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
     };
     let missing = match (named(b"corten"), named(b"accept")) {
         (true, true) => return,
-        (false, false) => VARY,
-        (false, true) => "corten",
-        (true, false) => "accept",
+        (false, false) => const { HeaderValue::from_static(VARY) },
+        (false, true) => const { HeaderValue::from_static(MODE_VARY) },
+        (true, false) => const { HeaderValue::from_static("accept") },
     };
-    headers.append(header::VARY, HeaderValue::from_static(missing));
+    headers.append(header::VARY, missing);
 }
 
 /// The rest of [`vary_on_language`]: `accept-language` added unless a line names it or `*`.
@@ -4218,7 +4218,7 @@ impl Req {
     /// JavaScript.
     pub fn redirect<For>(&self, to: &(impl crate::route::Href + ?Sized)) -> crate::Result<HtmlResponse<For>> {
         let value = crate::route::header_value(to).map_err(Error::corten)?;
-        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, MODE_VARY)))
+        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, const { HeaderValue::from_static(MODE_VARY) })))
     }
 
     /// Send the same form to `to`, whose handler answers it: `307 Temporary Redirect`, which the
@@ -4376,7 +4376,8 @@ impl Req {
             crate::security::cookie::SetCookie::new(NOTICE_COOKIE, &cookie)
         };
         let cookie = cookie.max_age(60);
-        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, MODE_VARY)).with_cookie(cookie))
+        let vary = const { HeaderValue::from_static(MODE_VARY) };
+        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, vary)).with_cookie(cookie))
     }
 
     /// The notice the write that redirected here left for this page ([`Req::redirect_with_notice`]),
@@ -4441,7 +4442,7 @@ impl Req {
     pub fn moved<For>(&self, to: &(impl crate::route::Href + ?Sized)) -> crate::Result<HtmlResponse<For>> {
         let value = crate::route::header_value(to).map_err(Error::corten)?;
         if self.mode == Mode::Action || (self.fetched && (has_fragment(&value) || elsewhere(&value))) {
-            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, MODE_VARY)));
+            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, const { HeaderValue::from_static(MODE_VARY) })));
         }
         let headers = [
             (header::LOCATION, value),
@@ -4658,9 +4659,10 @@ const MODE_VARY: &str = "corten";
 /// that is sent to a place on a page (`#id`) or to another site gets `corten-location` too:
 /// `fetch` follows a 303 but drops its fragment, so the runtime would not know where to scroll,
 /// and may not read another origin's answer. `vary` is its one `Vary` line: [`MODE_VARY`], or
-/// [`VARY`] for a sign-in, which a request for data is told `401` in place of.
-pub(crate) fn redirect(mode: Mode, fetched: bool, to: HeaderValue, vary: &'static str) -> Response {
-    let vary = (header::VARY, HeaderValue::from_static(vary));
+/// [`VARY`] for a sign-in, which a request for data is told `401` in place of; made at compile
+/// time, since `from_static` checks its bytes when it runs.
+pub(crate) fn redirect(mode: Mode, fetched: bool, to: HeaderValue, vary: HeaderValue) -> Response {
+    let vary = (header::VARY, vary);
     match mode {
         Mode::Action => (StatusCode::NO_CONTENT, [(LOCATION_HEADER, to), vary]).into_response(),
         // `fetch` follows a redirect but drops its `#id`, and one to another origin is refused
@@ -4948,7 +4950,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
             // A request for data is told 401 in Problem Details instead, so the redirect names
             // `Accept` beside the mode header, on the one line a page's answer has; a `Vary` the
             // refusal brought adds only the names that line lacks ([`carried`]).
-            return carried(kept, marks, redirect(asked.mode, asked.fetched, to, VARY));
+            return carried(kept, marks, redirect(asked.mode, asked.fetched, to, const { HeaderValue::from_static(VARY) }));
         };
         tracing::error!("corten: {message}");
         let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
