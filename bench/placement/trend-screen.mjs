@@ -1,7 +1,7 @@
 import { isIPv6 } from "node:net";
 
 // Change the version when the public selection or screen changes.
-export const version = "placement-trend/2";
+export const version = "placement-trend/3";
 
 export const outside = /\/work\/|\.(?:body|headers|raw-headers|map(?:\.gz)?|perf\.tools\.log)$|\/(?:serve-[^/]+\.log|raw-[^/]+\.log|counts-[^/]+\.csv)$/;
 export const target = /^run\/(?:previous-head\/)?[^/]+\/target-[^/]+\//;
@@ -113,6 +113,8 @@ export function screen(path, text, roots) {
 
 // The same relative paths were withheld in both December 14 and 15 exports,
 // including examples in documentation and tests. Never substitute in source.
+// placement-trend/3 adds two tests that name a loopback address:
+// crates/corten/src/tests/mcp_apps.rs and crates/corten/src/tests/time.rs.
 export const excludedSource = new Set([
   "README.md",
   "crates/corten-cli/kit/meter.css",
@@ -191,10 +193,12 @@ export const excludedSource = new Set([
   "crates/corten/src/tests/h1_outcomes.rs",
   "crates/corten/src/tests/h1_switch.rs",
   "crates/corten/src/tests/logging.rs",
+  "crates/corten/src/tests/mcp_apps.rs",
   "crates/corten/src/tests/mod.rs",
   "crates/corten/src/tests/pages.rs",
   "crates/corten/src/tests/security.rs",
   "crates/corten/src/tests/server.rs",
+  "crates/corten/src/tests/time.rs",
   "crates/corten/src/tests/unstaged.rs",
   "crates/corten/src/types.rs",
   "crates/corten/src/view.rs",

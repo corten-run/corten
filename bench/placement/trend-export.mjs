@@ -96,7 +96,7 @@ function screen(path, bytes, roots) {
   if (!rules.receipt.test(path)) throw Error("unexpected top-level file");
   if (path.startsWith("run/") && !path.includes("/work/") && !rules.receiptName.test(basename(path)))
     throw Error("unexpected run file: " + path);
-  if (rules.excludedSource.has(path.split("/work/")[1])) return { reason: "privacy: source excluded by 2026-12-14 path" };
+  if (rules.excludedSource.has(path.split("/work/")[1])) return { reason: "privacy: source excluded by listed path" };
   const compressed = path.endsWith(".map.gz");
   const data = compressed ? gunzipSync(bytes) : bytes;
   if (!isUtf8(data) || data.includes(0)) return { reason: "opaque binary file" };
