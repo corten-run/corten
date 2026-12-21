@@ -696,6 +696,23 @@ where
 }
 
 #[doc(hidden)]
+const fn __same_field_name(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+#[doc(hidden)]
 pub const fn __route_no_input_collision<R, H, T, S>(_: H)
 where
     R: crate::route::FromUrl,
@@ -708,7 +725,9 @@ where
     while at < params.len() {
         let mut other = 0;
         while other < body.len() {
-            assert!(params[at] != body[other], "route tool input field is both a route parameter and a body field");
+            if __same_field_name(params[at], body[other]) {
+                panic!("route tool input field is both a route parameter and a body field");
+            }
             other += 1;
         }
         at += 1;
