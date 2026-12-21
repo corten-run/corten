@@ -77,9 +77,12 @@ own commit (the full commit ids are compared, not the names), the second pair wo
 same two commits as the first, so the run measures one pair and reads it under both rules: +2%
 on the lower bound against the release, and a lower bound strictly above +0.5% against the
 previous head. A workload that pair leaves unread is unread in both comparisons. The 2026-12-15
-row, made before this rule, measured both pairs on the same two commits. A missing previous
-commit, missing K, unresolved A/A, unreadable report or placement that differs from what the
-pair recorded leaves the affected workload `not read`. Thresholds use the unrounded lower bound.
+and 2026-12-20 rows, made before this rule, measured both pairs on the same two commits. On
+2026-12-20 the two pairs' `plain` intervals do not overlap
+(-2.69% to -1.99% and -4.35% to -2.82%): the page's only direct reading of the spread between
+two pairs of one comparison in one run. A missing previous commit, missing K, unresolved A/A,
+unreadable report or placement that differs from what the pair recorded leaves the affected
+workload `not read`. Thresholds use the unrounded lower bound.
 
 The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
 the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the
