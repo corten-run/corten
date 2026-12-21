@@ -387,10 +387,11 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
             query.push((field, ty));
         }
     }
+    let direct = short_query(&query, &reads, &twin)?;
     query_reads(&query, &mut reads, &mut bounds)?;
     let make = q("::core::result::Result::Ok(__A0 { __A1 })", &[TokenTree::Ident(twin.clone()).into(), reads]);
     let read = if !query.is_empty() {
-        q("::corten::route::__private::with_sorted_pairs(__query, |__pairs| __A0)", &[make])
+        q("__A0 ::corten::route::__private::with_sorted_pairs(__query, |__pairs| __A1)", &[direct, make])
     } else {
         q("let _ = __query; __A0", &[make])
     };
@@ -460,6 +461,57 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
         }
     }
     Ok(())
+}
+
+/// The most query fields a route reads directly ([`short_query`]), as `short_query` in
+/// `corten::route::__private` says.
+const SHORT_FIELDS: usize = 4;
+
+/// A short query read directly, before the general reader, for a route of at most
+/// [`SHORT_FIELDS`] query fields, each read by its key alone (no `#[route(query)]` set, prefix or
+/// `#[serde(default)]`): when every field's type is a whole number or an `Option` of one
+/// (`__private::Whole`, found at compile time; any other type makes the branch `false`), each
+/// field is read from its one value, and the route answers from them. Any value or query that
+/// reader does not take (`short_query`, `__direct`) falls through to the general reader, which
+/// decides it as before, its errors too. `paths` is the path fields' reads, as the general
+/// reader makes them.
+fn short_query(fields: &[(&Field, &TokenStream)], paths: &TokenStream, twin: &Ident) -> Result<TokenStream, Error> {
+    if fields.is_empty() || fields.len() > SHORT_FIELDS {
+        return Ok(TokenStream::new());
+    }
+    for &(field, _) in fields {
+        if field.attrs.iter().any(is_route_query) || route_prefix(field)?.is_some() || serde_default(field)?.is_some() {
+            return Ok(TokenStream::new());
+        }
+    }
+    let (mut whole, mut keys, mut values, mut reads, mut found, mut made) =
+        (TokenStream::new(), TokenStream::new(), TokenStream::new(), TokenStream::new(), TokenStream::new(), paths.clone());
+    for (at, &(field, ty)) in fields.iter().enumerate() {
+        let probe = q("(&&::corten::route::__private::Whole::<__A0>::new())", std::slice::from_ref(ty));
+        let value: TokenStream = TokenTree::Ident(Ident::new(&format!("__value{at}"), Span::call_site())).into();
+        let read: TokenStream = TokenTree::Ident(Ident::new(&format!("__read{at}"), Span::call_site())).into();
+        if at > 0 {
+            whole.extend(q("&&", &[]));
+        }
+        whole.extend(q("__A0.__whole()", std::slice::from_ref(&probe)));
+        keys.extend(q("__A0,", &[string(&field.key).into()]));
+        values.extend(q("__A0,", std::slice::from_ref(&value)));
+        reads.extend(q("__A0.__direct(__A1),", &[probe, value]));
+        found.extend(q("::core::option::Option::Some(__A0),", std::slice::from_ref(&read)));
+        made.extend(q("__A0: __A1,", &[TokenTree::Ident(field.ident.clone()).into(), read]));
+    }
+    Ok(q(
+        "#[allow(unused_imports)]
+        use ::corten::route::__private::{NotWhole as _, WholeNumber as _};
+        if __A0 {
+            if let ::core::option::Option::Some([__A1]) = ::corten::route::__private::short_query(__query, [__A2]) {
+                if let (__A3) = (__A4) {
+                    return ::core::result::Result::Ok(__A5 { __A6 });
+                }
+            }
+        }",
+        &[whole, values, keys, found, reads, TokenTree::Ident(twin.clone()).into(), made],
+    ))
 }
 
 /// The body of `__describe` (`FromUrl`'s for a route, `ReadKeys`'s for a set): each path

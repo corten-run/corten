@@ -2489,3 +2489,165 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// Two whole numbers, the shape of a short numeric query.
+#[derive(crate::Route)]
+#[route("/whole")]
+struct WholePair {
+    a: Option<i64>,
+    b: Option<i64>,
+}
+
+/// As many fields as a route reads directly, of several widths, two of them required.
+#[derive(crate::Route)]
+#[route("/whole-kinds")]
+struct WholeKinds {
+    small: Option<i8>,
+    count: u32,
+    wide: Option<u64>,
+    big: i128,
+}
+
+/// One field more than a route reads directly.
+#[derive(crate::Route)]
+#[route("/whole-five")]
+struct WholeFive {
+    a: Option<i64>,
+    b: Option<i64>,
+    c: Option<i64>,
+    d: Option<i64>,
+    e: Option<i64>,
+}
+
+/// A field that is not a whole number.
+#[derive(crate::Route)]
+#[route("/whole-mixed")]
+struct WholeMixed {
+    a: Option<i64>,
+    name: Option<String>,
+}
+
+/// A path parameter followed by text, beside a whole number in the query.
+#[derive(crate::Route)]
+#[route("/whole/{page}.xml")]
+struct WholeSuffixed {
+    page: u32,
+    #[serde(rename = "at")]
+    a: Option<usize>,
+}
+
+/// A short query of whole numbers is read directly, and every query reads into the same values,
+/// or fails with the same error, as the general reader reads it: signs and overflow, leading
+/// zeros, `%`-encoding, `+`, repeated keys and empty values, unknown keys, and the field limit.
+#[test]
+fn a_short_numeric_query_reads_as_the_general_reader_reads_it() {
+    use crate::form::de::{field, with_sorted_pairs};
+    use crate::form::FormError;
+    use crate::route::__private::{InPath, SHORT_READS};
+    use crate::route::FromUrl;
+    fn read<T: serde::de::DeserializeOwned>(pairs: &[crate::form::de::Pair<'_>], key: &str) -> Result<T, FormError> {
+        field(pairs, key, None)
+    }
+    let queries = [
+        "",
+        "a=1&b=2",
+        "b=2&a=1",
+        "a=1",
+        "b=-2",
+        "a=&b=",
+        "a=-0&b=0",
+        "a=007&b=-007",
+        "a=999999999999999999&b=-999999999999999999",
+        "a=9223372036854775807&b=-9223372036854775808",
+        "a=9223372036854775808",
+        "a=-9223372036854775809",
+        "a=00000000000000000001",
+        "a=1e3&b=1.0",
+        "a=1.5",
+        "a=+1",
+        "a=1+",
+        "a=%2B1",
+        "a=%31&b=2",
+        "%61=1&b=2",
+        "a=1&a=2",
+        "a=1&a=",
+        "a=&a=1",
+        "a=1&b=2&a=3",
+        "a=1&c=3",
+        "c=3",
+        "A=1",
+        "a=1&&b=2",
+        "&a=1",
+        "a=1&",
+        "&",
+        "a",
+        "a&b=2",
+        "=1",
+        "a==1",
+        "a=1=2",
+        "a=x",
+        "a=--1",
+        "a=-",
+        "a=1%",
+        "a=\u{661}",
+        "\u{e9}=1&a=1",
+        "a=1&b=2&c=3&d=4&e=5",
+        "small=127&count=1&wide=1&big=1",
+        "small=128&count=1&big=1",
+        "small=-128&count=-0&big=-999999999999999999",
+        "small=-129&count=1&big=1",
+        "count=-1&big=1",
+        "count=4294967295&big=1&wide=18446744073709551615",
+        "count=4294967296&big=1",
+        "count=&big=1",
+        "big=1",
+        "count=1",
+        "count=1&big=1&small=&wide=",
+        "e=5",
+        "name=x&a=1",
+        "name=&a=-1",
+        "at=3",
+        "at=-1",
+    ];
+    let direct = |read: &dyn Fn(&str)| {
+        let before = SHORT_READS.get();
+        for query in queries {
+            read(query);
+        }
+        SHORT_READS.get() - before
+    };
+    let pair = direct(&|query| {
+        let got = <WholePair as FromUrl>::__read((), query).map(|read| (read.a, read.b));
+        let general = with_sorted_pairs(query, |pairs| Ok((read(pairs, "a")?, read(pairs, "b")?)));
+        assert_eq!(got, general, "{query:?}");
+    });
+    let kinds = direct(&|query| {
+        let got = <WholeKinds as FromUrl>::__read((), query).map(|read| (read.small, read.count, read.wide, read.big));
+        let general = with_sorted_pairs(query, |pairs| {
+            Ok((read(pairs, "small")?, read(pairs, "count")?, read(pairs, "wide")?, read(pairs, "big")?))
+        });
+        assert_eq!(got, general, "{query:?}");
+    });
+    let suffixed = direct(&|query| {
+        let got = <WholeSuffixed as FromUrl>::__read(InPath(("4.xml".to_string(),)), query).map(|read| (read.page, read.a));
+        let general = with_sorted_pairs(query, |pairs| Ok((4, read(pairs, "at")?)));
+        assert_eq!(got, general, "{query:?}");
+    });
+    // Neither reads directly: the general reader alone reads each query.
+    let past = direct(&|query| {
+        let got = <WholeFive as FromUrl>::__read((), query).map(|read| (read.a, read.b, read.c, read.d, read.e));
+        let general = with_sorted_pairs(query, |pairs| {
+            Ok((read(pairs, "a")?, read(pairs, "b")?, read(pairs, "c")?, read(pairs, "d")?, read(pairs, "e")?))
+        });
+        assert_eq!(got, general, "{query:?}");
+    });
+    let mixed = direct(&|query| {
+        let got = <WholeMixed as FromUrl>::__read((), query).map(|read| (read.a, read.name));
+        let general = with_sorted_pairs(query, |pairs| Ok((read(pairs, "a")?, read::<Option<String>>(pairs, "name")?)));
+        assert_eq!(got, general, "{query:?}");
+    });
+    // The queries each reads directly: those of its keys alone, each once, with no `%` or `+`, no
+    // field without `=` and no empty field.
+    assert_eq!((pair, kinds, suffixed, past, mixed), (21, 12, 3, 0, 0));
+    assert_eq!(<WholePair as FromUrl>::__read((), "a=1&b=2").map(|read| (read.a, read.b)), Ok((Some(1), Some(2))));
+}

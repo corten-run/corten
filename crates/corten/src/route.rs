@@ -5451,6 +5451,160 @@ pub mod __private {
         }
     }
 
+    /// The derive's probe for a short query of whole numbers, read before the general reader
+    /// ([`with_sorted_pairs`]): `(&&Whole::<T>::new()).__whole()` is whether a field of type `T`
+    /// (an integer, or an `Option` of one) can be read from its one value directly, and
+    /// `__direct(value)` reads it, `None` where the general reader must decide. Any other type
+    /// takes the fallback, which reads nothing, so its route reads its query as before.
+    pub struct Whole<T: ?Sized>(std::marker::PhantomData<fn() -> T>);
+
+    impl<T: ?Sized> Whole<T> {
+        #[allow(clippy::new_without_default)]
+        #[inline]
+        pub const fn new() -> Self {
+            Whole(std::marker::PhantomData)
+        }
+    }
+
+    /// Any type: read by the general reader.
+    pub trait NotWhole {
+        type T;
+        fn __whole(&self) -> bool;
+        fn __direct(&self, value: Option<&str>) -> Option<Self::T>;
+    }
+
+    impl<T> NotWhole for Whole<T> {
+        type T = T;
+        #[inline(always)]
+        fn __whole(&self) -> bool {
+            false
+        }
+        #[inline(always)]
+        fn __direct(&self, _: Option<&str>) -> Option<T> {
+            None
+        }
+    }
+
+    /// An integer, or an `Option` of one.
+    pub trait WholeNumber {
+        type T;
+        fn __whole(&self) -> bool;
+        fn __direct(&self, value: Option<&str>) -> Option<Self::T>;
+    }
+
+    macro_rules! whole {
+        ($($t:ty),*) => {$(
+            /// A value of digits alone, as the general reader reads it; a missing or blank one, or
+            /// one out of range, is its to decide.
+            impl WholeNumber for &Whole<$t> {
+                type T = $t;
+                #[inline(always)]
+                fn __whole(&self) -> bool {
+                    true
+                }
+                #[inline(always)]
+                fn __direct(&self, value: Option<&str>) -> Option<$t> {
+                    <$t>::try_from(whole(value?)?).ok()
+                }
+            }
+
+            /// `None` for a missing or blank value, as the general reader reads one.
+            impl WholeNumber for &Whole<Option<$t>> {
+                type T = Option<$t>;
+                #[inline(always)]
+                fn __whole(&self) -> bool {
+                    true
+                }
+                #[inline(always)]
+                fn __direct(&self, value: Option<&str>) -> Option<Option<$t>> {
+                    match value {
+                        None | Some("") => Some(None),
+                        Some(text) => <$t>::try_from(whole(text)?).ok().map(Some),
+                    }
+                }
+            }
+        )*};
+    }
+
+    whole!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+
+    /// The most digits [`whole`] reads: any number of them fits an `i64`.
+    const WHOLE_DIGITS: usize = 18;
+
+    /// `text` as a whole number when it is an optional `-` and at most [`WHOLE_DIGITS`] digits,
+    /// which `crate::form::read_number` reads as the same number (leading zeros and `-0`
+    /// included); `None` for anything else, which only the general reader reads.
+    #[inline]
+    fn whole(text: &str) -> Option<i64> {
+        let (negative, digits) = match text.as_bytes() {
+            [b'-', digits @ ..] => (true, digits),
+            digits => (false, digits),
+        };
+        if digits.is_empty() || digits.len() > WHOLE_DIGITS {
+            return None;
+        }
+        let mut n: i64 = 0;
+        for &digit in digits {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+            n = n * 10 + i64::from(digit - b'0');
+        }
+        Some(if negative { -n } else { n })
+    }
+
+    #[cfg(test)]
+    std::thread_local! {
+        /// The queries [`short_query`] read on this thread.
+        pub(crate) static SHORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Each of `keys`' one value in `query`, `None` where it lacks the key, for a route whose
+    /// query fields are all whole numbers (the derive passes at most four keys). `None`
+    /// for any query the general reader reads differently from its raw text, or may refuse:
+    /// a `%` or a `+` anywhere (either may decode a key into a field's), a field without `=`, an
+    /// empty field (`&&`, a leading or trailing `&`), a key that is not one of `keys`, or a key
+    /// sent twice. A query with more pairs than `keys` has one of those.
+    #[inline]
+    pub fn short_query<'q, const N: usize>(query: &'q str, keys: [&str; N]) -> Option<[Option<&'q str>; N]> {
+        let mut values = [None; N];
+        let bytes = query.as_bytes();
+        if bytes.is_empty() {
+            #[cfg(test)]
+            SHORT_READS.set(SHORT_READS.get() + 1);
+            return Some(values);
+        }
+        let mut start = 0;
+        loop {
+            let mut at = start;
+            let mut equals = None;
+            while let Some(&byte) = bytes.get(at) {
+                match byte {
+                    b'&' => break,
+                    b'%' | b'+' => return None,
+                    b'=' if equals.is_none() => equals = Some(at),
+                    _ => {}
+                }
+                at += 1;
+            }
+            let equals = equals?;
+            let slot = keys.iter().position(|key| key.as_bytes() == &bytes[start..equals])?;
+            if values[slot].is_some() {
+                return None;
+            }
+            values[slot] = Some(&query[equals + 1..at]);
+            if at == bytes.len() {
+                #[cfg(test)]
+                SHORT_READS.set(SHORT_READS.get() + 1);
+                return Some(values);
+            }
+            start = at + 1;
+            if start == bytes.len() {
+                return None;
+            }
+        }
+    }
+
     /// How many names `keys` has, sets flattened; only those a link writes when `written`.
     const fn count(keys: &[Key], written: bool) -> usize {
         let (mut n, mut i) = (0, 0);
