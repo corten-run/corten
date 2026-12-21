@@ -4065,6 +4065,29 @@ rules something out.
     17,438 to 17,861; `json`, `text`, `get-browser` and `page-browser` 8 or 9 more, `page` 3
     fewer, `post` the same; a screen's `404` page to a browser and to an `Accept: */*` client,
     two more cases outside the kit, 1 fewer each; allocations a request the same in all eleven);
+    measured (again, after the second review for
+    [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532):
+    a sign-in redirect's `Vary` written as one line, a redirect the error page gives and its
+    plain fallback named, a page route's plain text told a failure without reading its text and
+    `Vary` looked up once, `fc023bf36f` against
+    `34825cb719`, the same way, both built in one directory, with eight cases outside the kit:
+    `screen-json` 18,612 to 17,796; to a data client, the `406` 23,604 to 23,999, a screen's
+    `404` 19,681 to 20,076 and a `without(error_pages)` route's `404` 17,928 to 18,321; that
+    route's plain-text `404` to a browser 21,748 to 22,187; a typed parameter's plain-text `400`
+    to an `Accept: text/plain` client 21,038 to 21,759 (22,100 at `c8c81bf8c8`, which read the
+    text to tell it); the error page's plain fallback when that page fails 35,011 to 35,388; a
+    sign-in redirect to a browser 23,912 to 23,962 (at `1ab20f42c9`, whose second `Vary` line
+    this replaces, 25,311 and 21 allocations against 23,929 and 19 in another build); a screen's
+    `404` page to a browser and to an `Accept: */*` client 1 and 2 fewer; `json`, `text` and
+    `get-browser` 9 more, `post` 1, `page` 2 fewer, `page-browser` 54 more (its count had 268
+    instructions on other threads); allocations a request the same in all sixteen. The rows of
+    `crates/corten/tests/router_cost.rs` at the same commits, glibc then jemalloc, median of
+    three: a route with a parameter 10,473 to 10,492 and 9,879 to 9,898, under an API 7,835 to
+    7,851 and 7,265 to 7,281, a `POST` 10,704 to 10,726 and 10,121 to 10,140, the 404 page
+    16,646 to 16,644 and 16,002 to 16,000, unstaged 4,514 and 4,530 both sides; the 16 to 22
+    more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
+    `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
+    the 404 page 153 and was taken out);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4217,8 +4240,8 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-20, an answer's type and one `Vary` given in the pass, at `528e39c9ca`
-    and again at `3b5bb1d83d`:
+    Last checked: 2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
+    again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
     the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
     and the native API deferral tests with a screen's data and a type with one `Vary`;
     2026-12-19, the field lines a connection holds outside a head's map, at
