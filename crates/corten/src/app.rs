@@ -1033,6 +1033,14 @@ pub(crate) trait TransportService: HttpService {
         0
     }
 
+    /// Whether it may have an MCP endpoint with a route tool, whose calls forward the connection's
+    /// value (`crate::h1::Readiness::route_tools`): a service of the app's own may hold a
+    /// [`Router`] that does.
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        true
+    }
+
     /// The service one per-core worker serves its connections with.
     fn for_worker(&self) -> Self {
         self.clone()
@@ -1049,6 +1057,11 @@ impl TransportService for Router {
 
     fn defers(&self) -> u8 {
         self.plans()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        Router::route_tools(self)
     }
 
     fn for_worker(&self) -> Self {
@@ -4488,12 +4501,7 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
     type Service<C: NativeService> = Informed<C, T>;
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C> {
-        Informed {
-            connection,
-            info: self,
-            #[cfg(feature = "agent")]
-            forward: crate::client::ForwardInfo::of::<T>(),
-        }
+        Informed { connection, info: self }
     }
 
     #[cfg(test)]
@@ -4505,8 +4513,6 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 pub(crate) struct Informed<C, T> {
     connection: C,
     info: crate::ConnectionInfo<T>,
-    #[cfg(feature = "agent")]
-    forward: crate::client::ForwardInfo,
 }
 
 impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
@@ -4528,6 +4534,11 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     fn defers(service: &Self) -> u8 {
         C::defers(&service.connection)
     }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        C::route_tools(&service.connection)
+    }
 }
 
 impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
@@ -4541,8 +4552,12 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
+        // Read only for a message to an MCP endpoint, a `POST` (`crate::agent::sent`), so no
+        // other request carries it, and none to an app without a route tool.
         #[cfg(feature = "agent")]
-        req.extensions_mut().insert(self.forward);
+        if *req.method() == http::Method::POST && C::route_tools(&self.connection) {
+            req.extensions_mut().insert(crate::client::ForwardInfo::of::<T>());
+        }
         self.connection.call(req)
     }
 }
@@ -4565,6 +4580,11 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn defers(service: &Self) -> u8 {
         service.service.defers()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        service.service.route_tools()
     }
 }
 

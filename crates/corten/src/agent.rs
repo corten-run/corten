@@ -443,9 +443,10 @@ impl From<serde_json::Error> for ToolError {
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
 /// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
-/// A route-derived tool, given its arguments and what the MCP request forwards: its output as JSON
-/// text. It takes no caller: its route finds its own, from the request it is sent.
-type RouteHandler = Arc<dyn Fn(Value, Forward) -> BoxFuture<String> + Send + Sync>;
+/// A route-derived tool, given its arguments, what the MCP request forwards and the app's routes,
+/// lent to send its request: its output as JSON text. It takes no caller: its route finds its own,
+/// from the request it is sent.
+type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFuture<String> + Send + Sync>;
 
 /// Marks the request a route-derived tool's call ([`Tools::from_route`]) sends its route, in that
 /// request's extensions, so a middleware can tell the call from a client's own request:
@@ -521,8 +522,7 @@ pub struct ToolCall(());
 /// changes on the MCP request (a trusted identity header, an `Authorization` it rewrites, a
 /// `PeerAddr` or `ConnectionInfo` of its own) does not reach a route in another scope, which a
 /// client's own request to that route would not carry either. Only Corten makes one; the endpoint
-/// takes it out of its request ([`Head::of`]). With them, where the routes that answered the
-/// request are, as the endpoint's bound worker dispatch provides them.
+/// takes it out of its request ([`Head::of`]).
 #[derive(Clone)]
 pub(crate) struct Sent {
     headers: HeaderMap,
@@ -530,9 +530,9 @@ pub(crate) struct Sent {
     info: Option<http::Extensions>,
 }
 
-/// Keeps what the client sent of `req`'s head, and where the routes that answer it are,
-/// called by the router for a `POST` to an MCP endpoint with a route-derived tool, after the
-/// connection's lines are in the map and before the stages.
+/// Keeps what the client sent of `req`'s head ([`Sent`]): called by the router for a `POST` to an
+/// MCP endpoint with a route-derived tool, after the connection's lines are in the map and before
+/// the stages.
 pub(crate) fn sent(req: &mut crate::http::Request) {
     let mut headers = HeaderMap::new();
     for (name, value) in req.headers() {
@@ -547,8 +547,7 @@ pub(crate) fn sent(req: &mut crate::http::Request) {
     }
     // As the connection gave them, before a middleware can set its own.
     let peer = req.extensions().get::<crate::PeerAddr>().copied();
-    let forward = req.extensions().get::<crate::client::ForwardInfo>().copied();
-    let info = crate::client::forwarded_info(req.extensions(), forward);
+    let info = crate::client::forwarded_info(req.extensions());
     // A request with no header to forward keeps an empty map, which allocates nothing.
     req.extensions_mut().insert(Sent { headers, peer, info });
 }
@@ -556,10 +555,9 @@ pub(crate) fn sent(req: &mut crate::http::Request) {
 /// What an endpoint with a route-derived tool keeps of the MCP request's head when it drops the
 /// rest before reading the body, for a call that reaches a route tool to forward ([`Forward`]):
 /// the HTTP version, the target (its scheme and authority when it had them), and what the router
-/// kept of what the client sent ([`Sent`], moved here): its headers, its address, the connection's
-/// value and where the routes that answered the request are. Made for every message such an
-/// endpoint is sent, since the head is dropped before the body says whether the message calls a
-/// route tool.
+/// kept of what the client sent ([`Sent`], moved here): its headers, its address and the
+/// connection's value. Made for every message such an endpoint is sent, since the head is dropped
+/// before the body says whether the message calls a route tool.
 pub(crate) struct Head {
     version: http::Version,
     uri: http::Uri,
@@ -570,7 +568,7 @@ impl Head {
     /// What `parts`, about to be dropped but for their headers, keep for a route tool's call; their
     /// target and what the router kept are taken. A request the router kept nothing of (one a
     /// middleware replaced with a request of its own, or one sent the endpoint outside Corten's
-    /// router) forwards nothing, and its call has no routes to go through.
+    /// router) has nothing to forward, and its call is not sent ([`Forward::of`]).
     fn of(parts: &mut http::request::Parts) -> Head {
         Head { version: parts.version, uri: std::mem::take(&mut parts.uri), sent: parts.extensions.remove::<Sent>() }
     }
@@ -581,9 +579,8 @@ impl Head {
 /// the request as they would read one a client sent the route itself: what [`Head`] kept, every
 /// header the client sent (before the app's middleware and the endpoint's area's or API's, which
 /// may have added to them, [`Sent`]) but those that frame, describe or negotiate the MCP
-/// request's own body and answer ([`forwarded`]), the client's address and the connection's value
-/// as the router found them, and the routes that answered the MCP request, to send it through.
-/// Nothing else of the MCP request's extensions: what Corten's stages or a middleware put there
+/// request's own body and answer ([`forwarded`]), and the client's address and the connection's
+/// value as the router found them. Nothing else of the MCP request's extensions: what Corten's stages or a middleware put there
 /// (its caller, once found, its signal, its matched path, a limit's permit) is that request's, and
 /// the route's request gets its own, and a [`ToolCall`]. Made only for a call that reaches a
 /// route tool.
@@ -592,29 +589,22 @@ pub(crate) struct Forward {
     origin: Option<(http::uri::Scheme, http::uri::Authority)>,
     headers: HeaderMap,
     extensions: http::Extensions,
-    routes: Option<crate::router::Reentry>,
 }
 
 impl Forward {
     /// Takes what `head` kept for the call, lent rather than moved so the futures that carry it to
-    /// the call hold a reference, not the head, and takes the endpoint's worker dispatch for the
-    /// call. Cloning this dispatch is the same route-call ownership operation the old weak lookup
-    /// performed, but it happens with no registry lock.
-    fn of(head: &mut Head, routes: Option<&std::sync::Arc<crate::router::Dispatch>>) -> Forward {
-        let (mut headers, extensions, routes) = match head.sent.take() {
-            Some(Sent { headers, peer, info }) => {
-                let mut extensions = info.unwrap_or_default();
-                if let Some(peer) = peer {
-                    extensions.insert(peer);
-                }
-                (headers, extensions, routes.map(|routes| crate::router::Reentry(routes.clone())))
-            }
-            None => (HeaderMap::new(), http::Extensions::new(), None),
-        };
+    /// the call hold a reference, not the head; `None` where the router kept nothing of the MCP
+    /// request, whose call would reach its route as no client sent it.
+    fn of(head: &mut Head) -> Option<Forward> {
+        let Sent { mut headers, peer, info } = head.sent.take()?;
+        let mut extensions = info.unwrap_or_default();
+        if let Some(peer) = peer {
+            extensions.insert(peer);
+        }
         let origin = head.uri.scheme().cloned().zip(head.uri.authority().cloned());
         // The three the route's request says of itself, where the client sent nothing to forward.
         headers.reserve(3);
-        Forward { version: head.version, origin, headers, extensions, routes }
+        Some(Forward { version: head.version, origin, headers, extensions })
     }
 }
 
@@ -1211,7 +1201,7 @@ fn route_request(input: &RouteInput, args: Value, forward: Forward) -> Result<cr
         target.push('?');
         target.push_str(&query);
     }
-    let Forward { version, origin, mut headers, mut extensions, routes: _ } = forward;
+    let Forward { version, origin, mut headers, mut extensions } = forward;
     // Set by Corten alone: what a middleware reads to tell the call from a client's own request.
     extensions.insert(ToolCall(()));
     let uri = match origin {
@@ -1260,14 +1250,30 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
 /// parsed, so what goes into the JSON-RPC envelope is one JSON value, whatever a middleware did to
 /// the route's bytes. Arguments that give a path another of the app's routes answers (`new`
 /// beside `{id}`) are the caller's to correct, `Invalid`; a route the app does not serve is the
-/// app's fault, `Internal`, whatever the arguments.
-async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -> Result<String, Ran> {
-    let Some(routes) = forward.routes.take() else {
-        return Err(Ran::Corten(ToolError::internal("a route tool's endpoint was not reached through an app's routes")));
-    };
-    let request = route_request(&input, args, forward).map_err(Ran::Corten)?;
-    let answering = routes.answer(request, input.pattern).map_err(|unreached| {
-        Ran::Corten(match unreached {
+/// app's fault, `Internal`, whatever the arguments. The request is sent as this is called, not
+/// when its future is first polled, so a call borrows the routes and the tool's input for that
+/// long and takes no count on either, which every worker's calls would write.
+fn route_call(
+    input: &RouteInput,
+    args: Value,
+    forward: Forward,
+    routes: &crate::router::Reentry,
+) -> impl Future<Output = Result<String, Ran>> + Send + use<> {
+    let answering = route_send(input, args, forward, routes);
+    let screen = input.screen;
+    async move { route_output(answering.map_err(Ran::Corten)?, screen).await }
+}
+
+/// Sends a route tool's request to its route ([`route_call`]): the route's answer on its way.
+fn route_send(
+    input: &RouteInput,
+    args: Value,
+    forward: Forward,
+    routes: &crate::router::Reentry,
+) -> Result<crate::router::Answering, ToolError> {
+    let request = route_request(input, args, forward)?;
+    routes.answer(request, input.pattern).map_err(|unreached| {
+        match unreached {
             crate::router::Unreached::NotServed => ToolError::internal("the app serves no route at the tool's path"),
             crate::router::Unreached::Elsewhere { path, other: true } => ToolError::Invalid(format!(
                 "they give the path {path}, which another of the app's routes answers, not this tool's: give a path argument another value"
@@ -1275,8 +1281,12 @@ async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -
             crate::router::Unreached::Elsewhere { path, other: false } => {
                 ToolError::Invalid(format!("they give the path {path}, which no route of the app's answers"))
             }
-        })
-    })?;
+        }
+    })
+}
+
+/// A route tool's output, read from its route's answer ([`route_call`]), a screen's when `screen`.
+async fn route_output(answering: crate::router::Answering, screen: bool) -> Result<String, Ran> {
     // The MCP request's connection keeps that request's deadline for its shutdown; the route's
     // deadline stage, which tells a connection its route's, does not reach it.
     let (parts, body) = crate::client::Unbound(answering).await.into_parts();
@@ -1288,7 +1298,7 @@ async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -
         return Err(Ran::Corten(ToolError::internal(format!("its route answered {media:?}, not JSON"))));
     }
     let body = crate::body::to_bytes(body, usize::MAX).await.map_err(|error| Ran::Corten(ToolError::internal(error)))?;
-    if input.screen {
+    if screen {
         #[derive(serde::Deserialize)]
         struct Screen<'a> {
             #[serde(borrow)]
@@ -2077,8 +2087,9 @@ struct Tool<A> {
     handler: ToolHandler<A>,
 }
 
-/// The route-tool endpoint after its state is bound. Its `Tools` receives the immutable dispatch
-/// for the router copy that owns this endpoint in `Router::new` or `Router::for_worker`.
+/// The `POST` of an MCP endpoint with a route tool, with its state: an endpoint of its own so the
+/// router can give it the routes its tools' calls go through ([`Tools::routes`]). It answers as an
+/// endpoint without one does ([`Tools::route`]).
 struct RouteEndpoint<A, S> {
     tools: Arc<Tools<A>>,
     state: S,
@@ -2101,13 +2112,7 @@ where
         })
     }
 
-    fn for_worker(&self, _: &mut crate::app::WorkerPlans) -> Option<crate::router::Route> {
-        let mut tools = (*self.tools).clone();
-        tools.routes = None;
-        Some(Arc::new(Self { tools: Arc::new(tools), state: self.state.clone() }))
-    }
-
-    fn bind_route_tools(&self, routes: Arc<crate::router::Dispatch>) -> Option<crate::router::Route> {
+    fn bind_route_tools(&self, routes: Arc<crate::router::Reentry>) -> Option<crate::router::Route> {
         let mut tools = (*self.tools).clone();
         tools.routes = Some(routes);
         Some(Arc::new(Self { tools: Arc::new(tools), state: self.state.clone() }))
@@ -2134,13 +2139,11 @@ pub struct Tools<A = ()> {
     /// The views as the endpoint serves them, written once when the route is made; `None` for an
     /// endpoint without one, which answers as if MCP Apps did not exist.
     served: Option<Arc<Served>>,
-    /// Whether one of the tools is a route, before the endpoint is bound to its dispatch.
-    has_route_tools: bool,
-    /// Some of its tools are routes ([`Tools::from_route`]), whose calls take what the request
-    /// forwards ([`Forward`]) and answer for the request's sender alone: the routes the endpoint
-    /// is served by, its own for each route made ([`Tools::route`]), which a call finds the
-    /// routes that answered its MCP request among; `None` for an endpoint with no route tool.
-    routes: Option<Arc<crate::router::Dispatch>>,
+    /// The app's routes, for an endpoint with a route tool ([`Tools::from_route`]), whose call takes
+    /// what the request forwards ([`Forward`]) through them and answers for the request's sender
+    /// alone. Given once the routes are made, each per-core worker's to its own copy of the
+    /// endpoint ([`RouteEndpoint`]); `None` until then, and for an endpoint with no route tool.
+    routes: Option<Arc<crate::router::Reentry>>,
 }
 
 impl<A> Clone for Tools<A> {
@@ -2155,7 +2158,6 @@ impl<A> Clone for Tools<A> {
             named: self.named.clone(),
             uis: self.uis.clone(),
             served: self.served.clone(),
-            has_route_tools: self.has_route_tools,
             routes: self.routes.clone(),
         }
     }
@@ -2177,7 +2179,6 @@ impl<A> Tools<A> {
             challenge: Arc::default(),
             uis: Vec::new(),
             served: None,
-            has_route_tools: false,
             routes: None,
         }
     }
@@ -2395,15 +2396,15 @@ impl<A: Send + 'static> Tools<A> {
         if !definitions.is_empty() {
             input_schema["$defs"] = Value::Object(definitions.into_iter().collect());
         }
-        let route = Arc::new(RouteInput {
+        let route = RouteInput {
             method: R::__method(),
             pattern: R::PATH,
             path: pieces(R::WRITTEN),
             places,
             body: form.map(|form| if form { FORM } else { crate::api::JSON }),
             screen: R::__SCREEN,
-        });
-        let handler: RouteHandler = Arc::new(move |args, forward| Box::pin(route_call(route.clone(), args, forward)));
+        };
+        let handler: RouteHandler = Arc::new(move |args, forward, routes| Box::pin(route_call(&route, args, forward, routes)));
         let idempotent = R::__IDEMPOTENT || keyed(&input_schema);
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
         let tool = Tool {
@@ -2419,7 +2420,6 @@ impl<A: Send + 'static> Tools<A> {
             handler: ToolHandler::Route(handler),
         };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
-        self.has_route_tools = true;
         self
     }
 
@@ -2451,36 +2451,41 @@ impl<A: Send + 'static> Tools<A> {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
         });
-        let has_routes = tools.has_route_tools;
-        // An endpoint with a route tool has the router keep what the client sent of each request's
-        // head before any middleware runs, for a call to forward ([`Sent`]). The route endpoint is
-        // bound to its worker dispatch once the router has finished building its table.
+        let routed = tools.tools.values().any(|tool| matches!(tool.handler, ToolHandler::Route(_)));
         let tools = Arc::new(tools);
-        let set = if has_routes {
-            let make = Arc::new(move |state: S| Arc::new(RouteEndpoint { tools: tools.clone(), state }) as crate::router::Route);
-            crate::router::route_tools(make)
+        // Corten's own handler: it answers JSON-RPC errors in the protocol's shape itself. The
+        // caller is found from the head before the body is read, as a route's is, and its refusal
+        // is answered in JSON-RPC's envelope; an endpoint for anyone reads no caller, and its route
+        // takes the request alone.
+        let methods = if routed {
+            // The router keeps what the client sent of each request's head before any middleware
+            // runs, for a call to forward ([`Sent`]), and gives the endpoint the app's routes.
+            let make = move |state: S| Arc::new(RouteEndpoint { tools: tools.clone(), state }) as crate::router::Route;
+            crate::Methods::writes(crate::router::route_tools(Arc::new(make)))
         } else if A::ASKS {
-            crate::router::post(move |crate::extract::State(state): crate::extract::State<S>, request: crate::http::Request| {
-                let tools = tools.clone();
-                async move {
-                    let (parts, body) = request.into_parts();
-                    match A::__find(&parts, &state).await {
-                        Ok(caller) => tools.answer(parts, body, caller).await,
-                        Err(refused) => tools.turned_away(&refused, &parts.headers),
+            crate::Methods::writes(crate::router::post(
+                move |crate::extract::State(state): crate::extract::State<S>, request: crate::http::Request| {
+                    let tools = tools.clone();
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        match A::__find(&parts, &state).await {
+                            Ok(caller) => tools.answer(parts, body, caller).await,
+                            Err(refused) => tools.turned_away(&refused, &parts.headers),
+                        }
                     }
-                }
-            })
+                },
+            ))
         } else {
-            crate::router::post(move |request: crate::http::Request| {
+            crate::Methods::writes(crate::router::post(move |request: crate::http::Request| {
                 let tools = tools.clone();
                 async move {
                     let anyone = A::__anyone().expect("an endpoint for anyone has a caller");
                     let (parts, body) = request.into_parts();
                     tools.answer(parts, body, anyone).await
                 }
-            })
+            }))
         };
-        crate::Methods(set, false, companion, std::marker::PhantomData)
+        crate::Methods(methods.0, methods.1, companion, std::marker::PhantomData)
     }
 
     /// The answer to a request whose caller is known: its body read, then its message.
@@ -2769,13 +2774,17 @@ impl<A: Send + 'static> Tools<A> {
         let (result, routed) = match &tool.handler {
             ToolHandler::Closure(handler) => (handler(caller, args).await, false),
             // An endpoint with a route tool keeps the head, what the client sent in it, for every
-            // request; a call that reaches a route tool forwards it, through the routes that
-            // answered its MCP request, found then.
+            // request; a call that reaches a route tool forwards it, through the app's routes.
             ToolHandler::Route(handler) => {
                 let head = head.expect("an endpoint with a route tool keeps the head");
-                let routes = self.routes.as_ref().expect("an endpoint with a route tool has its routes");
-                let forward = Forward::of(head, Some(routes));
-                (handler(args, forward).await, true)
+                let routes = self.routes.as_deref().expect("an endpoint with a route tool has the app's routes");
+                let result = match Forward::of(head) {
+                    Some(forward) => handler(args, forward, routes).await,
+                    None => {
+                        Err(Ran::Corten(ToolError::internal("a route tool's endpoint was not reached through an app's routes")))
+                    }
+                };
+                (result, true)
             }
         };
         match result {
@@ -3882,8 +3891,9 @@ mod tests {
 
     /// A route tool's route reads the client's address ([`crate::ClientIp`]) and the connection's
     /// value ([`crate::ConnectionInfo`]) as a client's own request to it would: on Corten's own
-    /// connection, the peer and its step's value (`serve_wrapped_with`), and from an app's own
-    /// connection loop, the `PeerAddr` it put in the MCP request.
+    /// connection, the peer and its step's value (`serve_wrapped_with`), an app inside a tower
+    /// layer's too, and from an app's own connection loop, the `PeerAddr` it put in the MCP
+    /// request.
     #[tokio::test]
     async fn a_route_tool_s_route_reads_the_client_s_address_and_the_connection_s_value() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3891,30 +3901,31 @@ mod tests {
             let tools = Tools::<()>::new("where", "1.0").from_route::<where_routes::Where>().from_route::<where_routes::Ip>();
             crate::App::new(where_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route()))
         };
-        let message = |name: &str| call(name, json!({})).to_string();
-        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-        let addr = listeners[0].local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
-        let server = tokio::spawn(crate::app::run_wrapped_with(listeners, step, app(), async {
-            let _ = stopped.await;
-        }));
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let message = message("where.get");
+        let message = call("where.get", json!({})).to_string();
         let request = format!(
             "POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{message}",
             message.len()
         );
-        client.write_all(request.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        let wait = std::time::Duration::from_secs(10);
-        tokio::time::timeout(wait, client.read_to_string(&mut answer)).await.unwrap().unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
-        let body: Value = serde_json::from_str(body).unwrap();
-        assert_eq!(body["result"]["structuredContent"]["value"], "handshake 127.0.0.1", "{body}");
-        stop.send(()).unwrap();
-        tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+        for app in [app(), app().layer(tower::layer::util::Identity::new())] {
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            let addr = listeners[0].local_addr().unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
+            let server = tokio::spawn(crate::app::run_wrapped_with(listeners, step, app, async {
+                let _ = stopped.await;
+            }));
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            let wait = std::time::Duration::from_secs(10);
+            tokio::time::timeout(wait, client.read_to_string(&mut answer)).await.unwrap().unwrap();
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
+            let body: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(body["result"]["structuredContent"]["value"], "handshake 127.0.0.1", "{body}");
+            stop.send(()).unwrap();
+            tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+        }
         // An app's own connection loop, which puts the peer in each request's extensions.
         let message = call("where.ip", json!({})).to_string();
         let mut req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(message)).unwrap();
@@ -3922,6 +3933,47 @@ mod tests {
         let (status, _, body) = send(&app().router(), req).await;
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!((status, &body["result"]["structuredContent"]["value"]), (StatusCode::OK, &json!("203.0.113.9")), "{body}");
+    }
+
+    /// A request on a connection with a value says how a route tool's call copies it only where an
+    /// MCP message may: a `POST` to an app with a route tool, or to a service of the app's own,
+    /// which may hold such an app. Any other request carries the value alone.
+    #[tokio::test]
+    async fn only_a_post_to_an_app_with_a_route_tool_says_how_to_copy_the_connection_s_value() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn says(req: crate::http::Request) -> String {
+            let info = req.extensions().get::<crate::ConnectionInfo<&'static str>>().is_some();
+            format!("{info} {}", req.extensions().get::<crate::client::ForwardInfo>().is_some())
+        }
+        let table = || Table::new().route("/", crate::router::get(says).post(says));
+        let tools = || Tools::<()>::new("where", "1.0").from_route::<where_routes::Where>().route::<()>().0;
+        let plain = || crate::App::new(crate::Routes::from(table()));
+        let routed = || crate::App::new(crate::Routes::from(table().route("/mcp", tools())));
+        let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
+        for (case, posted) in [("plain", "true false"), ("routed", "true true"), ("own", "true true")] {
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            let addr = listeners[0].local_addr().unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let stopped = async {
+                let _ = stopped.await;
+            };
+            let server = match case {
+                "plain" => tokio::spawn(crate::app::run_wrapped_with(listeners, step, plain(), stopped)),
+                "routed" => tokio::spawn(crate::app::run_wrapped_with(listeners, step, routed(), stopped)),
+                _ => tokio::spawn(crate::Server::default().serve_wrapped_with(listeners, step, routed().router(), stopped)),
+            };
+            for (method, expected) in [("GET", "true false"), ("POST", posted)] {
+                let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let request = format!("{method} / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                client.write_all(request.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                let wait = std::time::Duration::from_secs(10);
+                tokio::time::timeout(wait, client.read_to_string(&mut answer)).await.unwrap().unwrap();
+                assert_eq!(answer.split_once("\r\n\r\n").unwrap().1, expected, "{case} {method}: {answer}");
+            }
+            stop.send(()).unwrap();
+            server.await.unwrap().unwrap();
+        }
     }
 
     /// Sets a client's address and a connection value of its own on each request, as a middleware
@@ -3983,7 +4035,7 @@ mod tests {
         }
         sent(&mut req);
         let (mut parts, _) = req.into_parts();
-        let forward = Forward::of(&mut Head::of(&mut parts), None);
+        let forward = Forward::of(&mut Head::of(&mut parts)).unwrap();
         let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["accept-language", "authorization", "cookie", "x-trace"]);

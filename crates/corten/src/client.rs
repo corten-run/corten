@@ -53,16 +53,15 @@ use crate::{app::Bound, Error, Signal};
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo<T>(pub T);
 
-/// A copy of one type of connection value from a request's extensions into another's.
-#[cfg(feature = "agent")]
-type CopyInfo = fn(&http::Extensions, &mut http::Extensions);
-
-/// The copier for a connection's value, carried by that connection's service rather than a
-/// process-wide registry. The function pointer is plain request-local configuration: it has no
-/// shared state to read when a route-tool message is captured.
+/// How to copy the connection's value from one request's extensions into another's: only the
+/// connection knows the value's type, and a route-derived MCP tool's call
+/// ([`crate::agent::Tools::from_route`]) forwards the value to its route. In the extensions of each
+/// `POST` on a connection of Corten's own with a value ([`crate::serve_wrapped_with`],
+/// [`crate::Server::serve_wrapped_with`]) to a service that may have such a tool. A value an app's
+/// own connection loop inserts comes without one, and does not go with the call.
 #[cfg(feature = "agent")]
 #[derive(Clone, Copy)]
-pub(crate) struct ForwardInfo(CopyInfo);
+pub(crate) struct ForwardInfo(fn(&http::Extensions, &mut http::Extensions));
 
 #[cfg(feature = "agent")]
 impl ForwardInfo {
@@ -74,20 +73,16 @@ impl ForwardInfo {
         }
         Self(copy::<T>)
     }
-
-    pub(crate) fn copy(self, from: &http::Extensions, to: &mut http::Extensions) {
-        (self.0)(from, to);
-    }
 }
 
 /// The connection's value in `from`, a request's extensions, as a route tool's call takes it into
-/// its route (`crate::agent::sent`); `None` when the request has none.
+/// its route's request, read by the router before any middleware runs (`crate::agent::sent`);
+/// `None` when the request has none, or none a call can copy ([`ForwardInfo`]).
 #[cfg(feature = "agent")]
-pub(crate) fn forwarded_info(from: &http::Extensions, forward: Option<ForwardInfo>) -> Option<http::Extensions> {
+pub(crate) fn forwarded_info(from: &http::Extensions) -> Option<http::Extensions> {
+    let ForwardInfo(copy) = from.get::<ForwardInfo>()?;
     let mut to = http::Extensions::new();
-    if let Some(forward) = forward {
-        forward.copy(from, &mut to);
-    }
+    copy(from, &mut to);
     (!to.is_empty()).then_some(to)
 }
 
