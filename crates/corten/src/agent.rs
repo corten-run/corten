@@ -526,15 +526,21 @@ pub(crate) struct Sent(HeaderMap);
 /// an MCP endpoint with a route-derived tool, after the connection's lines are in the map and
 /// before the stages, so for every message such an endpoint is sent.
 pub(crate) fn sent(req: &mut crate::http::Request) {
-    // Room for the three the route's request then says of itself (`Accept`, and its body's type
-    // and length), so it does not grow for them.
-    let mut headers = HeaderMap::with_capacity(req.headers().len() + 3);
+    let mut headers = HeaderMap::new();
     for (name, value) in req.headers() {
         if forwarded(name) {
+            if headers.is_empty() {
+                // Room for the three the route's request then says of itself (`Accept`, and its
+                // body's type and length), so it does not grow for them.
+                headers.reserve(req.headers().len() + 3);
+            }
             headers.append(name.clone(), value.clone());
         }
     }
-    req.extensions_mut().insert(Sent(headers));
+    // A request with nothing to forward keeps nothing, and allocates nothing for it.
+    if !headers.is_empty() {
+        req.extensions_mut().insert(Sent(headers));
+    }
 }
 
 /// What an endpoint with a route-derived tool keeps of the MCP request's head when it drops the
@@ -556,13 +562,13 @@ pub(crate) struct Head {
 
 impl Head {
     /// What `parts`, about to be dropped but for their headers, keep for a route tool's call; their
-    /// target and the client's headers are taken. A request the router did not keep the headers
-    /// of (one a middleware replaced with a request of its own) forwards none.
+    /// target and the client's headers are taken. A request the router kept no headers of (one
+    /// with none to forward, or one a middleware replaced with a request of its own) forwards none.
     fn of(parts: &mut http::request::Parts) -> Head {
         Head {
             version: parts.version,
             uri: std::mem::take(&mut parts.uri),
-            headers: parts.extensions.remove::<Sent>().map_or_else(|| HeaderMap::with_capacity(3), |Sent(sent)| sent),
+            headers: parts.extensions.remove::<Sent>().map_or_else(HeaderMap::new, |Sent(sent)| sent),
             peer: parts.extensions.get::<crate::PeerAddr>().copied(),
             info: crate::client::forwarded_info(&parts.extensions),
             shared: crate::Signal::staged(&parts.extensions).and_then(crate::Signal::shared).cloned(),
@@ -588,14 +594,18 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
-    fn of(head: Head) -> Forward {
-        let Head { version, uri, headers, peer, info, shared } = head;
-        let mut extensions = info.unwrap_or_default();
-        if let Some(peer) = peer {
+    /// Takes what `head` kept for the call, lent rather than moved so the futures that carry it to
+    /// the call hold a reference, not the head.
+    fn of(head: &mut Head) -> Forward {
+        let mut extensions = head.info.take().unwrap_or_default();
+        if let Some(peer) = head.peer {
             extensions.insert(peer);
         }
-        let origin = uri.scheme().cloned().zip(uri.authority().cloned());
-        Forward { version, origin, headers, extensions, shared }
+        let origin = head.uri.scheme().cloned().zip(head.uri.authority().cloned());
+        let mut headers = std::mem::take(&mut head.headers);
+        // The three the route's request says of itself, where the client sent nothing to forward.
+        headers.reserve(3);
+        Forward { version: head.version, origin, headers, extensions, shared: head.shared.take() }
     }
 }
 
@@ -2418,7 +2428,7 @@ impl<A: Send + 'static> Tools<A> {
         // What a route tool's call forwards, read before the head is dropped; nothing for an
         // endpoint without one. A message that is no call to a route tool drops it.
         let mut parts = parts;
-        let head = self.routes.then(|| Head::of(&mut parts));
+        let mut head = self.routes.then(|| Head::of(&mut parts));
         // Only the headers go on: the rest of the head is dropped before the body is read,
         // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
         let (limit, headers) = (crate::extract::body_limit(&parts.extensions), std::mem::take(&mut parts.headers));
@@ -2428,12 +2438,12 @@ impl<A: Send + 'static> Tools<A> {
             Err(error) => return error.into_response(),
         };
         match crate::extract::whole(body, limit).await {
-            Ok(body) => self.handle(headers, &body, caller, head).await,
+            Ok(body) => self.handle(headers, &body, caller, head.as_mut()).await,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<Head>) -> Response {
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<&mut Head>) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -2687,7 +2697,7 @@ impl<A: Send + 'static> Tools<A> {
         caller: A,
         params: Value,
         headers: &HeaderMap,
-        head: Option<Head>,
+        head: Option<&mut Head>,
     ) -> Result<(String, bool), CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
@@ -3705,7 +3715,8 @@ mod tests {
         };
         let (status, headers, body) = unknown("Bearer expired").await;
         let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap().to_owned());
-        let expected = format!(r#"Bearer realm="guest", error="invalid_token", resource_metadata="{metadata}", scope="items:read""#);
+        let expected =
+            format!(r#"Bearer realm="guest", error="invalid_token", resource_metadata="{metadata}", scope="items:read""#);
         assert_eq!((status, challenge), (StatusCode::UNAUTHORIZED, Some(expected)), "{body}");
         assert!(area_seen.lock().unwrap().is_empty(), "refused before any call");
         let (status, _, body) = unknown("Bearer ada").await;
@@ -3836,7 +3847,7 @@ mod tests {
         }
         sent(&mut req);
         let (mut parts, _) = req.into_parts();
-        let forward = Forward::of(Head::of(&mut parts));
+        let forward = Forward::of(&mut Head::of(&mut parts));
         let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["accept-language", "authorization", "cookie", "x-trace"]);
