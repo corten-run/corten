@@ -18412,19 +18412,26 @@ rules something out.
     invalid one the input does not have, a missing one and an object where the URL takes text,
     and is sent through the app's own routes (`Reentry` in `crates/corten/src/router.rs`, set
     when `App::router` makes them): the path must reach the same route, which then runs its
-    entry's stages as a client's request does: the app's and its area's or API's middleware,
-    deadline, policy and the route's `without(..)`, with the app's shared state. The app's own
-    middleware is one of those stages, so it runs twice for a call, once for the MCP request and
-    once for the route's. The call runs inside the app's tower layers and access log, which have
-    seen the MCP request, not through them again; no plan answers it, since a plan reads what
-    Corten's connection noted of a head this request does not have. The route's deadline bounds
+    entry's stages as a client's request does (its deadline, the security policy and the route's
+    `without(..)`, with the app's shared state), but each middleware once for the client's
+    request: the call goes past the app's middleware and past those of the route's area's or API's
+    that the endpoint's shares (the outermost ones the two have in common, as for an endpoint in an
+    API inside the routes' area), which the MCP request has been through, and through the rest of
+    the route's (`crate::router::Reentered`, read where the stages run the middleware, and only in
+    an app that has some there). An endpoint whose route is unstaged went through none, and its
+    call through all of the route's. The call runs inside the app's tower layers and access log,
+    which have seen the MCP request, not through them again; what they or a middleware the call
+    goes past put in the MCP request's extensions does not reach the route (below); no plan answers
+    it, since a plan reads what Corten's connection noted of a head this request does not have. The route's deadline bounds
     the call, but the connection it came on keeps the MCP request's deadline for shutdown
     (`client::Unbound`): that is the request the connection read and answers. The call carries
     the MCP request's HTTP version, scheme and authority, its headers as the endpoint's route
     received them (after the app's middleware and the endpoint's area's or API's) but those that
     frame, encode, describe (a digest, language or range), negotiate or make conditional the MCP
     request's own body and answer and those of MCP and Corten's runtime, and the client's
-    `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), so the route's own
+    `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), and nothing else of the
+    MCP request's extensions (what an `App::layer`, a middleware or Corten's stages put there: the
+    route's request gets its own), so the route's own
     `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
     `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. An
     endpoint with a route tool keeps that much of the head as it drops the rest before reading the
@@ -18440,15 +18447,20 @@ rules something out.
     far); one that reads a session cookie finds a caller only when the MCP request carries that
     cookie. A route that refuses its caller answers the call with the endpoint's HTTP status, as
     [Choice 93](#choice-tool-caller) makes the endpoint's own refusal, so a client learns where to
-    get a token (MCP's authorization spec asks a 401 of a request without a valid token): a 401 is the endpoint's 401, with the challenge the
+    get a token (MCP's authorization spec asks a 401 of a request without a valid token): on an
+    endpoint that found no caller (`Tools<()>`), a 401 is the endpoint's 401, with the challenge the
     route sent when it is in the form `Challenge::param` writes (its `Bearer` one when it sent
     several), or the endpoint's own (a cookie route's sign-in comes back as the endpoint's
-    `Bearer` challenge, which that route will not accept), `resource_metadata` and the endpoint's
-    scopes added under `Tools::authorization`, and `error="invalid_token"` when a bearer token was
-    sent and the endpoint's `Tools<A>` found no caller by it (one that did took the token as
-    valid, so the route's challenge says its own error or none); a 403 whose `Bearer` challenge
-    says `error="insufficient_scope"` is the endpoint's 403 for that scope, named when it is a
-    list of scope tokens. Every other status is the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
+    `Bearer` challenge, which that route will not accept), its `resource_metadata` always the
+    endpoint's or none (a route's own is dropped, and a challenge left with no parameter is the
+    endpoint's own), since a client checks that the metadata names the resource it asked and
+    refuses another's (RFC 9728, section 3.3), the endpoint's scopes added under
+    `Tools::authorization`, and `error="invalid_token"` when a bearer token was sent. On an
+    endpoint whose `Tools<Caller<T>>` found the caller, the request's credentials are good for the
+    endpoint, and MCP clients answer any 401 by authorizing again, so a route's 401 there is the
+    tool's `Forbidden` failure, with the route's `detail` as its message. A 403 whose `Bearer`
+    challenge says `error="insufficient_scope"` is the endpoint's 403 for that scope, named when it
+    is a list of scope tokens, its `resource_metadata` the endpoint's. Every other status is the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
     (the route refused the caller it found); 409, 410, 412 and 429 are `Refused` (429 keeps
     `Retry-After`); 502, 503 and 504 are `Upstream` (503 keeps `Retry-After`, which says when to
     try again for it as for 429); a redirect and any other 4xx are `Invalid`;
@@ -18467,18 +18479,25 @@ rules something out.
     every stage, so an area's middleware that checks a caller did not run for the tool (Value 4:
     no route reaches the app another way); an override that hands the route the endpoint's
     caller, which only the required `Caller<T>` read, which app code could forge, and which would
-    make a route's caller depend on the surface; going through the tower layers again, which would
-    log and count one client request twice (the app's middleware, a stage of the route's entry,
-    does run again); keeping two closures, a tool's and a route's, for one action; a route's 401
-    and 403 as the tool's `Forbidden` result, a 200 that tells a client with no token nothing of
-    where to get one; requiring `tool(idempotent)` of every write, which marked one that a retry
+    make a route's caller depend on the surface; going through the tower layers or the app's
+    middleware again, or an area's or API's the endpoint shares with the route, which would log
+    and count one client request twice (a rate limit spent twice for a call) and ask a
+    concurrency limit for a second place while the MCP request holds one (with one place, a call
+    that waits for it without end); passing every stage the MCP request went through, the
+    deadline and policy too, which would leave the route's request without its own deadline and
+    the checks its scope makes (they count nothing, so running them again costs only their work);
+    keeping two closures, a tool's and a route's, for one action; a route's 401 and 403 as the
+    tool's `Forbidden` result on an endpoint that found no caller, a 200 that tells a client with
+    no token nothing of where to get one; requiring `tool(idempotent)` of every write, which marked one that a retry
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; and splicing a
     route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
-    need not be; `error="invalid_token"` on every route 401 to a request with a token, which on an
-    endpoint that accepted the token sends a client for a new one, then the same refusal;
+    need not be; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
+    without `error="invalid_token"`, which sends a client to authorize again, then to the same
+    refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
+    resource's metadata, which the client refuses;
     passing a route's `Set-Cookie` on in the endpoint's answer (above); and a write tool's
     handler answering `Json<T>` or `Screen<T>` instead of `Mixed<T>`: `Json<T>` answers the
     browser that posted the form without JavaScript with JSON, and `Screen<T>` the runtime's
@@ -18503,9 +18522,9 @@ rules something out.
     `tools/list` on an endpoint with route tools 53,214.1 and 129; against `09e5148f2b`, before
     review 3's changes (the headers a call withholds, a route's 401), every case counted the same
     allocations and 0 to 24 instructions fewer at `c741d07075`; the Request Cost kit's `page`, `json`, `screen-json`,
-    `post`, `text`, `get-browser` and `page-browser` were 5 to 8 instructions fewer at
-    `fef01d5a32` than at `34825cb719` with the same allocations, and the same answers but the
-    shell's key, which the build's ID sets); reasoned (a tool call that reaches its route as a
+    `post`, `text` and `get-browser` were 5 to 8 instructions fewer at `fef01d5a32` than at
+    `34825cb719` and `page-browser` 51 more (208,556 against 208,505), each with the same
+    allocations and the same answers but the shell's key, which the build's ID sets); reasoned (a tool call that reaches its route as a
     request does keeps one set of stages, one caller lookup and one refusal path for each action,
     and the build refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
     envelopes, RFC 9457's `detail`); value (Value 4, no route reached another way and mistakes

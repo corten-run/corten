@@ -1081,7 +1081,31 @@ pub(crate) trait Stages: Send + Sync + 'static {
     ) -> Result<(&'r ReadWriter, crate::app::ReadOffer), (&'r Route, Negotiated)> {
         Err((route, UNREAD))
     }
+
+    /// The middleware a request at `path` goes through on these stages ([`Passed`]); `None` for a
+    /// lane, which runs none.
+    #[cfg(feature = "agent")]
+    fn middleware(&self, _path: &str) -> Option<Passed> {
+        None
+    }
 }
+
+/// The middleware a request goes through on its stages: whether the app has any, which every
+/// staged request goes through, and its area's or API's after it, outermost first.
+#[cfg(feature = "agent")]
+pub(crate) struct Passed {
+    pub(crate) app: bool,
+    pub(crate) stack: crate::middleware::Stack,
+}
+
+/// On a route-derived MCP tool's call, the middleware its MCP request has gone through already,
+/// which the call does not go through again ([`Reentry::answer`]): the app's, and the first so many
+/// of its route's area's or API's, those the endpoint's area or API shares with it. Read, and
+/// removed, where the stages run the middleware (`crate::app::Steps`), only in an app that has
+/// some there, so a request in another reads nothing for it.
+#[cfg(feature = "agent")]
+#[derive(Clone, Copy)]
+pub(crate) struct Reentered(pub(crate) usize);
 
 /// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
 /// declines ([`Stages::run_offered`]); `None` where nothing was read, which they read then.
@@ -1480,11 +1504,23 @@ impl Reentry {
         }
     }
 
+    /// The middleware a request at `path`, the MCP request's, went through: `None` where the
+    /// app serves no route there, or one whose lane runs none.
+    pub(crate) fn passed(&self, path: &str) -> Option<Passed> {
+        let dispatch = self.0.get().and_then(std::sync::Weak::upgrade)?;
+        let found = dispatch.paths.at(path).ok()?;
+        dispatch.routes[*found.value].stages.as_ref()?.middleware(path)
+    }
+
     /// `req` through the route its path matches, which must be the one written `pattern`, as
-    /// [`Dispatch::answer`] sends a client's. No plan answers it: a plan reads what Corten's
-    /// connection noted of the head it read, which is not this request's, and a declined plan's
-    /// answer is the stages' anyway.
-    pub(crate) fn answer(&self, mut req: Request, pattern: &str) -> Result<Answering, &'static str> {
+    /// [`Dispatch::answer`] sends a client's, but past the middleware the MCP request has gone
+    /// through already (`passed`, [`Reentry::passed`]), so each runs once for the client's
+    /// request: the app's, and its route's area's or API's that the endpoint's shares, the
+    /// outermost so many of the route's that are the same as the endpoint's. The route's own
+    /// after those run. No plan answers it: a plan reads what Corten's connection noted of the
+    /// head it read, which is not this request's, and a declined plan's answer is the stages'
+    /// anyway.
+    pub(crate) fn answer(&self, mut req: Request, pattern: &str, passed: Option<&Passed>) -> Result<Answering, &'static str> {
         let Some(dispatch) = self.0.get().and_then(std::sync::Weak::upgrade) else {
             return Err("the app that serves the route is not running");
         };
@@ -1504,6 +1540,17 @@ impl Reentry {
         }
         let route = entry.pick(req.method(), &dispatch);
         req.extensions_mut().insert(matched);
+        // Marked only where there is middleware to pass: a lane runs none, and an app with none of
+        // its own whose endpoint shares no area's or API's with the route has nothing to skip.
+        if let (Some(passed), Some(ahead)) =
+            (passed, entry.stages.as_ref().and_then(|stages| stages.middleware(req.uri().path())))
+        {
+            let shared =
+                passed.stack.iter().zip(ahead.stack.iter()).take_while(|(passed, ahead)| Arc::ptr_eq(passed, ahead)).count();
+            if passed.app || shared > 0 {
+                req.extensions_mut().insert(Reentered(shared));
+            }
+        }
         Ok(match &entry.stages {
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),

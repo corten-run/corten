@@ -484,6 +484,29 @@ impl Challenge {
         }
     }
 
+    /// Without its parameter `name`, in any case: what the MCP endpoint takes from a route's
+    /// challenge it answers with (RFC 9728's `resource_metadata`, which must be the endpoint's).
+    /// `None` when no parameter is left, as `Bearer` and `Basic` need one (RFC 6750 3, RFC 7617 2).
+    #[cfg(feature = "agent")]
+    pub(crate) fn without(self, name: &str) -> Option<Self> {
+        if !self.names().any(|had| had.eq_ignore_ascii_case(name.as_bytes())) {
+            return Some(self);
+        }
+        let text = self.0.as_bytes();
+        let scheme = text.iter().position(|&b| b == b' ').map_or(text, |space| &text[..space]);
+        let mut kept = Vec::with_capacity(text.len());
+        kept.extend_from_slice(scheme);
+        for (had, value) in self.params().filter(|(had, _)| !had.eq_ignore_ascii_case(name.as_bytes())) {
+            // As `param` writes them: a space before the first, a comma before the others.
+            kept.extend_from_slice(if kept.len() == scheme.len() { b" " } else { b", " });
+            kept.extend_from_slice(had);
+            kept.extend_from_slice(b"=\"");
+            kept.extend_from_slice(value);
+            kept.push(b'"');
+        }
+        (kept.len() > scheme.len()).then(|| Challenge(HeaderValue::from_bytes(&kept).expect("the bytes of a header value")))
+    }
+
     /// Whether its scheme is `Bearer`, in any case (RFC 9110 11.1).
     #[cfg(feature = "agent")]
     pub(crate) fn is_bearer(&self) -> bool {
