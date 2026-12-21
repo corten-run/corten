@@ -249,11 +249,13 @@ rules something out.
    rather than a typedef of its fields, are not seen, and review holds those; the classes it
    generates, one per view (the macro writes them) and one per typed event (`assets.rs` writes
    them), are typed by the declarations written beside them; each of the runtime's untyped `new Promise`s and `new Set()`s
-   was read, and none's value is used as a type it is not; the unstable parser API lets
+   was read, and none's value is used as a type it is not; the compiler's own parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
-   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The exact pin and negative parser fixtures bound this dependency, but do not make the API
-   stable); measured (deck-builder's and
+   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency. Since 7.1
+   that API is released under `typescript/sync`, `typescript/fs` and `typescript/ast`, no longer
+   under `typescript/unstable/` (only `typescript/wasm` is marked experimental); 7.0 to 7.1 still
+   renamed its snapshot and filesystem calls, so the root stays pinned exactly and the negative
+   parser fixtures stay, and a compiler update is a change of its own); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -277,8 +279,9 @@ rules something out.
    `arguments`; or TypeScript stops reading a JSDoc form the scripts use (7.0 dropped several,
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
-   show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes or removes the native sync, filesystem or AST APIs they use; or the
+   show; or a TypeScript 7.x update changes or removes the sync, filesystem or AST APIs they use,
+   or TypeScript commits to keeping them compatible across minor releases (then a version range
+   could replace the exact pin); or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.1.2),
@@ -365,7 +368,15 @@ rules something out.
    (TS2564), 6.0.3 accepted them;
    2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
    parser removed the last benchmark harness import of the classic API. Its separate package
-   and install steps are gone. The framework still checks both supported compilers.
+   and install steps are gone. The framework still checks both supported compilers;
+   2026-12-21, reopened for TypeScript 7.1.2 on `34825cb71` and the change: the
+   [7.1 release notes](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) list
+   `typescript/sync`, `typescript/fs` and `typescript/ast` as the release's API and mark only
+   `typescript/wasm` experimental, and 7.1.2's installed export map has no `./unstable/*` entry,
+   so the condition that TypeScript ship a stable parsing API is met and removed. The AST checks
+   moved to those entry points, `createSnapshot` and `getConfiguredProject` replacing 7.0's
+   `updateSnapshot` and `getProject`, which is why the exact pin stays. Their negative parser
+   fixtures and `npm run check` pass on 7.1.2.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -5941,9 +5952,9 @@ rules something out.
     2026-11-14, at `630ceb703` and the change: dialog and toaster use lib.dom's Navigation
     types rather than hand-declared shapes, with an optional boundary for older browsers.
     Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass);
-   2026-12-21, TypeScript 7.1.2's installed export map and native `sync`, `fs` and `ast`
-   entry points were read, the AST checks were moved to those top-level exports, and `npm run check`
-   was run on the change.
+    2026-12-21, TypeScript 7.1.2 on `34825cb71` and the change: its DOM library still declares
+    `navigation` always present, `NavigateEvent.info` as `any` and `NavigationResult`'s promises
+    optional, and the runtime type-checks with it and with 6.0.3.
 
 41. <a id="choice-tcp-nodelay"></a>**Each TCP connection Corten accepts has Nagle's algorithm off.** Corten's
     `Listener` for tokio's `TcpListener`, which `serve`, `serve_on` and `serve_wrapped` accept
