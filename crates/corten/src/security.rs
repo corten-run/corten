@@ -1869,14 +1869,9 @@ impl Applied {
         caller: bool,
         block: Option<(PolicyIndex, &HeaderValue)>,
     ) -> bool {
-<<<<<<< HEAD
-        // A page brings more than its type: it is told apart here, without a call.
-        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, block)
-=======
         // A page brings more than its type and `Vary` (its shell key): it is told apart here,
         // without a call.
-        res.headers().len() <= 2 && self.give(res, lines, nonce, csp, caller, wire)
->>>>>>> origin/main
+        res.headers().len() <= 2 && self.give(res, lines, nonce, csp, caller, block)
     }
 
     /// The ready path, for an answer with two header lines at most.
