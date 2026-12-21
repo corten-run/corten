@@ -2182,7 +2182,11 @@ beside an area at `/shop`, but not beside `/shop/desk` or in an app with no area
 A tower layer still goes around the whole app (`.layer(l)`), outside the router and every stage, for
 what must see the raw request first: a cap on body size. It sees the request before its route is
 matched, so with no `MatchedPath`, and is made once for the whole app, so a limit it keeps counts
-every route's requests together.
+every route's requests together. It sees each request a client sends, not one Corten makes inside
+the app: a call to an MCP tool that is a route reaches that route through the router and its
+middleware, past the layers, which saw only the MCP request, a `POST` to the endpoint's path
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)). A check that decides by
+path or method belongs in middleware, which sees the call as its route's request.
 There is no layer for one route: what a route needs is in its handler's arguments (an
 extractor) and its return type.
 
@@ -3333,6 +3337,11 @@ let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
     .tool("alerts.create", "Set a price alert", |Caller(agent): Caller<Agent>, input: CreateAlert| async move { .. });
 let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agents>().with_state(agents)));
 ```
+
+A tool can also be a route the app already has, so the action is written once:
+`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+to that route, which finds its own caller from the credentials the client sent with the MCP request
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
 
 When the endpoint's tokens come from an OAuth authorization server, `Tools::authorization` says
 which one, as the MCP authorization spec asks of a server that checks tokens:

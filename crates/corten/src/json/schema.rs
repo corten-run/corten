@@ -63,6 +63,12 @@ pub trait ToJsonSchema {
     note = "derive FromJson on it; a Fields or UrlValue type has it already (deriving FromJson beside them is E0119); for another crate's type, implement FromJsonSchema for a #[serde(transparent)] newtype around it"
 )]
 pub trait FromJsonSchema {
+    /// The names a derived struct reads at its top level, as it reads them (a serde rename's; a
+    /// flattened field's members aside), for the check that a route-derived MCP tool's path and
+    /// query read none of them; empty for another type. Not a public API.
+    #[doc(hidden)]
+    const __FIELD_NAMES: &'static [&'static str] = &[];
+
     /// The schema, or a `$ref` from [`Generator::define`] with `read` set to `true`.
     fn json_schema(generator: &mut Generator) -> Value;
 

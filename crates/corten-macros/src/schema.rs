@@ -322,6 +322,21 @@ pub(crate) fn expand(
         Body::Enum { tagging, variants } => enumeration(side, tagging, variants),
     };
     let inline = described(inline, doc);
+    let field_names = if side == Side::Read {
+        match body {
+            Body::Object { fields, .. } => {
+                let mut names = TokenStream::new();
+                // A flattened field's members are its own type's, which the check does not see.
+                for field in fields.iter().filter(|field| !field.flatten) {
+                    names.extend(q("__A0,", &[literal(&field.key)]));
+                }
+                q("const __FIELD_NAMES: &'static [&'static ::core::primitive::str] = &[__A0];", &[names])
+            }
+            _ => q("const __FIELD_NAMES: &'static [&'static ::core::primitive::str] = &[];", &[]),
+        }
+    } else {
+        TokenStream::new()
+    };
     let mut item = q("#[automatically_derived] impl", &[]);
     item.extend(impl_generics.clone());
     item.extend(side.trait_path());
@@ -334,7 +349,8 @@ pub(crate) fn expand(
     item.extend([TokenTree::Group(Group::new(
         proc_macro::Delimiter::Brace,
         q(
-            "fn json_schema(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
+            "__A4
+            fn json_schema(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                 const __NAME: &::core::primitive::str = ::corten::json::schema::Generator::definition_name(__A0);
                 __g.define::<Self>(__A3, __NAME, |__g| <Self as __A1>::__inline(__g))
             }
@@ -353,6 +369,7 @@ pub(crate) fn expand(
                 side.trait_path(),
                 inline,
                 q(if side == Side::Read { "true" } else { "false" }, &[]),
+                field_names,
             ],
         ),
     ))]);

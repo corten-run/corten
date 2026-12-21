@@ -335,6 +335,11 @@ impl<T: ?Sized + 'static> AnswerKind for Screen<T> {
     const PATCHES: bool = false;
 }
 
+#[cfg(feature = "json")]
+impl<T: ?Sized + 'static> AnswerKind for Mixed<T> {
+    const PATCHES: bool = true;
+}
+
 /// The kinds an answer `A` can say it is ([`Answer::Kind`]): [`AnyAnswer`] for any answer,
 /// [`Patches`] only for `HtmlResult<Patches>` and `Public<..>` or `NoStore<..>` of it, the
 /// answers only the `Req` methods that answer a patch make, and [`Screen<T>`] only for
@@ -371,6 +376,16 @@ impl<A: sealed::ScreenAnswer<T>, T: ?Sized + 'static> KindOf<A> for Screen<T> {
     where
         A: Shareable;
     type InNoStore = Screen<T>;
+}
+
+#[cfg(feature = "json")]
+impl<A: sealed::MixedAnswer<T>, T: ?Sized + 'static> KindOf<A> for Mixed<T> {
+    type InResult = Mixed<T>;
+    type InPublic
+        = Mixed<T>
+    where
+        A: Shareable;
+    type InNoStore = Mixed<T>;
 }
 
 impl<A: sealed::PatchAnswer> KindOf<A> for Patches {
@@ -566,6 +581,100 @@ pub struct Patches;
 /// `req.screen` and `req.screen_with_status`, given a `T`, make one, so a route's data is what its
 /// `get` handler answers (the examples are on `Req::screen`).
 pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
+
+/// The kind of a handler's answer that is a patch for the runtime, a page for a browser without
+/// JavaScript, and a screen of `T` for a data client (a route-derived MCP tool's call, whose
+/// `tool_output` it can be): made by [`Req::patch_or_with_data`](crate::Req::patch_or_with_data),
+/// which writes each side (its data side a [`Screen<T>`] from [`Req::screen`](crate::Req::screen)),
+/// and by a refused submit ([`RefusingKind`]), which answers a data client its Problem Details.
+/// A patch-making method answers no data, so it does not make one:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let page = || async { req.page(html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> }) };
+///     req.patch_or(html! { <p id={SavedId}>"Saved"</p> }, page).await
+/// }
+/// ```
+///
+/// (with the data side written, it compiles:)
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let doc = || html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> };
+///     req.patch_or_with_data(
+///         |action| async move { action.patch(html! { <p id={SavedId}>"Saved"</p> }) },
+///         || async { req.page(doc()) },
+///         || async { req.screen(&Saved { ok: true }, doc()) },
+///     )
+///     .await
+/// }
+/// ```
+///
+/// Nor does `req.screen` alone, which answers a whole page to the runtime's read while `Mixed`
+/// says that read gets a patch:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     req.screen(&Saved { ok: true }, html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> })
+/// }
+/// ```
+///
+/// A route that says `data = T` takes a `get` that answers a [`Screen<T>`], not a `Mixed<T>`: such
+/// a `get` answers a screen, never a patch the runtime applies (a route says `data` or `patches`,
+/// not both).
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// pub struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// #[corten::routes]
+/// pub mod url {
+///     #[route("/saved", get = saved, data = Saved)]
+///     pub struct Shown;
+/// }
+///
+/// async fn saved(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let doc = || html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> };
+///     req.patch_or_with_data(
+///         |action| async move { action.patch(html! { <p id={SavedId}>"Saved"</p> }) },
+///         || async { req.page(doc()) },
+///         || async { req.screen(&Saved { ok: true }, doc()) },
+///     )
+///     .await
+/// }
+///
+/// fn main() {
+///     let _ = url::router();
+/// }
+/// ```
+#[cfg(feature = "json")]
+pub struct Mixed<T: ?Sized>(PhantomData<fn(&T)>);
 
 /// The kinds `Req::screen` answers as, given data of type `U`:
 /// [`AnyAnswer`], for a handler that returns `HtmlResult`, and [`Screen<T>`], for one whose route
@@ -774,9 +883,25 @@ impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Screen<T> {}
     label = "this answer is said to be `{Self}`",
     note = "answer the data with req.screen(&data, page), or return `HtmlResult` (or `HtmlResult<Patches>`) from a handler whose route does not say `data`"
 )]
-pub trait PatchingKind: sealed::Kind {}
+pub trait PatchingKind: RefusingKind {}
 impl PatchingKind for AnyAnswer {}
 impl PatchingKind for Patches {}
+
+/// The kinds a refused submit answers as ([`Req::invalid`](crate::Req::invalid),
+/// [`Req::invalid_with`](crate::Req::invalid_with)): each kind a patch-making method makes
+/// ([`PatchingKind`]), and [`Mixed<T>`] (feature `json`), since a data client is answered the
+/// refusal's Problem Details, not data, so a handler whose success is
+/// [`Req::patch_or_with_data`](crate::Req::patch_or_with_data) refuses with them too.
+#[diagnostic::on_unimplemented(
+    message = "a refused submit cannot answer as `{Self}`: only req.screen, given the route's data, makes a `Screen<..>`",
+    label = "this answer is said to be `{Self}`",
+    note = "answer the data with req.screen(&data, page), or return `HtmlResult` (or `HtmlResult<Patches>`, or `HtmlResult<Mixed<T>>`) from a handler whose route does not say `data`"
+)]
+pub trait RefusingKind: sealed::Kind {}
+impl RefusingKind for AnyAnswer {}
+impl RefusingKind for Patches {}
+#[cfg(feature = "json")]
+impl<T: ?Sized> RefusingKind for Mixed<T> {}
 
 /// Who an answer that sets a cookie can be for: [`ForOne`] alone.
 #[diagnostic::on_unimplemented(
@@ -789,6 +914,8 @@ pub trait SetsCookies: sealed::Sealed {}
 impl SetsCookies for ForOne {}
 
 pub(crate) mod sealed {
+    #[cfg(feature = "json")]
+    use super::Mixed;
     use super::{AnyAnswer, Error, HtmlResponse, NoStore, Patches, Public, Screen, Shareable};
 
     pub trait Sealed {}
@@ -834,11 +961,15 @@ pub(crate) mod sealed {
     impl Kind for AnyAnswer {}
     impl Kind for Patches {}
     impl<T: ?Sized> Kind for Screen<T> {}
+    #[cfg(feature = "json")]
+    impl<T: ?Sized> Kind for Mixed<T> {}
 
     pub trait KindOf<A> {}
     impl<A> KindOf<A> for AnyAnswer {}
     impl<A: PatchAnswer> KindOf<A> for Patches {}
     impl<A: ScreenAnswer<T>, T: ?Sized> KindOf<A> for Screen<T> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> KindOf<A> for Mixed<T> {}
 
     /// An answer that is a screen of `T`: the answers whose [`super::Answer::Kind`] can be
     /// [`Screen<T>`] ([`super::KindOf`]). Only Corten's: `Req::screen` makes the first.
@@ -852,6 +983,17 @@ pub(crate) mod sealed {
     impl<A: ScreenAnswer<T>, T: ?Sized> ScreenAnswer<T> for Result<A, Error> {}
     impl<A: ScreenAnswer<T> + Shareable, T: ?Sized> ScreenAnswer<T> for Public<A> {}
     impl<A: ScreenAnswer<T>, T: ?Sized> ScreenAnswer<T> for NoStore<A> {}
+
+    #[cfg(feature = "json")]
+    pub trait MixedAnswer<T: ?Sized> {}
+    #[cfg(feature = "json")]
+    impl<For, T: ?Sized> MixedAnswer<T> for HtmlResponse<For, Mixed<T>> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> MixedAnswer<T> for Result<A, Error> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T> + Shareable, T: ?Sized> MixedAnswer<T> for Public<A> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> MixedAnswer<T> for NoStore<A> {}
 
     /// A value whose JSON is a `T`'s: the `T` itself, a reference to it, or a `Box`, `Rc` or
     /// `Arc` of it (`ToJson` writes each as the `T` it holds), which `req.screen` takes for a
@@ -1038,6 +1180,15 @@ impl<T: ?Sized + 'static> Answer for HtmlResponse<ForOne, Screen<T>> {
     type Kind = Screen<T>;
 }
 
+#[cfg(feature = "json")]
+impl<T: ?Sized + 'static> Answer for HtmlResponse<ForOne, Mixed<T>> {
+    const FORMAT: Format = Format::Html;
+    const PAGE: bool = true;
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = Mixed<T>;
+}
+
 /// An answer that can be [`Public`], and what it is there: the same answer, made for everyone.
 /// An [`HtmlResult`] becomes a `Result<HtmlResponse<ForAll>>`, so the `Req` methods that make
 /// it make it for everyone and it cannot set a cookie; an answer that cannot set one (text, JSON,
@@ -1142,6 +1293,11 @@ impl Shareable for HtmlResponse<ForOne, Patches> {
 
 impl<T: ?Sized> Shareable for HtmlResponse<ForOne, Screen<T>> {
     type ForAll = HtmlResponse<ForAll, Screen<T>>;
+}
+
+#[cfg(feature = "json")]
+impl<T: ?Sized> Shareable for HtmlResponse<ForOne, Mixed<T>> {
+    type ForAll = HtmlResponse<ForAll, Mixed<T>>;
 }
 
 impl<A: Shareable> Shareable for Result<A, Error> {

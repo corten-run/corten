@@ -95,6 +95,26 @@ macro_rules! __if_types {
     ($($item:tt)*) => {};
 }
 
+/// What `#[corten::routes]` wraps a route tool's impls in (`tool = ".."`): kept with the `agent`
+/// feature; without it, an error that names the feature. Not a public API.
+#[cfg(feature = "agent")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __if_agent {
+    ($($item:tt)*) => { $($item)* };
+}
+
+/// What `#[corten::routes]` wraps a route tool's impls in (`tool = ".."`): kept with the `agent`
+/// feature; without it, an error that names the feature. Not a public API.
+#[cfg(not(feature = "agent"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __if_agent {
+    ($($item:tt)*) => {
+        ::core::compile_error!("a route that names a tool (tool = \"..\") needs corten's `agent` feature");
+    };
+}
+
 /// What `#[derive(Fields)]` and `#[derive(UrlValue)]` wrap their `FromJson` impl in: kept with
 /// the `json` feature, dropped without it. Not a public API.
 #[cfg(feature = "json")]
@@ -572,6 +592,8 @@ use crate::{
 };
 
 pub use ahead::Ahead;
+#[cfg(feature = "json")]
+pub use answer::Mixed;
 pub use answer::{
     Answer, AnyAnswer, FileAnswer, ForAll, ForOne, HtmlResponse, HtmlResult, LiveResponse, Media, NoStore, PageOr, Patches,
     Public, Relay, Screen,
@@ -830,7 +852,7 @@ pub mod prelude {
         ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
     };
     #[cfg(feature = "json")]
-    pub use crate::{FromJson, Json, JsonLd, JsonResult, ToJson};
+    pub use crate::{FromJson, Json, JsonLd, JsonResult, Mixed, ToJson};
 }
 
 /// The runtime, embedded so apps never copy it: `js/corten.js` minified by `scripts/build-js.mjs`

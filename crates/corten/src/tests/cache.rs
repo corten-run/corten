@@ -9693,6 +9693,34 @@ struct CostFound {
     id: String,
 }
 
+#[cfg(feature = "agent")]
+async fn cost_derived_get() -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: "7".into() }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_json(crate::Json(item): crate::Json<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_form(crate::Form(item): crate::Form<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+#[crate::routes]
+mod cost_derived_routes {
+    #[route("/derived-get", get = cost_derived_get, tool = "derived.get", tool_output = CostFound)]
+    pub struct Get;
+
+    #[route("/derived-json", post = cost_derived_json, tool(idempotent) = "derived.json", tool_output = CostFound)]
+    pub struct Json;
+
+    #[route("/derived-form", post = cost_derived_form, tool(idempotent) = "derived.form", tool_output = CostFound)]
+    pub struct Form;
+}
+
 /// What an MCP tool call costs a request: `MCP_REQUESTS` (200) `POST`s to an app's MCP endpoint
 /// (`App::api` with `Tools::route`, one read tool), in process, one at a time. `MCP_CASE` is the
 /// message: `call` (the default), a call the tool answers (its result, the tool's own answer);
@@ -9704,6 +9732,14 @@ struct CostFound {
 /// set the endpoint's against: `route`, a handler for the same `POST` that takes the request and
 /// answers JSON, and `route-checked`, the same handler taking the same `Caller<McpBearer>` too, so
 /// what `checked` adds to `call` compares with what reading a caller adds to a route. With
+/// `derived-get`, `derived-json` and `derived-form`, the endpoint's one tool is a route the app
+/// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
+/// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. `list` and `derived-list`
+/// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, for
+/// which an endpoint with a route tool still has the router look for the client's headers a call
+/// to one would forward, and drops what it kept. Each message sends only `Content-Type` and
+/// `Accept`, which no call forwards; with `MCP_FORWARD` set it also sends `X-Request-Id`, one a
+/// call forwards, as a client's `Host`, `Authorization` or `Cookie` would be. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9738,11 +9774,22 @@ fn what_an_mcp_call_costs() {
         "call" | "checked" | "route" | "route-checked" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
         }
+        "derived-get" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.get","arguments":{}}}"#
+        }
+        "derived-json" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.json","arguments":{"id":"7"}}}"#
+        }
+        "derived-form" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.form","arguments":{"id":"7"}}}"#
+        }
+        "list" | "derived-list" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
-        other => panic!("MCP_CASE is call, checked, unfit, unknown, route or route-checked, not {other:?}"),
+        other => panic!("MCP_CASE is call, checked, unfit, unknown, list, route, route-checked, derived-get, derived-json, derived-form or derived-list, not {other:?}"),
     };
     let checked = case == "checked" || case == "route-checked";
+    let forward = std::env::var_os("MCP_FORWARD").is_some();
     let route = match case.as_str() {
         "checked" => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
@@ -9759,11 +9806,16 @@ fn what_an_mcp_call_costs() {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
+        "derived-get" | "derived-list" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
+        "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
         _ => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
             .route(),
     };
-    let app = App::new(Routes::new()).api::<CostMcp>(|api| api.route::<CostMcp>(route));
+    // A route-derived tool's call reaches its route through the app's routes, so they are mounted.
+    let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
+    let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route));
     let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
@@ -9776,6 +9828,9 @@ fn what_an_mcp_call_costs() {
             if checked {
                 req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
             }
+            if forward {
+                req.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+            }
             let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
             let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
             assert_eq!(parts.status, StatusCode::OK, "{body}");
@@ -9784,7 +9839,12 @@ fn what_an_mcp_call_costs() {
                 "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
                 "route" => assert_eq!(body, r#"{"id":"7"}"#),
                 "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
+                "derived-get" | "derived-json" | "derived-form" => {
+                    assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
+                }
                 "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
+                "list" => assert!(body.contains(r#""name":"find""#), "{body}"),
+                "derived-list" => assert!(body.contains(r#""name":"derived.get""#), "{body}"),
                 _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
             }
             if let Some(kept) = kept {
@@ -9831,6 +9891,43 @@ fn what_a_route_call_costs() {
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ok");
         }
+    });
+}
+
+/// What a request costs on Corten's own connection after a step that gives a value
+/// (`serve_wrapped_with`, whose every request carries a `ConnectionInfo`): `WRAPPED_REQUESTS` (200)
+/// `GET`s of a route that answers text, one at a time on one kept-alive connection, its client in
+/// the same thread. Counted like [`what_an_mcp_call_costs`], in a build with and without `agent`.
+#[test]
+#[ignore]
+fn what_a_wrapped_request_costs() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let requests: usize = std::env::var("WRAPPED_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let app = App::new(Routes::from(Table::new().route("/", get(|| async { "ok" })))).kept_answers(0);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
+        let server = tokio::spawn(crate::app::run_wrapped_with(listeners, step, app, async {
+            let _ = stopped.await;
+        }));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut answer, mut chunk) = (Vec::new(), [0u8; 1024]);
+        for _ in 0..requests {
+            client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\naccept: text/plain\r\n\r\n").await.unwrap();
+            answer.clear();
+            while !answer.ends_with(b"\r\n\r\nok") {
+                let read = client.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the connection closed: {}", String::from_utf8_lossy(&answer));
+                answer.extend_from_slice(&chunk[..read]);
+            }
+            assert!(answer.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&answer));
+        }
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     });
 }
 
@@ -11910,6 +12007,12 @@ async fn a_body_error_is_the_request_s_refusal_whoever_made_it() {
 fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     // The file, what the line holds, how many lines hold it, and why each may.
     const OWN: &[(&str, &str, usize, &str)] = &[
+        (
+            "agent.rs",
+            "self.refused_caller(id, StatusCode::UNAUTHORIZED",
+            1,
+            "a route tool's route refused its caller: `refused_caller` answers through `rpc_error`, which marks it",
+        ),
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
             "assets.rs",

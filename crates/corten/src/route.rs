@@ -3502,6 +3502,26 @@ const REST: u8 = 2;
 const FRAGMENT: u8 = 4;
 const DOTLESS: u8 = 8;
 
+/// A route-derived MCP tool's argument written into `out` where its route's path has the
+/// parameter, as a link writes it: `rest` for a `{*rest}`, slashes kept, and `text` where text
+/// follows it in its segment (`{page}.xml`). `false`, with nothing written, for a value the path
+/// cannot carry: an empty one where the router needs a segment, or a `.` or `..` segment, which a
+/// client resolves away (docs/design.md#limit-path-values).
+#[cfg(feature = "agent")]
+pub(crate) fn write_tool_segment(value: &str, rest: bool, text: bool, out: &mut String) -> bool {
+    let refused = if rest {
+        value.is_empty() || value.split('/').any(|segment| segment == "." || segment == "..")
+    } else if text {
+        value.is_empty()
+    } else {
+        matches!(value, "" | "." | "..")
+    };
+    if !refused {
+        Encode { out, keep: if rest { REST } else { SEGMENT } }.push(value);
+    }
+    !refused
+}
+
 /// Percent-encodes what is written to it into `out`. `keep` is `SEGMENT`, `REST` or `FRAGMENT`.
 struct Encode<'a> {
     out: &'a mut String,
@@ -3968,6 +3988,13 @@ pub trait FromUrl {
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
+    /// The names its path and query read, a `#[route(query)]` set's as the set: what a
+    /// route-derived MCP tool's body may not also name, checked when the crate compiles. Written by
+    /// the derive for a route that names a tool (`#[route(.., tool = "..")]`), empty for another.
+    const __URL_KEYS: &'static [__private::Key] = &[];
+    /// Each of its own fields' doc comment, by the name its path or query reads it by, for a
+    /// route-derived MCP tool's input. Written for a route that names a tool, as `__URL_KEYS` is.
+    const __URL_DOCS: &'static [(&'static str, &'static str)] = &[];
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
