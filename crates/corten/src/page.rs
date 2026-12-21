@@ -2591,7 +2591,8 @@ impl Req {
         } else if more_accept {
             (admits_html_for_request(headers, first_accept, true), None)
         } else {
-            (false, first_accept.cloned())
+            let deferred_accept = first_accept.filter(|value| may_name_html(value.as_bytes())).cloned();
+            (false, deferred_accept)
         };
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
