@@ -656,7 +656,6 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     TokenTree::Ident(function).into(),
                     handler.clone(),
                     TokenTree::Ident(method_name).into(),
-                    
                     if method.to_string() == "get" {
                         q("<Self as ::corten::route::FromUrl>::__tool_schema()", &[])
                     } else {
