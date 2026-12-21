@@ -1,0 +1,1 @@
+- [A view's #fragment link percent-decodes before looking up its target, so it scrolls to another element than the browser would, or to none for a non-UTF-8 escape](https://github.com/corten-run/corten/issues/3540)

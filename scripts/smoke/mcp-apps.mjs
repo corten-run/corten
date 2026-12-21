@@ -273,6 +273,50 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         })
         .catch((/** @type {Error} */ e) => ({ stayed: false, url: view.url(), top: 0, inside: false, focused: false, error: e.message }));
     };
+    /** @param {import("@playwright/test").Frame} view */
+    const followEncodedFragments = async (view) => {
+      const ordinary = await context.newPage();
+      try {
+        await ordinary.setContent("<!doctype html><body></body>");
+        for (const fragment of ["a%20b", "caf%E9"]) {
+          const expected = await ordinary.evaluate((current) => {
+            document.body.replaceChildren();
+            for (const id of ["a b", "a%20b", "caf\uFFFD"]) {
+              const target = document.createElement("p");
+              target.id = id;
+              target.textContent = id;
+              document.body.append(target);
+            }
+            const link = document.createElement("a");
+            link.href = `#${current}`;
+            link.textContent = "Target";
+            document.body.prepend(link);
+            link.click();
+            return document.querySelector(":target")?.id ?? null;
+          }, fragment);
+          await view.locator(`a[href="#${fragment}"]`).click();
+          await page.waitForTimeout(100);
+          const found = await view.evaluate((id) => {
+            const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+            const target = id ? document.getElementById(id) : null;
+            const at = box.getBoundingClientRect();
+            const targetBox = target?.getBoundingClientRect();
+            return {
+              expected: id,
+              focused: document.activeElement?.id ?? null,
+              inside: !!targetBox && targetBox.top >= at.top - 1 && targetBox.bottom <= at.bottom + 1,
+            };
+          }, expected);
+          check(
+            `${name}: ${fragment} follows the ordinary page's fragment target`,
+            found.expected !== null && found.focused === found.expected && found.inside,
+            JSON.stringify(found),
+          );
+        }
+      } finally {
+        await ordinary.close();
+      }
+    };
 
     // An item the app does not have: the tool's result is an error, which the view shows.
     let view = await open({ id: "item_none" }, false);
@@ -330,6 +374,30 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       fragment.stayed && fragment.top > 0 && fragment.inside && fragment.focused && !fragment.url.includes("#"),
       JSON.stringify(fragment),
     );
+    await view.evaluate(() => {
+      const box = document.createElement("div");
+      box.id = "smoke-encoded-box";
+      box.style.height = "60px";
+      box.style.overflow = "auto";
+      const spacer = document.createElement("div");
+      spacer.style.height = "2000px";
+      for (const id of ["a b", "a%20b", "caf\uFFFD"]) {
+        const target = document.createElement("p");
+        target.id = id;
+        target.tabIndex = -1;
+        target.textContent = id;
+        box.append(target);
+      }
+      const links = ["a%20b", "caf%E9"].map((fragment) => {
+        const link = document.createElement("a");
+        link.href = `#${fragment}`;
+        link.textContent = fragment;
+        return link;
+      });
+      document.body.prepend(...links, box);
+      box.prepend(spacer);
+    });
+    await followEncodedFragments(view);
     // No natural case in the example: a form, and a dialog's.
     await view.evaluate(() => {
       const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, /** @type {Element} */ into = document.body) => {
