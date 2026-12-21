@@ -219,10 +219,14 @@ pub fn sort_listings(listings: &[Listing], descending: bool) -> Vec<&Listing> {
 /// The price-alert form as it posts. `Fields` gives the template and the rules the field names.
 #[derive(Fields)]
 pub struct AlertInput {
-    /// Posted so the form matches the benchmark apps' (`bench/fullstack`, `parity.mjs`) and drawn
-    /// again when refused; the message uses the item's title, not this.
+    // Posted so the form matches the benchmark apps' (`bench/fullstack`, `parity.mjs`) and drawn
+    // again when refused. The `alerts.create` tool's input has it too, as a field it may leave out.
+    /// The item's title as the form shows it; the message uses the item's own, so it may be left out.
+    #[serde(default)]
     pub title: String,
+    /// The email address to send the alert to.
     pub email: String,
+    /// Decimal dollars, like 4.50.
     pub target_price: String,
 }
 

@@ -2943,6 +2943,12 @@ pub(crate) trait Readiness<S> {
     fn defers(_: &S) -> u8 {
         0
     }
+    /// Whether the service may have an MCP endpoint with a route tool, whose calls forward the
+    /// value of the connection their message came on (`crate::client::ForwardInfo`).
+    #[cfg(feature = "agent")]
+    fn route_tools(_: &S) -> bool {
+        true
+    }
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual

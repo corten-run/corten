@@ -19,19 +19,6 @@ export interface ContentLine {
   title: string;
 }
 
-/**
- * A price alert as an agent or a partner asks for it: the form's fields (same names, same
- * rules) plus the item.
- */
-export interface CreateAlert {
-  /** The email address to send the alert to. */
-  email: string;
-  /** Item id, like item_17. */
-  id: string;
-  /** Decimal dollars, like 4.50. */
-  target_price: string;
-}
-
 export interface Field {
   name: string;
   value: string;
@@ -41,6 +28,18 @@ export interface Field {
 export interface ItemId {
   /** Item id, like item_17. */
   id: string;
+}
+
+export interface ItemInput {
+  /** The email address to send the alert to. */
+  email: string;
+  /** Item id, like item_17. */
+  id: string;
+  offers?: "all";
+  /** Decimal dollars, like 4.50. */
+  target_price: string;
+  /** The item's title as the form shows it; the message uses the item's own, so it may be left out. */
+  title?: string;
 }
 
 export interface ItemView {
@@ -107,7 +106,7 @@ declare module "corten/views" {
 /** The app's MCP tools (agent::Tools), by name: the type each one's input reads and its output writes, for corten/host. */
 declare module "corten/tools" {
   interface Tools {
-    "alerts.create": { input: CreateAlert; output: AlertSet };
+    "alerts.create": { input: ItemInput; output: AlertSet };
     "items.get": { input: ItemId; output: ItemView };
   }
 }

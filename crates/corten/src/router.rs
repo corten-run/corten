@@ -105,6 +105,13 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     fn telling(&self) -> Option<Route> {
         None
     }
+
+    /// An MCP endpoint with a route tool, with the routes its tools' calls go through
+    /// ([`Dispatch::bind_route_tools`]); `None` for any other endpoint.
+    #[cfg(feature = "agent")]
+    fn bind_route_tools(&self, _: Arc<Reentry>) -> Option<Route> {
+        None
+    }
 }
 
 /// The handler the router chose for a request, which the stages call last.
@@ -773,6 +780,12 @@ pub(crate) struct MethodSet<S = ()> {
     keeps: bool,
     /// The stages the route goes without (`without(..)`, [`crate::stage`]).
     pub(crate) words: crate::stage::Words,
+    /// An MCP endpoint with a route-derived tool (`crate::agent::Tools::route`): the router keeps
+    /// what the client sent of a `POST`'s head before the stages and middleware run
+    /// (`crate::agent::sent`), and gives the endpoint the routes its calls go through
+    /// ([`Dispatch::bind_route_tools`]).
+    #[cfg(feature = "agent")]
+    pub(crate) sent: bool,
 }
 
 impl<S> Clone for MethodSet<S> {
@@ -784,6 +797,8 @@ impl<S> Clone for MethodSet<S> {
             actions: self.actions.clone(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -797,6 +812,8 @@ impl<S> Default for MethodSet<S> {
             actions: Vec::new(),
             keeps: false,
             words: crate::stage::Words::NONE,
+            #[cfg(feature = "agent")]
+            sent: false,
         }
     }
 }
@@ -832,6 +849,10 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
         // (`App::router` names a route that says `without(..)` and is routed again first).
         assert!(self.words == other.words, "corten: a route's handlers go without different stages at one path");
         self.keeps |= other.keeps;
+        #[cfg(feature = "agent")]
+        {
+            self.sent |= other.sent;
+        }
         for (at, (mine, theirs)) in self.slots.iter_mut().zip(other.slots).enumerate() {
             if theirs.is_some() {
                 assert!(mine.is_none(), "corten: a route has two handlers for {}", NAMES[at]);
@@ -869,6 +890,8 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.bind(&state))).collect(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 
@@ -887,6 +910,8 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.gives(gives))).collect(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -915,6 +940,21 @@ macro_rules! methods {
     };
 }
 methods!(get => GET, head => HEAD, post => POST, put => PUT, delete => DELETE, patch => PATCH, options => OPTIONS, trace => TRACE);
+
+/// The `POST` of an MCP endpoint with a route tool, made with its state by `make`: an endpoint of
+/// its own, not a handler's, so the router can give it the routes its calls go through once they
+/// are made ([`Dispatch::bind_route_tools`]).
+#[cfg(feature = "agent")]
+pub(crate) fn route_tools<S>(make: Arc<dyn Fn(S) -> Route + Send + Sync>) -> MethodSet<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let mut set = MethodSet::default();
+    set.slots[POST] = Some(Slot { held: Held::Unbound(make), public: None });
+    set.allow = Allow::Methods(vec!["POST"]);
+    set.sent = true;
+    set
+}
 
 /// A route's handler for every method, those a route never names included; its answers say no
 /// `Allow`.
@@ -1110,6 +1150,11 @@ pub struct Router {
     /// Whether this is the router a server calls, outside every layer: it alone empties a `HEAD`'s
     /// body and says its length, after the layers have had the answer, as axum's did.
     edge: bool,
+    /// Whether an MCP endpoint with a route tool is among its routes ([`Entry::sent`]), or may be
+    /// in a router one of the app's own layers answers from ([`Router::layer`]): a connection with a value of its own then says how to copy it, for a call
+    /// to forward (`crate::client::ForwardInfo`).
+    #[cfg(feature = "agent")]
+    route_tools: bool,
 }
 
 #[derive(Clone)]
@@ -1125,6 +1170,7 @@ impl std::fmt::Debug for Router {
     }
 }
 
+#[cfg_attr(feature = "agent", derive(Clone))]
 struct Dispatch {
     /// Held here, not behind a pointer, so the one router of an app without per-core workers reads
     /// its tree directly; each worker's copy ([`Router::for_worker`]) has its own.
@@ -1147,6 +1193,7 @@ struct Dispatch {
 }
 
 /// A path's handlers, ready to answer.
+#[cfg_attr(feature = "agent", derive(Clone))]
 struct Entry {
     path: Arc<str>,
     slots: [Option<Route>; 9],
@@ -1158,6 +1205,10 @@ struct Entry {
     /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
     /// stages for first ([`Stages::planned`]).
     plans: bool,
+    /// An MCP endpoint with a route-derived tool ([`MethodSet::sent`]), whose `POST` is an
+    /// endpoint [`Dispatch::bind_route_tools`] gives the routes its calls go through.
+    #[cfg(feature = "agent")]
+    sent: bool,
 }
 
 /// Only entries with a planned method select the stage slot that checks admission. The
@@ -1297,6 +1348,8 @@ impl Entry {
             written: self.written,
             stages: self.stages.clone(),
             plans: self.plans,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -1328,6 +1381,8 @@ impl Router {
         let mut routes = Vec::with_capacity(table.routes.len());
         let mut methods_planned = 0;
         for Placed { path, methods, written, through } in table.routes {
+            #[cfg(feature = "agent")]
+            let sent = methods.sent;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
@@ -1365,7 +1420,16 @@ impl Router {
                 (stages, _) => (stages, 0),
             };
             methods_planned |= planned;
-            routes.push(Entry { path, slots, other, written, stages, plans: planned != 0 });
+            routes.push(Entry {
+                path,
+                slots,
+                other,
+                written,
+                stages,
+                plans: planned != 0,
+                #[cfg(feature = "agent")]
+                sent,
+            });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1375,17 +1439,33 @@ impl Router {
         }
         let plans = methods_planned;
         let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies, plans };
-        Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
+        #[cfg(feature = "agent")]
+        let (dispatch, route_tools) = dispatch.bind_route_tools();
+        Router {
+            inner: Inner::Routes(Arc::new(dispatch)),
+            edge: true,
+            #[cfg(feature = "agent")]
+            route_tools,
+        }
     }
 
     /// A copy of these routes for one of the app's per-core workers ([`crate::App::per_core`]).
     /// Each answer writes a count on its route's path (`MatchedPath`) and on a planned read's
     /// plan and fields; written from every core, those counts move between the cores' caches
     /// with each request. A worker's copy has its own of each, and shares the handlers, the
-    /// stages and the rest. A router inside the app's layers is shared as it is.
+    /// stages and the rest; a route tool's call goes through it too, by the worker's own copy of
+    /// the tool's endpoint ([`Dispatch::bind_route_tools`]). A router inside the app's layers is
+    /// shared as it is.
     pub(crate) fn for_worker(&self) -> Router {
         match &self.inner {
-            Inner::Routes(dispatch) => Router { inner: Inner::Routes(Arc::new(dispatch.for_worker())), edge: self.edge },
+            Inner::Routes(dispatch) => {
+                let worker = dispatch.for_worker();
+                #[cfg(feature = "agent")]
+                let (worker, _) = worker.bind_route_tools();
+                let mut router = self.clone();
+                router.inner = Inner::Routes(Arc::new(worker));
+                router
+            }
             Inner::Layered(_) => self.clone(),
         }
     }
@@ -1407,8 +1487,7 @@ impl Router {
 
     /// A logging app with tower layers carries its matched name out through those layers.
     pub(crate) fn record_route(self, names: Names) -> Self {
-        let inner = Router { edge: false, ..self };
-        Router { inner: Inner::Layered(Arc::new(Recording { inner, names })), edge: true }
+        self.around(true, |inner| Arc::new(Recording { inner, names }))
     }
 
     /// The names an access line gives the routes: what each is written as, sharing the router's
@@ -1433,7 +1512,7 @@ impl Router {
     /// path, leaving a disabled app's future and its response untouched. `names` is `None` when
     /// [`Router::record_route`] names the route inside the app's layers.
     pub(crate) fn access_log(self, names: Option<Names>) -> Self {
-        Router { inner: Inner::Layered(Arc::new(AccessRouter { inner: self, names })), edge: false }
+        self.around(false, |inner| Arc::new(AccessRouter { inner, names }))
     }
 
     /// This router inside `layer` ([`crate::App::layer`]).
@@ -1445,8 +1524,31 @@ impl Router {
         <L::Service as tower_service::Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as tower_service::Service<Request>>::Future: Send + 'static,
     {
-        let inside = Router { edge: false, ..self };
-        Router { inner: Inner::Layered(Arc::new(Around(layer.layer(inside)))), edge: true }
+        #[cfg_attr(not(feature = "agent"), allow(unused_mut))]
+        let mut layered = self.around(true, |inside| Arc::new(Around(layer.layer(inside))));
+        // The layer is the app's own code, which may answer from another router with such a tool.
+        #[cfg(feature = "agent")]
+        {
+            layered.route_tools = true;
+        }
+        layered
+    }
+
+    /// This router inside `outer`, which takes over as the [edge](Router::edge) or leaves it to
+    /// the router inside.
+    fn around(mut self, edge: bool, outer: impl FnOnce(Router) -> Arc<dyn Outer>) -> Router {
+        let mut around = self.clone();
+        self.edge &= !edge;
+        around.inner = Inner::Layered(outer(self));
+        around.edge = edge;
+        around
+    }
+
+    /// Whether a route tool's call may forward the value of a connection it serves
+    /// (`crate::client::ForwardInfo`).
+    #[cfg(feature = "agent")]
+    pub(crate) fn route_tools(&self) -> bool {
+        self.route_tools
     }
 
     #[inline]
@@ -1458,6 +1560,77 @@ impl Router {
                 RouterFuture { answering: outer.call(req), fix }
             }
         }
+    }
+}
+
+/// The app's routes, for a request Corten makes while it answers another: a route-derived MCP
+/// tool's call (`corten::agent::Tools::from_route`) reaches its route through the stages that
+/// route's entry has (its areas' or API's, its `without(..)`, or its lane), the app's middleware and
+/// its area's or API's among them, with the same failures, as a client's request for the same URL
+/// would. Held by the endpoint whose tools' calls go through them, which each copy of the app's
+/// routes gives its own as it is made ([`Dispatch::bind_route_tools`]) and a call borrows. They
+/// share each route's path with the routes that answered the MCP request, which under
+/// [`crate::App::per_core`] is the worker's own ([`Router::for_worker`]), so a call writes its
+/// count there, as the worker's requests do, not on a path every worker shares; inside a layer or
+/// the access log the workers share one set of routes, for a call as for any request.
+#[cfg(feature = "agent")]
+pub(crate) struct Reentry(Dispatch);
+
+/// Why a route tool's call reached no route ([`Reentry::answer`]).
+#[cfg(feature = "agent")]
+pub(crate) enum Unreached {
+    /// The app serves no route written as the tool's: the app's fault, whatever the arguments.
+    NotServed,
+    /// Another of the app's routes answers the path the arguments give (`/items/new` beside
+    /// `/items/{id}`, called with `id` "new"), or none does: the arguments', which the caller can
+    /// correct. The path is given back for the caller's message.
+    Elsewhere { path: String, other: bool },
+}
+
+#[cfg(feature = "agent")]
+impl Reentry {
+    /// `req` through the route its path matches, which must be the one written `pattern`, as
+    /// [`Dispatch::answer`] sends a client's: through every middleware of the app's and of the
+    /// route's area or API, which the MCP request went through too, so each decides for the
+    /// route's method, URL, body and [`MatchedPath`] (the request carries
+    /// [`crate::agent::ToolCall`], by which one that counts requests can tell it). No plan answers
+    /// it: a plan reads what Corten's connection noted of the head it read, which is not this
+    /// request's, and a declined plan's answer is the stages' anyway. A path another route
+    /// answers, or none does, is [`Unreached::Elsewhere`] when the app serves `pattern`, which
+    /// the arguments then missed, and [`Unreached::NotServed`] when it does not.
+    pub(crate) fn answer(&self, mut req: Request, pattern: &str) -> Result<Answering, Unreached> {
+        let dispatch = &self.0;
+        let reached = {
+            let path = req.uri().path();
+            match dispatch.paths.at(path) {
+                Ok(found) => {
+                    let entry = &dispatch.routes[*found.value];
+                    let whole = match entry.written {
+                        Some(written) => crate::route::routes_path(written, path),
+                        None => true,
+                    };
+                    if &*entry.path == pattern && whole {
+                        Ok((*found.value, MatchedPath::new(&entry.path, req.uri(), &found.params, HeadRoute::NotHead)))
+                    } else {
+                        // Whether another route answers the path, not this one in part.
+                        Err(&*entry.path != pattern)
+                    }
+                }
+                Err(_) => Err(false),
+            }
+        };
+        let (at, matched) = match reached {
+            Ok(reached) => reached,
+            Err(_) if !dispatch.routes.iter().any(|entry| &*entry.path == pattern) => return Err(Unreached::NotServed),
+            Err(other) => return Err(Unreached::Elsewhere { path: req.uri().path().to_owned(), other }),
+        };
+        let entry = &dispatch.routes[at];
+        let route = entry.pick(req.method(), dispatch);
+        req.extensions_mut().insert(matched);
+        Ok(match &entry.stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        })
     }
 }
 
@@ -1498,6 +1671,24 @@ impl Dispatch {
         }
     }
 
+    /// These routes, as they are made, with each MCP endpoint that has a route tool given the
+    /// routes its tools' calls go through ([`Reentry`]): a copy of these, sharing each entry's path,
+    /// handlers and stages. An endpoint holding the routes it is in would keep them for good, so
+    /// the copy holds the endpoints as they were before this. And whether there is such an endpoint:
+    /// routes without one are not copied.
+    #[cfg(feature = "agent")]
+    fn bind_route_tools(mut self) -> (Dispatch, bool) {
+        let any = self.routes.iter().any(|entry| entry.sent);
+        if any {
+            let calls = Arc::new(Reentry(self.clone()));
+            for entry in self.routes.iter_mut().filter(|entry| entry.sent) {
+                let bound = entry.slots[POST].as_ref().and_then(|post| post.bind_route_tools(calls.clone()));
+                entry.slots[POST] = Some(bound.expect("corten: an MCP endpoint with a route tool takes the app's routes"));
+            }
+        }
+        (self, any)
+    }
+
     #[inline]
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
@@ -1517,11 +1708,15 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
                     _ => entry.pick(req.method(), self),
                 };
-                Some((route, entry.stages.as_ref(), matched, entry.plans))
+                #[cfg(feature = "agent")]
+                let sent = entry.sent;
+                #[cfg(not(feature = "agent"))]
+                let sent = ();
+                Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
             }
             Err(_) => None,
         };
-        let Some((route, stages, matched, plans)) = routed else {
+        let Some((route, stages, matched, plans, sent)) = routed else {
             self.fill(&mut req);
             return self.unrouted(req, fix);
         };
@@ -1542,6 +1737,14 @@ impl Dispatch {
         // A head a plan may answer came with its field lines outside its map, which only the
         // plan's own checks read there: they go in the map before anything else reads it.
         self.fill(&mut req);
+        // An MCP endpoint with a route tool keeps what the client sent, before any middleware can
+        // add to it or change it, for a call to forward.
+        #[cfg(feature = "agent")]
+        if sent && *req.method() == Method::POST {
+            crate::agent::sent(&mut req);
+        }
+        #[cfg(not(feature = "agent"))]
+        let () = sent;
         req.extensions_mut().insert(matched);
         let answering = match (stages, declined) {
             (Some(stages), Some((route, offered))) => stages.clone().run_offered(req, route, offered),
@@ -1849,7 +2052,9 @@ impl MatchedPath {
         (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
     }
 
-    #[inline]
+    // Always: `Reentry::answer` calls it too, and the router's own call, on every request, keeps
+    // it inlined.
+    #[inline(always)]
     fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>, head: HeadRoute) -> Self {
         let path = uri.path();
         let base = path.as_ptr() as usize;

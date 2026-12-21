@@ -1033,6 +1033,14 @@ pub(crate) trait TransportService: HttpService {
         0
     }
 
+    /// Whether it may have an MCP endpoint with a route tool, whose calls forward the connection's
+    /// value (`crate::h1::Readiness::route_tools`): a service of the app's own may hold a
+    /// [`Router`] that does.
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        true
+    }
+
     /// The service one per-core worker serves its connections with.
     fn for_worker(&self) -> Self {
         self.clone()
@@ -1049,6 +1057,11 @@ impl TransportService for Router {
 
     fn defers(&self) -> u8 {
         self.plans()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        Router::route_tools(self)
     }
 
     fn for_worker(&self) -> Self {
@@ -2004,6 +2017,13 @@ impl<M: Middleware> App<M> {
     /// or runs on a task of its own, has not told its connection its deadline when shutdown
     /// begins: the connection has the grace, then the longest deadline
     /// ([`App::shutdown_grace`]).
+    ///
+    /// A layer sees each request a client sends once, and no request Corten makes inside the app:
+    /// a call to an MCP tool that is a route (`agent::Tools::from_route`, feature `agent`) reaches
+    /// its route through the router and its middleware, not through the layers, which saw only the
+    /// MCP request, a `POST` to the endpoint's path. A check that decides by path or method (one
+    /// that guards `DELETE`, or an admin prefix) belongs in [`App::middleware`], which sees the call
+    /// as its route's request.
     pub fn layer<L>(mut self, layer: L) -> Self
     where
         L: tower_layer::Layer<Router> + Send + 'static,
@@ -4499,6 +4519,11 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     fn defers(service: &Self) -> u8 {
         C::defers(&service.connection)
     }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        C::route_tools(&service.connection)
+    }
 }
 
 impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
@@ -4512,6 +4537,12 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
+        // Read only for a message to an MCP endpoint, a `POST` (`crate::agent::sent`), so no
+        // other request carries it, and none to an app that has no route tool and no layer of its own.
+        #[cfg(feature = "agent")]
+        if *req.method() == http::Method::POST && C::route_tools(&self.connection) {
+            req.extensions_mut().insert(crate::client::ForwardInfo::of::<T>());
+        }
         self.connection.call(req)
     }
 }
@@ -4534,6 +4565,11 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn defers(service: &Self) -> u8 {
         service.service.defers()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        service.service.route_tools()
     }
 }
 

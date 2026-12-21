@@ -2326,6 +2326,17 @@ impl Action<'_> {
         status: StatusCode,
         view: impl crate::view::Patch,
     ) -> crate::Result<HtmlResponse<For, Kind>> {
+        self.refusing(status, view)
+    }
+
+    /// [`Action::patch_with_status`] for a refused submit ([`Req::invalid`]), whose answer may
+    /// also be a [`Mixed`](crate::answer::Mixed): its data client is answered the refusal, not
+    /// this patch.
+    pub(crate) fn refusing<For, Kind: crate::answer::RefusingKind>(
+        self,
+        status: StatusCode,
+        view: impl crate::view::Patch,
+    ) -> crate::Result<HtmlResponse<For, Kind>> {
         view.__check_whole_patch();
         let mut body = String::new();
         let drawing = crate::form::Drawing::start();
@@ -4094,6 +4105,73 @@ impl Req {
         }
     }
 
+    /// [`Req::patch_or_with`] with a third side, `data`, for a client that asks for JSON (a
+    /// route-derived MCP tool's call, `corten::agent::Tools::from_route`): the runtime's read gets
+    /// the part, a browser without JavaScript the page, and a data client the [`crate::Screen`]
+    /// `data` makes with [`Req::screen`], whose data it reads. Only the side the request asks for
+    /// runs. The answer is a [`crate::Mixed`], which a route's `tool_output` can name; a
+    /// `patch_or` answer stays a patch, never a screen, and `req.screen` alone, a page for the
+    /// runtime's read, makes no `Mixed`.
+    ///
+    /// ```
+    /// use corten::prelude::*;
+    ///
+    /// #[derive(Fields)]
+    /// struct Note {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(ToJson)]
+    /// struct Saved {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(Id)]
+    /// struct SavedId;
+    ///
+    /// #[component]
+    /// fn Shown<'a>(text: &'a str) -> impl Patch {
+    ///     html! { <p id={SavedId}>{text}</p> }
+    /// }
+    ///
+    /// async fn save(req: Req, Form(note): Form<Note>) -> HtmlResult<Mixed<Saved>> {
+    ///     let saved = Saved { text: note.text };
+    ///     let text = saved.text.as_str();
+    ///     let doc = || html! {
+    ///         <html><head><title>"Notes"</title><Corten /></head><body><main><Shown text={text} /></main></body></html>
+    ///     };
+    ///     req.patch_or_with_data(
+    ///         |action| async move { action.patch(Shown { text }) },
+    ///         || async { req.page(doc()) },
+    ///         || async { req.screen(&saved, doc()) },
+    ///     )
+    ///     .await
+    /// }
+    /// ```
+    #[cfg(feature = "json")]
+    pub async fn patch_or_with_data<'r, For, T: crate::json::ToJson + ?Sized, P, PartFut, G, PageFut, D, DataFut>(
+        &'r self,
+        part: P,
+        page: G,
+        data: D,
+    ) -> crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>
+    where
+        P: FnOnce(Action<'r>) -> PartFut,
+        PartFut: Future<Output = crate::Result<HtmlResponse<For, crate::Patches>>>,
+        G: FnOnce() -> PageFut,
+        PageFut: Future<Output = crate::Result<HtmlResponse<For>>>,
+        D: FnOnce() -> DataFut,
+        DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::Screen<T>>>>,
+    {
+        if let Some(action) = self.action() {
+            part(action).await.map(HtmlResponse::of)
+        } else if self.mode == Mode::Data {
+            data().await.map(HtmlResponse::of)
+        } else {
+            page().await.map(HtmlResponse::of)
+        }
+    }
+
     /// Answers a refused submit: its input failed validation (422 Unprocessable Content), it was
     /// made against a state that has moved on or while other work on it is under way
     /// ([`Errors::refuse`](crate::Errors::refuse), 409 for a stale revision or a busy lock, 410 for
@@ -4112,8 +4190,10 @@ impl Req {
     /// The runtime moves focus to the first invalid field only for a 422; a refusal's message is a
     /// `role="alert"` that is announced where it lands.
     ///
-    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]).
-    pub async fn invalid<For, Kind: crate::answer::PatchingKind, F, Fut>(
+    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]), and,
+    /// for a handler whose success is [`Req::patch_or_with_data`], an `HtmlResult<Mixed<T>>`
+    /// ([`crate::answer::RefusingKind`]).
+    pub async fn invalid<For, Kind: crate::answer::RefusingKind, F, Fut>(
         &self,
         errors: &crate::Errors,
         form: impl crate::view::Patch,
@@ -4125,7 +4205,7 @@ impl Req {
     {
         let status = errors.refusal().status();
         match self.mode {
-            Mode::Action => Action(self).patch_with_status(status, form),
+            Mode::Action => Action(self).refusing(status, form),
             #[cfg(feature = "json")]
             Mode::Data => Ok(HtmlResponse::new(errors.response())),
             _ => {
@@ -4193,7 +4273,7 @@ impl Req {
     ///     req.invalid_with(&errors, |_form| async { req.redirect(&corten::Local::parse("/").unwrap()) }, || async { req.redirect(&corten::Local::parse("/").unwrap()) }).await
     /// }
     /// ```
-    pub async fn invalid_with<'r, For, Kind: crate::answer::PatchingKind, F, FormFut, P, PageFut>(
+    pub async fn invalid_with<'r, For, Kind: crate::answer::RefusingKind, F, FormFut, P, PageFut>(
         &'r self,
         errors: &crate::Errors,
         form: F,

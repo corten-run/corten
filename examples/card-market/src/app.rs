@@ -527,10 +527,10 @@ pub(crate) async fn create_alert(
     State(source): State<Source>,
     Params(at): Params<items::Item<'_>>,
     Form(form): Form<AlertInput>,
-) -> HtmlResult {
+) -> HtmlResult<Mixed<AlertSet>> {
     let (t, id) = (req.t(), at.id);
     // An alert on an item that does not exist is a 404, whatever its fields say.
-    let item = source.item(&id).await?.ok_or_else(Error::not_found)?;
+    let item = source.item(&id).await?.ok_or_else(|| Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))?;
     let message = match set_alert(t, &item, &form.email, &form.target_price) {
         Ok(message) => message,
         Err(errors) => {
@@ -544,9 +544,17 @@ pub(crate) async fn create_alert(
             return req.invalid(&view.errors, AlertForm { t, form: view.clone() }, page).await;
         }
     };
-    // Without JavaScript the browser posted a plain form: answer with the whole page.
-    let page = || async { req.page(ItemPage::new(t, &item, message.clone()).document(&req)) };
-    req.patch_or(AlertMessage { message: &message }, page).await
+    // Without JavaScript the browser posted a plain form: answer with the whole page. A data
+    // client (the `alerts.create` tool's call) gets the alert it set, as the page's screen data.
+    let output = AlertSet { message: message.clone(), partner: None };
+    let text = message.as_str();
+    let page = || ItemPage::new(t, &item, message.clone()).document(&req);
+    req.patch_or_with_data(
+        |action| async move { action.patch(AlertMessage { message: text }) },
+        || async { req.page(page()) },
+        || async { req.screen(&output, page()) },
+    )
+    .await
 }
 
 /// Which item, for `items.get`.
@@ -619,20 +627,7 @@ fn tools(source: Source, origin: &str) -> Tools<Caller<Agent>> {
                 }
             },
         )
-        .tool(
-            "alerts.create",
-            "Email the user when the item's lowest price drops below a target.",
-            move |_: Caller<Agent>, input: CreateAlert| {
-                let source = source.clone();
-                async move {
-                    let t = Msg::default();
-                    let item = source.item(&input.id).await.map_err(ToolError::internal)?;
-                    // A tool has no 404: an id that names no item is an argument the agent corrects.
-                    let item = item.ok_or_else(|| ToolError::Invalid(format!("no item {}", input.id)))?;
-                    Ok(AlertSet { message: set_alert(t, &item, &input.email, &input.target_price)?, partner: None })
-                }
-            },
-        )
+        .from_route::<items::Item>()
         .ui(Ui::view("item", origin, views::ITEM_APP, views::item_app_document(Msg::default())).title("Item").shows("items.get"))
 }
 
@@ -1510,6 +1505,8 @@ mod tests {
         assert_eq!(get["_meta"], json!({ "ui": { "resourceUri": "ui://card-market-item-page/item" } }));
         let create = tools.iter().find(|tool| tool["name"] == "alerts.create").unwrap();
         assert!(create.get("_meta").is_none(), "{create}");
+        // Its key may be left out, so a retried call may set the alert twice.
+        assert_eq!(create["annotations"], json!({ "readOnlyHint": false, "idempotentHint": false }), "{create}");
         let resources = ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).await;
         assert_eq!(
             resources["result"]["resources"],
@@ -1544,12 +1541,14 @@ mod tests {
             let res = call.await;
             (res.status(), res.headers().clone(), res.text().to_string())
         }
-        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1" } } });
+        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "offers": "all", "email": "a@b.c", "target_price": "1" } } });
+        // Every argument fits the input the tool lists (below), the route's query's `offers` too.
         let (_, _, body) = send(call(Some("dev-token"), alert.clone())).await;
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             res["result"]["structuredContent"]["message"],
-            "Alert set: we will email a@b.c when Pika <Promo> & \"Friends\" drops below $1.00."
+            "Alert set: we will email a@b.c when Pika <Promo> & \"Friends\" drops below $1.00.",
+            "{body}"
         );
         assert_eq!(res["result"]["structuredContent"].get("partner"), None, "an agent's alert has no partner: {body}");
         // The scheme is matched in any case (RFC 9110 11.1). The endpoint answers an empty token
@@ -1593,6 +1592,10 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
+        // An argument the input does not have is refused, as its schema says.
+        let extra = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1", "view": {} } } });
+        let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), extra)).await.2).unwrap();
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: unknown argument `view`", "{res}");
         // Listing the tools takes a token too: the endpoint finds its caller for every request.
         let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" });
         let (status, ..) = send(call(None, list.clone())).await;
@@ -1603,16 +1606,18 @@ mod tests {
         assert_eq!(
             create["inputSchema"],
             json!({
-                "description": "A price alert as an agent or a partner asks for it: the form's fields (same names, same\nrules) plus the item.",
+                "additionalProperties": false,
                 "properties": {
                     "email": { "description": "The email address to send the alert to.", "type": "string" },
                     "id": { "description": "Item id, like item_17.", "type": "string" },
+                    "offers": { "enum": ["all"], "type": "string" },
                     "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
+                    "title": { "default": "", "description": "The item's title as the form shows it; the message uses the item's own, so it may be left out.", "type": "string" },
                 },
                 "required": ["id", "email", "target_price"],
                 "type": "object",
             }),
-            "the input schema comes from FromJson's reading of the struct"
+            "the input is the route's path and query parameters and the form's fields, as their types read them"
         );
         assert_eq!(
             create["outputSchema"],
