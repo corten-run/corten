@@ -1848,13 +1848,22 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     use crate::app::{
         bind, plain, prepare_owned_tcp, prepare_owned_tcp_with, serve_per_core, Connections, Drain, WorkerListener, WorkerPool,
     };
-    use std::io::ErrorKind;
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
     listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
-    let addresses: Vec<_> = listeners.iter().map(|socket| socket.local_addr().unwrap()).collect();
+    let mut probes = Vec::with_capacity(listeners.len());
+    let listeners = listeners
+        .into_iter()
+        .map(|listener| {
+            let listener = listener.into_std().unwrap();
+            let address = listener.local_addr().unwrap();
+            probes.push((address, listener.try_clone().unwrap()));
+            tokio::net::TcpListener::from_std(listener).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let addresses: Vec<_> = probes.iter().map(|(address, _)| *address).collect();
     let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
     let grace = Duration::from_millis(50);
     let (stop, stopped) = oneshot::channel();
@@ -1905,17 +1914,9 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
         stop.send(()).unwrap();
         timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
     }
-    for address in addresses {
+    for (address, probe) in probes {
         timeout(PER_CORE_WAIT, async {
-            loop {
-                let error = TcpStream::connect(address).await.expect_err("the owned socket still accepts connections");
-                match error.kind() {
-                    ErrorKind::ConnectionRefused => break,
-                    // An in-flight handshake may reset as a listener closes.
-                    ErrorKind::ConnectionReset => tokio::time::sleep(Duration::from_millis(10)).await,
-                    _ => panic!("{address}: unexpected connect error: {error}"),
-                }
-            }
+            assert!(!listener_is_listening(&probe), "the owned socket still listens");
             bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
         })
         .await
