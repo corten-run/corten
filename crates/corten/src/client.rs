@@ -72,7 +72,8 @@ struct Forwarded {
 /// has been started to serve, which knows the type, put here once when serving starts
 /// ([`forward_info`]), so a request carries nothing for it. A value of another type, one an app's
 /// own connection loop inserts, does not go with the call. Each link is set once, as serving
-/// starts, and never written again, so a message reads the list with no lock and writes nothing.
+/// starts, and never written again, so a message reads the list with no lock and writes nothing:
+/// an acquire load of its head and of each link's next, read by every thread.
 #[cfg(feature = "agent")]
 static FORWARDED: std::sync::OnceLock<&'static Forwarded> = std::sync::OnceLock::new();
 
@@ -98,7 +99,8 @@ pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>() {
 }
 
 /// The connection's value in `from`, a request's extensions, as a route tool's call takes it into
-/// its route's request ([`FORWARDED`]); `None` when the request has none.
+/// its route's request ([`FORWARDED`]), read by the router before any middleware runs
+/// (`crate::agent::sent`); `None` when the request has none.
 #[cfg(feature = "agent")]
 pub(crate) fn forwarded_info(from: &http::Extensions) -> Option<http::Extensions> {
     let mut to = http::Extensions::new();
