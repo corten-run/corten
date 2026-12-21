@@ -1933,10 +1933,12 @@ on the wire and the reservation for staged answers do not change.
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
 answer that brings none of them, made once when the router is built. The scope stores them in
-order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
-be given those lines in one pass without looking up their names in the scope; any other answer
-(a page, an answer with a header of its own), and any answer the stages would treat
-differently (one whose request took a nonce, for example), has each inserted as before. When
+order, including repeated fields. An answer with no header, its `Content-Type` alone, or its
+`Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details from
+a page route) can be given those lines in one pass without looking up their names in the
+scope; any other answer (a page, an answer with a header of its own), and any answer the
+stages would treat differently (one whose request took a nonce, for example), has each
+inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map. The plain buffered body has
 room for a policy index, so deferring the lines needs no second box. The wire order and bytes
@@ -1946,8 +1948,9 @@ and never uses this deferral; one it declines takes the ordinary stages and can 
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
 excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
-request marked personal, and an answer with any header but one `Content-Type` before the policy
-is added. A page's own document takes the same deferral when served directly: the page
+request marked personal, and an answer with any header but one `Content-Type`, or one
+`Content-Type` and then one `Vary`, before the policy is added. A page's own document takes
+the same deferral when served directly: the page
 `Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
 `If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
@@ -1971,8 +1974,9 @@ tells it apart, 21 to 27 instructions here. The first three rows are also what s
 pass is taken. What is sent is the same either way, so no test of answers fails when it is not:
 a change to the last stage counts these rows again.
 
-An answer given its scope's lines this way brought its `Content-Type` at most, and none of the
-scope's lines is part of an `ETag` or leaves an answer without one, so its
+An answer given its scope's lines this way brought its `Content-Type` and a `Vary` at most, and
+neither `Vary` nor any of the scope's lines is part of an `ETag` or leaves an answer without
+one, so its
 [`ETag`](#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
 its body and its type, as it did. Any other answer's lines are searched as before, and the tag
 is the same bytes either way. Counted over a socket with

@@ -3283,8 +3283,10 @@ rules something out.
     measured cases; no word takes a document's security headers or its deadline.
     Where the declaration shows an answer cannot use a group, leave out that work case by case,
     each in its own change with its own measured cost. One case is taken where the answer shows
-    it, at the last stage: an answer that brings no header, or its `Content-Type` alone, is
-    given its scope's lines (the security headers and `Cache-Control`) in one pass
+    it, at the last stage: an answer that brings no header, its `Content-Type` alone, or its
+    `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details
+    from a page route), is given its scope's lines (the security headers and `Cache-Control`)
+    in one pass
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
@@ -3306,7 +3308,8 @@ rules something out.
     negotiates; without it, any coding but identity the request names at a positive weight, a
     wildcard included), a status other than `200`, a request marked personal or that drew a
     submit key, an answer with a cache mark, a header map that before the policy is added holds
-    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    anything but nothing, one `Content-Type` value, or one `Content-Type` value and then one
+    `Vary` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
@@ -3345,7 +3348,7 @@ rules something out.
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
     bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
     pass leaves to the stages every answer they would treat differently (one with a header that
-    is not its type, a request that took its nonce,
+    is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
@@ -3360,7 +3363,7 @@ rules something out.
     same: the counts in [the app guide](guide/app.md#the-request-path) show that it is. An
     answer the pass does not take pays the test that tells it apart (a page and a 404 page 6
     to 27 instructions, Stands on). The stage after the pass reads that it was taken: an
-    answer given its scope's lines brought its `Content-Type` at most, so its tag
+    answer given its scope's lines brought its `Content-Type` and a `Vary` at most, so its tag
     ([Limit 21](#limit-etag)) is made without a search of its lines for one that leaves it
     untagged and without a walk over them for the ones a tag is made from, where the scope's
     lines say that none of them does either. What they say is read from the lines themselves
@@ -3386,7 +3389,8 @@ rules something out.
     Buffered compression uses the same one-pass proof when the answer did not go through page
     tagging, which may replace it. Each scope checks its default lines for `no-transform`,
     `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
-    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    brought no line but its type and a `Vary`, these fields can only have come from those
+    defaults. CORS adds
     neither a coding blocker nor a type. Compression still checks the final type and status,
     leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
     the same place, including eligible responses too small to encode. A lone, nonsensitive
