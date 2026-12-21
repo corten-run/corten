@@ -3447,7 +3447,7 @@ let item = Ui::view("item", "https://cards.example", views::ITEM_APP, views::ite
     .shows("items.get");
 ```
 
-The document is a page's (`<html lang>`, a `<title>`, `<Corten />` in the `<head>`, one `<main>`).
+The document is a page's (`<!DOCTYPE html>`, `<html lang>`, a `<title>`, `<Corten />` in the `<head>`, one `<main>`).
 At `<Corten />` Corten writes the view's policy, one `<style>` with the listed components'
 stylesheets (their `tokens!` files among them) and the values the render wrote, and one
 `<script type="module">` with the view runtime, `corten/host` and the scripts the render used,
@@ -3464,7 +3464,9 @@ production.
 The host reads the document once, before any call and without the call's arguments, so the server
 draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
 the tool's result. What a document cannot hold panics as the app starts, naming the view and what
-it found: a document without `<Corten />`; a live part (`<corten-live>`), a part to read again
+it found: a document that does not start with `<!DOCTYPE html>`, which a browser would draw in
+quirks mode (where the root is as tall as the frame, so the view could grow but not shrink), or has
+no `<Corten />`; a live part (`<corten-live>`), a part to read again
 (`ReadAgain`) or a `data-patch` form, which need the app's server; a script module the render used
 that none of the listed components has; a handler that takes a format, a field or an upload's
 progress, whose modules a view does not hold; a script that imports another module than `corten`,

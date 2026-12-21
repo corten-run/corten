@@ -67,6 +67,14 @@ pub(crate) fn document(
     let (((mut html, used), vars), at, drew) = crate::page::render_alone(|| {
         crate::style::collect_vars(|| crate::script::collect(|| crate::view::Render::to_html(document)))
     });
+    // Without the doctype the browser draws the view in quirks mode, where the root is as tall as
+    // the frame: the height the host sizes the frame from could grow but never shrink.
+    if !html.trim_start().get(.."<!doctype html>".len()).is_some_and(|start| start.eq_ignore_ascii_case("<!doctype html>")) {
+        return Err(
+            "its document does not start with <!DOCTYPE html>, so a browser would draw it in quirks mode: start its html! with <!DOCTYPE html>"
+                .into(),
+        );
+    }
     let Some(at) = at else {
         return Err(
             "its document has no <Corten />, where Corten writes the view's stylesheet and script: put one after its <title>"

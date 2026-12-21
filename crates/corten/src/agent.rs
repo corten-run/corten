@@ -846,7 +846,8 @@ impl Ui {
     ///
     /// The host reads the document before any call and without its arguments, so the view is a
     /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
-    /// cannot hold panics here, naming it: a document without `<Corten />`, a live part
+    /// cannot hold panics here, naming it: a document that does not start with `<!DOCTYPE html>`
+    /// (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
     /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
     /// the render used that none of `components` has, a handler that takes a format, a field or an
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
@@ -862,6 +863,7 @@ impl Ui {
     /// use corten::prelude::*;
     ///
     /// let patch = html! {
+    ///     <!DOCTYPE html>
     ///     <html lang="en"><head><title>"Item"</title><Corten /></head>
     ///     <body><main><form method="post" data-patch><button>"Save"</button></form></main></body></html>
     /// };

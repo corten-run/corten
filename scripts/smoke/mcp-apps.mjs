@@ -145,8 +145,14 @@ export async function mcpAppView(browser, name, host, item, check) {
       title: document.querySelector("h1")?.textContent,
       rows: document.querySelectorAll("tbody tr").length,
       theme: document.documentElement.dataset.theme,
+      // Read here, not only from a console warning, which only some engines give.
+      mode: document.compatMode,
     }));
-    check(`${name}: the view draws the tool's result, in the host's theme`, drawn && shown.theme === "dark", JSON.stringify(shown));
+    check(
+      `${name}: the view draws the tool's result, in the host's theme, in standards mode`,
+      drawn && shown.theme === "dark" && shown.mode === "CSS1Compat",
+      JSON.stringify(shown),
+    );
 
     // The frame is as tall as the view is drawn: the host drew it 40px tall, and the view's first
     // size may already have its rows, so how many sizes it sent is not checked.

@@ -51,6 +51,7 @@ fn AppGlyph() -> impl Render {
 /// `body` in a document with `<Corten />`, as a view's is written.
 fn page(body: impl Render) -> impl Document {
     html! {
+        <!DOCTYPE html>
         <html lang="en">
             <head>
                 <title>"Item"</title>
@@ -134,6 +135,32 @@ fn a_view_without_corten_or_with_another_origin_is_refused() {
     }
     let error = document("item", ORIGIN, &[AppCard], &Bare).err().unwrap();
     assert!(error.contains("has no <Corten />"), "{error}");
+    // Without the doctype the browser draws the view in quirks mode, so it is refused; the doctype
+    // is read in any letter case, after whitespace.
+    let quirks = html! {
+        <html lang="en">
+            <head>
+                <title>"Item"</title>
+                <Corten />
+            </head>
+            <body><main></main></body>
+        </html>
+    };
+    let error = document("item", ORIGIN, &[AppCard], &quirks).err().unwrap();
+    assert!(error.contains("does not start with <!DOCTYPE html>") && error.contains("quirks mode"), "{error}");
+    struct Lower;
+    impl Render for Lower {
+        fn render(&self, out: &mut String) {
+            out.push_str("\n <!doctype HTML><html><head><title>Item</title></head><body><main></main></body></html>");
+        }
+    }
+    impl Document for Lower {
+        fn render_part(&self, out: &mut String, _: crate::view::Part) {
+            self.render(out);
+        }
+    }
+    let error = document("item", ORIGIN, &[AppCard], &Lower).err().unwrap();
+    assert!(error.contains("has no <Corten />"), "past the doctype: {error}");
     for origin in ["cards.example", "https://cards.example/", "https://cards.example/app", "ftp://cards.example", "https://"] {
         let error = document("item", origin, &[AppCard], &page(html! { <p>"x"</p> })).err().unwrap();
         assert!(error.contains("the app's origin"), "{origin}: {error}");

@@ -57,6 +57,7 @@ pub fn ItemApp(t: Msg) -> impl Render {
 /// The view's whole document, as `Ui::view` takes it.
 pub fn item_app_document(t: Msg) -> impl Document {
     html! {
+        <!DOCTYPE html>
         <html lang="en">
             <head>
                 <meta charset="utf-8">
