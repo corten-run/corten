@@ -9732,8 +9732,9 @@ mod cost_derived_routes {
 /// set the endpoint's against: `route`, a handler for the same `POST` that takes the request and
 /// answers JSON, and `route-checked`, the same handler taking the same `Caller<McpBearer>` too, so
 /// what `checked` adds to `call` compares with what reading a caller adds to a route. With
-/// `derived-get`, `derived-json` and `derived-form`, the same endpoint is built from route
-/// descriptors, respectively a GET control, a JSON body and a form body. With
+/// `derived-get`, `derived-json` and `derived-form`, the endpoint's one tool is a route the app
+/// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
+/// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9805,7 +9806,9 @@ fn what_an_mcp_call_costs() {
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
             .route(),
     };
-    let app = App::new(Routes::new()).api::<CostMcp>(|api| api.route::<CostMcp>(route));
+    // A route-derived tool's call reaches its route through the app's routes, so they are mounted.
+    let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
+    let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route));
     let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {

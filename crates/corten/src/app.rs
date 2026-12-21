@@ -2455,12 +2455,19 @@ impl<M: Middleware> App<M> {
         // An app whose areas and APIs have no middleware of their own runs the app's alone.
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
+        // A route-derived MCP tool's call reaches its route through these routes and their stages,
+        // inside the app's tower layers and access log, which saw the MCP request
+        // (`crate::router::Reentry`).
+        #[cfg(feature = "agent")]
+        let reentry = shared.clone();
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, base, policies)
         } else {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, base, policies)
         };
+        #[cfg(feature = "agent")]
+        reentry.reentry.set(&router);
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
             let foreign = |pattern: &str| !lanes.contains(&pattern) && scopes.of_route(pattern).is_none();
@@ -4527,6 +4534,9 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
+        // A route-derived MCP tool's call copies the value into its route's request by this.
+        #[cfg(feature = "agent")]
+        req.extensions_mut().insert(crate::client::ForwardInfo(crate::client::forward_info::<T>));
         self.connection.call(req)
     }
 }

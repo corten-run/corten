@@ -63,7 +63,9 @@ pub trait ToJsonSchema {
     note = "derive FromJson on it; a Fields or UrlValue type has it already (deriving FromJson beside them is E0119); for another crate's type, implement FromJsonSchema for a #[serde(transparent)] newtype around it"
 )]
 pub trait FromJsonSchema {
-    /// Top-level names this type reads, for compile-time composition checks.
+    /// The names a derived struct reads at its top level, as it reads them (a serde rename's; a
+    /// flattened field's members aside), for the check that a route-derived MCP tool's path and
+    /// query read none of them; empty for another type. Not a public API.
     #[doc(hidden)]
     const __FIELD_NAMES: &'static [&'static str] = &[];
 
@@ -376,7 +378,7 @@ fn reference(name: &str) -> Value {
 pub mod __private {
     use serde_json::{Map, Value};
 
-    pub use serde_json::{json, Map as JsonMap, Value as JsonValue};
+    pub use serde_json::{json, Value as JsonValue};
 
     /// `schema` with `description` (a doc comment) and `title` (its first line when that
     /// starts with `#`), as schemars writes them.

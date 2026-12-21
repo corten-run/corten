@@ -672,15 +672,6 @@ impl<S: Clone + Send + Sync + 'static> Slot<S> {
         // Told once: the slot is not wrapped again.
         Slot { held, public: None }
     }
-
-    fn call(&self, req: Request) -> Answering {
-        match &self.held {
-            Held::Bound(route) => route.call(req),
-            Held::Unbound(_) => {
-                Box::pin(std::future::ready(crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response())))
-            }
-        }
-    }
 }
 
 impl Slot<()> {
@@ -896,17 +887,6 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.gives(gives))).collect(),
             keeps: self.keeps,
             words: self.words,
-        }
-    }
-
-    pub(crate) fn tool_call(&self, req: Request, path: &str) -> Answering {
-        let matched = MatchedPath::without_params(path, req.uri());
-        let mut req = req;
-        req.extensions_mut().insert(matched);
-        let slot = slot_of(req.method()).and_then(|at| self.slots[at].as_ref()).or(self.fallback.as_ref());
-        match slot {
-            Some(slot) => slot.call(req),
-            None => Box::pin(std::future::ready(crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response()))),
         }
     }
 }
@@ -1481,6 +1461,56 @@ impl Router {
     }
 }
 
+/// The app's routes as it serves them, for a request Corten makes while it answers another of
+/// the app's: a route-derived MCP tool's call (`corten::agent::Tools::from_route`) reaches its
+/// route through the stages that route's entry has (its areas' or API's, its `without(..)`, or
+/// its lane), with the same failures, as a client's request for the same URL would. Set once, when
+/// [`crate::App::router`] has made the routes; held weakly, as the app's shared state that holds it
+/// is held by the stages the routes hold.
+#[cfg(feature = "agent")]
+#[derive(Default)]
+pub(crate) struct Reentry(std::sync::OnceLock<std::sync::Weak<Dispatch>>);
+
+#[cfg(feature = "agent")]
+impl Reentry {
+    /// Points at `router`'s routes, made inside every app layer, the first time only.
+    pub(crate) fn set(&self, router: &Router) {
+        if let Inner::Routes(dispatch) = &router.inner {
+            let _ = self.0.set(Arc::downgrade(dispatch));
+        }
+    }
+
+    /// `req` through the route its path matches, which must be the one written `pattern`, as
+    /// [`Dispatch::answer`] sends a client's. No plan answers it: a plan reads what Corten's
+    /// connection noted of the head it read, which is not this request's, and a declined plan's
+    /// answer is the stages' anyway.
+    pub(crate) fn answer(&self, mut req: Request, pattern: &str) -> Result<Answering, &'static str> {
+        let Some(dispatch) = self.0.get().and_then(std::sync::Weak::upgrade) else {
+            return Err("the app that serves the route is not running");
+        };
+        let (at, matched, whole) = {
+            let path = req.uri().path();
+            let Ok(found) = dispatch.paths.at(path) else { return Err("the app serves no route at the tool's path") };
+            let entry = &dispatch.routes[*found.value];
+            let whole = match entry.written {
+                Some(written) => crate::route::routes_path(written, path),
+                None => true,
+            };
+            (*found.value, MatchedPath::new(&entry.path, req.uri(), &found.params, HeadRoute::NotHead), whole)
+        };
+        let entry = &dispatch.routes[at];
+        if &*entry.path != pattern || !whole {
+            return Err("the app serves another route at the tool's path");
+        }
+        let route = entry.pick(req.method(), &dispatch);
+        req.extensions_mut().insert(matched);
+        Ok(match &entry.stages {
+            Some(stages) => stages.clone().run(req, route),
+            None => route.call(req),
+        })
+    }
+}
+
 /// A test's routes served as they are, with no stage around them.
 #[cfg(test)]
 impl From<Table> for Router {
@@ -1891,37 +1921,12 @@ impl MatchedPath {
         MatchedPath { route: route.clone(), params, path }
     }
 
-    /// A route matched by `uri`, for a test or derived tool that calls a planned handler without
-    /// the router. The tool path is already known to be this route, so recover the same parameter
-    /// ranges the normal matcher would have recorded.
+    /// A route with no parameters matched by `uri`, for a test that calls a planned handler
+    /// without the router.
+    #[cfg(test)]
     pub(crate) fn without_params(route: &str, uri: &Uri) -> Self {
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
-        let actual = uri.path();
-        let mut ranges = Vec::new();
-        let mut at = usize::from(actual.starts_with('/'));
-        let mut actual_segments = actual.trim_start_matches('/').split('/').map(|segment| {
-            let start = at;
-            at += segment.len() + 1;
-            (start, segment.len())
-        });
-        for pattern in route.trim_start_matches('/').split('/') {
-            let Some((start, len)) = actual_segments.next() else { break };
-            if pattern.starts_with('{') {
-                if pattern.starts_with("{*") {
-                    ranges.push((start as u32, actual.len() as u32));
-                    break;
-                }
-                ranges.push((start as u32, (start + len) as u32));
-            }
-        }
-        let params = if ranges.len() <= 4 {
-            let mut few = [(0, 0); 4];
-            few[..ranges.len()].copy_from_slice(&ranges);
-            Ranges::Few(ranges.len() as u8, HeadRoute::NotHead, few)
-        } else {
-            Ranges::Many(HeadRoute::NotHead, ranges.into_boxed_slice())
-        };
-        MatchedPath { route: Arc::from(route), params, path }
+        MatchedPath { route: Arc::from(route), params: Ranges::Few(0, HeadRoute::NotHead, [(0, 0); 4]), path }
     }
 
     fn ranges(&self) -> &[(u32, u32)] {

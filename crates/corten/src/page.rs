@@ -1861,6 +1861,10 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// The app's routes, for a route-derived MCP tool's call to reach its route through them
+    /// ([`crate::router::Reentry`]); set once [`crate::App::router`] has made them.
+    #[cfg(feature = "agent")]
+    pub reentry: crate::router::Reentry,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2133,6 +2137,8 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            #[cfg(feature = "agent")]
+            reentry: Default::default(),
         }
     }
 }
@@ -4036,9 +4042,48 @@ impl Req {
         }
     }
 
-    /// Like [`Req::patch_or_with`], but also supplies a typed screen to a data client. A browser
-    /// still gets the patch or page side; only a `Mode::Data` request evaluates `data`. The mixed
-    /// answer is deliberately made here rather than making `Screen<T>` patchable implicitly.
+    /// [`Req::patch_or_with`] with a third side, `data`, for a client that asks for JSON (a
+    /// route-derived MCP tool's call, `corten::agent::Tools::from_route`): the runtime's read gets
+    /// the part, a browser without JavaScript the page, and a data client the screen `data` makes
+    /// with [`Req::screen`], whose data it reads. Only the side the request asks for runs. The
+    /// answer is a [`crate::Mixed`], which a route's `tool_output` can name; a `patch_or` answer
+    /// stays a patch, never a screen.
+    ///
+    /// ```
+    /// use corten::prelude::*;
+    ///
+    /// #[derive(Fields)]
+    /// struct Note {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(ToJson)]
+    /// struct Saved {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(Id)]
+    /// struct SavedId;
+    ///
+    /// #[component]
+    /// fn Shown<'a>(text: &'a str) -> impl Patch {
+    ///     html! { <p id={SavedId}>{text}</p> }
+    /// }
+    ///
+    /// async fn save(req: Req, Form(note): Form<Note>) -> HtmlResult<Mixed<Saved>> {
+    ///     let saved = Saved { text: note.text };
+    ///     let text = saved.text.as_str();
+    ///     let doc = || html! {
+    ///         <html><head><title>"Notes"</title><Corten /></head><body><main><Shown text={text} /></main></body></html>
+    ///     };
+    ///     req.patch_or_with_data(
+    ///         |action| async move { action.patch(Shown { text }) },
+    ///         || async { req.page(doc()) },
+    ///         || async { req.screen(&saved, doc()) },
+    ///     )
+    ///     .await
+    /// }
+    /// ```
     #[cfg(feature = "json")]
     pub async fn patch_or_with_data<'r, For, T: crate::json::ToJson + ?Sized, P, PartFut, G, PageFut, D, DataFut>(
         &'r self,
@@ -4054,12 +4099,12 @@ impl Req {
         D: FnOnce() -> DataFut,
         DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>>,
     {
-        match self.mode {
-            Mode::Action => {
-                part(self.action().ok_or_else(|| crate::Error::corten(crate::Error::not_found()))?).await.map(HtmlResponse::of)
-            }
-            Mode::Data => data().await,
-            _ => page().await.map(HtmlResponse::of),
+        if let Some(action) = self.action() {
+            part(action).await.map(HtmlResponse::of)
+        } else if self.mode == Mode::Data {
+            data().await
+        } else {
+            page().await.map(HtmlResponse::of)
         }
     }
 

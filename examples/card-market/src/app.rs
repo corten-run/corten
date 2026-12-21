@@ -97,11 +97,10 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     let origins = std::env::var("AGENT_ORIGINS").unwrap_or_default();
     // Partners' sites (EMBED_ORIGINS, comma separated) may frame an item's card, and no other page.
     let embedders = std::env::var("EMBED_ORIGINS").unwrap_or_default();
-    let source = source.with_agents(tokens);
     // The origin visitors reach the app at (`PUBLIC_ORIGIN`): an agent's host opens the item view's
     // links from it.
     let public = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| "http://localhost:8080".into());
-    let tools = tools(source.clone(), &public).route::<Source>().with_state(source.clone());
+    let tools = tools(source.clone(), &public).route::<Agents>().with_state(Agents(tokens));
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -206,17 +205,22 @@ impl Identify<ApiState> for Partner {
     }
 }
 
+/// The tokens agents call the tools with (`AGENT_TOKENS`): the MCP routes' state. A real app keeps
+/// a hash of each in its database, or checks a token from an authorization server.
+#[derive(Clone)]
+pub struct Agents(Arc<[String]>);
+
 /// An agent calling the tools, known by the token it sends as a bearer token, found as a route's
 /// caller is. A tool never runs without one: the request is a 401 whose `WWW-Authenticate` says to
 /// send one, and that the one sent is wrong (RFC 6750 3.1).
 #[derive(Clone, Hash)]
 pub(crate) struct Agent;
 
-impl Identify<Source> for Agent {
-    async fn identify(parts: &Parts, source: &Source) -> Result<Self, Refused> {
+impl Identify<Agents> for Agent {
+    async fn identify(parts: &Parts, agents: &Agents) -> Result<Self, Refused> {
         let challenge = Challenge::bearer("card-market-item-page");
         match caller::bearer(&parts.headers) {
-            Some(token) if source.agents().iter().any(|known| known == token) => Ok(Agent),
+            Some(token) if agents.0.iter().any(|known| known == token) => Ok(Agent),
             None => Err(Refused::unauthorized(challenge)),
             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
         }
@@ -540,17 +544,15 @@ pub(crate) async fn create_alert(
             return req.invalid(&view.errors, AlertForm { t, form: view.clone() }, page).await;
         }
     };
-    let output = AlertSet { message: message.clone(), partner: None };
-    let patch_message = message.clone();
-    let page_message = message.clone();
-    let page_item = item.clone();
-    let data_item = item.clone();
     // Without JavaScript the browser posted a plain form: answer with the whole page. A data
-    // client receives the same success data that the derived MCP tool returns.
+    // client (the `alerts.create` tool's call) gets the alert it set, as the page's screen data.
+    let output = AlertSet { message: message.clone(), partner: None };
+    let text = message.as_str();
+    let page = || ItemPage::new(t, &item, message.clone()).document(&req);
     req.patch_or_with_data(
-        move |action| async move { action.patch(AlertMessage { message: &patch_message }) },
-        || async { req.page(ItemPage::new(t, &page_item, page_message).document(&req)) },
-        || async { req.screen(&output, ItemPage::new(t, &data_item, message).document(&req)) },
+        |action| async move { action.patch(AlertMessage { message: text }) },
+        || async { req.page(page()) },
+        || async { req.screen(&output, page()) },
     )
     .await
 }
@@ -1476,7 +1478,7 @@ mod tests {
     /// The item API has no list: the home page links the first ids, in the visitor's language.
     #[tokio::test]
     async fn against_the_item_api_the_home_page_links_the_first_ids() {
-        let source = Source::Api { client: reqwest::Client::new(), base: "http://127.0.0.1:9".into(), agents: Arc::default() };
+        let source = Source::Api { client: reqwest::Client::new(), base: "http://127.0.0.1:9".into() };
         let app = super::app(source).test();
         let home = app.get(&routes::Home).header(header::ACCEPT_LANGUAGE, "fr").await;
         let home = home.text();
@@ -1537,7 +1539,8 @@ mod tests {
             let res = call.await;
             (res.status(), res.headers().clone(), res.text().to_string())
         }
-        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "title": "ignored", "email": "a@b.c", "target_price": "1" } } });
+        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "offers": "all", "email": "a@b.c", "target_price": "1" } } });
+        // Every argument fits the input the tool lists (below), the route's query's `offers` too.
         let (_, _, body) = send(call(Some("dev-token"), alert.clone())).await;
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -1570,23 +1573,27 @@ mod tests {
         );
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!((res["id"].clone(), res["error"]["code"].clone()), (json!(null), json!(-32001)), "{body}");
-        let bad = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "title": "ignored", "email": "nope", "target_price": "1" } } });
+        let bad = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), bad)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true);
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: email: Enter a valid email address.");
         // The page's rules in the page's order: an item with no listings has no price to watch,
         // and an id that names no item is refused before its fields are read.
-        let bare = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_10", "title": "ignored", "email": "a@b.c", "target_price": "2" } } });
+        let bare = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_10", "email": "a@b.c", "target_price": "2" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), bare)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(
             res["result"]["content"][0]["text"],
             "invalid arguments: This item has no listings yet, so there is no price to watch."
         );
-        let gone = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "nope", "title": "ignored", "email": "nope", "target_price": "1" } } });
+        let gone = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "nope", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
-        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: Not Found");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
+        // An argument the input does not have is refused, as its schema says.
+        let extra = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1", "view": {} } } });
+        let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), extra)).await.2).unwrap();
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: unknown argument `view`", "{res}");
         // Listing the tools takes a token too: the endpoint finds its caller for every request.
         let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" });
         let (status, ..) = send(call(None, list.clone())).await;
@@ -1598,25 +1605,20 @@ mod tests {
             create["inputSchema"],
             json!({
                 "$defs": {
-                    "ItemQuery": {
-                        "description": "The item page's parameters: `?offers=all` after \"Show all\".",
-                        "properties": { "offers": { "anyOf": [{ "$ref": "#/$defs/Shown" }, { "type": "null" }] } },
-                        "type": "object",
-                    },
                     "Shown": { "description": "Which offers the page shows: the first five unless all.", "enum": ["all"], "type": "string" },
                 },
                 "additionalProperties": false,
                 "properties": {
-                    "email": { "type": "string" },
-                    "id": { "type": "string" },
-                    "title": { "description": "Posted so the form matches the benchmark apps' (`bench/fullstack`, `parity.mjs`) and drawn\nagain when refused; the message uses the item's title, not this.", "type": "string" },
-                    "target_price": { "type": "string" },
-                    "view": { "$ref": "#/$defs/ItemQuery" },
+                    "email": { "description": "The email address to send the alert to.", "type": "string" },
+                    "id": { "description": "Item id, like item_17.", "type": "string" },
+                    "offers": { "$ref": "#/$defs/Shown" },
+                    "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
+                    "title": { "description": "The item's title as the form shows it; the message uses the item's own, so it may be left out.", "type": "string" },
                 },
-                "required": ["id", "view", "title", "email", "target_price"],
+                "required": ["id", "email", "target_price"],
                 "type": "object",
             }),
-            "the input schema comes from FromJson's reading of the struct"
+            "the input is the route's path and query parameters and the form's fields, as their types read them"
         );
         assert_eq!(
             create["outputSchema"],

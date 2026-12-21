@@ -12,7 +12,7 @@ use proc_macro::{Delimiter, Group, Ident, Span, TokenTree};
 
 use crate::{
     derive::{named_fields, parse, string, Field, Item},
-    tokens::{err, is_ident, is_punct, literal, q, string_value, Error},
+    tokens::{err, is_ident, is_punct, q, string_value, Error},
 };
 
 pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
@@ -74,10 +74,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         // What `#[corten::routes]` passes for a route that says `patches`, for one
                         // with actions (`post(sku) = ..`), and for one that says `data = SetListing`.
                         [TokenTree::Ident(i)]
-                            if i.to_string() == "__patches"
-                                || i.to_string() == "__actions"
-                                || i.to_string() == "__data"
-                                || i.to_string() == "__tool" => {}
+                            if ["__patches", "__actions", "__data", "__tool"].contains(&i.to_string().as_str()) => {}
                         [key, ..] if is_ident(Some(key), "prefetch") => {
                             if prefetched {
                                 return err(key.span(), "prefetch is named twice");
@@ -294,26 +291,8 @@ fn from_url(
     suffixes: &[(String, String)],
     tool: bool,
 ) -> Result<TokenStream, Error> {
-    if !only_lifetimes(&item.impl_generics) {
+    if fields.is_empty() || !only_lifetimes(&item.impl_generics) {
         return Ok(TokenStream::new());
-    }
-    if fields.is_empty() && !tool {
-        let path = item.attr_string("route")?.map(|(path, _)| path).unwrap_or_else(|| "/".into());
-        return Ok(q(
-            "#[automatically_derived]
-            impl __A0 ::corten::route::FromUrl for __A1 __A2 __A3 {
-                type Params = ();
-                type Path = ();
-                fn __read(_: (), _: &str) -> ::core::result::Result<Self::Params, ::corten::form::FormError> { Ok(()) }
-            }",
-            &[
-                with_lifetime(&item.impl_generics),
-                TokenTree::Ident(item.name.clone()).into(),
-                item.type_generics.clone(),
-                item.where_clause.clone(),
-                string(&path).into(),
-            ],
-        ));
     }
     // A field that borrows another way (a borrowed query set, `&'a mut T`) has no owned form: its
     // route still builds links, and `Params` of it does not compile, naming the field's type.
@@ -422,54 +401,10 @@ fn from_url(
         q("let _ = __query; __A0", &[make])
     };
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
-    let describe = describe_body(&typed, &in_path)?;
-    let mut schema = TokenStream::new();
-    let mut names = TokenStream::new();
-    for field in fields {
-        names.extend(q("__A0,", &[literal(&field.name)]));
-    }
-    let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names]);
-    let mut path = TokenStream::new();
+    let mut describe = describe_body(&typed, &in_path)?;
     if tool {
-        let schema_with = schema_body_with(fields, &types)?;
-        schema.extend(q(
-        "fn __tool_schema_with(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
-            #[allow(unused_imports)]
-            use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
-            let mut __p = ::corten::json::schema::__private::JsonMap::new();
-            let mut __r = ::std::vec::Vec::new();
-            __A0
-            let mut __o = ::corten::json::schema::__private::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
-            if !__r.is_empty() { __o[\"required\"] = ::corten::json::schema::__private::JsonValue::Array(__r.into_iter().map(::corten::json::schema::__private::JsonValue::String).collect()); }
-            __o
-        }
-        fn __tool_schema() -> ::corten::json::schema::__private::JsonValue {
-            let mut __g = ::corten::json::schema::Generator::new();
-            let mut __o = Self::__tool_schema_with(&mut __g);
-            let __defs = __g.definitions();
-            if !__defs.is_empty() { __o[\"$defs\"] = ::corten::json::schema::__private::JsonValue::Object(__defs.into_iter().collect()); }
-            __g.missing(::core::any::type_name::<Self::Params>());
-            __o
-        }",
-        &[schema_with],
-        ));
+        describe.extend(tool_keys(fields, &in_path));
     }
-    let path_body = q(
-        "fn __tool_path(__args: &::corten::json::schema::__private::JsonValue, __body: &::corten::json::schema::__private::JsonValue) -> ::core::result::Result<::std::string::String, ::std::string::String> {
-            let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;
-            let __body_properties = __body.get(\"properties\").and_then(::corten::json::schema::__private::JsonValue::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
-            let mut __out = ::std::string::String::new();
-            let mut __first = true;
-            __A0
-            __A1
-            Ok(__out)
-        }",
-        &[tool_path_body(segments, fields)?, tool_query_body(segments, fields)?],
-    );
-    if tool {
-        path.extend(path_body);
-    }
-    let field_names = if tool { field_names } else { TokenStream::new() };
     let generics = with_lifetime(&item.impl_generics);
     let where_clause = with_bounds(&item.where_clause, bounds);
     out.extend(q(
@@ -483,9 +418,6 @@ fn from_url(
                 __A3
             }
             __A8
-            __A9
-            __A10
-            __A11
         }",
         &[
             TokenTree::Ident(twin).into(),
@@ -497,65 +429,37 @@ fn from_url(
             item.type_generics.clone(),
             where_clause,
             describe,
-            schema,
-            path,
-            field_names,
         ],
     ));
     Ok(out)
 }
 
-/// The object schema of a route's owned `Params`, used as the URL half of a derived tool input.
-fn schema_body_with(fields: &[Field], types: &[TokenStream]) -> Result<TokenStream, Error> {
-    let mut body = TokenStream::new();
-    for (field, ty) in fields.iter().zip(types) {
-        body.extend(q(
-            "__p.insert(__A0.to_owned(), ::corten::route::__private::__schema_value((&&&&::corten::route::__private::Probe::<__A1>::new()).__schema(), __g));",
-            &[string(&field.key).into(), ty.clone()],
-        ));
-        if serde_default(field)?.is_none() {
-            body.extend(q(
-                "if (&&::corten::route::__private::Probe::<__A0>::new()).__required() { __r.push(__A1.to_owned()); }",
-                &[ty.clone(), string(&field.key).into()],
-            ));
-        }
-    }
-    Ok(body)
-}
-
-fn tool_path_body(segments: &[Segment], fields: &[Field]) -> Result<TokenStream, Error> {
-    let mut body = TokenStream::new();
-    for segment in segments {
-        match segment {
-            Segment::Static(text) => body.extend(q("__out.push_str(__A0);", &[string(text).into()])),
-            Segment::Param(name) | Segment::Rest(name) => {
-                let rest = matches!(segment, Segment::Rest(_));
-                let field = fields
-                    .iter()
-                    .find(|field| field.name == *name)
-                    .expect("route path fields are checked before FromUrl generation");
-                body.extend(q(
-                    "let __value = __object.get(__A0).ok_or_else(|| format!(\"missing route parameter {}\", __A0))?; let __value = ::corten::route::__private::__tool_value(__value)?; ::corten::route::__private::__tool_segment(&__value, __A1, &mut __out)?;",
-                    &[string(&field.key).into(), TokenTree::Ident(Ident::new(if rest { "true" } else { "false" }, field.ident.span())).into()],
-                ));
-            }
-        }
-    }
-    Ok(body)
-}
-
-fn tool_query_body(segments: &[Segment], fields: &[Field]) -> Result<TokenStream, Error> {
-    let mut body = TokenStream::new();
+/// For a route that names an MCP tool (`#[route(.., tool = "..")]`, marked `__tool` by
+/// `#[corten::routes]`): the names its path and query read, which the tool's body may not also
+/// name, and each field's doc comment by the name the tool's input gives it.
+fn tool_keys(fields: &[Field], in_path: &dyn Fn(&Field) -> bool) -> TokenStream {
+    let mut keys = TokenStream::new();
+    let mut docs = TokenStream::new();
+    let mut query = Vec::new();
     for field in fields {
-        if segments.iter().any(|segment| matches!(segment, Segment::Param(name) | Segment::Rest(name) if *name == field.name)) {
-            continue;
+        let name = if in_path(field) {
+            keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.name).into()]));
+            &field.name
+        } else {
+            query.push(field);
+            &field.key
+        };
+        let doc = crate::schema::doc(&field.attrs);
+        if !doc.is_empty() {
+            docs.extend(q("(__A0, __A1),", &[string(name).into(), string(&doc).into()]));
         }
-        body.extend(q(
-            "if !__body_properties.contains_key(__A0) { if let Some(__value) = __object.get(__A0) { ::corten::route::__private::__tool_query(&mut __out, &mut __first, __A0, __value)?; } }",
-            &[string(&field.key).into()],
-        ));
     }
-    Ok(body)
+    keys.extend(query_keys(&query, false));
+    q(
+        "const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];
+        const __URL_DOCS: &'static [(&'static str, &'static str)] = &[__A1];",
+        &[keys, docs],
+    )
 }
 
 /// Each query field read back from `__pairs` the way [`query_writes`] writes it (`name: value,`
@@ -973,15 +877,17 @@ fn is_route_query(attr: &proc_macro::Group) -> bool {
         if name.to_string() == "route" && args.stream().to_string().trim() == "query")
 }
 
+/// What [`route_prefetch`] reads: the attributes, `may_prefetch`'s body, and the four markers.
+type RoutePrefetch = (Vec<Group>, TokenStream, bool, bool, bool, bool);
+
 /// `#[route("/..", prefetch = false)]` or `prefetch = costly` (a function of the route): the
 /// attributes with the route's cut to its path, the body of `Route::may_prefetch` (`true`
 /// unless it says otherwise), whether `#[corten::routes]` said the route says `patches`
 /// (`"/..", __patches`, right after the path), for `Route::PATCHES`, whether it said the route
 /// has actions (`__actions`, after it), whose `do` its query parameters may not be, and whether
 /// it said the route's screen answers data (`__data`, after those), for `Route::Data`, which
-/// reads the type from the `RouteData` impl the routes module writes where the type is in scope.
-type RoutePrefetch = (Vec<Group>, TokenStream, bool, bool, bool, bool);
-
+/// reads the type from the `RouteData` impl the routes module writes where the type is in scope,
+/// and whether it names an MCP tool (`__tool`, after those), for the names `FromUrl` gives it.
 fn route_prefetch(attrs: &[Group], span: Span) -> Result<RoutePrefetch, Error> {
     let mut prefetch: TokenStream = TokenTree::Ident(Ident::new("true", span)).into();
     let mut patches = false;

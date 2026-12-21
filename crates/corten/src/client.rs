@@ -53,6 +53,22 @@ use crate::{app::Bound, Error, Signal};
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo<T>(pub T);
 
+/// How a route-derived MCP tool's call ([`crate::agent::Tools::from_route`]) copies the
+/// connection's value into the request it sends its route: put beside the value by Corten's own
+/// connection ([`crate::serve_wrapped_with`]), which knows its type. A value an app's own connection
+/// loop inserts has none, so its tools' routes go without it.
+#[cfg(feature = "agent")]
+#[derive(Clone, Copy)]
+pub(crate) struct ForwardInfo(pub(crate) fn(&http::Extensions, &mut http::Extensions));
+
+/// [`ForwardInfo`]'s copy of a `ConnectionInfo<T>`.
+#[cfg(feature = "agent")]
+pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>(from: &http::Extensions, to: &mut http::Extensions) {
+    if let Some(info) = from.get::<ConnectionInfo<T>>() {
+        to.insert(info.clone());
+    }
+}
+
 impl<T: Send + Sync + 'static> ConnectionInfo<T> {
     /// This connection's value from an [`crate::Identify`]'s request parts, without another
     /// clone. Reading it makes the answer private, as taking the extractor does.

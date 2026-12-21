@@ -3502,6 +3502,26 @@ const REST: u8 = 2;
 const FRAGMENT: u8 = 4;
 const DOTLESS: u8 = 8;
 
+/// A route-derived MCP tool's argument written into `out` where its route's path has the
+/// parameter, as a link writes it: `rest` for a `{*rest}`, slashes kept, and `text` where text
+/// follows it in its segment (`{page}.xml`). `false`, with nothing written, for a value the path
+/// cannot carry: an empty one where the router needs a segment, or a `.` or `..` segment, which a
+/// client resolves away (docs/design.md#limit-path-values).
+#[cfg(feature = "agent")]
+pub(crate) fn write_tool_segment(value: &str, rest: bool, text: bool, out: &mut String) -> bool {
+    let refused = if rest {
+        value.is_empty() || value.split('/').any(|segment| segment == "." || segment == "..")
+    } else if text {
+        value.is_empty()
+    } else {
+        matches!(value, "" | "." | "..")
+    };
+    if !refused {
+        Encode { out, keep: if rest { REST } else { SEGMENT } }.push(value);
+    }
+    !refused
+}
+
 /// Percent-encodes what is written to it into `out`. `keep` is `SEGMENT`, `REST` or `FRAGMENT`.
 struct Encode<'a> {
     out: &'a mut String,
@@ -3968,32 +3988,15 @@ pub trait FromUrl {
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
-    /// Names of all route inputs, including path and query fields, for derived-tool checks.
-    #[doc(hidden)]
-    const __TOOL_FIELD_NAMES: &'static [&'static str] = &[];
+    /// The names its path and query read, a `#[route(query)]` set's as the set: what a
+    /// route-derived MCP tool's body may not also name, checked when the crate compiles. Written by
+    /// the derive for a route that names a tool (`#[route(.., tool = "..")]`), empty for another.
+    const __URL_KEYS: &'static [__private::Key] = &[];
+    /// Each of its own fields' doc comment, by the name its path or query reads it by, for a
+    /// route-derived MCP tool's input. Written for a route that names a tool, as `__URL_KEYS` is.
+    const __URL_DOCS: &'static [(&'static str, &'static str)] = &[];
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
-
-    /// The MCP tool schema and URL builder emitted for route-derived tools. Not an application
-    /// surface; the route derive supplies these for every route so an application feature set
-    /// cannot silently fall back to an empty tool path.
-    #[doc(hidden)]
-    #[cfg(feature = "json")]
-    fn __tool_schema() -> serde_json::Value {
-        serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false })
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "json")]
-    fn __tool_schema_with(_: &mut crate::json::schema::Generator) -> serde_json::Value {
-        Self::__tool_schema()
-    }
-
-    #[doc(hidden)]
-    #[cfg(feature = "json")]
-    fn __tool_path(_: &serde_json::Value, _: &serde_json::Value) -> Result<String, String> {
-        Err("this route has no derived tool path".into())
-    }
 
     /// Its parameters as an OpenAPI document describes them (`corten::openapi`): each path
     /// parameter, query parameter and set's. Written by the derive.
@@ -4137,11 +4140,6 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
     /// `get(item_json).with_state(source)`.
     pub fn with_state<S2>(self, state: S) -> Methods<S2, K> {
         Methods(self.0.with_state(state), self.1, self.2, std::marker::PhantomData)
-    }
-
-    #[doc(hidden)]
-    pub fn __tool_call(self, req: crate::http::Request, path: &str) -> crate::router::Answering {
-        self.0.tool_call(req, path)
     }
 
     /// Used by `#[corten::routes]`: a route's handlers for two sets of methods, of any kind until
@@ -4959,59 +4957,6 @@ pub mod __private {
 
     use super::{Encode, Methods, DOTLESS, REST, SEGMENT};
 
-    #[cfg(feature = "types")]
-    pub fn __tool_value(value: &serde_json::Value) -> Result<String, String> {
-        match value {
-            serde_json::Value::String(value) => Ok(value.clone()),
-            serde_json::Value::Bool(value) => Ok(value.to_string()),
-            serde_json::Value::Number(value) => Ok(value.to_string()),
-            serde_json::Value::Null => Err("a route parameter cannot be null".into()),
-            serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err("a route parameter must be a scalar".into()),
-        }
-    }
-
-    #[cfg(feature = "types")]
-    pub fn __tool_segment(value: &str, rest: bool, out: &mut String) -> Result<(), String> {
-        if value.is_empty() {
-            return Err("a route parameter cannot be empty".into());
-        }
-        let mut encoded = Encode { out, keep: if rest { REST } else { SEGMENT } };
-        if encoded.push(value) & DOTLESS == 0 {
-            return Err("a route parameter cannot be a dot segment".into());
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "types")]
-    pub fn __tool_query(out: &mut String, first: &mut bool, name: &str, value: &serde_json::Value) -> Result<(), String> {
-        match value {
-            serde_json::Value::Array(values) => {
-                for value in values {
-                    __tool_query(out, first, name, value)?;
-                }
-            }
-            serde_json::Value::Object(_) => return Err(format!("query field {name} must not be an object")),
-            serde_json::Value::Null => __tool_query_text(out, first, name, ""),
-            serde_json::Value::String(value) => __tool_query_text(out, first, name, value),
-            serde_json::Value::Bool(value) => __tool_query_text(out, first, name, &value.to_string()),
-            serde_json::Value::Number(value) => __tool_query_text(out, first, name, &value.to_string()),
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "types")]
-    fn __tool_query_text(out: &mut String, first: &mut bool, name: &str, value: &str) {
-        if *first {
-            out.push('?');
-            *first = false;
-        } else {
-            out.push('&');
-        }
-        let mut encoded = form_urlencoded::Serializer::new(String::new());
-        encoded.append_pair(name, value);
-        out.push_str(&encoded.finish());
-    }
-
     // `#[corten::routes]` names each handler through one of these, so a handler that cannot serve
     // the route is an error that says why, at the handler's name in `#[route(..)]`: its arguments
     // a request cannot fill, a result that is not an `Answer`, an input a `Public` answer may not
@@ -5360,11 +5305,6 @@ pub mod __private {
     /// does, rather than describing it as any text (an enum's values would be lost).
     #[derive(Clone, Copy)]
     pub struct Schema(#[cfg(feature = "types")] fn(&mut crate::json::schema::Generator) -> serde_json::Value);
-
-    #[cfg(feature = "types")]
-    pub fn __schema_value(schema: Schema, generator: &mut crate::json::schema::Generator) -> serde_json::Value {
-        (schema.0)(generator)
-    }
 
     /// A parameter of type `T`, which has no JSON Schema.
     #[cfg(feature = "types")]

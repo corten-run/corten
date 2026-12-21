@@ -8,8 +8,8 @@ use crate::model::{ApiItem, ItemView};
 
 #[derive(Clone)]
 pub enum Source {
-    Api { client: reqwest::Client, base: Arc<str>, agents: Arc<[String]> },
-    Fixture { catalog: Arc<Catalog>, agents: Arc<[String]> },
+    Api { client: reqwest::Client, base: Arc<str> },
+    Fixture(Arc<Catalog>),
 }
 
 /// Items held in memory: by id, and in id order (`item_2` before `item_10`) for the pages that
@@ -37,12 +37,6 @@ const SHELF: usize = 50;
 pub const UPSTREAM_IDLE: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Source {
-    pub(crate) fn agents(&self) -> &[String] {
-        match self {
-            Source::Api { agents, .. } | Source::Fixture { agents, .. } => agents,
-        }
-    }
-
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         if std::env::var("ITEM_SOURCE").as_deref() == Ok("fixture") {
             let path = std::env::var("FIXTURE_PATH").unwrap_or_else(|_| "fixtures/items.json".into());
@@ -66,7 +60,7 @@ impl Source {
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
-        Source::Api { client: client.build().expect("HTTP client"), base: base.into(), agents: Arc::default() }
+        Source::Api { client: client.build().expect("HTTP client"), base: base.into() }
     }
 
     /// The demo catalog built into the app, with the store's own art for each of its cards
@@ -96,20 +90,13 @@ impl Source {
         let mut order: Vec<_> = items.iter().collect();
         order.sort_by(|(a, _), (b, _)| (a.len(), a).cmp(&(b.len(), b)));
         let order = order.into_iter().map(|(_, item)| item.clone()).collect();
-        Ok(Source::Fixture { catalog: Arc::new(Catalog { items, order }), agents: Arc::default() })
-    }
-
-    pub fn with_agents(self, agents: Arc<[String]>) -> Self {
-        match self {
-            Source::Api { client, base, .. } => Source::Api { client, base, agents },
-            Source::Fixture { catalog, .. } => Source::Fixture { catalog, agents },
-        }
+        Ok(Source::Fixture(Arc::new(Catalog { items, order })))
     }
 
     /// The items the home page lists.
     pub fn shelf(&self) -> Shelf<'_> {
         match self {
-            Source::Fixture { catalog, .. } => Shelf::Items(&catalog.order[..catalog.order.len().min(SHELF)]),
+            Source::Fixture(catalog) => Shelf::Items(&catalog.order[..catalog.order.len().min(SHELF)]),
             Source::Api { .. } => Shelf::Ids(1..=SHELF as u32),
         }
     }
@@ -117,7 +104,7 @@ impl Source {
     /// The items in a category, in id order; none from the item API, which has no list.
     pub fn in_category(&self, slug: &str) -> Vec<Arc<ItemView>> {
         let order = match self {
-            Source::Fixture { catalog, .. } => &catalog.order[..],
+            Source::Fixture(catalog) => &catalog.order[..],
             Source::Api { .. } => &[],
         };
         order.iter().filter(|item| item.categories.iter().any(|c| c.slug == slug)).cloned().collect()
@@ -129,16 +116,16 @@ impl Source {
     /// its limit.
     pub async fn reachable(&self) -> bool {
         match self {
-            Source::Fixture { .. } => true,
-            Source::Api { client, base, .. } => client.get(&**base).send().await.is_ok(),
+            Source::Fixture(_) => true,
+            Source::Api { client, base } => client.get(&**base).send().await.is_ok(),
         }
     }
 
     /// `None` when there is no such item. Shared, so a page borrows from it instead of copying.
     pub async fn item(&self, id: &str) -> Result<Option<Arc<ItemView>>, SourceError> {
         match self {
-            Source::Fixture { catalog, .. } => Ok(catalog.items.get(id).cloned()),
-            Source::Api { client, base, .. } => {
+            Source::Fixture(catalog) => Ok(catalog.items.get(id).cloned()),
+            Source::Api { client, base } => {
                 let res = client.get(format!("{base}/api/discovery/items/{id}")).send().await?;
                 if res.status() == reqwest::StatusCode::NOT_FOUND {
                     return Ok(None);

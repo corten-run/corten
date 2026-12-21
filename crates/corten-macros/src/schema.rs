@@ -326,7 +326,8 @@ pub(crate) fn expand(
         match body {
             Body::Object { fields, .. } => {
                 let mut names = TokenStream::new();
-                for field in fields {
+                // A flattened field's members are its own type's, which the check does not see.
+                for field in fields.iter().filter(|field| !field.flatten) {
                     names.extend(q("__A0,", &[literal(&field.key)]));
                 }
                 q("const __FIELD_NAMES: &'static [&'static ::core::primitive::str] = &[__A0];", &[names])

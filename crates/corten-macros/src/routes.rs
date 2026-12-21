@@ -49,6 +49,8 @@ struct Routed {
     tool: Option<(String, Span, bool)>,
     /// The typed output of the derived tool.
     tool_output: Option<TokenStream>,
+    /// The struct has no fields (`struct Save;`, `struct Save {}`), so no `FromUrl`.
+    unit: bool,
 }
 
 /// The stages a route names in `without(..)`, the only four that have a word (docs/router-layers.md):
@@ -584,6 +586,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     feeds.extend(checks);
     for route in &routed {
         if let Some((tool, at, explicit_idempotent)) = &route.tool {
+            // The handler the tool calls: the route's one write, or its `get` (validated).
             let Some((method, handler)) = route
                 .handlers
                 .iter()
@@ -592,101 +595,77 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             else {
                 continue;
             };
-            if method.to_string() == "any" {
-                return err(*at, "route tools need a named HTTP method, not any");
-            }
-            let method_name = Ident::new(&method.to_string().to_uppercase(), method.span());
-            let function = if route.unstaged.is_some() {
-                Ident::new(&format!("unstaged_{method}"), method.span())
-            } else if route.no_store.covers(method) {
-                Ident::new(&format!("no_store_{method}"), method.span())
-            } else {
-                method.clone()
+            let get = method.to_string() == "get";
+            let Some(args) = &route.args else {
+                return err(
+                    *at,
+                    format!("{} has a type parameter, so it cannot be a tool: give its fields concrete types", route.name),
+                );
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let args = route.args.as_deref().map(route_tool_type_args).unwrap_or_default();
-            let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
-            let input_name = proc_macro::Literal::string(&format!("{}Input", route.name));
-            let input_type = if method.to_string() == "get" {
-                q("<Self as ::corten::route::FromUrl>::__tool_schema_with(__g)", &[])
+            let ty: TokenStream =
+                format!("{module}::{}{}", route.name, route_tool_type_args(args)).parse().expect("route tool type parses");
+            let method_name = Ident::new(&method.to_string().to_uppercase(), method.span());
+            let idempotent = Ident::new(if get || *explicit_idempotent { "true" } else { "false" }, *at);
+            // A route with no fields has no `FromUrl`, so no parameters.
+            let (keys, docs, describe) = if route.unit {
+                (q("&[]", &[]), q("&[]", &[]), TokenStream::new())
             } else {
-                q("::corten::agent::__route_input_type::<_, _, Self::State, Self>(__A0, __g)", std::slice::from_ref(handler))
+                (
+                    q("<__A0 as ::corten::route::FromUrl>::__URL_KEYS", std::slice::from_ref(&ty)),
+                    q("<Self as ::corten::route::FromUrl>::__URL_DOCS", &[]),
+                    q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]),
+                )
             };
-            let description = proc_macro::Literal::string(&route.doc);
-            let name = proc_macro::Literal::string(tool);
-            let idempotent = if method.to_string() == "get" || *explicit_idempotent { "true" } else { "false" };
-            let idempotent = Ident::new(idempotent, *at);
-            feeds.extend(q(
+            let body = if get {
+                q("::core::option::Option::None", &[])
+            } else {
+                respan(q("::corten::agent::__route_body::<_, _, __A0>(&__A1, __g)", &[state_ty.clone(), handler.clone()]), *at)
+            };
+            let mut tool_impl = q(
                 "#[automatically_derived]
                 impl ::corten::agent::RouteTool for __A0 {
-                    type State = __A1;
-                    const __INPUT_CHECK: () = ::corten::agent::__route_no_input_collision::<Self, _, _, Self::State>(__A9);
-                    const __OUTPUT_CHECK: () = ::corten::agent::__route_output_check::<_, _, Self::State, __A4>(__A9);
-                    fn __name() -> &'static str { __A2 }
-                    fn __description() -> &'static str { __A3 }
-                    fn __input_schema() -> ::corten::json::schema::__private::JsonValue { __A11 }
-                    fn __input_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
-                        __g.define::<Self>(true, __A14, |__g| { __A15 })
-                    }
-                    fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A4>() }
+                    const __NAME: &'static str = __A1;
+                    const __DESCRIPTION: &'static str = __A2;
+                    const __INPUT_NAME: &'static str = __A3;
+                    const __IDEMPOTENT: bool = __A4;
+                    const __SCREEN: bool = ::corten::agent::__route_output_screen::<_, _, __A5, __A6>(&__A7);
+                    const __URL_DOCS: &'static [(&'static str, &'static str)] = __A8;
+                    fn __method() -> ::corten::http::Method { ::corten::http::Method::__A9 }
+                    fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A10 }
+                    fn __body(__g: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__g; __A11 }
+                    fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A6>() }
                     fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
-                        <__A4 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
+                        <__A6 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
                     }
-                    fn __read_only() -> bool { __A5 }
-                    fn __idempotent() -> bool { __A6 }
-                    fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State, __A4>(__A9) }
-                    fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
-                    fn __call<__A7>(state: Self::State, caller: __A7, args: ::corten::json::schema::__private::JsonValue, body_limit: usize) -> ::corten::agent::RouteToolFuture
-                    where
-                        __A7: ::corten::caller::__ProvideCaller,
-                    {
-                        ::std::boxed::Box::pin(async move {
-                            let __path = __A12;
-                            let __body = __A13;
-                            ::corten::agent::__route_call::<__A7, Self::State, Self, _>(
-                                ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
-                                ::corten::http::Method::__A10,
-                                __path,
-                                caller,
-                                args,
-                                Self::__screen(),
-                                __body,
-                                body_limit,
-                            ).await
-                        })
-                    }
+                    fn __well_formed() -> bool { <__A6 as ::corten::json::ToJson>::__well_formed() }
                 }",
                 &[
-                    ty,
-                    state_ty.clone(),
-                    TokenTree::Literal(name).into(),
-                    TokenTree::Literal(description).into(),
-                    output.clone(),
-                    TokenTree::Ident(Ident::new(if method.to_string() == "get" { "true" } else { "false" }, *at)).into(),
+                    ty.clone(),
+                    TokenTree::Literal(proc_macro::Literal::string(tool)).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(&route.doc)).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(&format!("{}Input", route.name))).into(),
                     TokenTree::Ident(idempotent).into(),
-                    TokenTree::Ident(Ident::new("A", *at)).into(),
-                    TokenTree::Ident(function).into(),
+                    state_ty.clone(),
+                    output.clone(),
                     handler.clone(),
+                    docs,
                     TokenTree::Ident(method_name).into(),
-                    if method.to_string() == "get" {
-                        q("<Self as ::corten::route::FromUrl>::__tool_schema()", &[])
-                    } else {
-                        q("::corten::agent::__route_input_schema::<_, _, Self::State, Self>(__A0)", std::slice::from_ref(handler))
-                    },
-                    if method.to_string() == "get" {
-                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::json::schema::__private::json!({ \"type\": \"object\", \"properties\": {} })) .map_err(::corten::agent::ToolError::Invalid)?", &[])
-                    } else {
-                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::agent::__route_body_schema::<_, _, Self::State>(__A0)).map_err(::corten::agent::ToolError::Invalid)?", std::slice::from_ref(handler))
-                    },
-                    if method.to_string() == "get" {
-                        q("Ok((::std::vec::Vec::new(), \"application/json\"))", &[])
-                    } else {
-                        q("::corten::agent::__route_body::<_, _, Self::State>(__A0, &args)", std::slice::from_ref(handler))
-                    },
-                    TokenTree::Literal(input_name).into(),
-                    input_type,
+                    describe,
+                    body,
                 ],
-            ));
+            );
+            // A path or query name its body also reads is an error when the crate compiles.
+            if !get {
+                tool_impl.extend(respan(
+                    q(
+                        "const _: () = ::corten::agent::__route_input_check::<_, _, __A0>(__A1, &__A2);",
+                        &[state_ty.clone(), keys, handler.clone()],
+                    ),
+                    *at,
+                ));
+            }
+            feeds.extend(q("::corten::__if_agent! { __A0 }", &[tool_impl]));
         }
         if let Some(prefetch) = &route.prefetch {
             let Some(args) = &route.args else {
@@ -1259,6 +1238,7 @@ fn scan(
                             without: None,
                             tool: None,
                             tool_output: None,
+                            unit: false,
                         });
                         start = None;
                         docs.clear();
@@ -1338,6 +1318,11 @@ fn scan(
                         without: serves.without,
                         tool: serves.tool,
                         tool_output: serves.tool_output,
+                        unit: match tokens.get(i + 2) {
+                            Some(TokenTree::Punct(end)) => end.as_char() == ';',
+                            Some(TokenTree::Group(body)) => body.delimiter() == Delimiter::Brace && body.stream().is_empty(),
+                            _ => false,
+                        },
                     });
                 }
             }
@@ -1696,27 +1681,33 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
         }
     }
     if let Some((_, at, idempotent)) = &serves.tool {
-        if serves.unstaged.is_some() || serves.no_store.said() {
-            return err(*at, "a route tool uses the ordinary staged handler: remove unstaged/no_store from this route");
+        // An unstaged route reads no caller and no body; a tool's call goes through the stages.
+        if serves.unstaged.is_some() {
+            return err(*at, "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends");
+        }
+        if let Some((method, _)) =
+            serves.handlers.iter().find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
+        {
+            return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
         }
         let writes: Vec<_> = serves.handlers.iter().filter(|(method, _)| method.to_string() != "get").collect();
         if writes.len() > 1 {
-            return err(
-                *at,
-                "tool names one non-GET handler in the first slice; give routes with several writes separate tool declarations",
-            );
+            return err(*at, "a route tool calls one handler: give a route with several writes no tool, or split it");
         }
         if writes.len() == 1 {
             if !*idempotent {
-                return err(*at, "a non-GET route tool needs a required SubmitKey or tool(idempotent) = \"name\"; the first slice accepts the explicit idempotent form");
+                return err(
+                    *at,
+                    "a route tool that writes says that a retried call is safe: tool(idempotent) = \"name\"",
+                );
             }
             if serves.tool_output.is_none() {
-                return err(*at, "a non-GET route tool needs tool_output = T");
+                return err(*at, "a route tool that writes names its output: tool_output = T");
             }
         } else if !serves.handlers.iter().any(|(method, _)| method.to_string() == "get") {
-            return err(*at, "tool names an existing GET or non-GET handler, but this route has neither");
+            return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
         } else if serves.data.is_none() && serves.tool_output.is_none() {
-            return err(*at, "a GET route tool needs data = T or tool_output = T; a no-data page is not a typed tool");
+            return err(*at, "a get route tool names its output: data = T, or tool_output = T");
         }
     } else if serves.tool_output.is_some() {
         return err(
@@ -1857,8 +1848,8 @@ fn lifetime_args(after_name: &[TokenTree]) -> Option<String> {
     lifetimes.then(|| format!("<{}>", vec!["'_"; params.len()].join(", ")))
 }
 
-/// A route tool owns its route value for the duration of a call. Borrowed route structs therefore
-/// use a concrete static lifetime in the generated tool impl rather than the handler's elided one.
+/// A route struct's lifetime arguments as the tool's impl names them, `'static` each (`<'_>` is
+/// `<'static>`): an impl outside a function cannot name the elided ones.
 fn route_tool_type_args(args: &str) -> String {
     let mut out = String::with_capacity(args.len());
     let mut chars = args.chars().peekable();
