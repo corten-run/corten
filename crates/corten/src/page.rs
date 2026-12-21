@@ -2591,7 +2591,10 @@ impl Req {
         } else if more_accept {
             (admits_html_for_request(headers, first_accept, true), None)
         } else {
-            let deferred_accept = first_accept.and_then(|value| (value.as_bytes() != b"application/json").then(|| value.clone()));
+            let deferred_accept = match first_accept {
+                Some(value) if value.as_bytes() == b"application/json" => None,
+                value => value.cloned(),
+            };
             (false, deferred_accept)
         };
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
