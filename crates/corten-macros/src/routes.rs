@@ -610,7 +610,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 .map(route_tool_type_args)
                 .unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
-            let screen = if method.to_string() == "get" && route.data.is_some() { "true" } else { "false" };
+            let screen = if method.to_string() != "get" || route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
             let name = proc_macro::Literal::string(tool);
             let screen = Ident::new(screen, *at);

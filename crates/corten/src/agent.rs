@@ -519,13 +519,10 @@ where
             .map_err(ToolError::internal)?;
         request.extensions_mut().insert(crate::Signal::with_body_limit(body_limit));
         caller.__provide(request.extensions_mut());
-        eprintln!("derived route request {method} {path}");
         let response = methods.__tool_call(request, R::PATH).await;
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
             let status = response.status();
-            let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.unwrap_or_default();
-            eprintln!("derived route response {status}: {}", String::from_utf8_lossy(&body));
             return Err(__route_status_error(status, retry_after.as_ref()));
         }
         let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
@@ -1977,7 +1974,6 @@ impl<A: Send + 'static> Tools<A> {
             ToolError::InsufficientScope(_) => unreachable!("answered with a 403"),
             ToolError::Internal(error) => {
                 let error: &(dyn std::error::Error + 'static) = &*error;
-                eprintln!("derived tool internal error: {error}");
                 tracing::error!(tool = name, error, "corten: agent tool failed");
                 "internal error".into()
             }
