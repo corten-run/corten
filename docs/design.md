@@ -9405,9 +9405,9 @@ rules something out.
     nothing else in the log would say. Where an API's prefix holds the path and the API answers
     in the route's place, it names no route, as the line does.
 
-    It is a target of its own because the call is no client request: who counts `corten::access` events still counts those alone, and a filter on `corten::access`,
-    which a subscriber reads as a prefix, takes both or turns both off. It is not fields on the MCP
-    request's line, which would need the endpoint to hand them out through the stages and the app's
+    It is a target of its own because the call is no client request: who counts `corten::access`
+    events still counts those alone, and a filter on `corten::access`, which a subscriber reads as
+    a prefix, takes both or turns both off. It is not fields on the MCP request's line, which would need the endpoint to hand them out through the stages and the app's
     layers, on every request with the switch on, and which would put a second status and path beside
     the ones the line is about. It gives no size, since the route's answer is read into the tool's
     result, and names no caller, as a line names none. A closure tool's call sends no request, so it
