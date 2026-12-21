@@ -527,7 +527,7 @@ where
                 .headers()
                 .get(http::header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.starts_with("application/json"));
+                .is_some_and(|value| value.starts_with("application/json") || value.starts_with("application/problem+json"));
             let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
             let detail = json
                 .then(|| serde_json::from_slice::<Value>(&body).ok())
