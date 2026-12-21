@@ -1955,10 +1955,11 @@ the same deferral when served directly: the page
 `If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
-a redirect and the error page keep the ordinary path. Any other answer of a page scope that is
-given its lines in one pass (a handler's text, JSON or HTML with its type alone, for example)
-takes the scope's lines as one block the same way, to a `GET` that names no `If-None-Match` and
-accepts no coding, under the same gate; an answer whose request took a nonce keeps the
+a redirect and the error page keep the ordinary path for the document. Any other answer of a
+page scope that is given its lines in one pass (a handler's text or JSON with its type alone,
+for example, or its HTML where the policy gives a document no line of its own) takes the
+scope's lines as one block the same way, to a `GET` that names no `If-None-Match` and accepts
+no coding, under the same gate; an answer whose request took a nonce keeps the
 ordinary path, so its nonce is new each time.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which

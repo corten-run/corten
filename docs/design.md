@@ -3367,12 +3367,12 @@ rules something out.
     connection that closes: 1,740 of its 20,312 instructions, measured once the change was made). So
     a page scope's answer the pass takes (`Applied::ready`) now writes the scope's lines
     before `Cache-Control` from one block too (`Wire::lines`, the same compile as an API's):
-    under the same gate as the API's (the native server, a `GET`, no coding offered, a `200`, no
-    caller read or submit key drawn, a plain whole buffered body), on a request that names no
-    tag, as for the document, so a `304` and its tag are made from the whole map. The pass
-    already leaves to the stages a request that took its nonce, a style block's hash and a
-    document or worker's script the policy gives a line of its own, so the block holds no
-    per-request value: a nonce is drawn and written for each request as before. A page scope's
+    under the API's gate (the native server, no coding offered, a `200`, no caller read or submit
+    key drawn, a plain whole buffered body), but on a `GET` alone where an API's also takes a
+    `POST`, and on a request that names no tag, as for the document, so a `304` and its tag are
+    made from the whole map. The pass already leaves to the stages a request that took its
+    nonce, a style block's hash and a document or worker's script the policy gives a line of
+    its own, so the block holds no per-request value: a nonce is drawn and written for each request as before. A page scope's
     deferral holds its two blocks as indexes, with its `Cache-Control` read from the last of
     the scope's lines, so it takes no more room than an API's
     (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
@@ -4083,8 +4083,20 @@ rules something out.
     `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
     +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
-    no allocation rising and all 114 slots the same); measured (the text write's hosted count
-    at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
+    no allocation rising and all 114 slots the same);
+    measured (a page scope's other answers given its lines as one block, `bench/request-cost`,
+    `7e24a4b13c` against `1f5d4287cd`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50819131940/job/156861897089),
+    Callgrind, rustc 1.100.1, median of three counts: `close`, a page route's short text on a
+    connection that closes, 20,312 to 18,572 instructions a request, 1,740 fewer; the scope's
+    other buffered text, JSON and media answers about 1,765 fewer each; the page's document,
+    which already took its block, 14 to 18 more; no row above +0.112% (`cookie-path`, whose
+    `Set-Cookie` leaves it to the stages), no allocation or idle reading rising, and every
+    answer the same but for the build's shell key); reasoned (a page scope's block holds no
+    per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
+    taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
+    is still drawn and written for each request that takes one);
+    measured (the text write's hosted count at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
@@ -4260,7 +4272,8 @@ rules something out.
     Revisit a page scope's block for its other answers if the native writer and the stages
     disagree on their lines or their order, a stage after `Layer::secure` comes to read one of
     those lines or to put a per-request value among them, the pass comes to take an answer whose
-    nonce was taken, or `close` saves fewer than about 300 instructions a request by it.
+    nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
+    at `7e24a4b13c`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves

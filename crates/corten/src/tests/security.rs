@@ -2482,7 +2482,8 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
 #[test]
 fn a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire() {
     use crate::security::{Deferral, Wire};
-    assert_eq!(std::mem::size_of::<Option<Deferral>>(), std::mem::size_of::<Wire>());
+    let (deferral, wire) = (std::mem::size_of::<Option<Deferral>>(), std::mem::size_of::<Wire>());
+    assert!(deferral <= wire, "a scope's deferral takes {deferral} bytes, an API's wire {wire}");
 }
 
 #[test]

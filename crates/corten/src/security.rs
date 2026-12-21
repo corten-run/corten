@@ -1541,7 +1541,11 @@ impl Deferral {
     pub(crate) fn ready<'a>(&'a self, lines: &'a Lines, tagged: bool) -> Option<(PolicyIndex, &'a HeaderValue)> {
         match self {
             Deferral::Api(wire) => Some((wire.run, &wire.cache)),
-            Deferral::Page { lines: Some(run), .. } if !tagged => lines.0.last().map(|(_, cache)| (*run, cache)),
+            Deferral::Page { lines: Some(run), .. } if !tagged => {
+                // `Wire::lines` compiled a block only from lines that end with `Cache-Control`.
+                debug_assert!(lines.0.last().is_some_and(|(name, _)| name == header::CACHE_CONTROL));
+                lines.0.last().map(|(_, cache)| (*run, cache))
+            }
             Deferral::Page { .. } => None,
         }
     }
