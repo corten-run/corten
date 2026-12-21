@@ -9,6 +9,7 @@
 // `shown` and `context` never call back, and `call` and `openLink` reject, so a component a page
 // and a view share needs no branch.
 import { EMBED } from "./full.js";
+import { fragmentOf } from "./fragment.js";
 
 /** The specification this speaks. */
 const PROTOCOL = "2026-01-26";
@@ -205,15 +206,13 @@ if (HOST) {
     if (!link || event.defaultPrevented) return;
     // A fragment of this document scrolls the view, as on a page, but in script: a host whose
     // proxy loads the view with `srcdoc` would have the browser navigate the frame to the proxy's
-    // URL, which the sandbox refuses. The target is found as the browser finds it: an id, then an
-    // `<a name>`, then the top for `#` and `#top`. Since nothing navigates, `:target` is not set.
+    // URL, which the sandbox refuses. The target is found as the browser finds it: an id or
+    // `<a name>`, first as written and then percent-decoded as UTF-8, then the top for `#` and
+    // `#top`. Since nothing navigates, `:target` is not set.
     if (href.startsWith("#")) {
       event.preventDefault();
-      let id = href.slice(1);
-      try {
-        id = decodeURIComponent(id);
-      } catch {}
-      const found = id ? (document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`)) : null;
+      const id = href.slice(1);
+      const found = fragmentOf(id);
       // HTML, SVG and MathML elements have `focus`; `Element` does not say so.
       const target = /** @type {(Element & { focus?: HTMLElement["focus"] }) | null} */ (found);
       if (target) {
