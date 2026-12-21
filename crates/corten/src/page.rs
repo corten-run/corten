@@ -273,7 +273,7 @@ impl Mode {
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
         let html = || accept.map_or(false, |accept| accept.to_str().ok().is_some_and(|accept| accept.starts_with("text/html") || accept.contains("text/html")));
-        ((asked, check_html && asked.0 == Mode::Document && html()), accept, more)
+        ((asked, check_html && !asked.1 && asked.0 == Mode::Document && html()), accept, more)
     }
 }
 
