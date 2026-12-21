@@ -524,7 +524,8 @@ where
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
             let status = response.status();
-            eprintln!("derived route response {status}");
+            let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.unwrap_or_default();
+            eprintln!("derived route response {status}: {}", String::from_utf8_lossy(&body));
             return Err(__route_status_error(status, retry_after.as_ref()));
         }
         let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
