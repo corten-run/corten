@@ -550,10 +550,9 @@ fn markup_whose_readings_read_the_same_tags_again_is_refused_in_time() {
     // Each reading starts after a "]]>" or at a "</textarea" and reads a tag whose quoted values
     // hide every later one, on to the document's end: in the square of its length, read whole.
     let started = std::time::Instant::now();
-    for markup in [
-        format!("<![CDATA[><a' z='{}", "]]><![CDATA[><a' z='".repeat(20_000)),
-        "<textarea><a' z='</textarea>".repeat(20_000),
-    ] {
+    for markup in
+        [format!("<![CDATA[><a' z='{}", "]]><![CDATA[><a' z='".repeat(20_000)), "<textarea><a' z='</textarea>".repeat(20_000)]
+    {
         let error = written(&[], crate::raw(&markup)).err().unwrap_or_else(|| panic!("{} was not refused", &markup[..40]));
         assert!(error.contains("reads of its length to check"), "{error}");
     }
