@@ -544,7 +544,8 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     });
     // The area takes the image's clicks, so Playwright would say it covers the image.
     await view.click("#smoke-area", { force: true });
-    for (const id of ["svg", "xlink", "both", "xlink-fragment"]) await view.click(`#smoke-${id}`);
+    // A click the script does not take navigates the frame, and the next link is gone with the view.
+    for (const id of ["svg", "xlink", "both", "xlink-fragment"]) await view.click(`#smoke-${id}`, { timeout: 3000 }).catch(() => {});
     await page.waitForFunction(() => /** @type {any} */ (window).__host.links.length > 4, null, { timeout: 3000 }).catch(() => {});
     await page.waitForTimeout(300);
     const others = await state().then((s) => s.links.slice(1));
@@ -554,7 +555,7 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     check(
       `${name}: an area's link and SVG's, by href or xlink:href, go to the host, and an xlink:href fragment scrolls the view`,
       others.join() === ["area", "svg", "xlink", "both"].map((path) => new URL(`/items/${path}`, origin ?? "").href).join() && scrolled === true,
-      `${others.join()}; scrolled ${scrolled}`,
+      `${others.join()}; scrolled ${scrolled}; at ${view.url()}`,
     );
     const forms = await view.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));
