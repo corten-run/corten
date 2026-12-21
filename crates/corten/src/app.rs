@@ -4553,7 +4553,7 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
         // Read only for a message to an MCP endpoint, a `POST` (`crate::agent::sent`), so no
-        // other request carries it, and none to an app without a route tool.
+        // other request carries it, and none to an app that has no route tool and no layer of its own.
         #[cfg(feature = "agent")]
         if *req.method() == http::Method::POST && C::route_tools(&self.connection) {
             req.extensions_mut().insert(crate::client::ForwardInfo::of::<T>());

@@ -18679,7 +18679,10 @@ rules something out.
     app with middleware of its own (one that writes six caching headers) a route is 18,704.6 and 27
     against 18,712.1 and 27, and a closure tool's call 32,566.2 and 58 against 32,497.2 and 58. An
     ordinary request on a connection `serve_wrapped_with` serves, in a build with `agent`, is
-    17,237.3 and 11 against 17,238.7 and 11. A call to a route tool
+    17,237.3 and 11 against 17,238.7 and 11 (a `GET` to an app with no layer; a `POST` on such a
+    connection to an app with an `App::layer`, or to a service of the app's own, also carries the
+    way to copy the value, which cost every request about 211 instructions in the draft below and
+    was not counted for these). A call to a route tool
     is a closure tool's call and a request to its route: 34,434.2 and 64 for a `GET`, 39,623.7
     and 79 for a JSON `POST` and 40,449.5 and 79 for a form's. With one header it forwards
     (`MCP_FORWARD`, as a client's `Host`, which every HTTP/1.1 request carries, or its
@@ -18708,9 +18711,11 @@ rules something out.
     `GET /derived/items/1` or `DELETE /derived-api/things/2`. That cost is followed in
     [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
     An endpoint without a route tool, which main has, is of the kind whose cycles CONTRIBUTING asks
-    for, since no case of the Request Cost kit sends an MCP message: the maintainer decided on these
-    counts alone that its at most 0.504% more instructions a call, with no allocation more, are
-    small enough to accept without a cycle reading, so what they cost in cycles is not known.
+    for, since no case of the Request Cost kit sends an MCP message, and so are the `POST`s above
+    that carry the way to copy a connection's value: by the maintainer's rule that a tiny change in
+    instructions needs no cycle reading, applied here on 2026-12-21, a call's at most 0.504% more,
+    with no allocation more, and those `POST`s' about 211 are accepted on the counts, so what
+    they cost in cycles is not known.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
@@ -18753,7 +18758,9 @@ rules something out.
     `Dispatch::bind_route_tools`, by which a call goes through its worker's own routes, and
     the router's call to `agent::sent` in `crates/corten/src/router.rs`, `ForwardInfo` and
     `forwarded_info` in `crates/corten/src/client.rs`, the generation in
-    `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, the
+    `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, at
+    `7fe17c1615`, those of `crates/corten` again, with the cases of a connection value an app's own
+    loop inserts and of an app with a layer; 2026-12-21, the
     counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
     `fef01d5a32`.
