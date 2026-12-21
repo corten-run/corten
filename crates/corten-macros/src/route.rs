@@ -12,7 +12,7 @@ use proc_macro::{Delimiter, Group, Ident, Span, TokenTree};
 
 use crate::{
     derive::{named_fields, parse, string, Field, Item},
-    tokens::{err, is_ident, is_punct, q, string_value, Error},
+    tokens::{err, is_ident, is_punct, literal, q, string_value, Error},
 };
 
 pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
