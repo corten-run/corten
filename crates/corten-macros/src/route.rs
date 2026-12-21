@@ -296,9 +296,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
                 type Params = ();
                 type Path = ();
                 fn __read(_: (), _: &str) -> ::core::result::Result<Self::Params, ::corten::form::FormError> { Ok(()) }
-                #[cfg(feature = \"types\")]
                 fn __tool_schema() -> ::serde_json::Value { ::serde_json::json!({ \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false }) }
-                #[cfg(feature = \"types\")]
                 fn __tool_path(_: &::serde_json::Value, _: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> { Ok(__A4.to_owned()) }
             }",
             &[

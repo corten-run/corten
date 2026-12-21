@@ -3972,15 +3972,13 @@ pub trait FromUrl {
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
     /// The MCP tool schema and URL builder emitted for route-derived tools. Not an application
-    /// surface; the route derive supplies these only when the `types` feature (and therefore the
-    /// agent feature) is enabled.
-    #[cfg(feature = "types")]
+    /// surface; the route derive supplies these for every route so an application feature set
+    /// cannot silently fall back to an empty tool path.
     #[doc(hidden)]
     fn __tool_schema() -> serde_json::Value {
         serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
-    #[cfg(feature = "types")]
     #[doc(hidden)]
     fn __tool_path(_: &serde_json::Value, _: &serde_json::Value) -> Result<String, String> {
         Err("this route has no derived tool path".into())
