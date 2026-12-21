@@ -18464,8 +18464,9 @@ rules something out.
     imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
-    promises, a link's click (but a `#fragment`'s, which scrolls in script using HTML's potential
-    indicated-element lookup since a view loaded by
+    promises, a link's click (an `<a href>`'s, an `<area href>`'s, or SVG's `<a>`'s by its `href` or
+    `xlink:href`, in an open shadow tree too; but a `#fragment`'s, which scrolls
+    in script using HTML's potential indicated-element lookup since a view loaded by
     `srcdoc` would leave its document for one) becomes `ui/open-link` read against the app's
     origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
     writes. On a page the module is served like `corten/keys` and does nothing, since only the
@@ -18511,7 +18512,8 @@ rules something out.
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
     tool's input and result, a failed result and a failed call, a second tool called, a cancelled
     and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
-    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    the view drawn in standards mode (`compatMode`), links (an `<a>`'s, an `<area>`'s and an
+    SVG `<a>`'s by `href` and by `xlink:href`, and one in a shadow tree) and `openLink` through the host, a
     fragment link scrolled to and focusing its target in script, with the view written by the proxy
     and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
     no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
@@ -18549,7 +18551,9 @@ rules something out.
     at `1d73cf122d`, the origin rule ported to JavaScript against Node's WHATWG `URL` on 277,499
     random hosts of digits, `a` to `g`, `x` and dots, with no disagreement, and the markup scan
     traced against the HTML tokenizer's states and CSS Syntax, with no input found that loads past
-    it (the CSP premises were reasoned from the specification, not run in a browser for this change).
+    it (the CSP premises were reasoned from the specification, not run in a browser for this change);
+    2026-12-21, at `93028ea7e0`, the `<area>`, SVG and shadow-tree links in `examples/card-market/smoke.mjs`, in
+    Chromium, Firefox and WebKit.
 
 95. <a id="choice-route-tools"></a>**A route can be an MCP tool, and a call to it is a request to the route through the app's own routes and stages.**
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
