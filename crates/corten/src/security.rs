@@ -1456,12 +1456,19 @@ impl PolicyIndex {
     }
 }
 
-/// A block as the native writer takes it (`crate::h1::head::write`).
+/// A block as the native writer takes it (`crate::h1::head::write`), in two registers.
 #[derive(Clone, Copy)]
 pub(crate) struct Block<'a> {
-    pub(crate) lines: &'a [u8],
+    pub(crate) policy: &'a DeferredPolicy,
     /// The lines end with the scope's `Cache-Control`, which the answer's map then lacks.
     pub(crate) settled: bool,
+}
+
+impl<'a> Block<'a> {
+    #[inline]
+    pub(crate) fn lines(self) -> &'a [u8] {
+        self.policy.as_bytes()
+    }
 }
 
 #[derive(Clone, Default)]
