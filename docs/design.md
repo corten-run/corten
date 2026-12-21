@@ -4108,12 +4108,12 @@ rules something out.
     unchanged within the count (`screen-browser-404` 28,625 to 28,624, `screen-other-404`
     23,559 unchanged, `without-browser-404` 28,625 unchanged, `sign-in-browser` 25,585 to
     25,585, `json` 14,149 unchanged, `text` 13,897 to 13,896 and `get-browser` 19,244
-    unchanged); `page` was 27,135 unchanged and `page-browser` 208,549 to 208,565. The
+    unchanged), `page` was 27,135 unchanged and `page-browser` 208,549 to 208,565. The
     allocations were unchanged on all measured rows. The in-process `router_cost` rows, with
     the two request windows subtracted and divided by 1,000, were parameter 10,975.980 to
-    10,975.980, API 8,331.936 to 8,332.027 and POST 11,203.128 to 11,201.846; that fixture
+    10,975.980, API 8,331.936 to 8,332.027 and POST 11,203.128 to 11,201.846, and that fixture
     has no global allocator and so has no allocation count. The answer files' `Vary` lines were
-    identical, with no duplicate line added; only generated shell and connection digests differed.
+    identical, with no duplicate line added, and only generated shell and connection digests differed.
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
