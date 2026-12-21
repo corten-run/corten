@@ -18473,7 +18473,8 @@ rules something out.
     as it is made (`Dispatch::bind_route_tools` and `Reentry` in `crates/corten/src/router.rs`): a
     copy that shares each route's path, handlers and stages with the routes that answer the MCP
     request, under `App::per_core` the worker's own, whose route paths its own requests write
-    their counts on. The path must reach the same route, which then runs its entry's stages and middleware as a client's request does (the app's middleware and its area's
+    their counts on (inside an `App::layer` or the access log the workers share one set of routes,
+    for a call as for any request). The path must reach the same route, which then runs its entry's stages and middleware as a client's request does (the app's middleware and its area's
     or API's, its deadline, the security policy and the route's `without(..)`, with the app's
     shared state), each middleware seeing the route's method, URL, body and `MatchedPath`, so a
     middleware that decides by route or method decides for the call. The MCP request went through
@@ -18526,7 +18527,8 @@ rules something out.
     every path) but those that
     frame, encode, describe (a digest, language or range), negotiate or make conditional the MCP
     request's own body and answer and those of MCP and Corten's runtime, and the client's
-    `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), as the router found both
+    `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it: one an app's own connection
+    loop inserts comes without the means to copy it, and its route finds none), as the router found both
     before the stages and any middleware run (`agent::Sent` too, so one a middleware sets on the
     MCP request does not reach the route), and nothing else of the
     MCP request's extensions (what an `App::layer`, a middleware or Corten's stages put there: the
@@ -18539,9 +18541,9 @@ rules something out.
     the message calls a route tool, so this is done for every message. Only the connection knows its
     value's type, so the request says how to copy it (`client::ForwardInfo`, a function pointer in
     its extensions): a `POST` alone does, as a message is one, and only to an app with a route
-    tool, which its router notes as the routes are made and keeps inside the app's layers and
-    access log. A service of the app's own (`Server::serve_wrapped_with`) may hold a router with
-    such a tool where Corten cannot see it, so each of its `POST`s says so. A call borrows its
+    tool, which its router notes as the routes are made. A layer (`App::layer`) or a service
+    (`Server::serve_wrapped_with`) of the app's own may answer from a router with such a tool where
+    Corten cannot see it, so each `POST` to an app with a layer, or to such a service, says so. A call borrows its
     endpoint's routes and its tool's input to send its request, and takes no count on either: by
     reading the code, neither a message nor a call reads or writes anything other threads share
     that an MCP message on main, or a client's own request to the route, does not. Every other route,
@@ -18670,7 +18672,7 @@ rules something out.
     main's `route` counts, 4 fewer over the 1,000 requests:
     a call to a closure tool is 24,330.5 instructions and 51 allocations against main's 24,247.0
     and 51, 83.5 (0.34%) more, one whose tool takes the caller 27,594.8 and 57 against 27,456.5
-    and 57, 138.3 (0.50%) more, a refused call 27,057.2 and 56 against 26,994.1 and 56, a call to a
+    and 57, 138.3 (0.504%) more, a refused call 27,057.2 and 56 against 26,994.1 and 56, a call to a
     tool the endpoint does not have 24,695.0 and 49 against 24,640.8 and 49, and `tools/list`
     60,865.6 and 159 (main's test has no such case); a route alone is 10,460.8 and 20 against
     10,463.9 and 20, and one that takes its caller 13,301.8 and 26 against 13,302.3 and 26; in an
@@ -18703,8 +18705,12 @@ rules something out.
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, fails on `326691ad30`
     (run there with the mark's column taken out of what its middleware records, as that commit
     has no `ToolCall`): the app's middleware saw `POST /derived/mcp` twice and never the routes'
-    `GET /derived/items/1` or `DELETE /derived-api/things/2`. The cost is followed in
+    `GET /derived/items/1` or `DELETE /derived-api/things/2`. That cost is followed in
     [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
+    An endpoint without a route tool, which main has, is of the kind whose cycles CONTRIBUTING asks
+    for, since no case of the Request Cost kit sends an MCP message: the maintainer decided on these
+    counts alone that its at most 0.504% more instructions a call, with no allocation more, are
+    small enough to accept without a cycle reading, so what they cost in cycles is not known.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the

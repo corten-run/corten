@@ -1150,8 +1150,8 @@ pub struct Router {
     /// Whether this is the router a server calls, outside every layer: it alone empties a `HEAD`'s
     /// body and says its length, after the layers have had the answer, as axum's did.
     edge: bool,
-    /// Whether an MCP endpoint with a route tool is among its routes ([`Entry::sent`]), inside
-    /// its layers too: a connection with a value of its own then says how to copy it, for a call
+    /// Whether an MCP endpoint with a route tool is among its routes ([`Entry::sent`]), or may be
+    /// in a router one of the app's own layers answers from ([`Router::layer`]): a connection with a value of its own then says how to copy it, for a call
     /// to forward (`crate::client::ForwardInfo`).
     #[cfg(feature = "agent")]
     route_tools: bool,
@@ -1524,7 +1524,14 @@ impl Router {
         <L::Service as tower_service::Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as tower_service::Service<Request>>::Future: Send + 'static,
     {
-        self.around(true, |inside| Arc::new(Around(layer.layer(inside))))
+        #[cfg_attr(not(feature = "agent"), allow(unused_mut))]
+        let mut layered = self.around(true, |inside| Arc::new(Around(layer.layer(inside))));
+        // The layer is the app's own code, which may answer from another router with such a tool.
+        #[cfg(feature = "agent")]
+        {
+            layered.route_tools = true;
+        }
+        layered
     }
 
     /// This router inside `outer`, which takes over as the [edge](Router::edge) or leaves it to
@@ -1564,7 +1571,8 @@ impl Router {
 /// routes gives its own as it is made ([`Dispatch::bind_route_tools`]) and a call borrows. They
 /// share each route's path with the routes that answered the MCP request, which under
 /// [`crate::App::per_core`] is the worker's own ([`Router::for_worker`]), so a call writes its
-/// count there, as the worker's requests do, not on a path every worker shares.
+/// count there, as the worker's requests do, not on a path every worker shares; inside a layer or
+/// the access log the workers share one set of routes, for a call as for any request.
 #[cfg(feature = "agent")]
 pub(crate) struct Reentry(Dispatch);
 

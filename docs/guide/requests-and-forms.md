@@ -383,7 +383,7 @@ alone (an `x-client: verified` after a check it makes there) reaches the route t
 client's own request to that route would not carry. Add such a header in middleware, or on every
 path. Those that frame, encode, describe (a digest,
 language or range) or negotiate the MCP request's own body and answer stay behind; the client's
-address and the connection's value go too. So `Caller<T>`, `Option<Caller<T>>` and
+address and the value `serve_wrapped_with` gave the connection go too. So `Caller<T>`, `Option<Caller<T>>` and
 `Caller::find` read the same caller over MCP as over HTTP. A call's result is for its caller alone.
 
 The call runs every middleware the route's request meets, the app's and the route's area's or
@@ -432,7 +432,9 @@ endpoint's path and never decides for the call: put a check that guards a route 
 `DELETE`, an admin prefix) in middleware, which does. What those layers or a middleware put in the
 MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
 and the connection's value (`ConnectionInfo`) go with the call, as the router found them before
-any middleware ran, so one a middleware sets on the MCP request does not reach the route.
+any middleware ran, so one a middleware sets on the MCP request does not reach the route. Nor does
+a `ConnectionInfo` an app's own connection loop inserts, which Corten cannot copy: a route that
+needs one refuses the tool's call, so serve such an app with `serve_wrapped_with`.
 
 What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
 bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's

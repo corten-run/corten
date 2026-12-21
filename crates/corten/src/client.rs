@@ -49,7 +49,9 @@ use crate::{app::Bound, Error, Signal};
 /// A handler of a documented API may take either; it adds nothing to the document.
 /// An app's own connection loop or a test may insert `ConnectionInfo(value)` in the request's
 /// extensions. Read it with the extractor or `of`, not directly from extensions, so a read
-/// makes the answer private there too.
+/// makes the answer private there too. A value inserted so does not go with a route-derived MCP
+/// tool's call (`corten::agent::Tools::from_route`), whose route then finds none: only the value
+/// `serve_wrapped_with` gives does.
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo<T>(pub T);
 

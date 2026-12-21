@@ -2367,8 +2367,10 @@ impl<A: Send + 'static> Tools<A> {
     /// answers a data client, and a call is a request to the route, sent through the app's routes
     /// and the route's stages (its deadline and policy, and the app's and its area's or API's
     /// middleware) as a client's request to it would be, with the headers the client sent the
-    /// endpoint (not one a middleware added), so the route's own [`Identify`](crate::Identify) finds
-    /// its caller. Every middleware sees the call as its route's request, marked [`ToolCall`], by
+    /// endpoint (not one a middleware added), the client's address and the value
+    /// [`crate::serve_wrapped_with`] gave its connection, so the route's own
+    /// [`Identify`](crate::Identify) finds its caller. A [`crate::ConnectionInfo`] an app's own
+    /// connection loop inserted does not go with the call: its route finds none. Every middleware sees the call as its route's request, marked [`ToolCall`], by
     /// which a limit the MCP request that asked for it went through too (a rate limit of each
     /// client's requests) can tell the two apart; a limit of the route's or the method's requests,
     /// which the MCP request never met, counts and limits the call. An
@@ -3933,11 +3935,20 @@ mod tests {
         let (status, _, body) = send(&app().router(), req).await;
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!((status, &body["result"]["structuredContent"]["value"]), (StatusCode::OK, &json!("203.0.113.9")), "{body}");
+        // Corten cannot copy a value such a loop inserts, so the route finds none and refuses.
+        let message = call("where.get", json!({})).to_string();
+        let mut req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(message)).unwrap();
+        req.extensions_mut().insert(crate::PeerAddr(std::net::SocketAddr::from(([203, 0, 113, 9], 4711))));
+        req.extensions_mut().insert(crate::ConnectionInfo("own loop"));
+        let (_, _, body) = send(&app().router(), req).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert!(!body.to_string().contains("own loop"), "{body}");
     }
 
     /// A request on a connection with a value says how a route tool's call copies it only where an
-    /// MCP message may: a `POST` to an app with a route tool, or to a service of the app's own,
-    /// which may hold such an app. Any other request carries the value alone.
+    /// MCP message may: a `POST` to an app with a route tool, or to a layer or a service of the
+    /// app's own, which may hold such an app. Any other request carries the value alone.
     #[tokio::test]
     async fn only_a_post_to_an_app_with_a_route_tool_says_how_to_copy_the_connection_s_value() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3950,7 +3961,7 @@ mod tests {
         let plain = || crate::App::new(crate::Routes::from(table()));
         let routed = || crate::App::new(crate::Routes::from(table().route("/mcp", tools())));
         let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
-        for (case, posted) in [("plain", "true false"), ("routed", "true true"), ("own", "true true")] {
+        for (case, posted) in [("plain", "true false"), ("routed", "true true"), ("layered", "true true"), ("own", "true true")] {
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -3960,6 +3971,10 @@ mod tests {
             let server = match case {
                 "plain" => tokio::spawn(crate::app::run_wrapped_with(listeners, step, plain(), stopped)),
                 "routed" => tokio::spawn(crate::app::run_wrapped_with(listeners, step, routed(), stopped)),
+                "layered" => {
+                    let app = plain().layer(tower::layer::util::Identity::new());
+                    tokio::spawn(crate::app::run_wrapped_with(listeners, step, app, stopped))
+                }
                 _ => tokio::spawn(crate::Server::default().serve_wrapped_with(listeners, step, routed().router(), stopped)),
             };
             for (method, expected) in [("GET", "true false"), ("POST", posted)] {
