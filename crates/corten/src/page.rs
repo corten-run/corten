@@ -257,7 +257,19 @@ impl Mode {
         } else {
             Mode::said(headers.get(MODE_HEADER), || first_accept)
         }.0;
-        let accepts_html = asked.0 == Mode::Data && admits_html(first_accept, accepts);
+        let accepts_html = if asked.0 != Mode::Data {
+            false
+        } else if let Some(first) = first_accept {
+            if may_name_html(first.as_bytes()) {
+                admits_html(Some(first), accepts)
+            } else if let Some(next) = accepts.next() {
+                admits_html(Some(next), accepts)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if asked != (Mode::Document, false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             ((Mode::Document, false), false)
         } else {
