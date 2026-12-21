@@ -1899,7 +1899,9 @@ impl MatchedPath {
         (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
     }
 
-    #[inline]
+    // Always: `Reentry::answer` calls it too, and the router's own call, on every request, keeps
+    // it inlined.
+    #[inline(always)]
     fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>, head: HeadRoute) -> Self {
         let path = uri.path();
         let base = path.as_ptr() as usize;

@@ -496,18 +496,20 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
-    fn of(head: Head, sent: &HeaderMap) -> Forward {
-        let mut headers = HeaderMap::with_capacity(sent.len());
+    fn of(head: &Head, sent: &HeaderMap) -> Forward {
+        // Room for the three the route's request then says of itself (`Accept`, and its body's type
+        // and length), so it does not grow for them.
+        let mut headers = HeaderMap::with_capacity(sent.len() + 3);
         for (name, value) in sent {
             if forwarded(name) {
                 headers.append(name.clone(), value.clone());
             }
         }
-        let mut extensions = head.info.unwrap_or_default();
+        let mut extensions = head.info.clone().unwrap_or_default();
         if let Some(peer) = head.peer {
             extensions.insert(peer);
         }
-        Forward { version: head.version, origin: head.origin, headers, extensions, shared: head.shared }
+        Forward { version: head.version, origin: head.origin.clone(), headers, extensions, shared: head.shared.clone() }
     }
 }
 
@@ -1127,11 +1129,13 @@ fn route_request(input: &RouteInput, args: Value, forward: Forward) -> Result<cr
 const PROBLEM_LIMIT: usize = 64 * 1024;
 
 /// Whether a response's `Content-Type` is the media type `media` (its parameters aside, in any case).
+/// Read as bytes: a media type is ASCII, and the whitespace around one is a space or a tab.
 fn is_media(headers: &HeaderMap, media: &str) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(media))
+    headers.get(header::CONTENT_TYPE).is_some_and(|value| {
+        let value = value.as_bytes();
+        let end = value.iter().position(|&byte| byte == b';').unwrap_or(value.len());
+        value[..end].trim_ascii().eq_ignore_ascii_case(media.as_bytes())
+    })
 }
 
 /// A route tool's call: its request sent through the app's routes to its route, through the
@@ -1195,7 +1199,7 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
     };
     let mut challenges = parts.headers.get_all(header::WWW_AUTHENTICATE).iter().filter_map(crate::Challenge::read);
     match parts.status {
-        StatusCode::UNAUTHORIZED => Ran::Unauthorized(Unauthorized { challenge: challenges.next(), message: detail }),
+        StatusCode::UNAUTHORIZED => Ran::Unauthorized(Box::new(Unauthorized { challenge: challenges.next(), message: detail })),
         StatusCode::FORBIDDEN => {
             match challenges
                 .find(|challenge| challenge.is_bearer() && challenge.get("error").as_deref() == Some("insufficient_scope"))
@@ -1246,8 +1250,9 @@ struct Unauthorized {
 enum Ran {
     Tool(ToolError),
     Corten(ToolError),
-    /// A route tool's route answered 401: the endpoint's 401.
-    Unauthorized(Unauthorized),
+    /// A route tool's route answered 401: the endpoint's 401. Boxed, so the result every tool's
+    /// call carries stays as small as it was without it.
+    Unauthorized(Box<Unauthorized>),
     /// A route tool's route answered 403 for a scope, which it names when it can be sent: the
     /// endpoint's 403 for it.
     Scope(Option<String>),
@@ -2287,8 +2292,9 @@ impl<A: Send + 'static> Tools<A> {
     /// The answer to a request whose caller is known: its body read, then its message.
     async fn answer(&self, parts: http::request::Parts, body: crate::http::Body, caller: A) -> Response {
         // What a route tool's call forwards beyond the headers, read before the head is dropped;
-        // nothing for an endpoint without one. Nothing is allocated for it, so a message that is
-        // no call to a route tool pays only these reads.
+        // nothing for an endpoint without one. Nothing is allocated for it, and it is lent, not
+        // moved, to the message's handling, so a message that is no call to a route tool pays only
+        // these reads.
         let head = self.routes.then(|| Head::of(&parts));
         // Only the headers go on: the rest of the head is dropped before the body is read,
         // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
@@ -2301,12 +2307,12 @@ impl<A: Send + 'static> Tools<A> {
             Err(error) => return error.into_response(),
         };
         match crate::extract::whole(body, limit).await {
-            Ok(body) => self.handle(headers, &body, caller, head).await,
+            Ok(body) => self.handle(headers, &body, caller, head.as_ref()).await,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<Head>) -> Response {
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<&Head>) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -2430,7 +2436,8 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The endpoint's 401 for a route tool's route that refused its caller as unknown: with the
     /// challenge the route sent, completed as the endpoint's are, or the endpoint's own.
-    fn unauthorized(&self, id: Value, Unauthorized { challenge, message }: Unauthorized, headers: &HeaderMap) -> Response {
+    fn unauthorized(&self, id: Value, unauthorized: Box<Unauthorized>, headers: &HeaderMap) -> Response {
+        let Unauthorized { challenge, message } = *unauthorized;
         let challenge = challenge.map_or_else(|| self.own_challenge(), |challenge| self.completed(challenge));
         self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, headers)
     }
@@ -2542,7 +2549,7 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The call's `result`, as JSON text, for `caller`, and whether a route tool's route answered it
     /// (for the caller its `Identify` found from what the request forwarded).
-    async fn call(&self, caller: A, params: Value, headers: &HeaderMap, head: Option<Head>) -> Result<(String, bool), CallError> {
+    async fn call(&self, caller: A, params: Value, headers: &HeaderMap, head: Option<&Head>) -> Result<(String, bool), CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -2556,7 +2563,8 @@ impl<A: Send + 'static> Tools<A> {
             // copied here, for a call that reaches a route tool alone.
             ToolHandler::Route(handler) => {
                 let head = head.expect("an endpoint with a route tool keeps the head");
-                (handler(args, Forward::of(head, headers)).await, true)
+                let forward = Forward::of(head, headers);
+                (handler(args, forward).await, true)
             }
         };
         match result {
@@ -2684,7 +2692,7 @@ enum CallError {
     /// known.
     InsufficientScope(Option<String>),
     /// A route tool's route answered 401: the endpoint's 401, with the route's challenge or its own.
-    Unauthorized(Unauthorized),
+    Unauthorized(Box<Unauthorized>),
     /// A call the endpoint cannot make (no tool, an unknown one, arguments that are not an
     /// object) or whose output it cannot write: a JSON-RPC error, answered by [`rpc_error`] alone.
     Rpc(i64, String),

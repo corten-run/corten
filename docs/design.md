@@ -18429,7 +18429,7 @@ rules something out.
     checks any, Corten neither widening it nor issuing another, so the route takes a token issued
     for the endpoint's resource or refuses it; one that reads a session cookie finds a caller
     only when the MCP request carries that cookie. A route that refuses its caller answers the
-    call with the endpoint's HTTP status, as Choice 93 makes the endpoint's own refusal, so a
+    call with the endpoint's HTTP status, as [Choice 93](#choice-tool-caller) makes the endpoint's own refusal, so a
     client learns where to get a token (MCP's authorization spec asks a 401 of a request without
     a valid token): a 401 is the endpoint's 401, with the challenge the route sent when it is in
     the form `Challenge::param` writes, or the endpoint's own (a cookie route's sign-in comes back
