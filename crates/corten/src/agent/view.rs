@@ -139,51 +139,98 @@ fn what(element: &str) -> &'static str {
 }
 
 /// What in a component's stylesheet (as written into the document) its policy would refuse: a
-/// `url(..)` or an `image-set(..)` string that is not a `data:` URL, or an `@import`. A view loads
-/// nothing, so an image or a font in its stylesheet is a `data:` URL.
+/// `url(..)`, or the image of an `image-set(..)` entry, that is not a `data:` URL or a reference
+/// to the document's own element (`url(#clip)`), or an `@import`. What a comment or a string
+/// (`content: "url("`) says is not read. A view loads nothing, so an image or a font in its
+/// stylesheet is a `data:` URL.
 pub(crate) fn css_loads(css: &str) -> Option<String> {
-    // Comments are not read: what one says loads nothing.
-    let mut text = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(open) = rest.find("/*") {
-        text.push_str(&rest[..open]);
-        rest = rest[open + 2..].find("*/").map_or("", |end| &rest[open + 2 + end + 2..]);
+    // The stylesheet without its comments, and which of its bytes are inside a string.
+    let (mut text, mut quoted) = (String::with_capacity(css.len()), Vec::with_capacity(css.len()));
+    let mut quote: Option<char> = None;
+    let mut skip_to = 0;
+    let mut chars = css.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if at < skip_to {
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    if let Some((_, next)) = chars.next() {
+                        text.push(c);
+                        text.push(next);
+                        quoted.extend(std::iter::repeat_n(true, c.len_utf8() + next.len_utf8()));
+                    }
+                    continue;
+                }
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if css[at..].starts_with("/*") => {
+                skip_to = css[at + 2..].find("*/").map_or(css.len(), |end| at + 2 + end + 2);
+                continue;
+            }
+            None => {}
+        }
+        text.push(c);
+        // The closing quote counts as inside, the opening one too.
+        quoted.extend(std::iter::repeat_n(quote.is_some() || c == '"' || c == '\'', c.len_utf8()));
     }
-    text.push_str(rest);
     let lower = text.to_ascii_lowercase();
-    let data = |value: &str| {
+    let code = |at: usize| !quoted[at];
+    let fine = |value: &str| {
         let value = value.trim().trim_matches(['"', '\'']).trim_start();
-        value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        value.starts_with('#') || value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
     };
-    if lower.contains("@import") {
+    if lower.match_indices("@import").any(|(at, _)| code(at)) {
         return Some("an @import".into());
     }
-    for (at, _) in lower.match_indices("url(") {
+    for (at, _) in lower.match_indices("url(").filter(|&(at, _)| code(at)) {
         let inner = &text[at + 4..];
-        let value = &inner[..inner.find(')').unwrap_or(inner.len())];
-        if !data(value) {
+        let value = match inner.trim_start().chars().next() {
+            Some(q @ ('"' | '\'')) => {
+                let from = inner.len() - inner.trim_start().len() + 1;
+                &inner[..from + inner[from..].find(q).map_or(inner.len() - from, |end| end + 1)]
+            }
+            _ => &inner[..inner.find(')').unwrap_or(inner.len())],
+        };
+        if !fine(value) {
             return Some(format!("url({})", value.trim()));
         }
     }
-    for (at, _) in lower.match_indices("image-set(") {
-        let inner = &text[at + 10..];
-        let (mut depth, mut end) = (1, inner.len());
-        for (i, c) in inner.char_indices() {
+    for (at, _) in lower.match_indices("image-set(").filter(|&(at, _)| code(at)) {
+        // Each entry, split at its top-level commas: its image is its first token, a string or a
+        // `url(..)` (read above); what follows (`1x`, `type("image/png")`) is not loaded.
+        let from = at + "image-set(".len();
+        let (mut depth, mut entry) = (0usize, from);
+        let mut entries = Vec::new();
+        for (i, c) in text[from..].char_indices().map(|(i, c)| (from + i, c)) {
+            if quoted[i] {
+                continue;
+            }
             match c {
                 '(' => depth += 1,
+                ')' if depth == 0 => {
+                    entries.push(&text[entry..i]);
+                    break;
+                }
                 ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    entries.push(&text[entry..i]);
+                    entry = i + 1;
+                }
                 _ => {}
             }
-            if depth == 0 {
-                end = i;
-                break;
-            }
         }
-        let set = &inner[..end];
-        for quote in ['"', '\''] {
-            let mut parts = set.split(quote).skip(1).step_by(2);
-            if let Some(value) = parts.find(|value| !data(value)) {
-                return Some(format!("image-set({value:?})"));
+        for entry in entries {
+            let entry = entry.trim_start();
+            if let Some(q @ ('"' | '\'')) = entry.chars().next() {
+                let value = &entry[..1 + entry[1..].find(q).map_or(entry.len() - 1, |end| end + 1)];
+                if !fine(value) {
+                    return Some(format!("image-set({value})"));
+                }
             }
         }
     }

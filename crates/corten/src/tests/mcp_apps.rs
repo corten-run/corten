@@ -172,9 +172,16 @@ fn a_stylesheet_that_loads_from_a_url_is_refused() {
     assert!(built.csp.contains("img-src data:; font-src data:;"), "{}", built.csp);
     for (css, says) in [
         ("a{background:URL( 'https://x.example/a.png' )}", Some("url('https://x.example/a.png')")),
-        ("a{background:image-set('/a.png' 1x, \"data:image/png;base64,AA\" 2x)}", Some("image-set(\"/a.png\")")),
+        ("a{background:image-set(\"data:image/png;base64,AA\" 2x, '/a.png' 1x)}", Some("image-set('/a.png')")),
         ("@import \"theme.css\";", Some("an @import")),
         ("a{background:url(data:image/png;base64,AA)}/* url(/b.png) */", None),
+        // A reference to the document's own element, an entry's type, and quotes in a data: URL.
+        ("a{clip-path:url(#clip);mask:url( \"#mask\" )}", None),
+        ("a{background:image-set(\"data:image/png;base64,AA\" type(\"image/png\") 1x, url(data:image/png;base64,AA) 2x)}", None),
+        ("a{background:image-set(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>\" 1x)}", None),
+        // What a string says is not read, and a string does not start a comment.
+        ("a::before{content:\"url(/x.png) @import /*\"}", None),
+        ("a::before{content:'/*'} b{background:url(/x.png)}", Some("url(/x.png)")),
     ] {
         assert_eq!(css_loads(css).as_deref(), says, "{css}");
     }
