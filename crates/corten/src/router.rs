@@ -672,6 +672,13 @@ impl<S: Clone + Send + Sync + 'static> Slot<S> {
         // Told once: the slot is not wrapped again.
         Slot { held, public: None }
     }
+
+    fn call(&self, req: Request) -> Answering {
+        match &self.held {
+            Held::Bound(route) => route.call(req),
+            Held::Unbound(_) => panic!("corten: a route-derived tool was called before its state was bound"),
+        }
+    }
 }
 
 impl Slot<()> {
@@ -888,6 +895,11 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             keeps: self.keeps,
             words: self.words,
         }
+    }
+
+    pub(crate) fn tool_call(&self, req: Request) -> Answering {
+        let slot = slot_of(req.method()).and_then(|at| self.slots[at].as_ref()).or(self.fallback.as_ref());
+        slot.expect("corten: a route-derived tool names a method the route does not serve").call(req)
     }
 }
 
@@ -1873,7 +1885,6 @@ impl MatchedPath {
 
     /// A route with no parameters matched by `uri`, for a test that calls a planned handler
     /// without the router.
-    #[cfg(test)]
     pub(crate) fn without_params(route: &str, uri: &Uri) -> Self {
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
         MatchedPath { route: Arc::from(route), params: Ranges::Few(0, HeadRoute::NotHead, [(0, 0); 4]), path }

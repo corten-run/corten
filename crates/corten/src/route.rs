@@ -4115,6 +4115,11 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
         Methods(self.0.with_state(state), self.1, self.2, std::marker::PhantomData)
     }
 
+    #[doc(hidden)]
+    pub fn __tool_call(self, req: crate::http::Request) -> crate::router::Answering {
+        self.0.tool_call(req)
+    }
+
     /// Used by `#[corten::routes]`: a route's handlers for two sets of methods, of any kind until
     /// `__patches` says otherwise. Not a public API.
     #[doc(hidden)]

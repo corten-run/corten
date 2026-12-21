@@ -127,6 +127,7 @@ use crate::{route::Href, Error, Signal};
 ///     greeting(viewer.as_deref())
 /// }
 /// ```
+#[derive(Clone)]
 pub struct Caller<T>(pub T);
 
 impl<T> std::ops::Deref for Caller<T> {
@@ -523,6 +524,28 @@ impl AsError {
 #[derive(Clone)]
 struct Found<T>(Result<T, Why>);
 
+/// The caller the MCP endpoint identified before it handed the request to a route-derived tool.
+/// This is deliberately private to the caller extractor's implementation; route tools use the
+/// public hidden trait below rather than constructing this marker.
+#[derive(Clone)]
+struct Provided<T>(Caller<T>);
+
+/// Gives the route handler the caller the endpoint already found, without doing another lookup.
+#[doc(hidden)]
+pub trait __ProvideCaller: Send + 'static {
+    fn __provide(self, extensions: &mut http::Extensions);
+}
+
+impl __ProvideCaller for () {
+    fn __provide(self, _: &mut http::Extensions) {}
+}
+
+impl<T: Send + Sync + 'static> __ProvideCaller for Caller<T> {
+    fn __provide(self, extensions: &mut http::Extensions) {
+        extensions.insert(Provided(self));
+    }
+}
+
 /// On the response for a request sent to sign in: where to. The failure stage answers it in the
 /// request's mode.
 #[derive(Clone)]
@@ -645,6 +668,9 @@ impl<S: Send + Sync, T: Identify<S>> FromRequestParts<S> for Caller<T> {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        if let Some(provided) = parts.extensions.get::<Provided<T>>() {
+            return Ok(provided.0.clone());
+        }
         find_mut::<S, T>(parts, state).await.map(Caller).map_err(|why| Refused(why).into_response())
     }
 }
