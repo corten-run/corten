@@ -181,7 +181,7 @@ impl Mode {
     /// `page`), in one lookup: a redirect to a place or another site is then named in
     /// `corten-location`, as `fetch` cannot follow one, and the answer is not shared (#1034).
     pub(crate) fn asked(headers: &HeaderMap) -> (Mode, bool) {
-        Self::read(headers, false).0
+        Self::read(headers, false).0.0
     }
 
     /// The mode, and whether the runtime sent the request, from the two headers that say so:
@@ -2578,7 +2578,7 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let ((mode, fetched), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
+        let (((mode, fetched), _), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
