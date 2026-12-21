@@ -840,7 +840,7 @@ where
     H: Copy + crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
     <H as crate::answer::Signature<T>>::Out: RouteToolOutput<D>,
 {
-    <<H as crate::answer::Signature<T>>::Out as RouteToolOutput<T>>::__SCREEN
+    <<H as crate::answer::Signature<T>>::Out as RouteToolOutput<D>>::__SCREEN
 }
 
 #[doc(hidden)]
