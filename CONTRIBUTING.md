@@ -51,11 +51,11 @@ the framework itself.
 
 ## Tooling
 
-Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.0.2,
-npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with TypeScript
+Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.1.2,
+npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with TypeScript
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
-7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
+7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned

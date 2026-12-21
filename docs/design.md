@@ -211,26 +211,26 @@ rules something out.
    what to find, [Choice 57](#choice-field-arguments)), since it claims nothing the call does not
    check);
    platform (apps require TypeScript 6.0 or later for the runtime's Navigation API DOM types;
-   TypeScript 7.0.2 is pinned for framework CI to match npm's newest stable release installed by
+   TypeScript 7.1.2 is pinned for framework CI to match npm's newest stable release installed by
    the getting-started guide. It checks JSDoc types as it checks annotations, except where
    JavaScript infers a type, in the cases probed so far: a property first given after an empty
    object literal, which a JSDoc type on the object catches; a value whose type nothing fixes (an
    untyped `new Promise` or `new Set()`, a type parameter no argument decides), `any` in JavaScript
    and `unknown` in TypeScript, which a JSDoc type fixes; a function called with `new` that sets
    `this`'s properties, and extra arguments to a function reading `arguments`: 6.x accepts these
-   in JavaScript and 7.0.2 refuses them (a class and a rest parameter fix them); and a property
+   in JavaScript and 7.1.2 refuses them (a class and a rest parameter fix them); and a property
    a class's constructor or method sets first, which JavaScript takes as declared even when the
    class declares its fields, so a misspelled write is
    flagged only when `this` is retyped to a typedef that repeats the fields (`@this` on a method, a
    cast in the constructor), and a read of the misspelled name only when a method other than the
    constructor set it and `undefined` is not accepted, and a field declared with no value that the
-   constructor writes only through such a typedef is refused under `strict` by 7.0.2 (TS2564) and
+   constructor writes only through such a typedef is refused under `strict` by 7.1.2 (TS2564) and
    accepted in JavaScript by 6.0.3, so it is declared with a first value; TypeScript 5.8 added
    `erasableSyntaxOnly`.
-   TypeScript 7.0.2 exports no stable parsing entry point: its root exports only `version` and
-   `versionMajorMinor`, and its parser and AST entry points are all under `typescript/unstable/`.
-   The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
-   `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
+   TypeScript 7.1.2 exports its native parser through `typescript/sync`, `typescript/fs` and
+   `typescript/ast`; its root still exports only `version` and `versionMajorMinor`. The
+   repository's AST checks import those three entry points, with the root dependency pinned exactly
+   to `7.1.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
    as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
@@ -249,11 +249,13 @@ rules something out.
    rather than a typedef of its fields, are not seen, and review holds those; the classes it
    generates, one per view (the macro writes them) and one per typed event (`assets.rs` writes
    them), are typed by the declarations written beside them; each of the runtime's untyped `new Promise`s and `new Set()`s
-   was read, and none's value is used as a type it is not; the unstable parser API lets
+   was read, and none's value is used as a type it is not; the compiler's own parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
-   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The exact pin and negative parser fixtures bound this dependency, but do not make the API
-   stable); measured (deck-builder's and
+   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency. Since 7.1
+   that API is released under `typescript/sync`, `typescript/fs` and `typescript/ast`, no longer
+   under `typescript/unstable/` (only `typescript/wasm` is marked experimental); 7.0 to 7.1 still
+   renamed its snapshot and filesystem calls, so the root stays pinned exactly and the negative
+   parser fixtures stay, and a compiler update is a change of its own); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -277,11 +279,12 @@ rules something out.
    `arguments`; or TypeScript stops reading a JSDoc form the scripts use (7.0 dropped several,
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
-   show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or the
+   show; or a TypeScript 7.x update changes or removes the sync, filesystem or AST APIs they use,
+   or TypeScript commits to keeping them compatible across minor releases (then a version range
+   could replace the exact pin); or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
-   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
+   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.1.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
@@ -325,8 +328,8 @@ rules something out.
    The [HTML checkbox activation steps](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox))
    were read for the plain `input` event (no interface override);
    2026-11-14, TypeScript 7.0.2's installed `package.json` export map, `lib/version.cjs` and
-   root module exports inspected at `e8d4165cd`: only version information is stable, and all
-   parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
+   root module exports inspected at `e8d4165cd`: only version information was stable, and all
+   parsing entry points were explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
    2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
@@ -365,7 +368,15 @@ rules something out.
    (TS2564), 6.0.3 accepted them;
    2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
    parser removed the last benchmark harness import of the classic API. Its separate package
-   and install steps are gone. The framework still checks both supported compilers.
+   and install steps are gone. The framework still checks both supported compilers;
+   2026-12-21, reopened for TypeScript 7.1.2 on `34825cb71` and the change: the
+   [7.1 release notes](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) list
+   `typescript/sync`, `typescript/fs` and `typescript/ast` as the release's API and mark only
+   `typescript/wasm` experimental, and 7.1.2's installed export map has no `./unstable/*` entry,
+   so the condition that TypeScript ship a stable parsing API is met and removed. The AST checks
+   moved to those entry points, `createSnapshot` and `getConfiguredProject` replacing 7.0's
+   `updateSnapshot` and `getProject`, which is why the exact pin stays. Their negative parser
+   fixtures and `npm run check` pass on 7.1.2.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -3283,8 +3294,10 @@ rules something out.
     measured cases; no word takes a document's security headers or its deadline.
     Where the declaration shows an answer cannot use a group, leave out that work case by case,
     each in its own change with its own measured cost. One case is taken where the answer shows
-    it, at the last stage: an answer that brings no header, or its `Content-Type` alone, is
-    given its scope's lines (the security headers and `Cache-Control`) in one pass
+    it, at the last stage: an answer that brings no header, its `Content-Type` alone, or its
+    `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details
+    from a page route), is given its scope's lines (the security headers and `Cache-Control`)
+    in one pass
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
@@ -3306,7 +3319,8 @@ rules something out.
     negotiates; without it, any coding but identity the request names at a positive weight, a
     wildcard included), a status other than `200`, a request marked personal or that drew a
     submit key, an answer with a cache mark, a header map that before the policy is added holds
-    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    anything but nothing, one `Content-Type` value, or one `Content-Type` value and then one
+    `Vary` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
@@ -3345,7 +3359,7 @@ rules something out.
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
     bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
     pass leaves to the stages every answer they would treat differently (one with a header that
-    is not its type, a request that took its nonce,
+    is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
@@ -3360,7 +3374,8 @@ rules something out.
     same: the counts in [the app guide](guide/app.md#the-request-path) show that it is. An
     answer the pass does not take pays the test that tells it apart (a page and a 404 page 6
     to 27 instructions, Stands on). The stage after the pass reads that it was taken: an
-    answer given its scope's lines brought its `Content-Type` at most, so its tag
+    answer given its scope's lines brought its `Content-Type` and a `Vary` at most (a `Vary`
+    neither leaves an answer untagged nor is part of its tag), so its tag
     ([Limit 21](#limit-etag)) is made without a search of its lines for one that leaves it
     untagged and without a walk over them for the ones a tag is made from, where the scope's
     lines say that none of them does either. What they say is read from the lines themselves
@@ -3386,7 +3401,8 @@ rules something out.
     Buffered compression uses the same one-pass proof when the answer did not go through page
     tagging, which may replace it. Each scope checks its default lines for `no-transform`,
     `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
-    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    brought no line but its type and a `Vary`, these fields can only have come from those
+    defaults. CORS adds
     neither a coding blocker nor a type. Compression still checks the final type and status,
     leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
     the same place, including eligible responses too small to encode. A lone, nonsensitive
@@ -4047,6 +4063,42 @@ rules something out.
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
+    measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
+    connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
+    `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
+    `406` from a page route and a screen's `404`, counted with two cases outside the kit, which
+    carry `Vary` only after the change, 23,604 to 24,025 and 17,453 to 17,886; `json`, `text`
+    and `get-browser` 10 or 11 more (not profiled), `post` 1, `page` and
+    `page-browser` the same; allocations a request the same in all nine);
+    measured (again, with the names added only where a failure is replaced in JSON and given to
+    the answer another client gets in its place, #3532: `3b5bb1d83d` against `34825cb719`, the
+    same way: `screen-json` 18,597 to 17,780; the `406` and the `404` 23,584 to 23,995 and
+    17,438 to 17,861; `json`, `text`, `get-browser` and `page-browser` 8 or 9 more, `page` 3
+    fewer, `post` the same; a screen's `404` page to a browser and to an `Accept: */*` client,
+    two more cases outside the kit, 1 fewer each; allocations a request the same in all eleven);
+    measured (again, after the second review for
+    [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532):
+    a sign-in redirect's `Vary` written as one line, a redirect the error page gives and its
+    plain fallback named, a page route's plain text told a failure without reading its text and
+    `Vary` looked up once, `fc023bf36f` against
+    `34825cb719`, the same way, both built in one directory, with eight cases outside the kit:
+    `screen-json` 18,612 to 17,796; to a data client, the `406` 23,604 to 23,999, a screen's
+    `404` 19,681 to 20,076 and a `without(error_pages)` route's `404` 17,928 to 18,321; that
+    route's plain-text `404` to a browser 21,748 to 22,187; a typed parameter's plain-text `400`
+    to an `Accept: text/plain` client 21,038 to 21,759 (22,100 at `c8c81bf8c8`, which read the
+    text to tell it); the error page's plain fallback when that page fails 35,011 to 35,388; a
+    sign-in redirect to a browser 23,912 to 23,962 (at `1ab20f42c9`, whose second `Vary` line
+    this replaces, 25,311 and 21 allocations against 23,929 and 19 in another build); a screen's
+    `404` page to a browser and to an `Accept: */*` client 1 and 2 fewer; `json`, `text` and
+    `get-browser` 9 more, `post` 1, `page` 2 fewer, `page-browser` 54 more (its count had 268
+    instructions on other threads); allocations a request the same in all sixteen. The rows of
+    `crates/corten/tests/router_cost.rs` at the same commits, glibc then jemalloc, median of
+    three: a route with a parameter 10,473 to 10,492 and 9,879 to 9,898, under an API 7,835 to
+    7,851 and 7,265 to 7,281, a `POST` 10,704 to 10,726 and 10,121 to 10,140, the 404 page
+    16,646 to 16,644 and 16,002 to 16,000, unstaged 4,514 and 4,530 both sides; the 16 to 22
+    more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
+    `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
+    the 404 page 153 and was taken out);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4199,7 +4251,11 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
+    Last checked: 2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
+    again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
+    the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
+    and the native API deferral tests with a screen's data and a type with one `Vary`;
+    2026-12-19, the field lines a connection holds outside a head's map, at
     `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
     counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the
     plan-2 placement reading at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`;
@@ -5940,7 +5996,10 @@ rules something out.
     with a compiler probe requiring TS18048 for an unguarded read;
     2026-11-14, at `630ceb703` and the change: dialog and toaster use lib.dom's Navigation
     types rather than hand-declared shapes, with an optional boundary for older browsers.
-    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass).
+    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass);
+    2026-12-21, TypeScript 7.1.2 on `34825cb71` and the change: its DOM library still declares
+    `navigation` always present, `NavigateEvent.info` as `any` and `NavigationResult`'s promises
+    optional, and the runtime type-checks with it and with 6.0.3.
 
 41. <a id="choice-tcp-nodelay"></a>**Each TCP connection Corten accepts has Nagle's algorithm off.** Corten's
     `Listener` for tokio's `TcpListener`, which `serve`, `serve_on` and `serve_wrapped` accept
