@@ -594,7 +594,12 @@ async fn a_request_for_data_gets_the_same_json_failure_without_the_error_page() 
 async fn a_failure_without_the_error_page_varies_where_a_data_client_gets_json() {
     let router = words_app();
     let names = |headers: &http::HeaderMap, name: &str| {
-        headers.get_all("vary").iter().flat_map(|line| line.to_str().unwrap().split(',')).filter(|each| each.trim() == name).count()
+        headers
+            .get_all("vary")
+            .iter()
+            .flat_map(|line| line.to_str().unwrap().split(','))
+            .filter(|each| each.trim() == name)
+            .count()
     };
     let mut cases = vec![("GET", "/gone-plain", 404), ("GET", "/boom-plain", 500), ("POST", "/gone-plain", 501)];
     if cfg!(feature = "json") {
