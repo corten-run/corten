@@ -2353,6 +2353,9 @@ pub struct Req {
     /// `HEAD` whose `Accept` does not admit `text/html` ([`admits_html`]). Set from what the
     /// client sent, so a handler that changes `mode` chooses the answer itself.
     takes_html: bool,
+    /// The one `Accept` line whose admission can be deferred until a handler actually draws a
+    /// page. Multiple lines are decided in `new`, because their values are not kept here.
+    deferred_accept: Option<HeaderValue>,
     /// This action write asks for a whole page, as read from the request this `Req` was taken with.
     pub(crate) whole_action: bool,
     /// The runtime sent it ([`Mode::asked`]): a redirect to a place or another site is then
@@ -2583,6 +2586,13 @@ impl Req {
         // Middleware and earlier extractors may have changed either header since the stages.
         let (((mode, fetched), _), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
+        let (takes_html, deferred_accept) = if write || mode != Mode::Data {
+            (true, None)
+        } else if more_accept {
+            (admits_html_for_request(headers, first_accept, true), None)
+        } else {
+            (false, first_accept.cloned())
+        };
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
             mode,
@@ -2596,7 +2606,8 @@ impl Req {
             },
             plain_write: write && !shared.https_only && plain_origin(uri, headers),
             write,
-            takes_html: write || mode != Mode::Data || admits_html_for_request(headers, first_accept, more_accept),
+            takes_html,
+            deferred_accept,
             whole_action,
             fetched,
             fills: !shared.layout_reads.is_empty()
@@ -2841,7 +2852,10 @@ impl Req {
 
     /// [`Req::page`] with another status.
     pub fn page_with_status<For>(&self, status: StatusCode, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
-        if !self.takes_html && self.mode == Mode::Data {
+        if !self.takes_html
+            && self.mode == Mode::Data
+            && !self.deferred_accept.as_ref().is_some_and(|value| may_name_html(value.as_bytes()) && admits_html(Some(value), std::iter::empty()))
+        {
             return Err(no_document(status));
         }
         self.page_as(status, doc)
