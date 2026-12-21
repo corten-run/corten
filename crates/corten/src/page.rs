@@ -250,7 +250,7 @@ impl Mode {
     /// The mode and whether a data client's page may be drawn, reusing the `Accept` values read
     /// to decide the mode. The handler has to make this decision from the headers it receives,
     /// after middleware may have changed them.
-    fn for_handler(method: &http::Method, extensions: &Extensions, headers: &HeaderMap) -> ModeRead<'_> {
+    fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> ModeRead<'a> {
         if *method == http::Method::CONNECT {
             return ModeRead { asked: ((Mode::Document, false), false), first_accept: None, more_accept: false };
         }
@@ -276,7 +276,7 @@ impl Mode {
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || asked.0 == Mode::Document && {
+        let html = || asked.0.0 == Mode::Document && {
             let accept = first_accept.and_then(|value| value.to_str().ok()).unwrap_or("");
             accept.starts_with("text/html") || accept.contains("text/html")
         };
