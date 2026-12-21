@@ -632,8 +632,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                         __A7: ::corten::caller::__ProvideCaller,
                     {
                         ::std::boxed::Box::pin(async move {
-                            let __path = __A12;
-                            let __body = __A13;
+                            let __path = __A13;
+                            let __body = __A14;
                             ::corten::agent::__route_call::<__A7, Self::State, _>(
                                 ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
                                 ::corten::http::Method::__A10,
