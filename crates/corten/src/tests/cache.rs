@@ -9696,8 +9696,6 @@ async fn cost_derived_form(crate::Form(item): crate::Form<CostItem>) -> crate::J
 #[cfg(feature = "agent")]
 #[crate::routes]
 mod cost_derived_routes {
-    use super::{cost_derived_form, cost_derived_get, cost_derived_json, CostFound};
-
     #[route("/derived-get", get = cost_derived_get, tool = "derived.get", tool_output = CostFound)]
     pub struct Get;
 
