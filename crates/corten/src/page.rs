@@ -257,7 +257,6 @@ impl Mode {
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
-    #[inline(always)]
     fn read<'a>(headers: &'a HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
         // case, and leave the first-line rule to the usual lookups otherwise.
