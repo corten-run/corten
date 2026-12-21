@@ -18471,16 +18471,20 @@ rules something out.
     invalid one the input does not have, a missing one and an object where the URL takes text,
     and is sent through the app's own routes (`Reentry` in `crates/corten/src/router.rs`, set
     when `App::router` makes them): the path must reach the same route, which then runs its
-    entry's stages as a client's request does (its deadline, the security policy and the route's
-    `without(..)`, with the app's shared state), but each middleware once for the client's
-    request: the call goes past the app's middleware and past those of the route's area's or API's
-    that the endpoint's shares (the outermost ones the two have in common, as for an endpoint in an
-    API inside the routes' area), which the MCP request has been through, and through the rest of
-    the route's (`crate::router::Reentered`, read where the stages run the middleware, and only in
-    an app that has some there). An endpoint whose route is unstaged went through none, and its
-    call through all of the route's. The call runs inside the app's tower layers and access log,
-    which have seen the MCP request, not through them again; what they or a middleware the call
-    goes past put in the MCP request's extensions does not reach the route (below); no plan answers
+    entry's stages and middleware as a client's request does (the app's middleware and its area's
+    or API's, its deadline, the security policy and the route's `without(..)`, with the app's
+    shared state), each middleware seeing the route's method, URL, body and `MatchedPath`, so a
+    middleware that decides by route or method decides for the call. The MCP request went through
+    the app's middleware and its endpoint's area's or API's before, so a middleware around both
+    meets one client request twice; the call's request carries `agent::ToolCall` in its
+    extensions, which only Corten makes (its field is private and no header sets it), so a
+    middleware can tell the call from a client's own request: a rate limit may skip counting it,
+    which its MCP request was counted for, and a concurrency limit should not take a second place
+    for it, which, while the MCP request holds one, a limit of one place would wait for without
+    end (both documented on `ToolCall`, with a middleware that does each); the mark is no
+    authorization, since it says what the request is, not who sent it. The call runs inside the
+    app's tower layers and access log, which have seen the MCP request, not through them again;
+    what they or a middleware put in the MCP request's extensions does not reach the route (below); no plan answers
     it, since a plan reads what Corten's connection noted of a head this request does not have. The route's deadline bounds
     the call, but the connection it came on keeps the MCP request's deadline for shutdown
     (`client::Unbound`): that is the request the connection read and answers. The call carries
@@ -18507,16 +18511,20 @@ rules something out.
     cookie. A route that refuses its caller answers the call with the endpoint's HTTP status, as
     [Choice 93](#choice-tool-caller) makes the endpoint's own refusal, so a client learns where to
     get a token (MCP's authorization spec asks a 401 of a request without a valid token): on an
-    endpoint that found no caller (`Tools<()>`), a 401 is the endpoint's 401, with the challenge the
+    endpoint that found no caller (`Tools<()>`), or found one without a bearer token (an
+    `Identify` that takes a request without one as an anonymous caller, where the route's 401 is
+    still what tells a client with no token where to get one), a 401 is the endpoint's 401, with the challenge the
     route sent when it is in the form `Challenge::param` writes (its `Bearer` one when it sent
     several), or the endpoint's own (a cookie route's sign-in comes back as the endpoint's
     `Bearer` challenge, which that route will not accept), its `resource_metadata` always the
     endpoint's or none (a route's own is dropped, and a challenge left with no parameter is the
     endpoint's own), since a client checks that the metadata names the resource it asked and
     refuses another's (RFC 9728, section 3.3), the endpoint's scopes added under
-    `Tools::authorization`, and `error="invalid_token"` when a bearer token was sent. On an
-    endpoint whose `Tools<Caller<T>>` found the caller, the request's credentials are good for the
-    endpoint, and MCP clients answer any 401 by authorizing again, so a route's 401 there is the
+    `Tools::authorization` when the route named none (a route's own `scope` is kept: it says what
+    this call needs, RFC 6750 section 3, where the endpoint's say what it asks in general), and
+    `error="invalid_token"` when a bearer token was sent. On an endpoint whose `Tools<Caller<T>>`
+    found the caller by the bearer token the request sent, that token is good for the endpoint,
+    and MCP clients answer any 401 by authorizing again, so a route's 401 there is the
     tool's `Forbidden` failure, with the route's `detail` as its message. A 403 whose `Bearer`
     challenge says `error="insufficient_scope"` is the endpoint's 403 for that scope, named when it
     is a list of scope tokens, its `resource_metadata` the endpoint's. Every other status is the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
@@ -18539,15 +18547,24 @@ rules something out.
     no route reaches the app another way); an override that hands the route the endpoint's
     caller, which only the required `Caller<T>` read, which app code could forge, and which would
     make a route's caller depend on the surface; going through the tower layers or the app's
-    middleware again, or an area's or API's the endpoint shares with the route, which would log
-    and count one client request twice (a rate limit spent twice for a call) and ask a
-    concurrency limit for a second place while the MCP request holds one (with one place, a call
-    that waits for it without end); passing every stage the MCP request went through, the
+    access log again, which would log one client request twice; running each middleware once for
+    the client's request, the call going past the app's middleware and an area's or API's the
+    endpoint shares with the route, which the MCP request had been through (this Choice's form
+    before its fifth review): such a middleware saw only the endpoint's path and `POST`, so one
+    that decides by route or method (one that guards `DELETE`, or a check on an admin prefix)
+    never decided for the call, and a route was reached past a check written for it (Value 4),
+    while what that form prevented, a rate limit counting a call twice and a concurrency limit
+    asked for a second place, the mark lets a middleware prevent, at the cost of the shared
+    middleware's work twice (below); a mark a header sets, or one app code can make, which a
+    client or a layer could put on a request of its own; passing every stage the MCP request went through, the
     deadline and policy too, which would leave the route's request without its own deadline and
     the checks its scope makes (they count nothing, so running them again costs only their work);
     keeping two closures, a tool's and a route's, for one action; a route's 401 and 403 as the
     tool's `Forbidden` result on an endpoint that found no caller, a 200 that tells a client with
-    no token nothing of where to get one; requiring `tool(idempotent)` of every write, which marked one that a retry
+    no token nothing of where to get one, or on one whose `Identify` took a request with no token
+    as an anonymous caller, for the same reason; the endpoint's `scope` in place of the route's in
+    that 401, which names what the endpoint asks in general, not what the refused call lacks;
+    requiring `tool(idempotent)` of every write, which marked one that a retry
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body

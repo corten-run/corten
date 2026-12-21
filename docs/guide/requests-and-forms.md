@@ -316,10 +316,9 @@ navigation is a full load, and the browser fills the page itself.
 ### Route-derived MCP tools
 
 An MCP tool can be the route that already performs an action, so the action is written once: the
-tool's call is a request to that route, through the app's own routes, the route's deadline and
-policy, its area's or API's middleware and its `Identify`, as a client's request to it would be,
-but past the middleware the MCP request has been through already, so each runs once for the
-client's request. Name the tool on the route:
+tool's call is a request to that route, through the app's own routes, every middleware the
+route's request meets, its deadline and policy and its `Identify`, as a client's request to it
+would be, marked as a tool's call. Name the tool on the route:
 
 ```rust,ignore
 #[corten::routes(state = Source)]
@@ -380,16 +379,41 @@ app's middleware and the endpoint's area's or API's, except those that frame, en
 client's address and the connection's value. So `Caller<T>`, `Option<Caller<T>>` and
 `Caller::find` read the same caller over MCP as over HTTP. A call's result is for its caller alone.
 
-Each stage runs once for the client's request. The call runs the route's stages (its deadline, the
-security policy and its `without(..)`) and the middleware of the route's area or API, so an
-area's middleware that refuses runs for the tool too, but not the app's middleware, nor that of an
-area or API around both the endpoint and the route (an endpoint in an API inside the routes'
-area), which the MCP request has been through: a rate limit there counts a tool call once, and a
-concurrency limit is not asked for a second place while the MCP request holds one. (An endpoint on
-an `unstaged` route went through none of them, so its calls run all of the route's.) The call
-runs inside the app's tower layers and access log, which saw the MCP request. What those layers or a
-middleware put in the MCP request's extensions does not reach the route: of them only the
-client's address (`PeerAddr`) and the connection's value (`ConnectionInfo`) go with the call.
+The call runs every middleware the route's request meets, the app's and the route's area's or
+API's, and the route's stages (its deadline, the security policy and its `without(..)`). Each
+middleware sees the route's method, URL, body and `MatchedPath`, so one that decides by route or
+method (one that guards `DELETE`, or an admin area's check) decides for the tool's call as for a
+browser's request. The MCP request that asked for the call went through the app's middleware,
+and its endpoint's area's or API's, before, so a middleware around both the endpoint and the
+route meets one client request twice. The call's request carries `corten::agent::ToolCall` in its
+extensions, which only Corten sets (no header makes one, and app code cannot), so a middleware
+can tell it from a client's own request:
+
+1. A rate limit may skip counting a marked request: its MCP request was counted.
+2. A concurrency limit should not take a second place for a marked request. The MCP request
+   holds one while its call is answered; with no place left, the call would wait for one without
+   end.
+3. An authorization check must not take the mark as authorization. It says what the request is,
+   not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+
+```rust,ignore
+impl Middleware for Limits {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        if req.extensions().get::<ToolCall>().is_some() {
+            // Counted, and holding its place, as the MCP request that asked for it.
+            return next.run(req).await;
+        }
+        self.counted.fetch_add(1, Ordering::Relaxed);
+        let _place = self.places.acquire().await.expect("never closed");
+        next.run(req).await
+    }
+}
+```
+
+The call runs inside the app's tower layers and access log, which saw the MCP request, not
+through them again. What those layers or a middleware put in the MCP request's extensions does
+not reach the route: of them only the client's address (`PeerAddr`) and the connection's value
+(`ConnectionInfo`) go with the call.
 
 What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
 bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
@@ -406,15 +430,17 @@ or keep a `Tools::tool` for it.
 
 A route that refuses its caller answers the call with the endpoint's own HTTP status, as the
 endpoint's `Tools<A>` does ([Choice 93](../design.md#choice-tool-caller)), so a client with no
-token learns where to get one: on an endpoint that found no caller (`Tools<()>`), a `401` is the
-endpoint's `401` with the challenge the route sent (its `Bearer` one when it sent several, or the
-endpoint's own, for a caller sent to sign in), with the endpoint's `resource_metadata` in place of
-any the route named, since a client refuses metadata for a resource other than the URL it asked
-(RFC 9728, section 3.3), the endpoint's scopes added under `Tools::authorization`, and
-`error="invalid_token"` when the request sent a bearer token. On an endpoint whose `Tools<Caller<T>>`
-found the caller, the request's credentials are good for the endpoint, and a `401` would send a
-client to authorize again and back to the same refusal: there the route's `401` is the tool's
-`Forbidden` failure. A `403` whose `Bearer` challenge says `error="insufficient_scope"` is the
+token learns where to get one: on an endpoint that found no caller (`Tools<()>`), or found one
+with no bearer token (an `Identify` that takes a request without one as an anonymous caller), a
+`401` is the endpoint's `401` with the challenge the route sent (its `Bearer` one when it sent
+several, or the endpoint's own, for a caller sent to sign in), with the endpoint's
+`resource_metadata` in place of any the route named, since a client refuses metadata for a
+resource other than the URL it asked (RFC 9728, section 3.3), the endpoint's scopes added under
+`Tools::authorization` when the route named none (a route's `scope` is what this call needs, the
+endpoint's what it asks in general), and `error="invalid_token"` when the request sent a bearer
+token. On an endpoint whose `Tools<Caller<T>>` found the caller by the bearer token the request
+sent, that token is good for the endpoint, and a `401` would send a client to authorize again and
+back to the same refusal: there the route's `401` is the tool's `Forbidden` failure. A `403` whose `Bearer` challenge says `error="insufficient_scope"` is the
 endpoint's `403` naming that scope, with the endpoint's metadata. Any other status becomes the tool's failure, with the Problem Details `detail` the route answered as its message:
 
 | Route status | Tool error |

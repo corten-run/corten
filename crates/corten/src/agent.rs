@@ -3601,7 +3601,7 @@ mod tests {
         }
         let (status, _, body) = send(&router, req.body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(*seen.lock().unwrap(), ["GET /derived/feeds/news.xml /derived/feeds/{name}.xml client"]);
+        assert_eq!(*seen.lock().unwrap(), ["GET /derived/feeds/news.xml /derived/feeds/{name} client"]);
     }
 
     async fn derived_where(
