@@ -142,6 +142,12 @@ pub enum Mode {
     Data,
 }
 
+struct ModeRead<'a> {
+    asked: ((Mode, bool), bool),
+    first_accept: Option<&'a HeaderValue>,
+    more_accept: bool,
+}
+
 impl Mode {
     /// The runtime keeps the page it has for this answer ([`Mode::Navigation`], [`Mode::Action`]):
     /// a navigation's page renders only its title, head tags and `<main>`, a `GET` form's too, and
@@ -244,42 +250,44 @@ impl Mode {
     /// The mode and whether a data client's page may be drawn, reusing the `Accept` values read
     /// to decide the mode. The handler has to make this decision from the headers it receives,
     /// after middleware may have changed them.
-    fn for_handler(method: &http::Method, extensions: &Extensions, headers: &HeaderMap) -> ((Mode, bool), bool) {
+    fn for_handler(method: &http::Method, extensions: &Extensions, headers: &HeaderMap) -> ModeRead<'_> {
         if *method == http::Method::CONNECT {
-            return ((Mode::Document, false), false);
+            return ModeRead { asked: ((Mode::Document, false), false), first_accept: None, more_accept: false };
         }
-        let asked = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        let mut read = Self::read_with_accept(headers, false);
+        if read.asked != ((Mode::Document, false), false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            read.asked = ((Mode::Document, false), false);
+        }
+        read
+    }
+
+    fn read_with_accept<'a>(headers: &'a HeaderMap, check_html: bool) -> ModeRead<'a> {
+        // A short request often names neither field. Check the names once in that case, and
+        // leave the first-line rule to the usual lookups otherwise.
+        let (asked, first_accept, more_accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
-            Mode::said(None, || None)
+            (Mode::said(None, || None), None, false)
         } else {
-            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
-        }.0;
-        let accepts_html = asked.0 == Mode::Data && admits_html_for_request(headers);
-        if asked != (Mode::Document, false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
-            ((Mode::Document, false), false)
-        } else {
-            (asked, accepts_html)
-        }
+            let mut accepts = headers.get_all(header::ACCEPT).iter();
+            let first = accepts.next();
+            let more = accepts.next().is_some();
+            (Mode::said(headers.get(MODE_HEADER), || first), first, more)
+        };
+        // A browser's navigation names HTML first, so the start is looked at before the line is
+        // searched: `str::contains` prepares a search made for long text before it looks.
+        let html = || asked.0 == Mode::Document && {
+            let accept = first_accept.and_then(|value| value.to_str().ok()).unwrap_or("");
+            accept.starts_with("text/html") || accept.contains("text/html")
+        };
+        ModeRead { asked: (asked.0, check_html && html()), first_accept, more_accept }
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
-        // A short request often names neither field. Check the names once in that
-        // case, and leave the first-line rule to the usual lookups otherwise.
-        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
-            && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
-        {
-            Mode::said(None, || None)
-        } else {
-            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
-        };
-        // A browser's navigation names HTML first, so the start is looked at before the line is
-        // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || accept.starts_with("text/html") || accept.contains("text/html");
-        (asked, check_html && asked.0 == Mode::Document && html())
+        Self::read_with_accept(headers, check_html).asked
     }
 }
 
@@ -288,12 +296,9 @@ fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-fn admits_html_for_request(headers: &HeaderMap) -> bool {
-    let Some(first) = headers.get(header::ACCEPT) else { return false };
-    // A map with one value for every key cannot have another Accept line. Avoid constructing its
-    // multivalue iterator on the common application/json screen request.
-    if headers.len() == headers.keys_len() {
-        return may_name_html(first.as_bytes()) && admits_html(Some(first), std::iter::empty());
+fn admits_html_for_request(headers: &HeaderMap, first: Option<&HeaderValue>, more: bool) -> bool {
+    if !more {
+        return first.is_some_and(|value| may_name_html(value.as_bytes()) && admits_html(Some(value), std::iter::empty()));
     }
     let mut values = headers.get_all(header::ACCEPT).iter();
     admits_html(values.next(), values)
@@ -2588,7 +2593,9 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let ((mode, fetched), accepts_html) = Mode::for_handler(method, extensions, headers);
+        let read = Mode::for_handler(method, extensions, headers);
+        let ((mode, fetched), _) = read.asked;
+        let accepts_html = mode == Mode::Data && admits_html_for_request(headers, read.first_accept, read.more_accept);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
