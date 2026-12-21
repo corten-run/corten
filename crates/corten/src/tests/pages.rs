@@ -961,7 +961,7 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
 /// A page route's failure is the error page for a browser and Problem Details for a data client,
 /// chosen by the `corten` header and `Accept`, so both say so in `Vary` (RFC 9110, 12.5.5): a
 /// handler's 404 and 500, an unknown URL's 404 and the 406 a page without data gives a data client
-/// (#3532). A JSON route's failure is the same JSON whatever was asked, and names neither.
+/// (#3532).
 #[tokio::test]
 async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
     let vary = |headers: &http::HeaderMap| headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -997,14 +997,6 @@ async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
     let names: Vec<String> = vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
     assert!(names.starts_with(&["cookie".into(), "accept".into()]), "{names:?}");
     assert_eq!(names.iter().filter(|name| *name == "corten" || *name == "accept").count(), 2, "{names:?}");
-    #[cfg(feature = "json")]
-    for accept in ["application/json", "text/html"] {
-        let json = app(Table::new().route("/figure", get(|| async { Err::<crate::Json<u32>, Error>(Error::not_found()) })), None);
-        let (status, headers, _) = call_with(json, "GET", "/figure", None, Some(accept)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{accept}");
-        assert_eq!(headers["content-type"], "application/problem+json", "{accept}");
-        assert!(!vary(&headers).iter().any(|line| line.contains("corten")), "{accept}: {headers:?}");
-    }
 }
 
 #[tokio::test]

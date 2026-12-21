@@ -557,6 +557,21 @@ async fn a_json_route_without_the_error_page_keeps_its_json_failure() {
     assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
 }
 
+/// A JSON route's failure is the same JSON whatever the request asked for, so its `Vary` names
+/// neither the mode header nor `Accept`, as a data client's failure from a page route does (#3532).
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_routes_failure_varies_on_neither_mode_nor_accept() {
+    let router = words_app();
+    for accept in ["application/json", "text/html"] {
+        let (status, headers, _) = words_call(&router, "GET", "/figure", &[("accept", accept)]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{accept}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{accept}");
+        let vary = headers.get_all("vary").iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>().join(", ");
+        assert!(!vary.contains("corten") && !vary.split(", ").any(|name| name == "accept"), "{accept}: {vary}");
+    }
+}
+
 /// A request for data (`Accept: application/json`) is answered a failure in problem JSON with the
 /// page or without it, as a JSON route is: the word takes the page, which such a request is never
 /// drawn, and nothing else.
