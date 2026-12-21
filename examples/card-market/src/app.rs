@@ -97,7 +97,8 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     let origins = std::env::var("AGENT_ORIGINS").unwrap_or_default();
     // Partners' sites (EMBED_ORIGINS, comma separated) may frame an item's card, and no other page.
     let embedders = std::env::var("EMBED_ORIGINS").unwrap_or_default();
-    let tools = tools(source.clone()).route::<Agents>().with_state(Agents(tokens));
+    let source = source.with_agents(tokens);
+    let tools = tools(source.clone()).route::<Source>().with_state(source.clone());
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -213,11 +214,11 @@ pub struct Agents(Arc<[String]>);
 #[derive(Clone, Hash)]
 pub(crate) struct Agent;
 
-impl Identify<Agents> for Agent {
-    async fn identify(parts: &Parts, agents: &Agents) -> Result<Self, Refused> {
+impl Identify<Source> for Agent {
+    async fn identify(parts: &Parts, source: &Source) -> Result<Self, Refused> {
         let challenge = Challenge::bearer("card-market-item-page");
         match caller::bearer(&parts.headers) {
-            Some(token) if agents.0.iter().any(|known| known == token) => Ok(Agent),
+            Some(token) if source.agents().iter().any(|known| known == token) => Ok(Agent),
             None => Err(Refused::unauthorized(challenge)),
             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
         }
@@ -1470,7 +1471,7 @@ mod tests {
     /// The item API has no list: the home page links the first ids, in the visitor's language.
     #[tokio::test]
     async fn against_the_item_api_the_home_page_links_the_first_ids() {
-        let source = Source::Api { client: reqwest::Client::new(), base: "http://127.0.0.1:9".into() };
+        let source = Source::Api { client: reqwest::Client::new(), base: "http://127.0.0.1:9".into(), agents: Arc::default() };
         let app = super::app(source).test();
         let home = app.get(&routes::Home).header(header::ACCEPT_LANGUAGE, "fr").await;
         let home = home.text();

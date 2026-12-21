@@ -1973,7 +1973,6 @@ impl<A: Send + 'static> Tools<A> {
             ToolError::InsufficientScope(_) => unreachable!("answered with a 403"),
             ToolError::Internal(error) => {
                 let error: &(dyn std::error::Error + 'static) = &*error;
-                eprintln!("derived tool internal error: {error}");
                 tracing::error!(tool = name, error, "corten: agent tool failed");
                 "internal error".into()
             }
