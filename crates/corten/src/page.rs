@@ -297,6 +297,7 @@ fn admits_html_for_request(headers: &HeaderMap, first: Option<&HeaderValue>, mor
 /// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
 /// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
+#[inline(always)]
 fn admits_html<'a>(first: Option<&'a HeaderValue>, rest: impl Iterator<Item = &'a HeaderValue>) -> bool {
     use crate::http::{list_items, weight};
     // (specificity, weight) of the best match so far.
