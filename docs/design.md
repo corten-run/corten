@@ -3373,9 +3373,9 @@ rules something out.
     made from the whole map. The pass already leaves to the stages a request that took its
     nonce, a style block's hash and a document or worker's script the policy gives a line of
     its own, so the block holds no per-request value: a nonce is drawn and written for each
-    request as before. A page scope's deferral holds its two blocks as indexes, with its `Cache-Control` read from the last of
-    the scope's lines, so it takes no more room than an API's
-    (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
+    request as before. A page scope's deferral holds its two blocks as indexes, with its
+    `Cache-Control` read from the last of the scope's lines, so it takes no more room than an
+    API's (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` compares the native wire
     bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
     uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
