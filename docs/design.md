@@ -18610,7 +18610,12 @@ rules something out.
     `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]` family, whose names
     are data, is left out) with each field's doc comment, then the fields of the handler's last
     argument, a `Json<T>` or a `Form<T>`, or nothing more for a handler whose arguments read no
-    body (`Params`, a `Caller`, `State`, `Req`). The output is what the handler answers a data
+    body (`Params`, a `Caller`, `State`, `Req`). The write of a route that also has a `get`
+    leaves out a query parameter a request may leave out: it says what the page shows (card-market's
+    `offers`), which would be an argument that does nothing, and a write's own option belongs in
+    its body, where every client's submit carries it. One the route requires stays, since a request
+    without it is refused. The tool's description is the route's doc comment, or
+    `tool_description = ".."` where that describes the page. The output is what the handler answers a data
     client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`, each
     also inside `Public` or `NoStore`. Only `Req::patch_or_with_data`, whose page, patch and data
     sides are each written (its data side a `Screen<T>` from `req.screen`), makes a `Mixed<T>`
