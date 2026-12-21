@@ -345,7 +345,8 @@ pub(crate) fn expand(
     item.extend([TokenTree::Group(Group::new(
         proc_macro::Delimiter::Brace,
         q(
-            "fn json_schema(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
+            "__A4
+            fn json_schema(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                 const __NAME: &::core::primitive::str = ::corten::json::schema::Generator::definition_name(__A0);
                 __g.define::<Self>(__A3, __NAME, |__g| <Self as __A1>::__inline(__g))
             }
@@ -358,7 +359,6 @@ pub(crate) fn expand(
                     Written as _,
                 };
                 __A2
-                __A4
             }",
             &[
                 TokenTree::Literal(schema_name).into(),

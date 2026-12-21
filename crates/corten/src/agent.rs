@@ -521,6 +521,7 @@ pub type RouteToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>
 pub trait RouteTool: Sized {
     type State: Clone + Send + Sync + 'static;
     const __INPUT_CHECK: ();
+    const __OUTPUT_CHECK: ();
 
     fn __name() -> &'static str;
     fn __description() -> &'static str;
