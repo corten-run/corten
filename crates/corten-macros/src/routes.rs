@@ -604,13 +604,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 method.clone()
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let args = route
-                .args
-                .as_deref()
-                .map(route_tool_type_args)
-                .transpose()
-                .map_err(|message| (*at, message))?
-                .unwrap_or_default();
+            let args = route.args.clone().unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
             let screen = if method.to_string() == "get" && route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
@@ -1783,30 +1777,6 @@ fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStrea
         return err(span, format!("name a handler function: {key} = show (a path, not a closure)"));
     }
     Ok(stream(handler.iter().cloned()))
-}
-
-fn route_tool_type_args(args: &str) -> Result<String, String> {
-    let tokens: Vec<TokenTree> =
-        args.parse::<TokenStream>().map_err(|_| "route tool type arguments must be lifetimes".to_owned())?.into_iter().collect();
-    let mut out = TokenStream::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        match (&tokens[i], tokens.get(i + 1)) {
-            (TokenTree::Punct(p), Some(TokenTree::Ident(_))) if p.as_char() == '\'' => {
-                out.extend([
-                    TokenTree::Punct(Punct::new('\'', p.spacing())),
-                    TokenTree::Ident(Ident::new("static", tokens[i + 1].span())),
-                ]);
-                i += 2;
-            }
-            TokenTree::Ident(_) => return Err("a derived route tool may use lifetime arguments only".into()),
-            token => {
-                out.extend([token.clone()]);
-                i += 1;
-            }
-        }
-    }
-    Ok(out.to_string())
 }
 
 /// Names an action cannot have: the route's own methods (`Route`, `Render`, `AttrValue`,
