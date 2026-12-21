@@ -3364,7 +3364,7 @@ rules something out.
     (each a closed case with a test of its own), and a page scope's other answers had no
     measured cost to set against a third case. Request Cost then showed the inserts as most of
     what is left of such an answer's stage work (`close`, a page route's short text on a
-    connection that closes, about 1,000 to 1,300 instructions, estimated from its profile). So
+    connection that closes: 1,740 of its 20,312 instructions, measured once the change was made). So
     a page scope's answer the pass takes (`Applied::ready`) now writes the scope's lines
     before `Cache-Control` from one block too (`Wire::lines`, the same compile as an API's):
     under the same gate as the API's (the native server, a `GET`, no coding offered, a `200`, no
@@ -4279,10 +4279,12 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-21, a page scope's other answers given its lines as one block, at
-    `525406dfea` against `fae63b21aa`, with `main` merged in at `1f5d4287cd`:
+    `7e24a4b13c` against `1f5d4287cd`:
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
-    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and the
-    request-cost counts of the pull request's hosted record;
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and its
+    hosted Request Cost record (`close` 20,312 to 18,572 instructions, a handler's text, JSON
+    and a media answer about 1,765 fewer, a page's document 14 to 18 more, no allocation or
+    idle memory change, every answer the same but for the build's shell key);
     2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
     again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
     the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
