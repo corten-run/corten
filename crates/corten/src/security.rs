@@ -1843,17 +1843,12 @@ impl Applied {
     ) -> bool {
         // A page brings more than its type and `Vary` (its shell key): it is told apart here,
         // without a call.
-        let header_count = res.headers().len();
-        match header_count {
-            0 | 1 => self.give::<false>(res, lines, nonce, csp, caller, wire),
-            2 => self.give::<true>(res, lines, nonce, csp, caller, wire),
-            _ => false,
-        }
+        res.headers().len() <= 2 && self.give(res, lines, nonce, csp, caller, wire)
     }
 
     /// The ready path, for an answer with two header lines at most.
     #[inline(never)]
-    fn give<const VARIED: bool>(
+    fn give(
         &self,
         res: &mut Response,
         lines: &Lines,
@@ -1862,8 +1857,7 @@ impl Applied {
         caller: bool,
         wire: Option<&Wire>,
     ) -> bool {
-        let headers = res.headers();
-        let mut fields = headers.iter();
+        let mut fields = res.headers().iter();
         let kind = match fields.next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
@@ -1871,9 +1865,11 @@ impl Applied {
         };
         // Beside the type, one `Vary` line at most: the stages give it no thought, and their
         // lines go after it.
-        if VARIED && !fields.next().is_some_and(|(name, _)| name == header::VARY) {
-            return false;
-        }
+        let varied = match fields.next() {
+            None => false,
+            Some((name, _)) if name == header::VARY => true,
+            Some(_) => return false,
+        };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
         if crate::cache::Typed::marked(res) {
             return false;
@@ -1906,7 +1902,7 @@ impl Applied {
         let headers = res.headers_mut();
         // Room for them and one more (`Vary`) unless it has one, as `headers` reserves: the map
         // grows at most once.
-        headers.reserve(lines.0.len() + usize::from(!VARIED));
+        headers.reserve(lines.0.len() + usize::from(!varied));
         for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
