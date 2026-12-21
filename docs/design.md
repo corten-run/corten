@@ -3363,7 +3363,8 @@ rules something out.
     same: the counts in [the app guide](guide/app.md#the-request-path) show that it is. An
     answer the pass does not take pays the test that tells it apart (a page and a 404 page 6
     to 27 instructions, Stands on). The stage after the pass reads that it was taken: an
-    answer given its scope's lines brought its `Content-Type` and a `Vary` at most, so its tag
+    answer given its scope's lines brought its `Content-Type` and a `Vary` at most (a `Vary`
+    neither leaves an answer untagged nor is part of its tag), so its tag
     ([Limit 21](#limit-etag)) is made without a search of its lines for one that leaves it
     untagged and without a walk over them for the ones a tag is made from, where the scope's
     lines say that none of them does either. What they say is read from the lines themselves
@@ -4051,6 +4052,13 @@ rules something out.
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
+    measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
+    connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
+    `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
+    `406` from a page route and a screen's `404`, counted with two cases outside the kit, which
+    carry `Vary` only after the change, 23,604 to 24,025 and 17,453 to 17,886; `json`, `text`
+    and `get-browser` 10 or 11 more (not profiled), `post` 1, `page` and
+    `page-browser` the same; allocations a request the same in all nine);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4203,7 +4211,10 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
+    Last checked: 2026-12-20, an answer's type and one `Vary` given in the pass, at `528e39c9ca`:
+    the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
+    and the native API deferral tests with a screen's data and a type with one `Vary`;
+    2026-12-19, the field lines a connection holds outside a head's map, at
     `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
     counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the
     plan-2 placement reading at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`;
