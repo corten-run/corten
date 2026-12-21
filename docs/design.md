@@ -18355,7 +18355,10 @@ rules something out.
     because the endpoint already identified its caller before the route ran; 403 is
     Forbidden; 409, 410, 412 and 429 are Refused (retaining Retry-After for 429); 502, 503 and
     504 are Upstream; redirects and other 4xx are Invalid; and every other status is Internal.
-    There is no new ToolError variant.
+    There is no new ToolError variant. The adapter uses the mounted endpoint's existing body limit
+    for both request and response bodies, not a new fixed tool bound. Screen extraction retains the
+    data as the existing raw JSON value, so it does not parse and re-serialize the screen's data
+    merely to return it.
     Not chosen: a second authorization closure beside Tools<A>; making patch_or infer Screen<T>;
     inventing a tool-specific error variant for 429; or keeping the attribute spelling as
     tool_name or idempotent_tool instead of tool =, tool_output = T and tool(idempotent) =.
@@ -18375,10 +18378,6 @@ rules something out.
     represent; patch_or is given an explicit mixed answer that can prove its page, patch and
     data sides independently; or a measured call-cost comparison shows the route path exceeds the
     accepted hand-written tool cost.
-
-    The adapter uses the mounted endpoint's existing body limit for both request and response bodies,
-    not a new fixed tool bound. Screen extraction retains the data as the existing raw JSON value,
-    so it does not parse and re-serialize the screen's data merely to return it.
 
     Last checked: 2026-12-20, commit `bf17c038ce`, the route-tool macro, endpoint dispatch and status-table tests in
     crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
