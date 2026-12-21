@@ -431,6 +431,7 @@ fn from_url(
     let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names]);
     let mut path = TokenStream::new();
     if tool {
+        let schema_with = schema_body_with(fields, &types)?;
         schema.extend(q(
         "fn __tool_schema_with(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
             #[allow(unused_imports)]
@@ -450,7 +451,7 @@ fn from_url(
             __g.missing(::core::any::type_name::<Self::Params>());
             __o
         }",
-        &[schema_body(fields, &types)?],
+        &[schema_with],
         ));
     }
     let path_body = q(
@@ -505,11 +506,11 @@ fn from_url(
 }
 
 /// The object schema of a route's owned `Params`, used as the URL half of a derived tool input.
-fn schema_body(fields: &[Field], types: &[TokenStream]) -> Result<TokenStream, Error> {
+fn schema_body_with(fields: &[Field], types: &[TokenStream]) -> Result<TokenStream, Error> {
     let mut body = TokenStream::new();
     for (field, ty) in fields.iter().zip(types) {
         body.extend(q(
-            "__p.insert(__A0.to_owned(), ::corten::route::__private::__schema_value((&&&&::corten::route::__private::Probe::<__A1>::new()).__schema(), &mut __g));",
+            "__p.insert(__A0.to_owned(), ::corten::route::__private::__schema_value((&&&&::corten::route::__private::Probe::<__A1>::new()).__schema(), __g));",
             &[string(&field.key).into(), ty.clone()],
         ));
         if serde_default(field)?.is_none() {
