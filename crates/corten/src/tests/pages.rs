@@ -775,6 +775,7 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
         "application/json, */*;q=0.01, text/plain",
         "application/json, text/*;q=0, text/html",
         "application/json, TEXT/HTML;CHARSET=UTF-8",
+        "application/json, Text/Html",
         "application/json, text/html; charset=\"utf-8\"",
         "application/json, text/html;level=1, text/*",
         "application/json, text/html;q=0, text/html;charset=utf-8",
