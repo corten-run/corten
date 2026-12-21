@@ -296,21 +296,21 @@ host, passes and limits. A report compares the adapters of one run; it is not a 
 runs or of what each framework could do. The method is in [Performance](docs/performance.md),
 with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
-The latest [workload results](bench/results/README.md) ran on 2026-12-20 (UTC) at
-`2c95a9b3685aabba3949a72c9735b6ed451403a6`. Fullstack Browser runs weekly and last ran on
+The latest [workload results](bench/results/README.md) ran on 2026-12-21 (UTC) at
+`34825cb7196f4c886d426909c1ec77b7bf6dce64`. Fullstack Browser runs weekly and last ran on
 2026-12-13 at `12de6b2574ff49873b0ce25ebfdee0931e84972d`.
 
 | Group | Host | Corten's result |
 |---|---|---|
-| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 45,304 successful requests/s from memory and 12,502 over HTTP, ahead of axum + Maud's 37,027 and 11,691. FastAPI timed out at 256 users, so the report is incomplete. |
-| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users with a browser's Accept-Encoding, the highest median requests/s in all four cases: HTML from memory 14,507 vs. Topcoat's 2,820, HTML over HTTP 5,413 vs. Topcoat's 2,063, JSON from memory 25,682 vs. ASP.NET's 7,621, JSON over HTTP 9,573 vs. ASP.NET's 3,739. The report marks other adapters' failed 256-user profiles. |
-| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 56,144 requests/s vs. axum + Maud's 49,523 and marketplace-v2 47,466 vs. axum + Maud's 34,666; over an HTTP upstream, catalog-v1 19,163 vs. axum + Maud's 17,673 and marketplace-v2 13,686 vs. axum + Maud's 10,490. FastAPI recorded no failed requests across the loads. |
+| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 55,349 successful requests/s from memory and 16,287 over HTTP, ahead of axum + Maud's 43,428 and 14,809. All eight adapters passed, including FastAPI at 256 users. |
+| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users with a browser's Accept-Encoding, the highest median requests/s in all four cases: HTML from memory 9,053 vs. Topcoat's 1,991, HTML over HTTP 3,711 vs. Topcoat's 1,501, JSON from memory 19,464 vs. ASP.NET's 5,941, JSON over HTTP 6,458 vs. ASP.NET's 2,691. The report marks other adapters' failed 256-user profiles. |
+| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 55,153 requests/s vs. ntex's 51,138 and marketplace-v2 46,903 vs. ntex's 37,030; over an HTTP upstream, catalog-v1 19,595 vs. axum + Maud's 16,941 and marketplace-v2 13,358 vs. axum + Maud's 10,339. FastAPI recorded three failed requests across the loads. |
 | [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
 | [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
-| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | Corten created 1000 rows in 50.5 ms vs. Solid's 53.7 ms; React had a lower mount-ready time at 34.1 ms vs. Corten's 34.4 ms. Three samples per adapter, not a ranking. |
-| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the second-smallest container memory sample (9.3 MiB vs. Gin's 7.0 MiB); p95 25.6 ms vs. ASP.NET's 25.2 ms. One run per fan-out level, so small gaps are not conclusive. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (4.3 MiB). One run per fan-out level. |
+| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | Corten had the lowest mount-ready time at 39.8 ms vs. React's 44.5 ms and created 1000 rows in 54.2 ms vs. Solid's 54.9 ms. Three samples per adapter, not a ranking. |
+| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the second-smallest container memory sample (9.4 MiB vs. Gin's 6.9 MiB); at two clients, p95 26.5 ms vs. Gin's 22.0 ms. One run per fan-out level, so small gaps are not conclusive. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (7.4 MiB); p95 at two clients was 27.8 ms vs. Topcoat's 24.9 ms. One run per fan-out level. |
 
 ### Earlier measurements
 
