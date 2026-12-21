@@ -376,7 +376,7 @@ fn reference(name: &str) -> Value {
 pub mod __private {
     use serde_json::{Map, Value};
 
-    pub use serde_json::{json, Value as JsonValue};
+    pub use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
     /// `schema` with `description` (a doc comment) and `title` (its first line when that
     /// starts with `#`), as schemars writes them.

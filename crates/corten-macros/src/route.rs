@@ -288,7 +288,8 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     if !only_lifetimes(&item.impl_generics) {
         return Ok(TokenStream::new());
     }
-    if fields.is_empty() {
+    let tool = item.attrs.iter().any(is_route_tool);
+    if fields.is_empty() && !tool {
         let path = item.attr_string("route")?.map(|(path, _)| path).unwrap_or_else(|| "/".into());
         return Ok(q(
             "#[automatically_derived]
@@ -296,10 +297,6 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
                 type Params = ();
                 type Path = ();
                 fn __read(_: (), _: &str) -> ::core::result::Result<Self::Params, ::corten::form::FormError> { Ok(()) }
-                #[cfg(feature = \"json\")]
-                fn __tool_schema() -> ::serde_json::Value { ::serde_json::json!({ \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false }) }
-                #[cfg(feature = \"json\")]
-                fn __tool_path(_: &::serde_json::Value, _: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> { Ok(__A4.to_owned()) }
             }",
             &[
                 with_lifetime(&item.impl_generics),
@@ -425,27 +422,29 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     }
     let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names]);
     let mut path = TokenStream::new();
-    schema.extend(q(
-        "#[cfg(feature = \"json\")] fn __tool_schema() -> ::serde_json::Value {
+    if tool {
+        schema.extend(q(
+        "fn __tool_schema() -> ::corten::json::__private::JsonValue {
             #[allow(unused_imports)]
             use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
             let mut __g = ::corten::json::schema::Generator::new();
-            let mut __p = ::serde_json::Map::new();
+            let mut __p = ::corten::json::__private::JsonMap::new();
             let mut __r = ::std::vec::Vec::new();
             __A0
-            let mut __o = ::serde_json::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
-            if !__r.is_empty() { __o[\"required\"] = ::serde_json::Value::Array(__r.into_iter().map(::serde_json::Value::String).collect()); }
+            let mut __o = ::corten::json::__private::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
+            if !__r.is_empty() { __o[\"required\"] = ::corten::json::__private::JsonValue::Array(__r.into_iter().map(::corten::json::__private::JsonValue::String).collect()); }
             let __defs = __g.definitions();
-            if !__defs.is_empty() { __o[\"$defs\"] = ::serde_json::Value::Object(__defs.into_iter().collect()); }
+            if !__defs.is_empty() { __o[\"$defs\"] = ::corten::json::__private::JsonValue::Object(__defs.into_iter().collect()); }
             __g.missing(::core::any::type_name::<Self::Params>());
             __o
         }",
         &[schema_body(fields, &types)?],
-    ));
+        ));
+    }
     let path_body = q(
-        "#[cfg(feature = \"json\")] fn __tool_path(__args: &::serde_json::Value, __body: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+        "fn __tool_path(__args: &::corten::json::__private::JsonValue, __body: &::corten::json::__private::JsonValue) -> ::core::result::Result<::std::string::String, ::std::string::String> {
             let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;
-            let __body_properties = __body.get(\"properties\").and_then(::serde_json::Value::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
+            let __body_properties = __body.get(\"properties\").and_then(::corten::json::__private::JsonValue::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
             let mut __out = ::std::string::String::new();
             let mut __first = true;
             __A0
@@ -454,7 +453,10 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         }",
         &[tool_path_body(segments, fields)?, tool_query_body(segments, fields)?],
     );
-    path.extend(path_body);
+    if tool {
+        path.extend(path_body);
+    }
+    let field_names = if tool { field_names } else { TokenStream::new() };
     let generics = with_lifetime(&item.impl_generics);
     let where_clause = with_bounds(&item.where_clause, bounds);
     out.extend(q(
@@ -958,6 +960,14 @@ fn is_route_query(attr: &proc_macro::Group) -> bool {
         if name.to_string() == "route" && args.stream().to_string().trim() == "query")
 }
 
+/// `#[route("/..", __tool)]`: the routes macro marks a route that needs the MCP-only URL helpers.
+fn is_route_tool(attr: &proc_macro::Group) -> bool {
+    let tokens: Vec<proc_macro::TokenTree> = attr.stream().into_iter().collect();
+    let [proc_macro::TokenTree::Ident(name), proc_macro::TokenTree::Group(args)] = tokens.as_slice() else { return false };
+    name.to_string() == "route"
+        && args.stream().into_iter().any(|token| matches!(token, proc_macro::TokenTree::Ident(id) if id.to_string() == "__tool"))
+}
+
 /// `#[route("/..", prefetch = false)]` or `prefetch = costly` (a function of the route): the
 /// attributes with the route's cut to its path, the body of `Route::may_prefetch` (`true`
 /// unless it says otherwise), whether `#[corten::routes]` said the route says `patches`
@@ -990,6 +1000,7 @@ fn route_prefetch(attrs: &[Group], span: Span) -> Result<(Vec<Group>, TokenStrea
                 "__patches" => patches = true,
                 "__actions" => actions = true,
                 "__data" => data = true,
+                "__tool" => {}
                 _ => break,
             }
             inner.drain(1..3);
