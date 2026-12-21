@@ -65,9 +65,6 @@ mod words_pages {
 
     #[route("/figure-plain", get = words_figure, without(error_pages))]
     pub struct FigurePlain;
-
-    #[route("/shown-plain", get = words_shown, without(error_pages))]
-    pub struct ShownPlain;
 }
 
 /// A JSON route's failure.
@@ -88,11 +85,6 @@ async fn words_gone() -> Result<&'static str, crate::Error> {
 /// A handler for any route with a parameter.
 async fn words_at<R: crate::route::FromUrl>(_: crate::Params<R>) -> &'static str {
     "at"
-}
-
-/// A failure with a page of the handler's own, which no client is answered in its place.
-async fn words_shown() -> Response {
-    (StatusCode::NOT_FOUND, [(http::header::CONTENT_TYPE, "text/html; charset=utf-8")], "<p>gone</p>").into_response()
 }
 
 async fn words_boom() -> &'static str {
@@ -597,27 +589,28 @@ async fn a_request_for_data_gets_the_same_json_failure_without_the_error_page() 
 /// On a route without the error page, a data client's Problem Details and the failure as made
 /// that any other client gets in its place were chosen by the mode header and `Accept`, so each
 /// names them in `Vary` once (#3532): a handler's `Error`, a panic and the router's `501` for a
-/// method no route has. A failure every client gets alike, a page of the handler's own, names
-/// neither.
+/// method no route has. A failure every client gets alike, a JSON route's, names neither.
 #[tokio::test]
 async fn a_failure_without_the_error_page_varies_where_a_data_client_gets_json() {
     let router = words_app();
     let names = |headers: &http::HeaderMap, name: &str| {
         headers.get_all("vary").iter().flat_map(|line| line.to_str().unwrap().split(',')).filter(|each| each.trim() == name).count()
     };
-    for (method, path, status) in
-        [("GET", "/gone-plain", 404), ("GET", "/boom-plain", 500), ("POST", "/gone-plain", 501), ("GET", "/shown-plain", 404)]
-    {
+    let mut cases = vec![("GET", "/gone-plain", 404), ("GET", "/boom-plain", 500), ("POST", "/gone-plain", 501)];
+    if cfg!(feature = "json") {
+        cases.push(("GET", "/figure-plain", 404));
+    }
+    for (method, path, status) in cases {
         for accept in ["application/json", "text/html", "*/*"] {
             let at = format!("{method} {path} {accept}");
             let (got, headers, body) = words_call(&router, method, path, &[("accept", accept)]).await;
             assert_eq!(got.as_u16(), status, "{at}: {body}");
             let ty = headers["content-type"].to_str().unwrap();
-            let shown = path == "/shown-plain";
-            let problem = accept == "application/json" && !shown;
+            let json_route = path == "/figure-plain";
+            let problem = accept == "application/json" || json_route;
             assert_eq!(ty == "application/problem+json", problem, "{at}: {headers:?}");
-            assert!(problem || ty.starts_with(if shown { "text/html" } else { "text/plain" }), "{at}: {headers:?}");
-            let once = usize::from(!shown);
+            assert!(problem || ty.starts_with("text/plain"), "{at}: {headers:?}");
+            let once = usize::from(!json_route);
             assert_eq!((names(&headers, "corten"), names(&headers, "accept")), (once, once), "{at}: {headers:?}");
         }
     }

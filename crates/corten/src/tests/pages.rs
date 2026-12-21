@@ -1031,7 +1031,7 @@ fn mode_and_accept(headers: &http::HeaderMap) -> (usize, usize) {
 /// text, names neither.
 #[tokio::test]
 async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
-    use http::header::CONTENT_TYPE;
+    use crate::http::header::CONTENT_TYPE;
     async fn must_sign_in() -> crate::Result<&'static str> {
         Err(crate::Refused::sign_in(&caller_url::SignIn))?;
         Ok("never")
