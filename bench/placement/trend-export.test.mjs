@@ -78,7 +78,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/3.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/4.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
@@ -124,6 +124,19 @@ test("the .local linker suffix is not permission to expose a hostname", t => {
 test("an unrecognized operator file does not become a Git receipt", t => {
   setup(t, { "launch.sh": "operator only" }).refuse(/unexpected top-level file/);
 });
+
+// Files the kit writes only when a run goes wrong or differs: an expected answer difference
+// (plan.mjs, copied into results/), a side the kit refuses (build.sh) and a draft issue past
+// the threshold (trend.mjs). Each is a receipt, not an operator's note.
+for (const path of ["run/plain-gated/plan/expect.txt", "run/plain-gated/results/plan/expect.txt",
+  "run/previous-head/plain-gated/plan/expect.txt", "run/plain-gated/bin/refused.txt", "run/issue.md"]) {
+  test("a receipt the kit writes when a run differs or stops is exported: " + path, t => {
+    const { get, run } = setup(t, { [path]: "3c3\n< vary: a\n---\n> vary: b\n" });
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(get("out/git/" + name + "/" + path), "3c3\n< vary: a\n---\n> vary: b\n");
+  });
+}
 
 test("an unrecognized file under run/ refuses, however plain its text", t => {
   setup(t, { "run/plain-pilot/notes.txt": "nothing private\n" }).refuse(/unexpected run file/);
