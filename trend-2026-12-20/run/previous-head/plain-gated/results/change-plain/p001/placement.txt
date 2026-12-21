@@ -1,0 +1,10 @@
+comparison change-plain placement 1 workload plain
+A base-p320 d07f0d7e880b52ce4a0136b7569b520b596ab1c75cd4d93be60c81d556bb0d29
+B head-p320 c06db7812344583a514a6e1774a9459364d0ae64eb8960bf7309cbaf7e09ebcd
+run sealed-v2-5cef6045-5557-4e7c-894a-6e1f25b00b46
+plan a9d6d26fc3db1f6b6b616562c0a3a29b579546851acd10cacc2cf5a3505d620d
+seq 79
+started 2026-12-21T06:44:15Z
+answers sha256 568c4e8ee5f994ac7f1a6d2ee87207f6a6b6b16e20ade60fd402addac4facaf7
+counts sha256 46abae79a7a1f3da39aa790e938d2fce27d5ddc3a10ad9658ebdb6ea56eb19c3
+ended 2026-12-21T06:45:38Z

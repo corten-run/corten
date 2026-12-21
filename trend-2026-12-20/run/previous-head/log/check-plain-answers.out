@@ -1,0 +1,16 @@
+3,4c3
+< vary: corten, accept
+< vary: accept-encoding
+---
+> vary: corten, accept, accept-encoding
+6c5
+< content-security-policy: default-src 'self'; script-src 'self' 'sha256-jKPNfzerHcl+n0Kk0k6s4vIUl/EETSEwOVzSq9LQYdU='; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+---
+> content-security-policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+13c12
+< content-length: 6124
+---
+> content-length: 6035
+bodies differ: 6124 and 6035 bytes, sha256 3a6bf4c80e358e9ccdeb45845155aff367fc2d67483586fdcc6fc411ad651cc6 and 4a069bd303e80c6c8919af6840ecaecb66742aee696873cadabe447eeda6503c
+turns: plain: A and B answer differently; both servers ended and nothing accepted on either port when checked
+turns: plain: handoff sha256 28b8da58f97f9498401110019928e9e3bec5e5be29221357cfd98026570cd6c1

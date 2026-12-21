@@ -1,0 +1,2 @@
+two starts of base: every header the plan masks differs between them (none masked)
+starts sealed-v2-9b449fac-ae8e-4ecd-b6b9-579f3a11fb67 e234ca998282df575ef47bafa5f4010d15937a37d66d38f3a372b4a82bd01af2 sha256 266a495c208440106d29c3e01fb7643361b62109a12dec7fddcafd9bc1226129 266a495c208440106d29c3e01fb7643361b62109a12dec7fddcafd9bc1226129

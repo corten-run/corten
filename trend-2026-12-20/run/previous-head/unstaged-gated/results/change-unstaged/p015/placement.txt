@@ -1,0 +1,10 @@
+comparison change-unstaged placement 15 workload unstaged
+A base-p10720 3e49a7aad2504d516eaec6907cfe8026afa054f2d0e6a54a8a33c567205cc22c
+B head-p10720 a2f3b3b91cadfe241d1621292dc9a91ecfabec4a37d96abb5b7e51bf4fdde080
+run sealed-v2-4f418eae-110e-4826-9ecc-415c13dce72e
+plan a9d6d26fc3db1f6b6b616562c0a3a29b579546851acd10cacc2cf5a3505d620d
+seq 39
+started 2026-12-21T10:33:49Z
+answers sha256 18d439e99abbc667d89b8f893eb5d4987decfe39edf6304bc48f9929ca5813b4
+counts sha256 89fd47fabb7659f5e489da6ba412e8ccb2d3d7acc8725b8e26ddb0b9f415a81e
+ended 2026-12-21T10:35:12Z

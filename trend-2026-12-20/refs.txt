@@ -1,0 +1,5 @@
+launch-fetch origin/main 7ac04ffbc3d53ccda1479daab908396d757c1ee6
+candidate 7ac04ffbc3d53ccda1479daab908396d757c1ee6
+pinned no
+head-used 7ac04ffbc3d53ccda1479daab908396d757c1ee6
+release-tag v0.5.0 6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe

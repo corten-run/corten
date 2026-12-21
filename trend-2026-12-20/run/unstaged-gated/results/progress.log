@@ -1,0 +1,48 @@
+== run sealed-v2-15ad5a1a-ac1a-4cb8-9cd2-a344ace2f3a7: gated unstaged, plan a9d6d26fc3db1f6b6b616562c0a3a29b579546851acd10cacc2cf5a3505d620d; verify start 01:17:39
+verify: 63 placements answer as their unpadded binary
+== turns start 01:19:10; 42 placements to run
+1 aa-unstaged p003 ok 01:20:33
+2 change-unstaged p003 ok 01:21:55
+3 change-unstaged p017 ok 01:23:18
+4 aa-unstaged p017 ok 01:24:41
+5 aa-unstaged p001 ok 01:26:03
+6 change-unstaged p001 ok 01:27:26
+7 change-unstaged p002 ok 01:28:48
+8 aa-unstaged p002 ok 01:30:11
+9 aa-unstaged p006 ok 01:31:33
+10 change-unstaged p006 ok 01:32:56
+11 change-unstaged p010 ok 01:34:19
+12 aa-unstaged p010 ok 01:35:41
+13 aa-unstaged p008 ok 01:37:04
+14 change-unstaged p008 ok 01:38:27
+15 change-unstaged p013 ok 01:39:49
+16 aa-unstaged p013 ok 01:41:12
+17 aa-unstaged p018 ok 01:42:34
+18 change-unstaged p018 ok 01:43:57
+19 change-unstaged p014 ok 01:45:19
+20 aa-unstaged p014 ok 01:46:42
+21 aa-unstaged p012 ok 01:48:04
+22 change-unstaged p012 ok 01:49:27
+23 change-unstaged p019 ok 01:50:50
+24 aa-unstaged p019 ok 01:52:12
+25 aa-unstaged p021 ok 01:53:35
+26 change-unstaged p021 ok 01:54:57
+27 change-unstaged p020 ok 01:56:20
+28 aa-unstaged p020 ok 01:57:42
+29 aa-unstaged p016 ok 01:59:05
+30 change-unstaged p016 ok 02:00:28
+31 change-unstaged p011 ok 02:01:50
+32 aa-unstaged p011 ok 02:03:13
+33 aa-unstaged p009 ok 02:04:35
+34 change-unstaged p009 ok 02:05:58
+35 change-unstaged p005 ok 02:07:21
+36 aa-unstaged p005 ok 02:08:43
+37 aa-unstaged p004 ok 02:10:06
+38 change-unstaged p004 ok 02:11:28
+39 change-unstaged p015 ok 02:12:51
+40 aa-unstaged p015 ok 02:14:14
+41 aa-unstaged p007 ok 02:15:36
+42 change-unstaged p007 ok 02:16:59
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
