@@ -202,8 +202,21 @@ if (HOST) {
   addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
     const href = link?.getAttribute("href") ?? "";
-    // A fragment of this document scrolls the view, as on a page.
-    if (!link || event.defaultPrevented || !origin() || href.startsWith("#")) return;
+    if (!link || event.defaultPrevented) return;
+    // A fragment of this document scrolls the view, as on a page, but in script: a host whose
+    // proxy loads the view with `srcdoc` would have the browser navigate the frame to the proxy's
+    // URL, which the sandbox refuses.
+    if (href.startsWith("#")) {
+      event.preventDefault();
+      let id = href.slice(1);
+      try {
+        id = decodeURIComponent(id);
+      } catch {}
+      if (id) document.getElementById(id)?.scrollIntoView();
+      else scrollTo(0, 0);
+      return;
+    }
+    if (!origin()) return;
     event.preventDefault();
     openLink(href).catch((error) => console.error("corten: the host did not open the link", error));
   });

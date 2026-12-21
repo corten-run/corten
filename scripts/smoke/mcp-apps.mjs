@@ -36,7 +36,7 @@ export async function startHost(base, token) {
   // corten/host as a page gets it: the built module, which does nothing there.
   const pageHostJs = readFileSync(new URL("../../crates/corten/js/dist/host.js", import.meta.url), "utf8");
   const sandbox = createServer((req, res) => {
-    if (req.url === "/sandbox.html") {
+    if (new URL(req.url ?? "/", "http://sandbox").pathname === "/sandbox.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SPEC_DEFAULT_CSP });
       res.end('<!doctype html><html><head><style>html,body{margin:0;height:100%}</style></head><body><script src="/sandbox.js"></script></body></html>');
     } else if (req.url === "/sandbox.js") {
@@ -98,9 +98,12 @@ export async function startHost(base, token) {
   return {
     hostOrigin,
     sandboxOrigin,
-    /** @param {string} tool @param {object} args @param {boolean} [expose] the view's script sets `__view` */
-    open: (tool, args, expose = false) =>
-      `${hostOrigin}/?${new URLSearchParams({ tool, arguments: JSON.stringify(args), sandbox: `${sandboxOrigin}/sandbox.html`, ...(expose ? { expose: "" } : {}) })}`,
+    /**
+     * @param {string} tool @param {object} args @param {boolean} [expose] the view's script sets `__view`
+     * @param {boolean} [srcdoc] the proxy loads the view with `srcdoc`, not `document.write`
+     */
+    open: (tool, args, expose = false, srcdoc = false) =>
+      `${hostOrigin}/?${new URLSearchParams({ tool, arguments: JSON.stringify(args), sandbox: `${sandboxOrigin}/sandbox.html${srcdoc ? "?srcdoc" : ""}`, ...(expose ? { expose: "" } : {}) })}`,
     close: () => Promise.all([host, sandbox].map((s) => new Promise((done) => s.close(done)))),
   };
 }
@@ -222,9 +225,9 @@ export async function mcpAppBridge(browser, name, host, item, check) {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
-    /** @param {object} args @param {boolean} expose */
-    const open = async (args, expose) => {
-      await page.goto(host.open("items.get", args, expose));
+    /** @param {object} args @param {boolean} expose @param {boolean} [srcdoc] */
+    const open = async (args, expose, srcdoc = false) => {
+      await page.goto(host.open("items.get", args, expose, srcdoc));
       await page.waitForFunction(() => /** @type {any} */ (window).__host?.initialized, null, { timeout: 10000 }).catch(() => {});
       const view = page.frames().find((f) => f.url().startsWith(host.sandboxOrigin))?.childFrames()[0];
       if (!view) throw new Error(`${name}: no view frame`);
@@ -232,6 +235,41 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       return view;
     };
     const state = () => page.evaluate(() => /** @type {any} */ (window).__host);
+    // No natural case in the example: a link to a fragment of the view. The target is far down a
+    // short box that scrolls (the host sizes the frame to the view, so the view itself does not),
+    // and what the link did is read from the box and the frame's address.
+    /** @param {import("@playwright/test").Frame} view */
+    const followFragment = async (view) => {
+      await view.evaluate(() => {
+        const box = document.createElement("div");
+        box.id = "smoke-box";
+        // Through the CSSOM: the view's policy refuses a style attribute.
+        box.style.height = "60px";
+        box.style.overflow = "auto";
+        const spacer = document.createElement("div");
+        spacer.style.height = "2000px";
+        const target = document.createElement("p");
+        target.id = "smoke-target";
+        target.textContent = "Target";
+        box.append(spacer, target);
+        const link = document.createElement("a");
+        link.setAttribute("href", "#smoke-target");
+        link.id = "smoke-fragment";
+        link.textContent = "Target";
+        document.body.prepend(link, box);
+      });
+      await view.click("#smoke-fragment");
+      await page.waitForTimeout(300);
+      return view
+        .evaluate(() => {
+          const box = /** @type {HTMLElement} */ (document.getElementById("smoke-box"));
+          const at = box.getBoundingClientRect();
+          const target = /** @type {HTMLElement} */ (document.getElementById("smoke-target")).getBoundingClientRect();
+          const inside = target.top >= at.top - 1 && target.bottom <= at.bottom + 1;
+          return { stayed: document.querySelector("h1") !== null, url: location.href, top: box.scrollTop, inside };
+        })
+        .catch((/** @type {Error} */ e) => ({ stayed: false, url: view.url(), top: 0, inside: false, error: e.message }));
+    };
 
     // An item the app does not have: the tool's result is an error, which the view shows.
     let view = await open({ id: "item_none" }, false);
@@ -283,7 +321,13 @@ export async function mcpAppBridge(browser, name, host, item, check) {
 
     const origin = await view.evaluate(() => document.querySelector('meta[name="corten-origin"]')?.getAttribute("content"));
     await view.evaluate(() => /** @type {any} */ (globalThis).__view.openLink("/items/item_9"));
-    // No natural case in the example: a link to a fragment of the view, a form, and a dialog's.
+    const fragment = await followFragment(view);
+    check(
+      `${name}: a fragment link scrolls the view to its target`,
+      fragment.stayed && fragment.top > 0 && fragment.inside && !fragment.url.includes("#"),
+      JSON.stringify(fragment),
+    );
+    // No natural case in the example: a form, and a dialog's.
     await view.evaluate(() => {
       const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, /** @type {Element} */ into = document.body) => {
         const element = document.createElement(tag);
@@ -291,7 +335,6 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         into.append(element);
         return element;
       };
-      add("a", { href: "#smoke-top", id: "smoke-fragment" }).textContent = "Top";
       // Whether each submit was cancelled, read after corten/host's listener ran (it was added
       // first): the policy's form-action would stop a sent form too, so the frame staying proves
       // nothing alone.
@@ -303,7 +346,6 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       add("button", { id: "smoke-close", value: "done" }, add("form", { method: "dialog" }, dialog)).textContent = "Close";
       /** @type {HTMLDialogElement} */ (dialog).show();
     });
-    await view.click("#smoke-fragment");
     await view.click("#smoke-submit");
     await view.click("#smoke-close");
     await page.waitForTimeout(300);
@@ -316,12 +358,23 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     const forms = await view.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));
       const submits = /** @type {any} */ (globalThis).__submits;
-      return { stayed: document.getElementById("smoke-form") !== null, open: dialog.open, value: dialog.returnValue, submits, hash: location.hash };
+      return { stayed: document.getElementById("smoke-form") !== null, open: dialog.open, value: dialog.returnValue, submits };
     });
     check(
-      `${name}: a form's submit is cancelled, a dialog's closes its dialog, and a fragment link moves the view's own address`,
-      forms.stayed && forms.submits["smoke-form"] === true && forms.submits.dialog === false && !forms.open && forms.value === "done" && forms.hash === "#smoke-top",
+      `${name}: a form's submit is cancelled and a dialog's closes its dialog`,
+      forms.stayed && forms.submits["smoke-form"] === true && forms.submits.dialog === false && !forms.open && forms.value === "done",
       JSON.stringify(forms),
+    );
+
+    // A proxy that loads the view with `srcdoc` (the spec leaves how to the host): the document's
+    // base is the proxy's, so a fragment the browser followed would navigate the frame to the
+    // proxy's address, which the sandbox refuses.
+    view = await open({ id: item.id }, false, true);
+    const srcdoc = await followFragment(view);
+    check(
+      `${name}: in a view the proxy loads with srcdoc, a fragment link scrolls it and the frame keeps its document`,
+      srcdoc.stayed && srcdoc.url === "about:srcdoc" && srcdoc.top > 0 && srcdoc.inside,
+      JSON.stringify(srcdoc),
     );
   } finally {
     await context.close();
