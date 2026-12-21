@@ -65,6 +65,9 @@ mod words_pages {
 
     #[route("/figure-plain", get = words_figure, without(error_pages))]
     pub struct FigurePlain;
+
+    #[route("/held-html", get = words_held_html, without(error_pages))]
+    pub struct HeldHtml;
 }
 
 /// A JSON route's failure.
@@ -80,6 +83,16 @@ async fn words_figure() -> &'static str {
 /// A failure: the error's own plain text without the error page, the app's page with it.
 async fn words_gone() -> Result<&'static str, crate::Error> {
     Err(crate::Error::new("a failure the visitor is not shown").with_status(StatusCode::NOT_FOUND))
+}
+
+/// A handler-made failure with an opaque held body, not a `Failed` marker or plain text.
+async fn words_held_html() -> crate::HtmlResult {
+    let response = crate::response::Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(http::header::CONTENT_TYPE, "text/html")
+        .body(crate::body::Body::from("<p>opaque failure</p>"))
+        .unwrap();
+    Ok(crate::answer::HtmlResponse::new(response))
 }
 
 /// A handler for any route with a parameter.
@@ -618,6 +631,12 @@ async fn a_failure_without_the_error_page_varies_where_a_data_client_gets_json()
             let once = usize::from(!json_route);
             assert_eq!((names(&headers, "corten"), names(&headers, "accept")), (once, once), "{at}: {headers:?}");
         }
+    }
+    for accept in ["application/json", "text/html"] {
+        let at = format!("GET /held-html {accept}");
+        let (status, headers, body) = words_call(&router, "GET", "/held-html", &[("accept", accept)]).await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "<p>opaque failure</p>"), "{at}");
+        assert_eq!((names(&headers, "corten"), names(&headers, "accept")), (0, 0), "{at}: {headers:?}");
     }
 }
 
