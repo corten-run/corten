@@ -1420,16 +1420,19 @@ pub(crate) fn write(
     // without the search below. An unstaged route's lines (`crate::route::Lane`) take the
     // same place.
     let mut fields = headers.iter();
-    if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
-        let (_, kind) = fields.next().expect("first field was Content-Type");
-        out.extend_from_slice(b"content-type: ");
-        out.extend_from_slice(kind.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-    // A settled block holds the `Cache-Control` as well. Its answer brought its type at most, so
-    // whatever else the map holds came after the block.
-    if let Some(block) = policy.take_if(|block| block.settled) {
-        out.extend_from_slice(block.lines());
+    if let Some(block) = policy {
+        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+            let (_, kind) = fields.next().expect("first field was Content-Type");
+            out.extend_from_slice(b"content-type: ");
+            out.extend_from_slice(kind.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        // A settled block holds the `Cache-Control` as well. Its answer brought its type at
+        // most, so whatever else the map holds came after the block.
+        if block.settled {
+            out.extend_from_slice(block.lines());
+            policy = None;
+        }
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {

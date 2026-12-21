@@ -1607,7 +1607,7 @@ impl Wire {
             if name == header::CACHE_CONTROL {
                 // Compression would look for `no-transform` in the map, and the settled block
                 // keeps the line out of it.
-                if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform(std::iter::once(value)) {
+                if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform([value].into_iter()) {
                     return None;
                 }
                 let run = policies.push(wire.clone());
