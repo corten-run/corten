@@ -769,6 +769,14 @@ pub(crate) fn media_type(value: &str) -> &str {
 /// A held plain-text failure is ours to render. An empty detail still asks for the generic error;
 /// an opaque (streamed, encoded, or another media type) body is not ours to read.
 pub(crate) fn plain_failure_text(res: &Response) -> Option<&str> {
+    let (bytes, params) = plain_failure(res)?;
+    Some(params.and_then(|params| failure_detail(bytes, params)).unwrap_or(""))
+}
+
+/// Whether [`plain_failure_text`] reads `res` as a failure of ours, without reading its text: its
+/// held body and its type's parameters, which are `None` when it carries more than one
+/// `Content-Type`.
+pub(crate) fn plain_failure(res: &Response) -> Option<(&[u8], Option<&[u8]>)> {
     let bytes = res.body().held()?;
     let headers = res.headers();
     let types = headers.get_all(header::CONTENT_TYPE);
@@ -784,10 +792,9 @@ pub(crate) fn plain_failure_text(res: &Response) -> Option<&str> {
     // Content-Type is a singleton (RFC 9110 §8.3). Render the generic error instead of trusting
     // any of the parameters when the plain-text failure carries more than one field.
     if types.next().is_some() {
-        return Some("");
+        return Some((bytes, None));
     }
-    let params = value.get(end + 1..).unwrap_or_default();
-    Some(failure_detail(bytes, params).unwrap_or(""))
+    Some((bytes, Some(value.get(end + 1..).unwrap_or_default())))
 }
 
 /// Read only known encodings and never turn undecodable bytes into a detail. An absent charset

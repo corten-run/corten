@@ -105,18 +105,22 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
 /// line a page's own answer has, rather than given a second line.
 #[cold]
 pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
-    let mut lines = headers.get_all(header::VARY).iter();
-    let alone = match (lines.next(), lines.next()) {
-        (None, _) => true,
-        (Some(only), None) => only.as_bytes() == MODE_VARY.as_bytes(),
-        _ => false,
+    // One look for the name, whatever is done with it.
+    let mut lines = match headers.entry(header::VARY) {
+        header::Entry::Vacant(none) => {
+            none.insert(const { HeaderValue::from_static(VARY) });
+            return;
+        }
+        header::Entry::Occupied(lines) => lines,
     };
+    let mut each = lines.iter();
+    let alone = matches!((each.next(), each.next()), (Some(only), None) if only.as_bytes() == MODE_VARY.as_bytes());
     if alone {
-        headers.insert(header::VARY, const { HeaderValue::from_static(VARY) });
+        lines.insert(const { HeaderValue::from_static(VARY) });
         return;
     }
     let named = |name: &[u8]| {
-        headers.get_all(header::VARY).iter().any(|line| {
+        lines.iter().any(|line| {
             line.as_bytes()
                 .split(|&b| b == b',')
                 .map(<[u8]>::trim_ascii)
@@ -129,7 +133,7 @@ pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
         (false, true) => const { HeaderValue::from_static(MODE_VARY) },
         (true, false) => const { HeaderValue::from_static("accept") },
     };
-    headers.append(header::VARY, missing);
+    lines.append(missing);
 }
 
 /// The rest of [`vary_on_language`]: `accept-language` added unless a line names it or `*`.
@@ -4790,7 +4794,7 @@ fn without_the_page(mut res: Response) -> Response {
         res.headers_mut().remove(header::CONTENT_LENGTH);
         *res.body_mut() = Body::from(reason);
     }
-    if empty || res.extensions().get::<crate::Failed>().is_some() || crate::api::plain_failure_text(&res).is_some() {
+    if empty || res.extensions().get::<crate::Failed>().is_some() || crate::api::plain_failure(&res).is_some() {
         vary_as_the_page(res.headers_mut());
     }
     res
@@ -4981,7 +4985,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
         // Plain text that a browser gets the error page for, and a request for data Problem
         // Details, names the headers that chose it ([`vary_as_the_page`]); any other body is
         // every client's.
-        if !browser && crate::api::plain_failure_text(&res).is_some() {
+        if !browser && crate::api::plain_failure(&res).is_some() {
             vary_as_the_page(res.headers_mut());
         }
         return res;
