@@ -5,7 +5,8 @@ use super::*;
 fn staged_head(router: &Router, res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
     use crate::h1::head::{write, Asked};
     let crate::body::Framing::Ordinary(known, policy) = res.body().framing() else { panic!("unexpected planned JSON") };
-    let policy = policy.map(|index| router.wire_policy(index));
+    let policy =
+        policy.map(|index| crate::security::Block { policy: router.wire_policy(index), settled: index.is_settled() });
     let mut out = Vec::new();
     let asked = Asked { head, http11, keep_alive: true };
     write(&mut out, res.status(), res.version(), &mut res.headers().clone(), known, asked, policy).unwrap();
