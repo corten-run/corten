@@ -1857,18 +1857,21 @@ impl Applied {
         caller: bool,
         wire: Option<&Wire>,
     ) -> bool {
-        let mut fields = res.headers().iter();
-        let kind = match fields.next() {
+        let headers = res.headers();
+        let kind = match headers.iter().next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
             Some(_) => return false,
         };
         // Beside the type, one `Vary` line at most: the stages give it no thought, and their
         // lines go after it.
-        let varied = match fields.next() {
-            None => false,
-            Some((name, _)) if name == header::VARY => true,
-            Some(_) => return false,
+        let varied = match headers.len() {
+            1 => false,
+            2 => match headers.iter().nth(1) {
+                Some((name, _)) if name == header::VARY => true,
+                _ => return false,
+            },
+            _ => return false,
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
         if crate::cache::Typed::marked(res) {
