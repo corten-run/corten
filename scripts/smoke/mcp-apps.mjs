@@ -541,7 +541,13 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         svg.append(link);
       }
       const shadowed = document.createElement("div");
-      shadowed.attachShadow({ mode: "open" }).innerHTML = '<a href="/items/shadow"><span id="smoke-shadow">Shadow</span></a>';
+      const within = document.createElement("a");
+      within.setAttribute("href", "/items/shadow");
+      const text = document.createElement("span");
+      text.id = "smoke-shadow";
+      text.textContent = "Shadow";
+      within.append(text);
+      shadowed.attachShadow({ mode: "open" }).append(within);
       document.body.prepend(map, image, svg, shadowed);
       /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop = 0;
     });
