@@ -110,8 +110,8 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     /// while the router owns that dispatch uniquely, so a message need not look up its worker at
     /// call time.
     #[cfg(feature = "agent")]
-    fn bind_route_tools(self: Arc<Self>, _: Arc<Dispatch>) -> Route {
-        self
+    fn bind_route_tools(&self, _: Arc<Dispatch>) -> Option<Route> {
+        None
     }
 }
 
@@ -1668,7 +1668,11 @@ impl Dispatch {
         let dispatch = Arc::get_mut(dispatch).expect("corten: route tools bind before the dispatch is shared");
         for entry in dispatch.routes.iter_mut().filter(|entry| entry.sent) {
             let route = entry.slots[POST].take().expect("corten: route tool has a POST endpoint");
-            entry.slots[POST] = Some(route.bind_route_tools(routes.clone()));
+            if let Some(bound) = route.bind_route_tools(routes.clone()) {
+                entry.slots[POST] = Some(bound);
+            } else {
+                entry.slots[POST] = Some(route);
+            }
         }
     }
 

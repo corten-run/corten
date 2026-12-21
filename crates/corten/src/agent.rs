@@ -2107,10 +2107,10 @@ where
         Some(Arc::new(Self { tools: Arc::new(tools), state: self.state.clone() }))
     }
 
-    fn bind_route_tools(self: Arc<Self>, routes: Arc<crate::router::Dispatch>) -> crate::router::Route {
+    fn bind_route_tools(&self, routes: Arc<crate::router::Dispatch>) -> Option<crate::router::Route> {
         let mut tools = (*self.tools).clone();
         tools.routes = Some(routes);
-        Arc::new(Self { tools: Arc::new(tools), state: self.state.clone() })
+        Some(Arc::new(Self { tools: Arc::new(tools), state: self.state.clone() }))
     }
 }
 
