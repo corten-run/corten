@@ -2396,7 +2396,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         );
         let written = match shape {
             crate::body::Framing::Ordinary(known, index) => {
-                let policy = index.map(resolve);
+                let policy = index
+                    .map(|index| crate::security::Block { lines: resolve(index).as_bytes(), settled: index.is_settled() });
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {

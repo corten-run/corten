@@ -1350,7 +1350,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
-    policy: Option<&crate::security::DeferredPolicy>,
+    policy: Option<crate::security::Block<'_>>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
@@ -1383,7 +1383,7 @@ pub(crate) fn write(
     let replaced = sent != status;
     let mut policy = policy.filter(|_| !replaced);
     let status = sent;
-    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
+    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.lines.len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -1425,6 +1425,11 @@ pub(crate) fn write(
         out.extend_from_slice(b"content-type: ");
         out.extend_from_slice(kind.as_bytes());
         out.extend_from_slice(b"\r\n");
+    }
+    // A settled block holds the `Cache-Control` as well. Its answer brought its type at most, so
+    // whatever else the map holds came after the block.
+    if let Some(block) = policy.take_if(|block| block.settled) {
+        out.extend_from_slice(block.lines);
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {
@@ -1552,7 +1557,7 @@ pub(crate) fn write(
             }
             header::CONNECTION => {
                 if let Some(policy) = policy.take() {
-                    out.extend_from_slice(policy.as_bytes());
+                    out.extend_from_slice(policy.lines);
                 }
                 if !asked.http11 && !keep_alive {
                     let tokens = connection_tokens(value.as_bytes());
@@ -1596,7 +1601,7 @@ pub(crate) fn write(
             header::X_FRAME_OPTIONS => b"x-frame-options: ",
             header::CACHE_CONTROL => {
                 if let Some(policy) = policy.take() {
-                    out.extend_from_slice(policy.as_bytes());
+                    out.extend_from_slice(policy.lines);
                 }
                 b"cache-control: "
             }
@@ -1615,7 +1620,7 @@ pub(crate) fn write(
     }
     // An answer with neither still gets its policy, after its own fields.
     if let Some(policy) = policy {
-        out.extend_from_slice(policy.as_bytes());
+        out.extend_from_slice(policy.lines);
     }
     headers.clear();
     if !wrote_len {

@@ -1435,6 +1435,35 @@ pub(crate) struct PolicyIndex {
     issuer: u64,
 }
 
+/// Set in the slot of a block that ends with its scope's `Cache-Control` ([`PolicyIndex::settled`]):
+/// a bit no table is long enough to use, so the index stays one word.
+const SETTLED: usize = 1 << (usize::BITS - 1);
+
+impl PolicyIndex {
+    /// The block with the scope's `Cache-Control` after these lines, which [`Wire::of`] adds to
+    /// the table right after them. For an answer that brings its type at most: no line of its
+    /// map then says where the block goes, so the writer puts it straight after the type.
+    #[inline]
+    fn settled(self) -> Self {
+        let slot = self.slot.checked_add(1).expect("a table is shorter than SETTLED") | SETTLED;
+        PolicyIndex { slot, ..self }
+    }
+
+    /// Whether the block holds the scope's `Cache-Control` too.
+    #[inline]
+    pub(crate) fn is_settled(self) -> bool {
+        self.slot.get() & SETTLED != 0
+    }
+}
+
+/// A block as the native writer takes it (`crate::h1::head::write`).
+#[derive(Clone, Copy)]
+pub(crate) struct Block<'a> {
+    pub(crate) lines: &'a [u8],
+    /// The lines end with the scope's `Cache-Control`, which the answer's map then lacks.
+    pub(crate) settled: bool,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
@@ -1462,7 +1491,7 @@ impl WirePolicies {
     pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
         #[cfg(debug_assertions)]
         assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
-        &self.entries[index.slot.get() - 1]
+        &self.entries[(index.slot.get() & !SETTLED) - 1]
     }
 
     /// `lines` as one block the native writer adds to an answer that brings at most its
@@ -1569,8 +1598,18 @@ impl Wire {
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: policies.push(wire), cache: value.clone() });
+                // Compression would look for `no-transform` in the map, and the settled block
+                // keeps the line out of it.
+                if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform(std::iter::once(value)) {
+                    return None;
+                }
+                let run = policies.push(wire.clone());
+                wire.extend_from_slice(b"cache-control: ");
+                wire.extend_from_slice(value.as_bytes());
+                wire.extend_from_slice(b"\r\n");
+                let settled = policies.push(wire);
+                debug_assert_eq!(run.settled().slot.get(), settled.slot.get() | SETTLED);
+                return Some(Self { run, cache: value.clone() });
             }
             if !matches!(
                 *name,
@@ -1926,11 +1965,17 @@ impl Applied {
         }
         // The scope's lines before its `Cache-Control` as one block ([`Deferral::ready`]): a page
         // scope's nonce, where it has one, is not taken, so its lines name none (above).
+        // Its `Cache-Control` is in the block too, unless the answer has a `Vary` of its own, which
+        // goes before the lines where one compression adds goes after them: then the map's
+        // `Cache-Control` says where the block goes.
+        let block = block.map(|(run, cache)| if varied { (run, Some(cache)) } else { (run.settled(), None) });
         if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
             debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()) && !caller);
             #[cfg(any(debug_assertions, test))]
             res.extensions_mut().insert(PolicyOwed(run));
-            res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
+            if let Some(cache) = cache {
+                res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
+            }
             return true;
         }
         let headers = res.headers_mut();
