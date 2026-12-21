@@ -78,7 +78,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/3.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/4.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
@@ -124,6 +124,48 @@ test("the .local linker suffix is not permission to expose a hostname", t => {
 test("an unrecognized operator file does not become a Git receipt", t => {
   setup(t, { "launch.sh": "operator only" }).refuse(/unexpected top-level file/);
 });
+
+// Files the kit writes only when a run goes wrong or differs: an expected answer difference
+// (plan.mjs, copied into results/), a side the kit refuses (build.sh) and a draft issue past
+// the threshold (trend.mjs). Each is a receipt, not an operator's note.
+for (const path of ["run/plain-gated/plan/expect.txt", "run/plain-gated/results/plan/expect.txt",
+  "run/previous-head/plain-gated/plan/expect.txt", "run/plain-gated/bin/refused.txt", "run/issue.md"]) {
+  test("a receipt the kit writes when a run differs or stops is exported: " + path, t => {
+    const { get, run } = setup(t, { [path]: "3c3\n< vary: a\n---\n> vary: b\n" });
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(get("out/git/" + name + "/" + path), "3c3\n< vary: a\n---\n> vary: b\n");
+  });
+}
+
+// build.sh's second pad, taken with no plan setting when a side has .text aligned beyond 16
+// bytes, and run.sh's copies of it into results/.
+for (const path of ["run/plain-gated/bin/second-pads.txt", "run/plain-gated/results/second-pads.txt",
+  "run/plain-gated/bin/layout/base-p320-map.txt", "run/plain-gated/results/layout/head-p320-map.txt",
+  "run/plain-gated/maps/placements.sha256", "run/plain-gated/results/maps/placements.sha256"]) {
+  test("a second pad's receipt is exported: " + path, t => {
+    const { get, run } = setup(t, { [path]: "base-p320: first pad 320, second pad 16\n" });
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(get("out/git/" + name + "/" + path), "base-p320: first pad 320, second pad 16\n");
+  });
+}
+
+test("a second pad's placement map is kept with the archive: run/plain-gated/maps/base-p320.map.gz", t => {
+  const path = "run/plain-gated/maps/base-p320.map.gz";
+  const { get, run } = setup(t, { [path]: gzipSync("base-p320 map\n") });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(get("out/git/" + name + "/outside.tsv").includes("\t" + path + "\n"));
+});
+
+// The names are matched whole: a near miss is an unknown file.
+for (const path of ["run/issues.md", "run/plain-gated/bin/refused-head.txt", "run/plain-gated/plan/expectx.txt",
+  "run/plain-gated/bin/second-pad.txt", "run/plain-gated/maps/base-p320.map", "run/plain-gated/maps/plan.sha256"]) {
+  test("a near miss of a kit receipt's name refuses: " + path, t => {
+    setup(t, { [path]: "nothing private\n" }).refuse(/unexpected run file/);
+  });
+}
 
 test("an unrecognized file under run/ refuses, however plain its text", t => {
   setup(t, { "run/plain-pilot/notes.txt": "nothing private\n" }).refuse(/unexpected run file/);

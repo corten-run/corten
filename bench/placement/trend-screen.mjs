@@ -1,7 +1,7 @@
 import { isIPv6 } from "node:net";
 
 // Change the version when the public selection or screen changes.
-export const version = "placement-trend/3";
+export const version = "placement-trend/4";
 
 export const outside = /\/work\/|\.(?:body|headers|raw-headers|map(?:\.gz)?|perf\.tools\.log)$|\/(?:serve-[^/]+\.log|raw-[^/]+\.log|counts-[^/]+\.csv)$/;
 export const target = /^run\/(?:previous-head\/)?[^/]+\/target-[^/]+\//;
@@ -10,14 +10,20 @@ export const library = /\.rlib$/;
 export const wrapper = /^(?:drive\.(?:out|sh|log)|fetch\.out|status|trend-README\.md)$/;
 export const receipt = /^(?:run\/|(?:run|setup)\.(?:out|exit)$|(?:started|ended)\.utc$|(?:refs|host)\.txt$)/;
 // The names the kit writes under run/. Anything else there, such as an operator's note, refuses.
+// Included: what a trend run can write when it differs or stops (expect.txt, refused.txt,
+// issue.md) and build.sh's second pad, which a side with .text aligned beyond 16 bytes takes
+// with no plan setting (second-pads.txt, <side>-p<n>-map.txt, placements.sha256,
+// <side>-p<n>.map.gz). issue.md holds public pull request titles and bodies, and still refuses
+// on any rule below. Left out: link-orders.txt and link-seeds.txt, which only a -shuffled class
+// writes; the trend plan has none, and a plan that adds one needs a screen change with it.
 export const receiptName = new RegExp("^(?:" + [
   "(?:A|A-again|B)\\.(?:body|headers|raw-headers)", "start-\\d+\\.(?:body|raw-headers)",
-  "(?:bodies|confirmed|diff|verdicts?|starts|expect-\\w+|placement|order|schedule|headers|declared|built-for|host-id|host|inputs-check|kit-sha256|sha256|(?:lock|refuse)-(?:base|head)|(?:base|head)-p\\d+|bodies-\\w+)\\.txt",
+  "(?:bodies|confirmed|diff|verdicts?|starts|expect(?:-\\w+)?|refused|second-pads|placement|order|schedule|headers|declared|built-for|host-id|host|inputs-check|kit-sha256|sha256|(?:lock|refuse)-(?:base|head)|(?:base|head)-p\\d+(?:-map)?|bodies-\\w+)\\.txt",
   "(?:handoff|check|plan|mask|resolved|args|(?:record|link)-(?:base|head)|report)\\.json", "counts-\\w+\\.csv",
   "(?:raw-\\w+|serve-[AB]|progress|run|verify|build-(?:base|head)|(?:base|head)-p\\d+|turn-w?\\d+-(?:base|head)\\.perf\\.tools)\\.log",
-  "[\\w-]+-(?:answers|build|plan|run)\\.out", "build-(?:base|head)\\.env", "(?:base|head)\\.map(?:\\.gz)?",
-  "(?:build-env|resolved)\\.sh", "request\\.lua", "inputs\\.sha256", "counts\\.perf", "report\\.(?:err|md)", "run-id",
-  "row\\.md", "server-env\\.txt", "Cargo\\.(?:toml|lock)", "main\\.rs", "cc", "pad\\d*-\\d+\\.s",
+  "[\\w-]+-(?:answers|build|plan|run)\\.out", "build-(?:base|head)\\.env", "(?:base|head)\\.map(?:\\.gz)?", "(?:base|head)-p\\d+\\.map\\.gz",
+  "(?:build-env|resolved)\\.sh", "request\\.lua", "(?:inputs|placements)\\.sha256", "counts\\.perf", "report\\.(?:err|md)", "run-id",
+  "(?:row|issue)\\.md", "server-env\\.txt", "Cargo\\.(?:toml|lock)", "main\\.rs", "cc", "pad\\d*-\\d+\\.s",
 ].join("|") + ")$");
 export const probe = /\/probe\/src\/main\.rs$/;
 
