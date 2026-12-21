@@ -2416,6 +2416,9 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
     // How many `.` tokens came last, comments and whitespace skipped: one makes the next word a
     // property (`a.import`, `a?.from`), three a spread (`...from`).
     let mut dots = 0;
+    // Where the last whole-number literal ends (`1`, not `1.5`, `0x1F` or `1e5`): a `.` right there
+    // is its decimal point (`1.`), not a member's.
+    let mut number_end = usize::MAX;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -2483,6 +2486,10 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                 {
                     i += 1;
                 }
+                let fraction = start > 0 && bytes[start - 1] == b'.';
+                if !fraction && source[start..i].bytes().all(|c| c.is_ascii_digit() || c == b'_') {
+                    number_end = i;
+                }
                 // `a.import(..)` and `a.from` are properties, not the keywords.
                 let property = before == 1;
                 last = match &source[start..i] {
@@ -2512,7 +2519,7 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
             }
             _ if b.is_ascii_whitespace() => i += 1,
             _ => {
-                if b == b'.' {
+                if b == b'.' && i != number_end {
                     dots = before + 1;
                 }
                 last = Token::Punct;

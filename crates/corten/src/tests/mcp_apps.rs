@@ -297,6 +297,10 @@ fn a_module_becomes_a_function_body() {
         note("//! Copyright Acme Inc.\nimport { keep } from \"corten\";\nexport function f() {}\n", &[]);
     let (licensed, _) = inline(its_script(&LICENSED_IMPORT), &[]).unwrap();
     assert!(licensed.starts_with("//! Copyright Acme Inc.\nconst { keep } = __corten;\n"), "{licensed}");
+    // Nor does a number's decimal point.
+    const DECIMAL: Component = note("const n = 1.\nexport function f() {}\n", &[]);
+    let (decimal, named) = inline(its_script(&DECIMAL), &[]).unwrap();
+    assert_eq!((decimal.as_str(), named), ("const n = 1.\nfunction f() {}\n", vec!["f".to_string()]));
     assert_eq!(
         body,
         "const { keep, ready: r } = __corten;\nconst { call } = __corten;\nconst { Row, rows } = __corten_views;\nconst note = 'export function no() {} import { x } from \"corten\"';\nfunction save(a) { return keep(() => a); }\nasync function load() { await r; }\nfunction own() {}\n"
