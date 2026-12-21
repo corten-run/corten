@@ -781,7 +781,7 @@ where
 pub trait RouteToolOutput<T: ?Sized> {}
 
 #[cfg(feature = "json")]
-impl<T: crate::json::ToJson + ?Sized> RouteToolOutput<T> for crate::Json<T> {}
+impl<T: crate::json::ToJson> RouteToolOutput<T> for crate::Json<T> {}
 
 #[cfg(feature = "json")]
 impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::JsonError> {}
