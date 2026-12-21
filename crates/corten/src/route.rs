@@ -5352,6 +5352,11 @@ pub mod __private {
     #[derive(Clone, Copy)]
     pub struct Schema(#[cfg(feature = "types")] fn(&mut crate::json::schema::Generator) -> serde_json::Value);
 
+    #[cfg(feature = "types")]
+    pub fn __schema_value(schema: Schema, generator: &mut crate::json::schema::Generator) -> serde_json::Value {
+        (schema.0)(generator)
+    }
+
     /// A parameter of type `T`, which has no JSON Schema.
     #[cfg(feature = "types")]
     fn missed<T: ?Sized>(generator: &mut crate::json::schema::Generator) -> serde_json::Value {

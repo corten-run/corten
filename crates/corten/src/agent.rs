@@ -550,6 +550,12 @@ pub trait RouteToolBodyArgs {
     fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>;
 }
 
+#[doc(hidden)]
+pub trait RouteToolSignature {
+    fn __route_body_schema() -> Value;
+    fn __route_body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>;
+}
+
 fn __route_body_value(args: &Value, schema: &Value) -> Result<Value, ToolError> {
     let object = args.as_object().ok_or_else(|| ToolError::Invalid("arguments must be an object".into()))?;
     let properties = schema
@@ -637,32 +643,75 @@ route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15]);
 
+impl RouteToolBodyArgs for () {
+    fn __schema() -> Value {
+        json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+    fn __body(_: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
+        Ok((Vec::new(), "application/json"))
+    }
+}
+
+macro_rules! route_tool_handlers {
+    ([$($A:ident),*]) => {
+        impl<F, Fut, T, $($A,)*> RouteToolSignature for F
+        where
+            F: FnOnce($($A,)* crate::Json<T>) -> Fut,
+            Fut: Future,
+            T: FromJsonSchema,
+        {
+            fn __route_body_schema() -> Value { Generator::root_for_read::<T>() }
+            fn __route_body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
+                let value = __route_body_value(args, &Generator::root_for_read::<T>())?;
+                Ok((serde_json::to_vec(&value).map_err(ToolError::internal)?, "application/json"))
+            }
+        }
+
+        impl<F, Fut, T, $($A,)*> RouteToolSignature for F
+        where
+            F: FnOnce($($A,)* crate::Form<T>) -> Fut,
+            Fut: Future,
+            T: FromJsonSchema + serde::de::DeserializeOwned,
+        {
+            fn __route_body_schema() -> Value { Generator::root_for_read::<T>() }
+            fn __route_body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
+                let value = __route_body_value(args, &Generator::root_for_read::<T>())?;
+                Ok((__route_form_body(value)?, "application/x-www-form-urlencoded"))
+            }
+        }
+    };
+}
+
+route_tool_handlers!([]);
+route_tool_handlers!([A1]);
+route_tool_handlers!([A1, A2]);
+route_tool_handlers!([A1, A2, A3]);
+route_tool_handlers!([A1, A2, A3, A4]);
+route_tool_handlers!([A1, A2, A3, A4, A5]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14]);
+route_tool_handlers!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15]);
+
 #[doc(hidden)]
-pub fn __route_body_schema<H>(_: H) -> Value
-where
-    H: crate::answer::Signature<((),)>,
-    <H as crate::answer::Signature<((),)>>::Args: RouteToolBodyArgs,
-{
-    <<H as crate::answer::Signature<((),)>>::Args as RouteToolBodyArgs>::__schema()
+pub fn __route_body_schema<H: RouteToolSignature>(_: H) -> Value {
+    H::__route_body_schema()
 }
 
 #[doc(hidden)]
-pub fn __route_body<H>(_: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>
-where
-    H: crate::answer::Signature<((),)>,
-    <H as crate::answer::Signature<((),)>>::Args: RouteToolBodyArgs,
-{
-    <<H as crate::answer::Signature<((),)>>::Args as RouteToolBodyArgs>::__body(args)
+pub fn __route_body<H: RouteToolSignature>(_: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
+    H::__route_body(args)
 }
 
 #[doc(hidden)]
-pub fn __route_input_schema<H, R>(handler: H) -> Value
-where
-    H: crate::answer::Signature<((),)>,
-    <H as crate::answer::Signature<((),)>>::Args: RouteToolBodyArgs,
-    R: crate::route::FromUrl + ?Sized,
-{
-    __route_merge_schema(R::__tool_schema(), __route_body_schema(handler))
+pub fn __route_input_schema<H: RouteToolSignature, R: crate::route::FromUrl + ?Sized>(handler: H) -> Value {
+    __route_merge_schema(R::__tool_schema(), H::__route_body_schema())
 }
 
 fn __route_merge_schema(params: Value, body: Value) -> Value {

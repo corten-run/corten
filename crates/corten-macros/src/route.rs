@@ -423,6 +423,8 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     schema.extend(q(
         "#[cfg(feature = \"types\")]
         fn __tool_schema() -> ::serde_json::Value {
+            #[allow(unused_imports)]
+            use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
             let mut __g = ::corten::json::schema::Generator::new();
             let mut __p = ::serde_json::Map::new();
             let mut __r = ::std::vec::Vec::new();
@@ -488,12 +490,12 @@ fn schema_body(fields: &[Field], types: &[TokenStream]) -> Result<TokenStream, E
     let mut body = TokenStream::new();
     for (field, ty) in fields.iter().zip(types) {
         body.extend(q(
-            "__p.insert(__A0.to_owned(), <__A1 as ::corten::json::schema::FromJsonSchema>::json_schema(&mut __g));",
+            "__p.insert(__A0.to_owned(), ::corten::route::__private::__schema_value((&&&&::corten::route::__private::Probe::<__A1>::new()).__schema(), &mut __g));",
             &[string(&field.key).into(), ty.clone()],
         ));
         if serde_default(field)?.is_none() {
             body.extend(q(
-                "if !<__A0 as ::corten::json::schema::FromJsonSchema>::__optional() { __r.push(__A1.to_owned()); }",
+                "if (&&::corten::route::__private::Probe::<__A0>::new()).__required() { __r.push(__A1.to_owned()); }",
                 &[ty.clone(), string(&field.key).into()],
             ));
         }
