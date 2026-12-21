@@ -1844,12 +1844,16 @@ impl Applied {
         // A page brings more than its type and `Vary` (its shell key): it is told apart here,
         // without a call.
         let header_count = res.headers().len();
-        header_count <= 2 && self.give(res, lines, nonce, csp, caller, wire, header_count == 2)
+        match header_count {
+            0 | 1 => self.give::<false>(res, lines, nonce, csp, caller, wire),
+            2 => self.give::<true>(res, lines, nonce, csp, caller, wire),
+            _ => false,
+        }
     }
 
     /// The ready path, for an answer with two header lines at most.
     #[inline(never)]
-    fn give(
+    fn give<const VARIED: bool>(
         &self,
         res: &mut Response,
         lines: &Lines,
@@ -1857,7 +1861,6 @@ impl Applied {
         csp: &Csp,
         caller: bool,
         wire: Option<&Wire>,
-        varied: bool,
     ) -> bool {
         let headers = res.headers();
         let mut fields = headers.iter();
@@ -1868,7 +1871,7 @@ impl Applied {
         };
         // Beside the type, one `Vary` line at most: the stages give it no thought, and their
         // lines go after it.
-        if varied && !fields.next().is_some_and(|(name, _)| name == header::VARY) {
+        if VARIED && !fields.next().is_some_and(|(name, _)| name == header::VARY) {
             return false;
         }
         // A `Cache` answer whose header a middleware took out is settled by its mark.
@@ -1903,7 +1906,7 @@ impl Applied {
         let headers = res.headers_mut();
         // Room for them and one more (`Vary`) unless it has one, as `headers` reserves: the map
         // grows at most once.
-        headers.reserve(lines.0.len() + usize::from(!varied));
+        headers.reserve(lines.0.len() + usize::from(!VARIED));
         for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
