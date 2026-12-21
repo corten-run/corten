@@ -439,7 +439,7 @@ impl From<serde_json::Error> for ToolError {
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
 /// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
-type RouteHandler<A> = Arc<dyn Fn(A, Arc<dyn Any + Send + Sync>, Value, usize) -> BoxFuture<String> + Send + Sync>;
+type RouteHandler<A> = Arc<dyn Fn(A, &(dyn Any + Send + Sync), Value, usize) -> BoxFuture<String> + Send + Sync>;
 
 /// The future a generated route tool returns. Not an application-facing implementation point.
 #[doc(hidden)]
@@ -1860,7 +1860,7 @@ impl<A: Send + 'static> Tools<A> {
                     async move {
                         let (parts, body) = request.into_parts();
                         match A::__find(&parts, &state).await {
-                            Ok(caller) => tools.answer(parts, body, caller, Arc::new(state)).await,
+                            Ok(caller) => tools.answer(parts, body, caller, &state).await,
                             Err(refused) => tools.turned_away(&refused, &parts.headers),
                         }
                     }
@@ -1873,7 +1873,7 @@ impl<A: Send + 'static> Tools<A> {
                     async move {
                         let anyone = A::__anyone().expect("an endpoint for anyone has a caller");
                         let (parts, body) = request.into_parts();
-                        tools.answer(parts, body, anyone, Arc::new(state)).await
+                        tools.answer(parts, body, anyone, &state).await
                     }
                 },
             ))
@@ -1887,7 +1887,7 @@ impl<A: Send + 'static> Tools<A> {
         parts: http::request::Parts,
         body: crate::http::Body,
         caller: A,
-        state: Arc<dyn Any + Send + Sync>,
+        state: &(dyn Any + Send + Sync),
     ) -> Response {
         // Only the headers go on: the rest of the head is dropped before the body is read,
         // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
@@ -1910,7 +1910,7 @@ impl<A: Send + 'static> Tools<A> {
         headers: HeaderMap,
         body: &[u8],
         caller: A,
-        state: Arc<dyn Any + Send + Sync>,
+        state: &(dyn Any + Send + Sync),
         body_limit: usize,
     ) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
@@ -2110,7 +2110,7 @@ impl<A: Send + 'static> Tools<A> {
         &self,
         caller: A,
         params: Value,
-        state: Arc<dyn Any + Send + Sync>,
+        state: &(dyn Any + Send + Sync),
         body_limit: usize,
     ) -> Result<String, CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
