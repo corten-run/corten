@@ -1866,7 +1866,7 @@ impl Applied {
         // Beside the type, one `Vary` line at most: the stages give it no thought, and their
         // lines go after it.
         let varied = match headers.len() {
-            1 => false,
+            0 | 1 => false,
             2 => match headers.iter().nth(1) {
                 Some((name, _)) if name == header::VARY => true,
                 _ => return false,
