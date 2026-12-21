@@ -1788,12 +1788,12 @@ read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neit
 request or an upgrade uses the ordinary stages, as do requests with `Origin`, conditional
 fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. In a build
-with `compress` the plan also takes any
-`Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
-it too: the offer is negotiated once for the request, and the planned answer is compressed with
-the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
-accepts `Accept-Encoding: identity` only. Both paths give the same answer.
+`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. The plan also
+takes any `Accept-Encoding`, so browser and Node `fetch` reads with their default compression
+offers use it too. In a build with `compress` the offer is negotiated once for the request, and
+the planned answer is compressed with the coding, size threshold and `Vary` the ordinary stages
+would use. Without `compress` it goes out uncoded, as the stages would send it. Both paths give
+the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)

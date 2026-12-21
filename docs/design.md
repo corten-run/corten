@@ -2731,8 +2731,8 @@ rules something out.
     `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Cookie`,
     `Authorization`, `Accept` of `*/*` or `application/json` (for a text read too, since the
     staged API path does not read `Accept`),
-    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding`: any
-    offer with `compress`, `identity` alone without it. Every occurrence must pass. The API does
+    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding` with any
+    offer. Every occurrence must pass. The API does
     not choose a page mode, language, or kept answer, it has no allowed origins, the same-origin
     check is for writes, and nothing reads the request's cache directives or client hints here.
     Only `ClientIp` reads `X-Forwarded-For`, and the handler cannot take it. The native parser has
@@ -2744,8 +2744,7 @@ rules something out.
     is given is kept for another, and an answer that does depend on who asks comes from a handler
     that reads a `Caller`, which takes the stages. A proxy's credentials, `Origin`, validators,
     ranges, framing fields, upgrades and unknown fields (an `X-Api-Key` among them, which only an
-    app's own caller reads) go through the ordinary stages, as do encoding offers other than
-    `identity` without `compress`.
+    app's own caller reads) go through the ordinary stages.
 
     The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
     followed by Corten's own `Json<T>`, `String` or `Bytes`, answered with buffered `Json<T>` or
@@ -2884,8 +2883,8 @@ rules something out.
     request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already matches
     each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
     `http` gives the rest, and it classes the name there as the plan's one list does
-    (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
-    without `compress`, `Accept-Encoding` have values to read. The head's read gives the classes,
+    (`PlannedRead::names`): a name outside the list declines, and `Accept` and `Connection`
+    have values to read. The head's read gives the classes,
     with a mark that it read the head, beside the request it made, and the connection notes them
     in a thread-local only through the guard it holds for its call of the service with that
     request, which clears the note once the call returns or unwinds; a refused head makes no
@@ -2999,9 +2998,8 @@ rules something out.
     elsewhere) among them.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
-    Only after every name passes are the values of `Accept` and `Connection` (and, without
-    `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
-    before any value lookup.
+    Only after every name passes are the values of `Accept` and `Connection` read, every line of
+    each, so a name outside the list declines before any value lookup.
     In the scan, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are refused, and
     `Cookie` and `Authorization` admitted, on the standard name's tag without reading its
     spelling; `If-Match`,
