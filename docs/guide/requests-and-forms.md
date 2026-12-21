@@ -373,10 +373,12 @@ refused as invalid before the route runs.
 
 The endpoint's `Tools<A>` decides who may call the endpoint at all
 ([JSON-only routes](app.md#json-only-routes)); the route finds its own caller, as it would for any client, from the
-MCP request's headers: they go with the call as the endpoint's route received them, after the
-app's middleware and the endpoint's area's or API's, except those that frame, encode, describe
-(a digest, language or range) or negotiate the MCP request's own body and answer, and so do the
-client's address and the connection's value. So `Caller<T>`, `Option<Caller<T>>` and
+headers the client sent with the MCP request: they go with the call as the client sent them,
+before the app's middleware and the endpoint's area's or API's ran, so a header one of those adds
+or rewrites on the MCP request (a trusted identity header, say) does not reach the route, which a
+client's own request to it would not carry either. Those that frame, encode, describe (a digest,
+language or range) or negotiate the MCP request's own body and answer stay behind; the client's
+address and the connection's value go too. So `Caller<T>`, `Option<Caller<T>>` and
 `Caller::find` read the same caller over MCP as over HTTP. A call's result is for its caller alone.
 
 The call runs every middleware the route's request meets, the app's and the route's area's or
@@ -386,13 +388,20 @@ method (one that guards `DELETE`, or an admin area's check) decides for the tool
 browser's request. The MCP request that asked for the call went through the app's middleware,
 and its endpoint's area's or API's, before, so a middleware around both the endpoint and the
 route meets one client request twice. The call's request carries `corten::agent::ToolCall` in its
-extensions, which only Corten sets (no header makes one, and app code cannot), so a middleware
-can tell it from a client's own request:
+extensions, which only Corten constructs (no header makes one, and app code cannot, though a
+middleware can copy one from a request Corten marked), so a middleware can tell it from a
+client's own request. A limit may pass a marked request only for a count the MCP request went
+through too:
 
-1. A rate limit may skip counting a marked request: its MCP request was counted.
-2. A concurrency limit should not take a second place for a marked request. The MCP request
-   holds one while its call is answered; with no place left, the call would wait for one without
-   end.
+1. A rate limit of each client's requests, whatever their route (the app's, or an area's around
+   both the endpoint and the route), may skip counting a marked request: its MCP request was
+   counted. A limit of one route's or one method's requests never counted the MCP request, a
+   `POST` to the endpoint's path, so it must count and limit the call, or an agent gets past it
+   without end.
+2. A concurrency limit should not take a second place for a marked request where the MCP request
+   holds one of the same places: it holds it while its call is answered, and with no place left
+   the call would wait for one without end. A limit of one route's places, which the MCP request
+   holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
 
@@ -411,9 +420,11 @@ impl Middleware for Limits {
 ```
 
 The call runs inside the app's tower layers and access log, which saw the MCP request, not
-through them again. What those layers or a middleware put in the MCP request's extensions does
-not reach the route: of them only the client's address (`PeerAddr`) and the connection's value
-(`ConnectionInfo`) go with the call.
+through them again. A layer (`App::layer`) that decides by path or method saw only a `POST` to the
+endpoint's path and never decides for the call: put a check that guards a route or a method (a
+`DELETE`, an admin prefix) in middleware, which does. What those layers or a middleware put in the
+MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
+and the connection's value (`ConnectionInfo`) go with the call.
 
 What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
 bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
@@ -438,9 +449,13 @@ several, or the endpoint's own, for a caller sent to sign in), with the endpoint
 resource other than the URL it asked (RFC 9728, section 3.3), the endpoint's scopes added under
 `Tools::authorization` when the route named none (a route's `scope` is what this call needs, the
 endpoint's what it asks in general), and `error="invalid_token"` when the request sent a bearer
-token. On an endpoint whose `Tools<Caller<T>>` found the caller by the bearer token the request
-sent, that token is good for the endpoint, and a `401` would send a client to authorize again and
-back to the same refusal: there the route's `401` is the tool's `Forbidden` failure. A `403` whose `Bearer` challenge says `error="insufficient_scope"` is the
+token. On an endpoint whose `Tools<Caller<T>>` found a caller for a request that sent a bearer
+token, the endpoint took the request, and a `401` would send a client to authorize again and
+back to the same refusal: there the route's `401` is the tool's `Forbidden` failure. The rule
+reads that a bearer token was sent, not that the endpoint's `Identify` read it: an `Identify` that
+admits anonymous callers and ignores a token it cannot validate turns an expired token into
+"not allowed", with no sign to get a new one. Give an endpoint with route tools an `Identify` that
+refuses a bearer token it cannot validate, so the endpoint answers it with its own `401`. A `403` whose `Bearer` challenge says `error="insufficient_scope"` is the
 endpoint's `403` naming that scope, with the endpoint's metadata. Any other status becomes the tool's failure, with the Problem Details `detail` the route answered as its message:
 
 | Route status | Tool error |

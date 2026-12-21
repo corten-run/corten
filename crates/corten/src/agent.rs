@@ -449,30 +449,39 @@ type RouteHandler = Arc<dyn Fn(Value, Forward) -> BoxFuture<String> + Send + Syn
 
 /// Marks the request a route-derived tool's call ([`Tools::from_route`]) sends its route, in that
 /// request's extensions, so a middleware can tell the call from a client's own request:
-/// `req.extensions().get::<ToolCall>().is_some()`. Only Corten makes one: its field is private,
-/// no header sets it, and a client's request never has one.
+/// `req.extensions().get::<ToolCall>().is_some()`. Only Corten constructs one: its field is
+/// private, no header sets it, and a client's request never has one.
 ///
 /// The call goes through every middleware its route's request would, the app's and the route's
 /// area's or API's, each seeing the route's method, URL, body and
 /// [`MatchedPath`](crate::middleware::MatchedPath), so a middleware that decides by route or
 /// method decides for the call too. The MCP request that asked for it went through the app's
 /// middleware, and its endpoint's area's or API's, before, so a middleware around both meets the
-/// client's one request twice:
+/// client's one request twice. A limit may pass a marked request only for a count that MCP
+/// request itself went through:
 ///
-/// - A rate limit may skip counting a marked request, so a tool call spends what its MCP request
-///   spent and no more.
-/// - A concurrency limit should not take a second place for a marked request: the MCP request
-///   holds one while its call is answered, and with no place left the call would wait for one
-///   without end.
+/// - A rate limit of each client's requests, whatever their route (the app's, or an area's around
+///   both the endpoint and the route), may skip counting a marked request, so a tool call spends
+///   what its MCP request spent and no more. A limit of a route's or a method's requests never
+///   counted the MCP request, which went to the endpoint's path as a `POST`: it must count and
+///   limit the call, or an agent gets past it without end.
+/// - A concurrency limit should not take a second place for a marked request where the MCP
+///   request holds one of the same places: it holds it while its call is answered, and with no
+///   place left the call would wait for one without end. A limit of one route's places, which the
+///   MCP request holds none of, takes one for the call.
 /// - An authorization check must not take the mark as authorization. It says what the request
-///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the MCP
-///   request's credentials, which the call carries, as for any request.
+///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
+///   credentials the client sent with the MCP request, which the call carries, as for any request.
+///
+/// An [`App::layer`](crate::App::layer) runs around the app's routes, not inside them: it saw the
+/// MCP request, `POST` to the endpoint's path, and does not see the call, so a check by path or
+/// method belongs in middleware, which does.
 ///
 /// ```
 /// use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 /// use corten::{agent::ToolCall, http::{Request, Response}, prelude::*};
 ///
-/// /// Counts each client request once, and lets ten through at a time.
+/// /// Counts each client request once, whatever its route, and lets ten through at a time.
 /// struct Limits {
 ///     counted: Arc<AtomicU64>,
 ///     places: Arc<tokio::sync::Semaphore>,
@@ -495,39 +504,64 @@ type RouteHandler = Arc<dyn Fn(Value, Forward) -> BoxFuture<String> + Send + Syn
 /// # let _ = app.router();
 /// ```
 ///
-/// App code cannot make one, so a middleware or a layer cannot mark a client's request a tool's
-/// call:
+/// App code cannot construct one, so a middleware or a layer cannot mark a client's request a
+/// tool's call, though one can copy the mark from a request Corten marked:
 ///
 /// ```compile_fail,E0423
 /// let mark = corten::agent::ToolCall(());
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ToolCall(());
+
+/// The headers a client sent an MCP endpoint with a route-derived tool, as a call forwards them
+/// ([`forwarded`]): kept by the router before the stages and any middleware run ([`sent`]), so a
+/// header a middleware of the app's, or of the endpoint's area or API, adds or changes on the MCP
+/// request (a trusted identity header, an `Authorization` it rewrites) does not reach a route in
+/// another scope, which a client's own request to that route would not carry either. Only Corten
+/// makes one; the endpoint takes it out of its request ([`Head::of`]).
+pub(crate) struct Sent(HeaderMap);
+
+/// Keeps what the client sent of `req`'s headers ([`Sent`]): called by the router for a `POST` to
+/// an MCP endpoint with a route-derived tool, after the connection's lines are in the map and
+/// before the stages, so for every message such an endpoint is sent.
+pub(crate) fn sent(req: &mut crate::http::Request) {
+    // Room for the three the route's request then says of itself (`Accept`, and its body's type
+    // and length), so it does not grow for them.
+    let mut headers = HeaderMap::with_capacity(req.headers().len() + 3);
+    for (name, value) in req.headers() {
+        if forwarded(name) {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    req.extensions_mut().insert(Sent(headers));
+}
 
 /// What an endpoint with a route-derived tool keeps of the MCP request's head when it drops the
 /// rest before reading the body, for a call that reaches a route tool to forward ([`Forward`]):
-/// the HTTP version, the target (its scheme and authority when it had them), the client's
-/// address, the connection's value ([`crate::ConnectionInfo`], as Corten's
-/// [`crate::serve_wrapped_with`] gives it, `crate::client::forwarded_info`), and the app that
-/// serves the request. No header is copied and nothing allocated for it (but the connection's
-/// value, where there is one): the target is taken from the head, which is dropped, and the
-/// headers are the request's own, kept for its message, and copied only for a call that reaches a
-/// route tool.
+/// the HTTP version, the target (its scheme and authority when it had them), the headers the
+/// client sent ([`Sent`], kept by the router, moved here), the client's address, the connection's
+/// value ([`crate::ConnectionInfo`], as Corten's [`crate::serve_wrapped_with`] gives it,
+/// `crate::client::forwarded_info`), and the app that serves the request. Made for every message
+/// such an endpoint is sent: the connection's value, where the request has one, is copied for
+/// each, since the head is dropped before the body says whether the message calls a route tool.
 pub(crate) struct Head {
     version: http::Version,
     uri: http::Uri,
+    headers: HeaderMap,
     peer: Option<crate::PeerAddr>,
     info: Option<http::Extensions>,
     shared: Option<Arc<crate::page::Shared>>,
 }
 
 impl Head {
-    /// What `parts`, about to be dropped but for their headers and extensions, keep for a route
-    /// tool's call; their target is taken.
+    /// What `parts`, about to be dropped but for their headers, keep for a route tool's call; their
+    /// target and the client's headers are taken. A request the router did not keep the headers
+    /// of (one a middleware replaced with a request of its own) forwards none.
     fn of(parts: &mut http::request::Parts) -> Head {
         Head {
             version: parts.version,
             uri: std::mem::take(&mut parts.uri),
+            headers: parts.extensions.remove::<Sent>().map_or_else(|| HeaderMap::with_capacity(3), |Sent(sent)| sent),
             peer: parts.extensions.get::<crate::PeerAddr>().copied(),
             info: crate::client::forwarded_info(&parts.extensions),
             shared: crate::Signal::staged(&parts.extensions).and_then(crate::Signal::shared).cloned(),
@@ -538,9 +572,9 @@ impl Head {
 /// What a route-derived tool's call ([`Tools::from_route`]) sends its route of the MCP request
 /// that asked for it, so the route's [`Identify`](crate::Identify), policy and middleware read
 /// the request as they would read one a client sent the route itself: what [`Head`] kept, every
-/// header the endpoint's route received (as the app's middleware and the endpoint's area's or
-/// API's left them) but those that frame, describe or negotiate the MCP request's own body and
-/// answer ([`forwarded`]), and the app's routes to send it through. Nothing else of the MCP
+/// header the client sent (before the app's middleware and the endpoint's area's or API's, which
+/// may have added to them, [`Sent`]) but those that frame, describe or negotiate the MCP
+/// request's own body and answer ([`forwarded`]), and the app's routes to send it through. Nothing else of the MCP
 /// request's extensions: what Corten's stages or a middleware put there (its caller, once found,
 /// its signal, its matched path, a limit's permit) is that request's, and the route's request
 /// gets its own, and a [`ToolCall`]. Made only for a call that reaches a route tool.
@@ -553,21 +587,14 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
-    fn of(head: &Head, sent: &HeaderMap) -> Forward {
-        // Room for the three the route's request then says of itself (`Accept`, and its body's type
-        // and length), so it does not grow for them.
-        let mut headers = HeaderMap::with_capacity(sent.len() + 3);
-        for (name, value) in sent {
-            if forwarded(name) {
-                headers.append(name.clone(), value.clone());
-            }
-        }
-        let mut extensions = head.info.clone().unwrap_or_default();
-        if let Some(peer) = head.peer {
+    fn of(head: Head) -> Forward {
+        let Head { version, uri, headers, peer, info, shared } = head;
+        let mut extensions = info.unwrap_or_default();
+        if let Some(peer) = peer {
             extensions.insert(peer);
         }
-        let origin = head.uri.scheme().cloned().zip(head.uri.authority().cloned());
-        Forward { version: head.version, origin, headers, extensions, shared: head.shared.clone() }
+        let origin = uri.scheme().cloned().zip(uri.authority().cloned());
+        Forward { version, origin, headers, extensions, shared }
     }
 }
 
@@ -1335,7 +1362,7 @@ enum Ran {
     Tool(ToolError),
     Corten(ToolError),
     /// A route tool's route answered 401: the endpoint's 401, or the tool's failure on an endpoint
-    /// that found its caller by the bearer token the request sent. Boxed, so the result every tool's
+    /// that found a caller for a request that sent a bearer token. Boxed, so the result every tool's
     /// call carries stays as small as it was without it.
     Unauthorized(Box<Unauthorized>),
     /// A route tool's route answered 403 for a scope, which it names when it can be sent: the
@@ -2263,11 +2290,14 @@ impl<A: Send + 'static> Tools<A> {
     /// route's path and query parameters and its handler's body, its output what the handler
     /// answers a data client, and a call is a request to the route, sent through the app's routes
     /// and the route's stages (its deadline and policy, and the app's and its area's or API's
-    /// middleware) as a client's request to it would be, with the MCP request's credentials, so the
-    /// route's own [`Identify`](crate::Identify) finds its caller. Every middleware sees the call
-    /// as its route's request, marked [`ToolCall`], by which one that counts requests or holds a
-    /// place for each (a rate or concurrency limit) can tell it from the MCP request that asked for
-    /// it, which went through the app's middleware before. The route reads its own state; the
+    /// middleware) as a client's request to it would be, with the headers the client sent the
+    /// endpoint (not one a middleware added), so the route's own [`Identify`](crate::Identify) finds
+    /// its caller. Every middleware sees the call as its route's request, marked [`ToolCall`], by
+    /// which a limit the MCP request that asked for it went through too (a rate limit of each
+    /// client's requests) can tell the two apart; a limit of the route's or the method's requests,
+    /// which the MCP request never met, counts and limits the call. An
+    /// [`App::layer`](crate::App::layer) saw only the MCP request, so a check by path or method
+    /// belongs in middleware. The route reads its own state; the
     /// endpoint's `A` only says who may call the endpoint at all. A call's result is private to its
     /// sender, never shared by a cache. The endpoint must be served by the same
     /// [`crate::App`] as the route: a call that cannot reach the route is the tool's internal error.
@@ -2346,6 +2376,9 @@ impl<A: Send + 'static> Tools<A> {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
         });
+        // An endpoint with a route tool has the router keep what the client sent of each request's
+        // headers before any middleware runs, for a call to forward ([`Sent`]).
+        let routes = tools.routes;
         let tools = Arc::new(tools);
         // Corten's own handler: it answers JSON-RPC errors in the protocol's shape itself. The
         // caller is found from the head before the body is read, as a route's is, and its refusal
@@ -2374,15 +2407,15 @@ impl<A: Send + 'static> Tools<A> {
                 }
             }))
         };
-        crate::Methods(methods.0, methods.1, companion, std::marker::PhantomData)
+        let mut set = methods.0;
+        set.sent = routes;
+        crate::Methods(set, methods.1, companion, std::marker::PhantomData)
     }
 
     /// The answer to a request whose caller is known: its body read, then its message.
     async fn answer(&self, parts: http::request::Parts, body: crate::http::Body, caller: A) -> Response {
-        // What a route tool's call forwards beyond the headers, read before the head is dropped;
-        // nothing for an endpoint without one. Nothing is allocated for it, and it is lent, not
-        // moved, to the message's handling, so a message that is no call to a route tool pays only
-        // these reads.
+        // What a route tool's call forwards, read before the head is dropped; nothing for an
+        // endpoint without one. A message that is no call to a route tool drops it.
         let mut parts = parts;
         let head = self.routes.then(|| Head::of(&mut parts));
         // Only the headers go on: the rest of the head is dropped before the body is read,
@@ -2394,12 +2427,12 @@ impl<A: Send + 'static> Tools<A> {
             Err(error) => return error.into_response(),
         };
         match crate::extract::whole(body, limit).await {
-            Ok(body) => self.handle(headers, &body, caller, head.as_ref()).await,
+            Ok(body) => self.handle(headers, &body, caller, head).await,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<&Head>) -> Response {
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<Head>) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -2523,9 +2556,9 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// The endpoint's 401 for a route tool's route that refused its caller as unknown, on an
-    /// endpoint that found no caller of its own, or found one with no bearer token (an `Identify`
-    /// that takes anonymous callers; one that took the token answers the call as the tool's
-    /// failure, `Tools::call`): with the challenge the route sent, completed as the endpoint's
+    /// endpoint that found no caller of its own, or found one for a request with no bearer token
+    /// (an `Identify` that takes anonymous callers; a request that sent one there is answered as
+    /// the tool's failure, `Tools::call`): with the challenge the route sent, completed as the endpoint's
     /// are, or the endpoint's own. The challenge names the endpoint's `resource_metadata` or none,
     /// never the route's: a client checks that the metadata a 401 names is for the URL it asked
     /// (RFC 9728 3.3), the endpoint's, and refuses one for another. A `scope` the route named is
@@ -2653,7 +2686,7 @@ impl<A: Send + 'static> Tools<A> {
         caller: A,
         params: Value,
         headers: &HeaderMap,
-        head: Option<&Head>,
+        head: Option<Head>,
     ) -> Result<(String, bool), CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
@@ -2664,11 +2697,11 @@ impl<A: Send + 'static> Tools<A> {
         // Tool failures are results with isError, so the agent can read them and retry.
         let (result, routed) = match &tool.handler {
             ToolHandler::Closure(handler) => (handler(caller, args).await, false),
-            // An endpoint with a route tool keeps the head for every request; its headers are
-            // copied here, for a call that reaches a route tool alone.
+            // An endpoint with a route tool keeps the head, the client's headers in it, for every
+            // request; a call that reaches a route tool forwards it.
             ToolHandler::Route(handler) => {
                 let head = head.expect("an endpoint with a route tool keeps the head");
-                let forward = Forward::of(head, headers);
+                let forward = Forward::of(head);
                 (handler(args, forward).await, true)
             }
         };
@@ -2701,11 +2734,15 @@ impl<A: Send + 'static> Tools<A> {
             }
             Err(Ran::Tool(ToolError::InsufficientScope(scope))) => Err(CallError::InsufficientScope(Some(scope))),
             Err(Ran::Scope(scope)) => Err(CallError::InsufficientScope(scope)),
-            // The endpoint found its caller by the bearer token the request sent, so the token is
-            // good for it: a 401 would send a client to authorize again, then to the same refusal.
-            // The route does not take the caller the endpoint took, which is the tool's failure. An
-            // endpoint that found a caller without a token (one its `Identify` takes as anonymous)
-            // answers the endpoint's 401, so a client with no token learns where to get one.
+            // The endpoint found a caller for a request that sent a bearer token: the endpoint took
+            // the request, and a 401 would send a client to authorize again, then to the same
+            // refusal. The route does not take the caller, which is the tool's failure. The rule
+            // reads that a token was sent, not that the `Identify` read it, so an `Identify` that
+            // admits a request whose token it cannot validate turns an expired token into this
+            // failure, with no sign to get a new one: one an endpoint with route tools uses must
+            // refuse such a token itself. An endpoint that found a caller without a token (one its
+            // `Identify` takes as anonymous) answers the endpoint's 401, so a client with no token
+            // learns where to get one.
             Err(Ran::Unauthorized(unauthorized)) if self.checked && sent_bearer(headers) => {
                 let message = unauthorized.message.unwrap_or_else(|| "its route does not take this caller".into());
                 Ok((self.failed(name, ToolError::Forbidden(message)), routed))
@@ -3415,6 +3452,44 @@ mod tests {
         assert!(waited.is_err(), "a call that asks for the place its MCP request holds waits for it");
     }
 
+    /// A limit of one route's requests, by the route it matched: past `.1` of them it refuses
+    /// each, as a per-route rate limit does, a route tool's call as a client's own.
+    struct PerRoute(&'static str, usize, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::Middleware for PerRoute {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            use crate::response::IntoResponse;
+            let matched = req.extensions().get::<crate::middleware::MatchedPath>().map(|matched| matched.as_str());
+            if matched == Some(self.0) && self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.1 {
+                return crate::Refused::too_many(std::time::Duration::from_secs(30)).into_response();
+            }
+            next.run(req).await
+        }
+    }
+
+    /// A per-route limit counts a route tool's call and refuses one past the route's limit, the
+    /// tool's `Refused` failure: the MCP request that asked for it went to the endpoint's path, so
+    /// the limit never counted it, and a limit that skipped the call for its [`ToolCall`] would
+    /// let an agent past it without end.
+    #[tokio::test]
+    async fn a_per_route_limit_counts_and_refuses_a_route_tool_s_call() {
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools = Tools::<()>::new("derived", "1.0").from_route::<derived_routes::DerivedFeed>();
+        let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+            .middleware(PerRoute("/derived/feeds/{name}", 2, Arc::clone(&counted)))
+            .area(|area| derived_routes::area(area, DerivedState("kept")))
+            .router();
+        for name in ["news", "sports"] {
+            let feed = derived_rpc(&router, call("derived.feed", json!({ "name": name })), &[]).await;
+            assert_eq!(feed["result"]["structuredContent"]["value"], name, "{feed}");
+        }
+        let refused = derived_rpc(&router, call("derived.feed", json!({ "name": "weather" })), &[]).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("refused, read the current state first:"), "{refused}");
+        assert_eq!(counted.load(std::sync::atomic::Ordering::SeqCst), 3, "each call counted once, no MCP request");
+    }
+
     /// What the route refuses is the tool's failure, by its status: the area's middleware, the
     /// caller its `Identify` does not find, a record that is not there with its message.
     /// Arguments the input does not have are refused before any request.
@@ -3525,11 +3600,12 @@ mod tests {
 
     /// A route's 401 that sends several challenges is the endpoint's 401 with its `Bearer` one,
     /// the scheme an MCP client's token has, naming the bearer token sent invalid, on an endpoint
-    /// that found no caller. On one whose own `Identify` found the caller by that token, the token
-    /// is good for the endpoint, and a 401 would send a client to authorize again, then to the same
-    /// refusal: the route's refusal is the tool's failure, a result with no challenge. On one whose
-    /// `Identify` takes a caller with no token as anonymous, a request with no token is the
-    /// endpoint's 401 still, so a client without one learns where to get it.
+    /// that found no caller. On one whose own `Identify` found a caller for a request that sent a
+    /// bearer token, the route's refusal is the tool's failure, a result with no challenge: the
+    /// endpoint took the request, and a 401 would send a client to authorize again, then to the
+    /// same refusal. On one whose `Identify` takes a caller with no token as anonymous, a request
+    /// with no token is the endpoint's 401 still, so a client without one learns where to get it.
+    /// The rule reads whether a bearer token was sent, not whether the `Identify` read it.
     #[tokio::test]
     async fn a_route_s_401_is_the_endpoint_s_unless_the_endpoint_took_the_request_s_token() {
         let unknown = |router: Router, token: bool| async move {
@@ -3576,9 +3652,65 @@ mod tests {
         // The route's own refusal of a caller with no token, as the area lets the request through.
         let anonymous = derived_rpc(&guests, call("derived.get", json!({ "id": "1" })), &[]).await;
         assert_eq!(anonymous["error"]["code"], -32001, "{anonymous}");
-        // With a token the guest endpoint took, the route's 401 is the tool's failure.
+        // A bearer token sent to an endpoint that found its caller: the route's 401 is the tool's
+        // failure, though `Guest` never read the token. An expired token would be "not allowed"
+        // with no sign to get a new one, which is why an `Identify` an endpoint with route tools
+        // uses must refuse a token it cannot validate
+        // ([`an_endpoint_that_refuses_a_bad_token_answers_it_with_its_own_401`]).
         let (status, challenges, body) = unknown(guests, true).await;
         assert_eq!((status, challenges.len(), &body["result"]["isError"]), (StatusCode::OK, 0, &json!(true)), "{body}");
+        assert_eq!(body["result"]["content"][0]["text"], "not allowed: its route does not take this caller", "{body}");
+    }
+
+    /// A caller found for a request with no bearer token, as a guest, and for one whose token it
+    /// validates (`ada`); any other token, an expired one among them, it refuses as invalid.
+    #[derive(Clone, Hash)]
+    struct CheckedGuest;
+
+    impl<S: Sync> crate::Identify<S> for CheckedGuest {
+        async fn identify(parts: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+            match crate::caller::bearer(&parts.headers) {
+                None | Some("ada") => Ok(CheckedGuest),
+                Some(_) => Err(crate::Refused::unauthorized(crate::Challenge::bearer("guest").param("error", "invalid_token"))),
+            }
+        }
+    }
+
+    /// An endpoint whose `Identify` takes anonymous callers and refuses a bearer token it cannot
+    /// validate answers an expired token with its own 401, naming its metadata, before any call
+    /// reaches a route, so the client gets a new token. The route's 401 to a token the endpoint
+    /// validated is the tool's failure still.
+    #[tokio::test]
+    async fn an_endpoint_that_refuses_a_bad_token_answers_it_with_its_own_401() {
+        let metadata = "https://cards.example/.well-known/oauth-protected-resource/mcp";
+        let authorization = Authorization::new::<Mcp>("https://cards.example", "https://auth.example").scopes(&["items:read"]);
+        let tools = Tools::<crate::Caller<CheckedGuest>>::new("derived", "1.0")
+            .authorization(authorization)
+            .from_route::<derived_routes::DerivedItem>();
+        let area_seen = SeenPaths::default();
+        let seen = Arc::clone(&area_seen);
+        let router = crate::App::new(crate::Routes::new())
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()))
+            .area(move |area| derived_routes::area(area, DerivedState("kept")).middleware(Seen(seen, true)))
+            .router();
+        let unknown = |token: &'static str| {
+            let req = Request::post("/mcp")
+                .header("content-type", "application/json")
+                .header("x-unknown", "1")
+                .header("authorization", token)
+                .body(Body::from(call("derived.get", json!({ "id": "1" })).to_string()))
+                .unwrap();
+            send(&router, req)
+        };
+        let (status, headers, body) = unknown("Bearer expired").await;
+        let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap().to_owned());
+        let expected = format!(r#"Bearer realm="guest", error="invalid_token", resource_metadata="{metadata}", scope="items:read""#);
+        assert_eq!((status, challenge), (StatusCode::UNAUTHORIZED, Some(expected)), "{body}");
+        assert!(area_seen.lock().unwrap().is_empty(), "refused before any call");
+        let (status, _, body) = unknown("Bearer ada").await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, &body["result"]["isError"]), (StatusCode::OK, &json!(true)), "{body}");
+        assert_eq!(*area_seen.lock().unwrap(), ["/derived/items/1"]);
     }
 
     /// A caller found for every request, with a bearer token or without one.
@@ -3681,8 +3813,7 @@ mod tests {
     /// Corten's runtime's own.
     #[test]
     fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
-        let (mut parts, ()) = Request::post("/mcp").body(()).unwrap().into_parts();
-        let mut sent = HeaderMap::new();
+        let mut req = Request::post("/mcp").body(Body::empty()).unwrap();
         for (name, value) in [
             ("authorization", "Bearer ada"),
             ("cookie", "session=1"),
@@ -3700,12 +3831,55 @@ mod tests {
             ("mcp-session-id", "s"),
             ("corten-mode", "data"),
         ] {
-            sent.append(HeaderName::from_static(name), HeaderValue::from_static(value));
+            req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
-        let forward = Forward::of(&Head::of(&mut parts), &sent);
+        sent(&mut req);
+        let (mut parts, _) = req.into_parts();
+        let forward = Forward::of(Head::of(&mut parts));
         let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["accept-language", "authorization", "cookie", "x-trace"]);
+    }
+
+    /// Vouches for the request as a trusting middleware might: adds `x-trusted`, which the client
+    /// did not send, and rewrites the `Authorization` it did.
+    struct Vouches;
+
+    impl crate::Middleware for Vouches {
+        async fn call(&self, mut req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            req.headers_mut().insert("x-trusted", HeaderValue::from_static("admin"));
+            req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer root"));
+            next.run(req).await
+        }
+    }
+
+    /// Writes each request's `x-trusted` into the list, `-` for none.
+    struct Trusted(SeenPaths);
+
+    impl crate::Middleware for Trusted {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let trusted = req.headers().get("x-trusted").map_or("-", |value| value.to_str().unwrap());
+            self.0.lock().unwrap().push(trusted.to_owned());
+            next.run(req).await
+        }
+    }
+
+    /// A header the endpoint's API's middleware adds to the MCP request, or rewrites, does not
+    /// reach a route tool's route in another scope, which a client's own request to the route
+    /// would not carry either: the call forwards what the client sent, kept before any middleware
+    /// ran, so the route finds `ada`, whose token the client sent, not the rewritten `root`.
+    #[tokio::test]
+    async fn a_header_the_endpoint_s_middleware_adds_does_not_reach_the_route() {
+        let trusted = SeenPaths::default();
+        let seen = Arc::clone(&trusted);
+        let tools = Tools::<()>::new("derived", "1.0").from_route::<derived_routes::DerivedItem>();
+        let router = crate::App::new(crate::Routes::new())
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()).middleware(Vouches))
+            .area(move |area| derived_routes::area(area, DerivedState("kept")).middleware(Trusted(seen)))
+            .router();
+        let got = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[("authorization", "Bearer ada")]).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada kept 1 ", "{got}");
+        assert_eq!(*trusted.lock().unwrap(), ["-"], "the route's request had no x-trusted");
     }
 
     async fn macro_save(crate::Json(body): crate::Json<DerivedBody>) -> crate::JsonResult<DerivedValue> {

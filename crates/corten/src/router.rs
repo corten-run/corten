@@ -773,6 +773,11 @@ pub(crate) struct MethodSet<S = ()> {
     keeps: bool,
     /// The stages the route goes without (`without(..)`, [`crate::stage`]).
     pub(crate) words: crate::stage::Words,
+    /// An MCP endpoint with a route-derived tool (`crate::agent::Tools::route`): the router keeps
+    /// what the client sent of a `POST`'s headers before the stages and middleware run
+    /// (`crate::agent::sent`), for a call to forward.
+    #[cfg(feature = "agent")]
+    pub(crate) sent: bool,
 }
 
 impl<S> Clone for MethodSet<S> {
@@ -784,6 +789,8 @@ impl<S> Clone for MethodSet<S> {
             actions: self.actions.clone(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -797,6 +804,8 @@ impl<S> Default for MethodSet<S> {
             actions: Vec::new(),
             keeps: false,
             words: crate::stage::Words::NONE,
+            #[cfg(feature = "agent")]
+            sent: false,
         }
     }
 }
@@ -832,6 +841,10 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
         // (`App::router` names a route that says `without(..)` and is routed again first).
         assert!(self.words == other.words, "corten: a route's handlers go without different stages at one path");
         self.keeps |= other.keeps;
+        #[cfg(feature = "agent")]
+        {
+            self.sent |= other.sent;
+        }
         for (at, (mine, theirs)) in self.slots.iter_mut().zip(other.slots).enumerate() {
             if theirs.is_some() {
                 assert!(mine.is_none(), "corten: a route has two handlers for {}", NAMES[at]);
@@ -869,6 +882,8 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.bind(&state))).collect(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 
@@ -887,6 +902,8 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.gives(gives))).collect(),
             keeps: self.keeps,
             words: self.words,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -1158,6 +1175,9 @@ struct Entry {
     /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
     /// stages for first ([`Stages::planned`]).
     plans: bool,
+    /// An MCP endpoint with a route-derived tool ([`MethodSet::sent`]).
+    #[cfg(feature = "agent")]
+    sent: bool,
 }
 
 /// Only entries with a planned method select the stage slot that checks admission. The
@@ -1297,6 +1317,8 @@ impl Entry {
             written: self.written,
             stages: self.stages.clone(),
             plans: self.plans,
+            #[cfg(feature = "agent")]
+            sent: self.sent,
         }
     }
 }
@@ -1328,6 +1350,8 @@ impl Router {
         let mut routes = Vec::with_capacity(table.routes.len());
         let mut methods_planned = 0;
         for Placed { path, methods, written, through } in table.routes {
+            #[cfg(feature = "agent")]
+            let sent = methods.sent;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
@@ -1365,7 +1389,16 @@ impl Router {
                 (stages, _) => (stages, 0),
             };
             methods_planned |= planned;
-            routes.push(Entry { path, slots, other, written, stages, plans: planned != 0 });
+            routes.push(Entry {
+                path,
+                slots,
+                other,
+                written,
+                stages,
+                plans: planned != 0,
+                #[cfg(feature = "agent")]
+                sent,
+            });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1571,11 +1604,15 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
                     _ => entry.pick(req.method(), self),
                 };
-                Some((route, entry.stages.as_ref(), matched, entry.plans))
+                #[cfg(feature = "agent")]
+                let sent = entry.sent;
+                #[cfg(not(feature = "agent"))]
+                let sent = ();
+                Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
             }
             Err(_) => None,
         };
-        let Some((route, stages, matched, plans)) = routed else {
+        let Some((route, stages, matched, plans, sent)) = routed else {
             self.fill(&mut req);
             return self.unrouted(req, fix);
         };
@@ -1596,6 +1633,14 @@ impl Dispatch {
         // A head a plan may answer came with its field lines outside its map, which only the
         // plan's own checks read there: they go in the map before anything else reads it.
         self.fill(&mut req);
+        // An MCP endpoint with a route tool keeps what the client sent, before any middleware can
+        // add to it, for a call to forward.
+        #[cfg(feature = "agent")]
+        if sent && *req.method() == Method::POST {
+            crate::agent::sent(&mut req);
+        }
+        #[cfg(not(feature = "agent"))]
+        let () = sent;
         req.extensions_mut().insert(matched);
         let answering = match (stages, declined) {
             (Some(stages), Some((route, offered))) => stages.clone().run_offered(req, route, offered),

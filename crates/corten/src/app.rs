@@ -2006,6 +2006,13 @@ impl<M: Middleware> App<M> {
     /// or runs on a task of its own, has not told its connection its deadline when shutdown
     /// begins: the connection has the grace, then the longest deadline
     /// ([`App::shutdown_grace`]).
+    ///
+    /// A layer sees each request a client sends once, and no request Corten makes inside the app:
+    /// a call to an MCP tool that is a route (`agent::Tools::from_route`, feature `agent`) reaches
+    /// its route through the router and its middleware, not through the layers, which saw only the
+    /// MCP request, a `POST` to the endpoint's path. A check that decides by path or method (one
+    /// that guards `DELETE`, or an admin prefix) belongs in [`App::middleware`], which sees the call
+    /// as its route's request.
     pub fn layer<L>(mut self, layer: L) -> Self
     where
         L: tower_layer::Layer<Router> + Send + 'static,
