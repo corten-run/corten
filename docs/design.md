@@ -18507,24 +18507,38 @@ rules something out.
 
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, rustc
-    1.100.1, at `34825cb719` and at `c741d07075`: a call to a closure tool is 24,296.4
-    instructions and 51 allocations against 24,239.8 and 51 before, 56.6 (0.2%) more, one whose
-    tool takes the caller 27,497.4 and 57 against 27,450.6 and 57, a refused call 27,023.9 and 56
-    against 26,988.0 and 56, and `tools/list` 60,834.6 and 159 (the test at `34825cb719` has no
-    such case; 60,740.0 and 159 when it was added there for `fef01d5a32`'s count); callgrind put the difference, at
-    `fef01d5a32`, in what the compiler inlines differently into the endpoint's answer (the
-    endpoint's `handle` and `json::to_vec` no longer inlined into their callers) and 14
-    instructions in the check that no head was kept, not in work a closure tool's call does; a
-    route alone is 10,445.8 and 20 against 10,456.8 and 20, and one that takes its caller 13,284.4
-    and 26 against 13,295.3 and 26; a call to a route tool is a closure tool's call and a request
-    to its route: 33,950.2 and 62 for a `GET`, 39,165.6 and 77 for a JSON `POST` and 39,991.6 and
-    77 for a form's, about 9,650 instructions and 11 allocations over a closure tool's call, and
-    `tools/list` on an endpoint with route tools 53,214.1 and 129; against `09e5148f2b`, before
-    review 3's changes (the headers a call withholds, a route's 401), every case counted the same
-    allocations and 0 to 24 instructions fewer at `c741d07075`; the Request Cost kit's `page`, `json`, `screen-json`,
-    `post`, `text` and `get-browser` were 5 to 8 instructions fewer at `fef01d5a32` than at
-    `34825cb719` and `page-browser` 51 more (208,556 against 208,505), each with the same
-    allocations and the same answers but the shell's key, which the build's ID sets); reasoned (a tool call that reaches its route as a
+    1.100.1, at `34825cb719` and at `80511b694a`: a call to a closure tool is 24,311.6
+    instructions and 51 allocations against 24,239.9 and 51 before, 71.7 (0.3%) more, one whose
+    tool takes the caller 27,496.8 and 57 against 27,450.6 and 57, a refused call 27,036.6 and 56
+    against 26,988.3 and 56, a call to a tool the endpoint does not have 24,666.3 and 49 against
+    24,634.8 and 49, and `tools/list` 60,850.6 and 159 (the test at `34825cb719` has no such
+    case; 60,740.0 and 159 when it was added there for `fef01d5a32`'s count); callgrind put the
+    difference, at `fef01d5a32`, in what the compiler inlines differently into the endpoint's
+    answer (the endpoint's `handle` and `json::to_vec` no longer inlined into their callers) and
+    14 instructions in the check that no head was kept, not in work a closure tool's call does; a
+    route alone is 10,450.9 and 20 against 10,456.8 and 20, and one that takes its caller 13,289.5
+    and 26 against 13,295.4 and 26; a call to a route tool is a closure tool's call and a request
+    to its route: 34,454.1 and 62 for a `GET`, 39,671.6 and 77 for a JSON `POST` and 40,496.7 and
+    77 for a form's, the `GET` 10,142.5 instructions and 11 allocations over a closure tool's call, and
+    `tools/list` on an endpoint with route tools 53,266.1 and 129; against the counts at
+    `c741d07075`, before review 4's changes (each middleware once, a route's 401 to a found caller),
+    every case counted the same allocations, a route tool's call about 505 instructions more
+    (33,950.2, 39,165.6 and 39,991.6 then), `tools/list` on its endpoint 52 more and the rest within
+    16; in an app with
+    middleware of its own (one that writes six caching headers), where a request in a build with
+    `agent` is checked for the call's mark (`Reentered`) before it, a route is 18,814.0 and 27
+    against 18,713.0 and 27 before, 101 (0.5%) more, 36 of them reading the request's extensions
+    for the mark and most of the rest in the larger future that holds either path (30 in
+    `memcpy`), and a
+    closure tool's call 32,669.1 and 58 against 32,498.3 and 58; a `GET` route tool's call there is
+    45,287.5 and 71, 10,833.4 and 9 over the same call in an app without the middleware, where a
+    closure tool's call pays 8,357.5 and 7 for it, so less than the about 16,700 (estimated, twice
+    that) two passes would take; the
+    Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5 to
+    8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
+    (208,556 against 208,505), each with the same allocations and the same answers but the
+    shell's key, which the build's ID sets; its probe builds Corten without `agent`, under which
+    review 4's changes compile to what they replace); reasoned (a tool call that reaches its route as a
     request does keeps one set of stages, one caller lookup and one refusal path for each action,
     and the build refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
     envelopes, RFC 9457's `detail`); value (Value 4, no route reached another way and mistakes
@@ -18538,12 +18552,17 @@ rules something out.
     unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
     or a route tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `c741d07075`, the route-tool tests in
-    `crates/corten/src/agent.rs` (`derived_routes`, the doctests on `RouteTool` and `Mixed`),
-    `Reentry` in `crates/corten/src/router.rs`, the generation in
+    Last checked: 2026-12-21, at `80511b694a`, the route-tool tests in
+    `crates/corten/src/agent.rs` (`derived_routes`, among them
+    `a_route_tool_s_call_runs_each_middleware_once`,
+    `a_route_tool_s_call_takes_no_second_place_in_the_app_s_limit` and
+    `a_route_s_401_is_the_endpoint_s_only_where_the_endpoint_found_no_caller`, the doctests on
+    `RouteTool` and `Mixed`), `Reentry` and `Reentered` in `crates/corten/src/router.rs`, where
+    `crates/corten/src/app.rs`'s `Steps` read the mark, the generation in
     `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, the
-    `what_an_mcp_call_costs` counts above at `34825cb719`, `09e5148f2b` and `c741d07075`, and the
-    Request Cost kit's at `fef01d5a32`, whose ordinary request path the later commits keep.
+    `what_an_mcp_call_costs` counts above at `34825cb719`, `c741d07075` and `80511b694a`, and the
+    Request Cost kit's at `fef01d5a32`, whose ordinary request path the later commits keep in a
+    build without `agent`.
 
 ## Rules
 

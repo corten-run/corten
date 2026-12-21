@@ -374,8 +374,9 @@ security policy and its `without(..)`) and the middleware of the route's area or
 area's middleware that refuses runs for the tool too, but not the app's middleware, nor that of an
 area or API around both the endpoint and the route (an endpoint in an API inside the routes'
 area), which the MCP request has been through: a rate limit there counts a tool call once, and a
-concurrency limit is not asked for a second place while the MCP request holds one. The call runs
-inside the app's tower layers and access log, which saw the MCP request. What those layers or a
+concurrency limit is not asked for a second place while the MCP request holds one. (An endpoint on
+an `unstaged` route went through none of them, so its calls run all of the route's.) The call
+runs inside the app's tower layers and access log, which saw the MCP request. What those layers or a
 middleware put in the MCP request's extensions does not reach the route: of them only the
 client's address (`PeerAddr`) and the connection's value (`ConnectionInfo`) go with the call.
 
