@@ -8,9 +8,11 @@ fn own_tcp_listener_inodes(port: u16) -> std::collections::HashSet<u64> {
     let sockets: std::collections::HashSet<_> = std::fs::read_dir("/proc/self/fd")
         .unwrap()
         .filter_map(Result::ok)
-        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
-        .filter_map(|path| path.to_str().and_then(|path| path.strip_prefix("socket:[")).and_then(|path| path.strip_suffix(']')))
-        .filter_map(|inode| inode.parse::<u64>().ok())
+        .filter_map(|entry| {
+            let path = std::fs::read_link(entry.path()).ok()?;
+            let path = path.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            path.parse::<u64>().ok()
+        })
         .collect();
     std::fs::read_to_string("/proc/self/net/tcp")
         .unwrap()
