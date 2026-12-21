@@ -643,7 +643,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 &[
                     ty.clone(),
                     TokenTree::Literal(proc_macro::Literal::string(tool)).into(),
-                    TokenTree::Literal(proc_macro::Literal::string(&route.doc)).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())).into(),
                     TokenTree::Literal(proc_macro::Literal::string(&format!("{}Input", route.name))).into(),
                     TokenTree::Ident(idempotent).into(),
                     state_ty.clone(),
@@ -1683,10 +1683,15 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     if let Some((_, at, idempotent)) = &serves.tool {
         // An unstaged route reads no caller and no body; a tool's call goes through the stages.
         if serves.unstaged.is_some() {
-            return err(*at, "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends");
+            return err(
+                *at,
+                "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
+            );
         }
-        if let Some((method, _)) =
-            serves.handlers.iter().find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
+        if let Some((method, _)) = serves
+            .handlers
+            .iter()
+            .find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
         {
             return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
         }
@@ -1696,10 +1701,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
         }
         if writes.len() == 1 {
             if !*idempotent {
-                return err(
-                    *at,
-                    "a route tool that writes says that a retried call is safe: tool(idempotent) = \"name\"",
-                );
+                return err(*at, "a route tool that writes says that a retried call is safe: tool(idempotent) = \"name\"");
             }
             if serves.tool_output.is_none() {
                 return err(*at, "a route tool that writes names its output: tool_output = T");

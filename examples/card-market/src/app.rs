@@ -1604,16 +1604,13 @@ mod tests {
         assert_eq!(
             create["inputSchema"],
             json!({
-                "$defs": {
-                    "Shown": { "description": "Which offers the page shows: the first five unless all.", "enum": ["all"], "type": "string" },
-                },
                 "additionalProperties": false,
                 "properties": {
                     "email": { "description": "The email address to send the alert to.", "type": "string" },
                     "id": { "description": "Item id, like item_17.", "type": "string" },
-                    "offers": { "$ref": "#/$defs/Shown" },
+                    "offers": { "enum": ["all"], "type": "string" },
                     "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
-                    "title": { "description": "The item's title as the form shows it; the message uses the item's own, so it may be left out.", "type": "string" },
+                    "title": { "default": "", "description": "The item's title as the form shows it; the message uses the item's own, so it may be left out.", "type": "string" },
                 },
                 "required": ["id", "email", "target_price"],
                 "type": "object",

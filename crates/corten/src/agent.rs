@@ -583,8 +583,8 @@ fn forwarded(name: &HeaderName) -> bool {
 /// #[derive(ToJson)]
 /// struct Saved { ok: bool }
 ///
-/// async fn save(Json(body): Json<Body>) -> JsonResult<Saved> {
-///     Ok(Json(Saved { ok: !body.item.is_empty() }))
+/// async fn save(Params(at): Params<routes::Item>, Json(body): Json<Body>) -> JsonResult<Saved> {
+///     Ok(Json(Saved { ok: at.id != body.item }))
 /// }
 ///
 /// #[corten::routes]
@@ -607,8 +607,8 @@ fn forwarded(name: &HeaderName) -> bool {
 /// #[derive(ToJson)]
 /// struct Saved { ok: bool }
 ///
-/// async fn save(Json(body): Json<Body>) -> JsonResult<Saved> {
-///     Ok(Json(Saved { ok: !body.item.is_empty() }))
+/// async fn save(Params(at): Params<routes::Item>, Json(body): Json<Body>) -> JsonResult<Saved> {
+///     Ok(Json(Saved { ok: at.id != body.item }))
 /// }
 ///
 /// #[corten::routes]
@@ -627,12 +627,12 @@ fn forwarded(name: &HeaderName) -> bool {
 /// use corten::prelude::*;
 ///
 /// #[derive(ToJson)]
-/// struct Answer { ok: bool }
+/// pub struct Answer { ok: bool }
 /// #[derive(ToJson)]
-/// struct Other { no: bool }
+/// pub struct Other { no: bool }
 ///
-/// async fn page(req: Req) -> HtmlResult<Screen<Answer>> {
-///     req.screen(&Answer { ok: true }, "Page")
+/// async fn page(req: Req) -> HtmlResult<corten::Screen<Answer>> {
+///     req.screen(&Answer { ok: true }, html! { <html><head><title>"Page"</title><Corten /></head><body><main>"Page"</main></body></html> })
 /// }
 ///
 /// #[corten::routes]
@@ -649,10 +649,10 @@ fn forwarded(name: &HeaderName) -> bool {
 /// use corten::prelude::*;
 ///
 /// #[derive(ToJson)]
-/// struct Answer { ok: bool }
+/// pub struct Answer { ok: bool }
 ///
-/// async fn page(req: Req) -> HtmlResult<Screen<Answer>> {
-///     req.screen(&Answer { ok: true }, "Page")
+/// async fn page(req: Req) -> HtmlResult<corten::Screen<Answer>> {
+///     req.screen(&Answer { ok: true }, html! { <html><head><title>"Page"</title><Corten /></head><body><main>"Page"</main></body></html> })
 /// }
 ///
 /// #[corten::routes]
@@ -953,11 +953,7 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
         if parameter.get("required") == Some(&Value::Bool(true)) {
             required.push(Value::String(name.clone()));
         }
-        assert!(
-            properties.insert(name.clone(), schema).is_none(),
-            "tool {}: its route reads {name} twice",
-            R::__NAME
-        );
+        assert!(properties.insert(name.clone(), schema).is_none(), "tool {}: its route reads {name} twice", R::__NAME);
         places.insert(name, place);
     }
     let body = R::__body(generator);
@@ -1071,7 +1067,7 @@ fn route_request(input: &RouteInput, args: Value, forward: &Forward) -> Result<c
         Some((scheme, authority)) => {
             http::Uri::builder().scheme(scheme.clone()).authority(authority.clone()).path_and_query(target).build()
         }
-        None => http::Uri::try_from(target),
+        None => http::Uri::try_from(target).map_err(http::Error::from),
     }
     .map_err(ToolError::internal)?;
     let content = match input.body {
@@ -2727,7 +2723,10 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: format!("{agent} {} {} {:?}", item.id, body.note, body.count) }))
     }
 
-    async fn derived_form(crate::Caller(owner): crate::Caller<Owner>, crate::Form(fields): crate::Form<DerivedFields>) -> crate::JsonResult<DerivedValue> {
+    async fn derived_form(
+        crate::Caller(owner): crate::Caller<Owner>,
+        crate::Form(fields): crate::Form<DerivedFields>,
+    ) -> crate::JsonResult<DerivedValue> {
         Ok(crate::Json(DerivedValue { value: format!("{} {} {}", owner.0, fields.flag, fields.count) }))
     }
 
@@ -2765,7 +2764,7 @@ mod tests {
     }
 
     /// Writes each path it sees into the list; with `deny`, refuses one that says `x-deny`.
-    struct Seen(Arc<std::sync::Mutex<Vec<String>>>, bool);
+    struct Seen(SeenPaths, bool);
 
     impl crate::Middleware for Seen {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
@@ -2778,8 +2777,11 @@ mod tests {
         }
     }
 
+    /// The paths a middleware saw.
+    type SeenPaths = Arc<std::sync::Mutex<Vec<String>>>;
+
     /// The endpoint's tools, every route above, and what the app's and the area's middleware saw.
-    fn derived_app(mounted: bool) -> (Router, Arc<std::sync::Mutex<Vec<String>>>, Arc<std::sync::Mutex<Vec<String>>>) {
+    fn derived_app(mounted: bool) -> (Router, SeenPaths, SeenPaths) {
         let tools = Tools::<()>::new("derived", "1.0")
             .from_route::<derived_routes::DerivedItem>()
             .from_route::<derived_routes::DerivedSave>()
@@ -2862,10 +2864,30 @@ mod tests {
         let app_seen = app_seen.lock().unwrap().clone();
         assert_eq!(
             app_seen,
-            ["/mcp", "/derived/items/a%20b%2Fc", "/mcp", "/derived/items/7/notes", "/mcp", "/derived/items/7/notes", "/mcp", "/derived/form", "/mcp", "/derived/feeds/news.xml"]
+            [
+                "/mcp",
+                "/derived/items/a%20b%2Fc",
+                "/mcp",
+                "/derived/items/7/notes",
+                "/mcp",
+                "/derived/items/7/notes",
+                "/mcp",
+                "/derived/form",
+                "/mcp",
+                "/derived/feeds/news.xml"
+            ]
         );
         let area_seen = area_seen.lock().unwrap().clone();
-        assert_eq!(area_seen, ["/derived/items/a%20b%2Fc", "/derived/items/7/notes", "/derived/items/7/notes", "/derived/form", "/derived/feeds/news.xml"]);
+        assert_eq!(
+            area_seen,
+            [
+                "/derived/items/a%20b%2Fc",
+                "/derived/items/7/notes",
+                "/derived/items/7/notes",
+                "/derived/form",
+                "/derived/feeds/news.xml"
+            ]
+        );
     }
 
     /// What the route refuses is the tool's failure, by its status: the area's middleware, the
@@ -2879,7 +2901,9 @@ mod tests {
             res["result"]["content"][0]["text"].as_str().unwrap().to_owned()
         };
         let ada = [("authorization", "Bearer ada")];
-        let denied = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[("authorization", "Bearer ada"), ("x-deny", "1")]).await;
+        let denied =
+            derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[("authorization", "Bearer ada"), ("x-deny", "1")])
+                .await;
         assert_eq!(text(&denied), "not allowed: denied by the area");
         let unknown = derived_rpc(&router, call("derived.get", json!({ "id": "1", "title": "x" })), &ada).await;
         assert_eq!(text(&unknown), "invalid arguments: unknown argument `title`");
@@ -2939,11 +2963,15 @@ mod tests {
                         assert_eq!(message, "Too Many Requests; Retry-After: 7");
                     }
                 }
-                ("forbidden", ToolError::Forbidden(_)) | ("upstream", ToolError::Upstream(_)) | ("internal", ToolError::Internal(_)) => {}
+                ("forbidden", ToolError::Forbidden(_))
+                | ("upstream", ToolError::Upstream(_))
+                | ("internal", ToolError::Internal(_)) => {}
                 (expected, error) => panic!("{status} mapped to {error:?}, expected {expected}"),
             }
         }
-        assert!(matches!(route_failure(StatusCode::NOT_FOUND, None, Some("no item 7".into())), ToolError::Invalid(m) if m == "no item 7"));
+        assert!(
+            matches!(route_failure(StatusCode::NOT_FOUND, None, Some("no item 7".into())), ToolError::Invalid(m) if m == "no item 7")
+        );
     }
 
     /// Each of the endpoint's refusals is Corten's, not a handler's: marked so as it is made, so no

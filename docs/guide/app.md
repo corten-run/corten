@@ -3324,6 +3324,11 @@ let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
 let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agents>().with_state(agents)));
 ```
 
+A tool can also be a route the app already has, so the action is written once:
+`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+to that route, which finds its own caller from the MCP request's credentials
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
+
 When the endpoint's tokens come from an OAuth authorization server, `Tools::authorization` says
 which one, as the MCP authorization spec asks of a server that checks tokens:
 

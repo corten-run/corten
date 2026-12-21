@@ -304,57 +304,68 @@ navigation is a full load, and the browser fills the page itself.
 
 ### Route-derived MCP tools
 
-An MCP tool can be derived from the route that already performs an action, so the route and the
-tool call the same handler rather than carrying two closures that can drift. The first supported
-shape is a static route with a typed JSON or form object response. Declare its public
-tool name and output type on the route:
+An MCP tool can be the route that already performs an action, so the action is written once: the
+tool's call is a request to that route, through the app's own routes, its area's or API's
+middleware, deadline and policy and the route's `Identify`, as a client's request to it would be.
+Name the tool on the route:
 
 ```rust,ignore
 #[corten::routes(state = Source)]
-mod alerts {
-    #[route("/alerts", get = list_alerts, tool = "alerts.list", tool_output = AlertList)]
-    pub struct List;
+mod url {
+    /// Reads one item.
+    #[route("/items/{id}", get = show, data = ItemView, tool = "items.get")]
+    pub struct Item {
+        /// Item id, like item_17.
+        pub id: String,
+    }
 
-    #[route(
-        "/alerts",
-        post = refresh_alerts,
-        tool(idempotent) = "alerts.refresh",
-        tool_output = AlertList,
-    )]
-    pub struct Refresh;
+    /// Sets a price alert on the item.
+    #[route("/items/{id}/alert", post = create_alert, tool(idempotent) = "alerts.create", tool_output = AlertSet)]
+    pub struct Alert {
+        /// Item id, like item_17.
+        pub id: String,
+    }
 }
 ```
 
-`tool = "name"` derives a read-only tool from a `GET`; `tool(idempotent) = "name"` derives a
-non-`GET` tool and records that repeating the call is safe. `tool_output = T` names the JSON
-object returned by the existing handler. Register the generated route type with
-`Tools::from_route::<alerts::List>()` or `Tools::from_route::<alerts::Refresh>()`, then mount the
-endpoint as usual. The endpoint's `Tools<A>` remains authoritative for the caller: a route-derived
-tool uses the same `Caller<T>` lookup and refusal as its endpoint's other tools, not a second auth
-closure.
+`tool = "name"` makes a read-only tool of a `GET`; `tool(idempotent) = "name"` makes one of the
+route's other method (`POST`, `PUT`, `PATCH` or `DELETE`, one per route) and says a retried call is
+safe. The route's doc comment is the tool's description. The output is what the handler answers a
+data client: its `Json<T>`, a screen's data (`data = T`), or `Mixed<T>` from
+`req.patch_or_with_data`, the answer of a form that draws a page for a browser, a patch for the
+runtime and data for a tool; `tool_output = T` names it where the route has no `data`, and a
+handler that answers another type does not compile. Add the route to the endpoint with
+`Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as the route.
 
-The input is the object merge of the route's `Params<Route>` and the final handler body's
-`Json<T>` or `Form<T>` schema. Path and query values fill the URL; the remaining fields become an
-`application/json` or `application/x-www-form-urlencoded` body respectively. A form is not taught
-to read JSON. A route with no inputs uses `{}`. A route tool does not accept a redirect response.
-It reads a successful JSON response and, for a screen response, returns its `data` member. The
-status mapping is fixed:
+The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
+each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
+doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
+sends as that body. A handler for a method other than `GET` that reads its body another way is no
+tool and does not compile; neither does a path or query parameter that has a body field's name
+(by the names the URL and the body read, serde renames included). A call with an argument the
+input does not have, without a required one, or with an object where the URL takes text is
+refused as invalid before the route runs.
+
+The endpoint's `Tools<A>` decides who may call the endpoint at all
+([JSON-only routes](app.md#json-only-routes)); the route finds its own caller, as it would for any client, from the
+MCP request's credentials: its headers go with the call, except those that frame, encode or
+negotiate the MCP request's own body and answer, and so do the client's address and the
+connection's value. So `Caller<T>`, `Option<Caller<T>>` and `Caller::find` read the same caller
+over MCP as over HTTP, and an area's middleware that refuses runs for the tool too. A call's
+result is for its caller alone. Its route's status becomes the tool's failure, with the Problem
+Details `detail` the route answered as its message:
 
 | Route status | Tool error |
 | --- | --- |
-| `400`, `404`, `422` | `Invalid` |
-| `401` | `Internal` (the MCP endpoint already identified its caller) |
-| `403` | `Forbidden` |
-| `409`, `410`, `412`, `429` | `Refused` (`Retry-After` is retained for `429`) |
+| `401`, `403` | `Forbidden` |
+| `409`, `410`, `412`, `429` | `Refused` (with `Retry-After` for `429`) |
 | `502`, `503`, `504` | `Upstream` |
-| Any redirect or other `4xx` | `Invalid` |
-| Any other status | `Internal` |
+| A redirect, or another `4xx` | `Invalid` |
+| Any other status | `Internal` (logged, not sent) |
 
-The existing `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain available. The
-The form/page/data answer is explicit and lazy: `patch_or_with_data` keeps the patch, page and
-data sides separate, and `patch_or` is not implicitly a `Screen<T>`. The card-market
-`alerts.create` tool uses this answer and is derived from its route. The closure methods remain
-available for tools with no route.
+A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
+cannot be a tool. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain for a tool
+that is no route.
 
 ### Where a form posts
 
