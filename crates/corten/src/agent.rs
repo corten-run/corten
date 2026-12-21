@@ -493,7 +493,7 @@ pub trait RouteTool: Sized {
 /// Calls a generated route through its ordinary handler machinery. This is hidden because the
 /// route macro is the only caller that can construct the checked method set and output marker.
 #[doc(hidden)]
-pub fn __route_call<A, S, K: crate::Route + 'static>(
+pub fn __route_call<A, S, R: crate::Route + 'static, K: 'static>(
     methods: crate::Methods<S, K>,
     method: http::Method,
     path: String,
@@ -520,7 +520,7 @@ where
         request.extensions_mut().insert(crate::Signal::with_body_limit(body_limit));
         caller.__provide(request.extensions_mut());
         eprintln!("derived route request {method} {path}");
-        let response = methods.__tool_call(request, K::PATH).await;
+        let response = methods.__tool_call(request, R::PATH).await;
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
             let status = response.status();
