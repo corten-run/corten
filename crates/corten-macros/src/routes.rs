@@ -639,10 +639,10 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 &[
                     ty,
                     state_ty.clone(),
-                    name.into(),
-                    description.into(),
+                    TokenTree::Literal(name).into(),
+                    TokenTree::Literal(description).into(),
                     output.clone(),
-                    TokenTree::Ident(if method.to_string() == "get" { "true" } else { "false" }.parse().expect("bool ident")).into(),
+                    TokenTree::Ident(Ident::new(if method.to_string() == "get" { "true" } else { "false" }, *at)).into(),
                     TokenTree::Ident(idempotent).into(),
                     TokenTree::Ident(Ident::new("A", *at)).into(),
                     TokenTree::Ident(function).into(),
