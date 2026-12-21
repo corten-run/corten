@@ -245,7 +245,19 @@ impl Mode {
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
-        Self::read_with_accept(headers, check_html).asked
+        // A short request often names neither field. Check the names once in that
+        // case, and leave the first-line rule to the usual lookups otherwise.
+        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+            && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
+        {
+            Mode::said(None, || None)
+        } else {
+            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
+        };
+        // A browser's navigation names HTML first, so the start is looked at before the line is
+        // searched: `str::contains` prepares a search made for long text before it looks.
+        let html = || accept.starts_with("text/html") || accept.contains("text/html");
+        (asked, check_html && asked.0 == Mode::Document && html())
     }
 }
 
@@ -268,11 +280,11 @@ fn admits_html_for_request(headers: &HeaderMap) -> bool {
 /// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
 /// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
-fn admits_html<'a>(first: Option<&'a HeaderValue>, rest: impl Iterator<Item = &'a HeaderValue>) -> bool {
+fn admits_html(headers: &HeaderMap) -> bool {
     use crate::http::{list_items, weight};
     // (specificity, weight) of the best match so far.
     let mut best = (0u8, 0u16);
-    for value in first.into_iter().chain(rest) {
+    for value in headers.get_all(header::ACCEPT) {
         let bytes = value.as_bytes();
         // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
         // (a data client's usual `application/json`) names nothing here and is not parsed.
