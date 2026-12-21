@@ -4059,6 +4059,12 @@ rules something out.
     carry `Vary` only after the change, 23,604 to 24,025 and 17,453 to 17,886; `json`, `text`
     and `get-browser` 10 or 11 more (not profiled), `post` 1, `page` and
     `page-browser` the same; allocations a request the same in all nine);
+    measured (again, with the names added only where a failure is replaced in JSON and given to
+    the answer another client gets in its place, #3532: `3b5bb1d83d` against `34825cb719`, the
+    same way: `screen-json` 18,597 to 17,780; the `406` and the `404` 23,584 to 23,995 and
+    17,438 to 17,861; `json`, `text`, `get-browser` and `page-browser` 8 or 9 more, `page` 3
+    fewer, `post` the same; a screen's `404` page to a browser and to an `Accept: */*` client,
+    two more cases outside the kit, 1 fewer each; allocations a request the same in all eleven);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4211,7 +4217,8 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-20, an answer's type and one `Vary` given in the pass, at `528e39c9ca`:
+    Last checked: 2026-12-20, an answer's type and one `Vary` given in the pass, at `528e39c9ca`
+    and again at `3b5bb1d83d`:
     the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
     and the native API deferral tests with a screen's data and a type with one `Vary`;
     2026-12-19, the field lines a connection holds outside a head's map, at
