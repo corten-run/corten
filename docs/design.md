@@ -18403,8 +18403,9 @@ rules something out.
     `patch_or_with` and `Action::patch` answer no data, and `req.screen` alone answers the
     runtime's read a whole page where `Mixed` says it gets a patch, so a handler that says
     `Mixed<T>` with them does not compile; nor does a route that says `data = T` with a `get`
-    that answers `Mixed<T>`, since a screen's read gets its data whatever asks. The build refuses what cannot be
-    one tool: a handler for another method that reads its body another way, a path or query
+    that answers `Mixed<T>`, since such a `get` answers a screen, never a patch the runtime
+    applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
+    tool: a handler for another method that reads its body another way, a path or query
     parameter with a body field's wire name (its serde rename), a handler whose data is not the
     named output, an `unstaged` route, another method, two writes on one route, and a route
     generic over a type. A call writes the arguments into the route's URL and body, refusing as
@@ -18422,9 +18423,10 @@ rules something out.
     the MCP request's HTTP version, scheme and authority, its headers as the endpoint's route
     received them (after the app's middleware and the endpoint's area's or API's) but those that
     frame, encode, describe (a digest, language or range), negotiate or make conditional the MCP
-    request's own body and answer and those of MCP and Corten's runtime, and the client's `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with`
-    gives it), so the route's own `Identify` finds its caller as over HTTP, in each extractor form
-    (`Caller<T>`, `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. An
+    request's own body and answer and those of MCP and Corten's runtime, and the client's
+    `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), so the route's own
+    `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
+    `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. An
     endpoint with a route tool keeps that much of the head as it drops the rest before reading the
     body, without copying a header; the headers are copied only for a call that reaches a route
     tool, so another message, and a call to a closure tool, pays only those reads. The endpoint's
@@ -18436,18 +18438,17 @@ rules something out.
     audience accepts it on every route of that area, over plain HTTP as over MCP, so the tools'
     routes get an area of their own, or check the audience themselves, when that reaches too
     far); one that reads a session cookie finds a caller only when the MCP request carries that
-    cookie. A route that refuses its caller answers the
-    call with the endpoint's HTTP status, as [Choice 93](#choice-tool-caller) makes the
-    endpoint's own refusal, so a client learns where to get a token (MCP's authorization spec asks
-    a 401 of a request without a valid token): a 401 is the endpoint's 401, with the challenge the
+    cookie. A route that refuses its caller answers the call with the endpoint's HTTP status, as
+    [Choice 93](#choice-tool-caller) makes the endpoint's own refusal, so a client learns where to
+    get a token (MCP's authorization spec asks a 401 of a request without a valid token): a 401 is the endpoint's 401, with the challenge the
     route sent when it is in the form `Challenge::param` writes (its `Bearer` one when it sent
     several), or the endpoint's own (a cookie route's sign-in comes back as the endpoint's
     `Bearer` challenge, which that route will not accept), `resource_metadata` and the endpoint's
     scopes added under `Tools::authorization`, and `error="invalid_token"` when a bearer token was
     sent and the endpoint's `Tools<A>` found no caller by it (one that did took the token as
-    valid, so the route's challenge says its own error or none); a 403 whose `Bearer` challenge says `error="insufficient_scope"` is the
-    endpoint's 403 for that scope, named when it is a list of scope tokens. Every other status is
-    the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
+    valid, so the route's challenge says its own error or none); a 403 whose `Bearer` challenge
+    says `error="insufficient_scope"` is the endpoint's 403 for that scope, named when it is a
+    list of scope tokens. Every other status is the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
     (the route refused the caller it found); 409, 410, 412 and 429 are `Refused` (429 keeps
     `Retry-After`); 502, 503 and 504 are `Upstream` (503 keeps `Retry-After`, which says when to
     try again for it as for 429); a redirect and any other 4xx are `Invalid`;
@@ -18460,9 +18461,8 @@ rules something out.
     `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
-    in) is no tool. A call's result, and a tool
-    failure its route answered, is personal (`cache::Personal`), since the route answered its
-    caller.
+    in) is no tool. A call's result, and a tool failure its route answered, is personal
+    (`cache::Personal`), since the route answered its caller.
     Not chosen: calling the handler with a method set of its own and a test signal, which skipped
     every stage, so an area's middleware that checks a caller did not run for the tool (Value 4:
     no route reaches the app another way); an override that hands the route the endpoint's
@@ -18487,19 +18487,22 @@ rules something out.
     side written and checked by its type.
 
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
-    preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, at
-    `34825cb719` and at `fef01d5a32`: a call to a closure tool is 24,333.9 instructions and 51
-    allocations against 24,260.4 and 51 before, 73.5 (0.3%) more, one whose tool takes the caller
-    27,547.8 and 57 against 27,472.0 and 57, a refused call 27,053.4 and 56 against 27,008.7 and
-    56, and `tools/list` 60,842.6 and 159 against 60,740.0 and 159; callgrind puts the difference
-    in what the compiler inlines differently into the endpoint's answer (the endpoint's `handle`
-    and `json::to_vec` no longer inlined into their callers) and 14 instructions in the check that
-    no head was kept, not in work a closure tool's call does; a route alone is 10,449.6 and 20
-    against 10,475.6 and 20, and one that takes its caller 13,305.1 and 26 against 13,314.1 and 26;
-    a call to a route tool is a closure tool's call and a request to its route: 33,974.5 and 62
-    for a `GET`, 39,186.4 and 77 for a JSON `POST` and 40,012.6 and 77 for a form's, about 9,640
-    instructions and 11 allocations over a closure tool's call, and `tools/list` on an endpoint
-    with route tools 53,229.4 and 129; the Request Cost kit's `page`, `json`, `screen-json`,
+    preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, rustc
+    1.100.1, at `34825cb719` and at `c741d07075`: a call to a closure tool is 24,296.4
+    instructions and 51 allocations against 24,239.8 and 51 before, 56.6 (0.2%) more, one whose
+    tool takes the caller 27,497.4 and 57 against 27,450.6 and 57, a refused call 27,023.9 and 56
+    against 26,988.0 and 56, and `tools/list` 60,834.6 and 159 (the test at `34825cb719` has no
+    such case; 60,740.0 and 159 when it was added there for `fef01d5a32`'s count); callgrind put the difference, at
+    `fef01d5a32`, in what the compiler inlines differently into the endpoint's answer (the
+    endpoint's `handle` and `json::to_vec` no longer inlined into their callers) and 14
+    instructions in the check that no head was kept, not in work a closure tool's call does; a
+    route alone is 10,445.8 and 20 against 10,456.8 and 20, and one that takes its caller 13,284.4
+    and 26 against 13,295.3 and 26; a call to a route tool is a closure tool's call and a request
+    to its route: 33,950.2 and 62 for a `GET`, 39,165.6 and 77 for a JSON `POST` and 39,991.6 and
+    77 for a form's, about 9,650 instructions and 11 allocations over a closure tool's call, and
+    `tools/list` on an endpoint with route tools 53,214.1 and 129; against `09e5148f2b`, before
+    review 3's changes (the headers a call withholds, a route's 401), every case counted the same
+    allocations and 0 to 24 instructions fewer at `c741d07075`; the Request Cost kit's `page`, `json`, `screen-json`,
     `post`, `text`, `get-browser` and `page-browser` were 5 to 8 instructions fewer at
     `fef01d5a32` than at `34825cb719` with the same allocations, and the same answers but the
     shell's key, which the build's ID sets); reasoned (a tool call that reaches its route as a
@@ -18513,13 +18516,15 @@ rules something out.
     that is not one JSON value; a route generic over a type should be a tool; MCP defines a
     per-call idempotency key or a status-specific error the table cannot say; a plan should answer
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
-    unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer; or a route tool's call costs more over a closure tool's than measured above.
+    unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
+    or a route tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `fef01d5a32`, the route-tool tests in `crates/corten/src/agent.rs`
-    (`derived_routes`, the doctests on `RouteTool`), `Reentry` in `crates/corten/src/router.rs`,
-    the generation in `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`;
-    2026-12-21, the counts above at `fef01d5a32`, whose call path the head keeps (it unboxes a route's 401 one step
-    sooner, on a path no counted call takes).
+    Last checked: 2026-12-21, at `c741d07075`, the route-tool tests in
+    `crates/corten/src/agent.rs` (`derived_routes`, the doctests on `RouteTool` and `Mixed`),
+    `Reentry` in `crates/corten/src/router.rs`, the generation in
+    `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, the
+    `what_an_mcp_call_costs` counts above at `34825cb719`, `09e5148f2b` and `c741d07075`, and the
+    Request Cost kit's at `fef01d5a32`, whose ordinary request path the later commits keep.
 
 ## Rules
 

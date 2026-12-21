@@ -346,7 +346,7 @@ A write tool's handler answers `Mixed<T>` rather than `Json<T>`, which would ans
 that posted the form without JavaScript with JSON, or `Screen<T>`, which would answer the
 runtime's submit with a whole page where it applies a patch: each of a form's three clients
 gets its own answer from one handler. A route that says `data = T` takes a `get` that answers a
-`Screen<T>`, not a `Mixed<T>`. Add the route to
+`Screen<T>`, not a `Mixed<T>`: its `get` answers a screen, never a patch. Add the route to
 the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
 the route.
 

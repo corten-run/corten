@@ -640,8 +640,9 @@ pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 /// }
 /// ```
 ///
-/// A route that says `data = T` takes a `get` that answers a [`Screen<T>`], not a `Mixed<T>`: a
-/// screen's data is what the runtime's read gets too, which a `Mixed` answers with a patch.
+/// A route that says `data = T` takes a `get` that answers a [`Screen<T>`], not a `Mixed<T>`: such
+/// a `get` answers a screen, never a patch the runtime applies (a route says `data` or `patches`,
+/// not both).
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
