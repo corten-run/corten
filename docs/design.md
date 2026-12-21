@@ -18307,8 +18307,8 @@ rules something out.
     without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; a host whose
     last label is a number (digits, or `0x` and hex digits) is an IPv4 address, read and written as
     the WHATWG URL parser does (`127.1` is `127.0.0.1`), or refused where that parser fails
-    (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), so no origin is written that `new URL` throws on or
-    that names another host than the browser reads; anything else panics at startup naming the
+    (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), so no numeric host is written that `new URL` throws on
+    or that names another host than the browser reads; anything else panics at startup naming the
     method and the value. That refuses the spec's wildcard
     subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
     scripts in the view, one serving users' uploads included, so each origin is named. The one
@@ -18430,7 +18430,10 @@ rules something out.
     any server can define its own, additional capabilities", so the `extensions` key that MCP
     2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
     2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
-    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    `resources` meets; the WHATWG URL Standard's host parser, for an IPv4 address and a host whose
+    last label is a number; the HTML tokenizer's RCDATA, RAWTEXT and CDATA states, which the
+    markup scan follows; and CSP Level 3's `img-src` for SVG `<image>`, `<feImage>` and a `mask`
+    without `#`, and `form-action` in a policy a `<meta>` delivers); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
     of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
     first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
@@ -18479,7 +18482,11 @@ rules something out.
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
     `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
     spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
-    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit; 2026-12-21, in review
+    at `1d73cf122d`, the origin rule ported to JavaScript against Node's WHATWG `URL` on 277,499
+    random hosts of digits, `a` to `g`, `x` and dots, with no disagreement, and the markup scan
+    traced against the HTML tokenizer's states and CSS Syntax, with no input found that loads past
+    it (the CSP premises were reasoned from the specification, not run in a browser for this change).
 
 ## Rules
 
