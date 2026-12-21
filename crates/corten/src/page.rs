@@ -132,15 +132,6 @@ pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
     headers.append(header::VARY, HeaderValue::from_static(missing));
 }
 
-/// Whether the answer's first `Vary` line is one [`Req::page`] writes, which names the mode header
-/// and `Accept`: the error page's own, so it is not looked through ([`vary_as_the_page`]).
-fn names_the_page(headers: &HeaderMap) -> bool {
-    headers.get(header::VARY).is_some_and(|first| {
-        let first = first.as_bytes();
-        first == VARY.as_bytes() || first == VARY_LANGUAGE.as_bytes() || first == VARY_COOKIE.as_bytes()
-    })
-}
-
 /// The rest of [`vary_on_language`]: `accept-language` added unless a line names it or `*`.
 #[inline(never)]
 fn name_language(headers: &mut HeaderMap) {
@@ -1666,8 +1657,14 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     let (mut res, drew_key) =
         std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
     if res.status().is_success() {
+        // The page `Req::page` makes names the mode header and `Accept` already: the page is not
+        // looked through for them, and one the app changed goes out as it made it.
         *res.status_mut() = status;
-    } else if !res.status().is_redirection() {
+    } else if res.status().is_redirection() {
+        // A redirect it gives (`Req::redirect`, `Req::moved`) names `corten` alone, where a
+        // request for data gets Problem Details ([`vary_as_the_page`]).
+        vary_as_the_page(res.headers_mut());
+    } else {
         // The error page itself failed (in a debug build, a component the app does not list):
         // plain text, so a broken error page cannot fail again, kept from a CDN as the failed page
         // was (an extractor's rejection is).
@@ -1677,11 +1674,7 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
             None => (status, "The page could not be shown.").into_response(),
         };
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
-    }
-    // A request for data gets the failure as Problem Details where the page, a redirect it gives or
-    // the plain text above is sent, so each names the headers that chose ([`vary_as_the_page`]).
-    // A page `Req::page` made names them already, which one comparison tells.
-    if !names_the_page(res.headers()) {
+        // A request for data gets the failure as Problem Details instead ([`vary_as_the_page`]).
         vary_as_the_page(res.headers_mut());
     }
     // Keep the observation even on the plain fallback when the render refused or failed.

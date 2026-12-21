@@ -1121,19 +1121,21 @@ async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
     }
 }
 
-/// The error page names `corten, accept` whatever it answers, since a data client gets Problem
-/// Details in its place (#3532): a redirect it gives (`Req::redirect`, `Req::moved`), on the one
-/// line a page's answer has in place of the redirect's `corten`, and an answer of its own that
-/// brought no `Vary`. A data client's own failure names them once.
+/// A redirect the error page gives (`Req::redirect`, `Req::moved`) names `corten, accept`, since a
+/// data client gets Problem Details in its place (#3532), on the one line a page's answer has in
+/// place of the redirect's `corten`. A page of its own is not looked through: `Req::page` names
+/// both, and one the app made without a `Vary` goes out as it made it. A data client's failure
+/// names them once.
 #[tokio::test]
-async fn the_error_page_names_corten_and_accept_whatever_it_answers() {
+async fn a_redirect_from_the_error_page_names_corten_and_accept() {
     use crate::http::header::CONTENT_TYPE;
     let routes = || Table::new().route("/missing", get(|| async { Err::<Response, _>(Error::status(StatusCode::NOT_FOUND)) }));
     let redirects = App::new(Routes::from(routes()))
         .error_page(|_: Failure, req: Req| async move { req.redirect(&caller_url::SignIn) }, ())
         .router();
-    let moves =
-        App::new(Routes::from(routes())).error_page(|_: Failure, req: Req| async move { req.moved(&caller_url::SignIn) }, ()).router();
+    let moves = App::new(Routes::from(routes()))
+        .error_page(|_: Failure, req: Req| async move { req.moved(&caller_url::SignIn) }, ())
+        .router();
     let bare = App::new(Routes::from(routes()))
         .error_page(
             |_: Failure| async {
@@ -1143,10 +1145,14 @@ async fn the_error_page_names_corten_and_accept_whatever_it_answers() {
             (),
         )
         .router();
-    for (router, status, lines) in [(redirects, 303, "corten, accept"), (moves, 301, "corten, accept"), (bare, 404, PAGE_VARY)] {
+    for (router, status) in [(redirects, 303), (moves, 301), (bare, 404)] {
         let (got, headers, body) = call_with(router.clone(), "GET", "/missing", None, Some("text/html")).await;
         assert_eq!(got.as_u16(), status, "{body}");
-        assert_eq!(vary_lines(&headers), [lines], "{status}: {headers:?}");
+        if status == 404 {
+            assert_eq!(mode_and_accept(&headers), (0, 0), "{headers:?}");
+        } else {
+            assert_eq!(vary_lines(&headers), ["corten, accept"], "{status}: {headers:?}");
+        }
         let (got, headers, body) = call_with(router, "GET", "/missing", None, Some("application/json")).await;
         assert_eq!((got, headers[CONTENT_TYPE].to_str().unwrap()), (StatusCode::NOT_FOUND, "application/problem+json"), "{body}");
         assert_eq!(mode_and_accept(&headers), (1, 1), "{status}: {headers:?}");
