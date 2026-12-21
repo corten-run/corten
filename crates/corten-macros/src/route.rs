@@ -436,7 +436,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         }",
         &[schema_body(fields, &types)?],
     ));
-    let mut path_body = q(
+    let path_body = q(
         "#[cfg(feature = \"types\")]
         fn __tool_path(__args: &::serde_json::Value, __body: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> {
             let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;

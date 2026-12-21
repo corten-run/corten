@@ -604,7 +604,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 method.clone()
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let args = route.args.as_ref().map_or_else(String::new, TokenStream::to_string);
+            let args = route.args.clone().unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
             let screen = if method.to_string() == "get" && route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
