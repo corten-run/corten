@@ -386,7 +386,8 @@ read|read-release|diagnose)
   turnover_started=no
   release_failed=no
   while read -r file script options; do
-    # The plan puts turnover readings last. Take their captures just before them.
+    # The plan puts turnover instructions and the remaining turnover allocations last. Take
+    # their captures just before the first turnover instruction.
     if [ "$mode" = read ] && [ "$turnover_started" = no ] && [ "$script" = count.mjs ]; then
       name=${file#*-}
       case ",$turnover," in

@@ -119,9 +119,12 @@ function checksum(directory) {
 
 /**
  * The runs the rule reads, in the order to take them: kept instructions, the five at a depth
- * of 16, kept allocations, each idle reading `RUNS` times, then turnover instructions and
- * allocations. Each is one run of a kit's script for one case, so a run the kit
- * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
+ * of 16, kept allocations, each idle reading `RUNS` times, every other turnover allocation in
+ * turnover-plan order, then turnover instructions and the remaining turnover allocations. The
+ * allocation runs moved into kept do not need answer captures; job.sh still captures all
+ * turnover answers immediately before the first turnover instruction. Each is one run of a kit's
+ * script for one case, so a run the kit refuses costs that case's figure alone. `expect` is what
+ * the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
  * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
  * @param {{ allocator?: boolean, native?: boolean, part?: "kept" | "turnover" }} [options]
@@ -138,6 +141,10 @@ export function readings({ allocator = false, native = false, part } = {}) {
   const names = Object.keys(cases);
   const kept = names.filter((name) => !cases[name]?.turnover);
   const turnover = names.filter((name) => cases[name]?.turnover);
+  // Keep the two hosted readers near the same size: move the first, third, fifth, ... turnover
+  // allocation in plan order. This is deterministic, leaves every turnover instruction together,
+  // and keeps the full (no-part) plan's run set unchanged.
+  const keptTurnoverAllocations = new Set(turnover.filter((_, index) => index % 2 === 0));
   /** @param {string} name @param {"instructions" | "allocations"} kind @param {number} [depth]
    * @returns {ReturnType<typeof readings>[number]} */
   const count = (name, kind, depth = 1) => ({
@@ -151,10 +158,11 @@ export function readings({ allocator = false, native = false, part } = {}) {
     ...DEEP.map((name) => count(name, "instructions", 16)),
     ...kept.map((name) => count(name, "allocations")),
     ...idle,
+    ...turnover.filter((name) => keptTurnoverAllocations.has(name)).map((name) => count(name, "allocations")),
   ];
   const turnoverRuns = [
     ...turnover.map((name) => count(name, "instructions")),
-    ...turnover.map((name) => count(name, "allocations")),
+    ...turnover.filter((name) => !keptTurnoverAllocations.has(name)).map((name) => count(name, "allocations")),
   ];
   return part === "kept" ? keptRuns : part === "turnover" ? turnoverRuns : [...keptRuns, ...turnoverRuns];
 }
