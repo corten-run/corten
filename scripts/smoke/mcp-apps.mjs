@@ -286,6 +286,12 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         return element;
       };
       add("a", { href: "#smoke-top", id: "smoke-fragment" }).textContent = "Top";
+      // Whether each submit was cancelled, read after corten/host's listener ran (it was added
+      // first): the policy's form-action would stop a sent form too, so the frame staying proves
+      // nothing alone.
+      const g = /** @type {any} */ (globalThis);
+      g.__submits = {};
+      addEventListener("submit", (event) => (g.__submits[/** @type {Element} */ (event.target).id || "dialog"] = event.defaultPrevented));
       add("button", { id: "smoke-submit" }, add("form", { id: "smoke-form" })).textContent = "Send";
       const dialog = add("dialog", { id: "smoke-dialog" });
       add("button", { id: "smoke-close", value: "done" }, add("form", { method: "dialog" }, dialog)).textContent = "Close";
@@ -303,9 +309,14 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     );
     const forms = await view.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));
-      return { stayed: document.getElementById("smoke-form") !== null, open: dialog.open, value: dialog.returnValue };
+      const submits = /** @type {any} */ (globalThis).__submits;
+      return { stayed: document.getElementById("smoke-form") !== null, open: dialog.open, value: dialog.returnValue, submits, hash: location.hash };
     });
-    check(`${name}: a form's submit is cancelled and a dialog's closes its dialog`, forms.stayed && !forms.open && forms.value === "done", JSON.stringify(forms));
+    check(
+      `${name}: a form's submit is cancelled, a dialog's closes its dialog, and a fragment link moves the view's own address`,
+      forms.stayed && forms.submits["smoke-form"] === true && forms.submits.dialog === false && !forms.open && forms.value === "done" && forms.hash === "#smoke-top",
+      JSON.stringify(forms),
+    );
   } finally {
     await context.close();
   }
