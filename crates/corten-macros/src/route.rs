@@ -74,7 +74,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         // What `#[corten::routes]` passes for a route that says `patches`, for one
                         // with actions (`post(sku) = ..`), and for one that says `data = SetListing`.
                         [TokenTree::Ident(i)]
-                            if i.to_string() == "__patches" || i.to_string() == "__actions" || i.to_string() == "__data" => {}
+                            if i.to_string() == "__patches"
+                                || i.to_string() == "__actions"
+                                || i.to_string() == "__data"
+                                || i.to_string() == "__tool" => {}
                         [key, ..] if is_ident(Some(key), "prefetch") => {
                             if prefetched {
                                 return err(key.span(), "prefetch is named twice");
@@ -424,17 +427,17 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     let mut path = TokenStream::new();
     if tool {
         schema.extend(q(
-        "fn __tool_schema() -> ::corten::json::__private::JsonValue {
+        "fn __tool_schema() -> ::corten::json::schema::__private::JsonValue {
             #[allow(unused_imports)]
             use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
             let mut __g = ::corten::json::schema::Generator::new();
-            let mut __p = ::corten::json::__private::JsonMap::new();
+            let mut __p = ::corten::json::schema::__private::JsonMap::new();
             let mut __r = ::std::vec::Vec::new();
             __A0
-            let mut __o = ::corten::json::__private::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
-            if !__r.is_empty() { __o[\"required\"] = ::corten::json::__private::JsonValue::Array(__r.into_iter().map(::corten::json::__private::JsonValue::String).collect()); }
+            let mut __o = ::corten::json::schema::__private::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
+            if !__r.is_empty() { __o[\"required\"] = ::corten::json::schema::__private::JsonValue::Array(__r.into_iter().map(::corten::json::schema::__private::JsonValue::String).collect()); }
             let __defs = __g.definitions();
-            if !__defs.is_empty() { __o[\"$defs\"] = ::corten::json::__private::JsonValue::Object(__defs.into_iter().collect()); }
+            if !__defs.is_empty() { __o[\"$defs\"] = ::corten::json::schema::__private::JsonValue::Object(__defs.into_iter().collect()); }
             __g.missing(::core::any::type_name::<Self::Params>());
             __o
         }",
@@ -442,9 +445,9 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         ));
     }
     let path_body = q(
-        "fn __tool_path(__args: &::corten::json::__private::JsonValue, __body: &::corten::json::__private::JsonValue) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+        "fn __tool_path(__args: &::corten::json::schema::__private::JsonValue, __body: &::corten::json::schema::__private::JsonValue) -> ::core::result::Result<::std::string::String, ::std::string::String> {
             let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;
-            let __body_properties = __body.get(\"properties\").and_then(::corten::json::__private::JsonValue::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
+            let __body_properties = __body.get(\"properties\").and_then(::corten::json::schema::__private::JsonValue::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
             let mut __out = ::std::string::String::new();
             let mut __first = true;
             __A0

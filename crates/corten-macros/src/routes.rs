@@ -618,13 +618,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     const __OUTPUT_CHECK: () = ::corten::agent::__route_output_check::<_, _, Self::State, __A4>(__A9);
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
-                    fn __input_schema() -> ::corten::json::__private::JsonValue { __A11 }
-                    fn __output_schema() -> ::corten::json::__private::JsonValue { ::corten::agent::__route_output_schema::<__A4>() }
+                    fn __input_schema() -> ::corten::json::schema::__private::JsonValue { __A11 }
+                    fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
                     fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State, __A4>(__A9) }
                     fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
-                    fn __call<__A7>(state: Self::State, caller: __A7, args: ::corten::json::__private::JsonValue, body_limit: usize) -> ::corten::agent::RouteToolFuture
+                    fn __call<__A7>(state: Self::State, caller: __A7, args: ::corten::json::schema::__private::JsonValue, body_limit: usize) -> ::corten::agent::RouteToolFuture
                     where
                         __A7: ::corten::caller::__ProvideCaller,
                     {
@@ -662,7 +662,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                         q("::corten::agent::__route_input_schema::<_, _, Self::State, Self>(__A0)", std::slice::from_ref(handler))
                     },
                     if method.to_string() == "get" {
-                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::json::__private::json!({ \"type\": \"object\", \"properties\": {} })) .map_err(::corten::agent::ToolError::Invalid)?", &[])
+                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::json::schema::__private::json!({ \"type\": \"object\", \"properties\": {} })) .map_err(::corten::agent::ToolError::Invalid)?", &[])
                     } else {
                         q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::agent::__route_body_schema::<_, _, Self::State>(__A0)).map_err(::corten::agent::ToolError::Invalid)?", std::slice::from_ref(handler))
                     },
