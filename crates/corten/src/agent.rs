@@ -1951,9 +1951,11 @@ mod tests {
     }
 
     fn derived_app() -> Router {
-        let tools =
-            Tools::new("derived", "1.0").from_route::<derived_routes::DerivedGet>().from_route::<derived_routes::DerivedPost>();
-        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router()
+        let tools = Tools::<()>::new("derived", "1.0")
+            .from_route::<derived_routes::DerivedGet>()
+            .from_route::<derived_routes::DerivedPost>();
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<DerivedState>().with_state(DerivedState).0)))
+            .router()
     }
 
     /// The caller, as its bearer token names it, found for any routes' state. No token is a 401

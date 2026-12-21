@@ -626,7 +626,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     where
                         __A7: ::corten::agent::ToolCaller<Self::State> + ::corten::caller::__ProvideCaller,
                     {
-                        ::corten::agent::__route_call(
+                        ::corten::agent::__route_call::<__A7, Self::State, _>(
                             ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
                             ::corten::http::Method::__A10,
                             <Self as ::corten::route::Route>::PATH,
