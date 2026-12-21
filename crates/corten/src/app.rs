@@ -6183,8 +6183,18 @@ impl<S: Steps> Layer<S> {
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
         // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
         // caller or drew a submit key needs `private`: the stages settle it.
+        // A page scope's answer takes its block only where no tag stage follows, as its document
+        // does (below): a `304` in its place is made from the whole map. The block is made in
+        // the call, so the future holds nothing more across the tag stage's wait.
         let ready = (!(caller || drew_key) || self.policy.cache_default())
-            && self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+            && self.policy.ready(
+                &mut res,
+                &scope.lines,
+                page.nonce.as_ref(),
+                csp,
+                caller,
+                wire.and_then(|wire| wire.ready(&scope.lines, has.is_some())),
+            );
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
         // not replaced by a `304`.

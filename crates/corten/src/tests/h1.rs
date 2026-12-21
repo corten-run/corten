@@ -2344,16 +2344,16 @@ pub(super) fn dateless(got: &str) -> String {
 #[tokio::test]
 #[should_panic(expected = "the answer lost its deferred security policy")]
 async fn the_native_writer_rejects_a_missing_deferred_policy() {
-    use crate::security::{Applied, Lines, Policy, Wire};
+    use crate::security::{Applied, Deferral, Lines, Policy, Wire};
     let (mut client, server) = tokio::io::duplex(4096);
     client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
     let service = tower::service_fn(|_: Request<Body>| {
         let inner = Box::pin(async {
             let applied = Applied::new(Policy::new(), &[]);
             let lines = Lines::from(&applied.lines(&applied.csp, false));
-            let wire = Wire::of(&lines, &mut Default::default()).unwrap();
+            let wire = Deferral::Api(Wire::of(&lines, &mut Default::default()).unwrap());
             let mut res = "original".into_response();
-            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)));
             assert!(res.body().policy().is_some());
             *res.body_mut() = Body::from("replacement");
             Ok::<_, std::convert::Infallible>(res)

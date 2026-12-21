@@ -1,0 +1,1 @@
+- The example site's machine configuration locks the DigitalOcean provider at 2.113.0, with every platform's hashes. See [#3514 The Site machine's DigitalOcean provider lock is 2.111.0 while 2.112.1 and 2.113.0 are out](https://github.com/corten-run/corten/issues/3514).
