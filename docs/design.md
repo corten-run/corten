@@ -18344,14 +18344,16 @@ rules something out.
     has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
     `04f5ef19fa` change only how views are checked and written at startup, not the path a call
     takes, so they were not counted again; card-market's item view document as `resources/read`
-    returns it at `6be93b6430` is 26,220 bytes, 9,967 gzipped, and
+    returns it at `13b361d295` is 26,351 bytes, 10,021 gzipped, and
     `examples/card-market/smoke.mjs` draws it in a host made with
     `@modelcontextprotocol/ext-apps` 2.2.0's `AppBridge`, behind a sandbox proxy on a second
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
     tool's input and result, a failed result and a failed call, a second tool called, a cancelled
     and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
-    links and `openLink` through the host, a form's and a dialog's submit, no policy violation, and
-    `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
+    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    fragment link scrolled to and focusing its target in script, with the view written by the proxy
+    and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
+    no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
     checked against the tools when the route is made, so a read costs a map lookup and a tool
     call takes the path it took; resources go through the path `tools/list` takes, which
     [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a 2025-11-25, 2025-06-18
@@ -18380,8 +18382,9 @@ rules something out.
     `modelcontextprotocol/modelcontextprotocol@4f01812225`;
     2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
-    `corten/host` at `ece4daa6a0` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
-    spec's sandbox proxy as its basic host writes it) in `examples/card-market/smoke.mjs`.
+    `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
+    spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
 
 ## Rules
 
