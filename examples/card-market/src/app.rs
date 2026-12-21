@@ -1495,7 +1495,7 @@ mod tests {
             let res = call.await;
             (res.status(), res.headers().clone(), res.text().to_string())
         }
-        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1" } } });
+        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "title": "ignored", "email": "a@b.c", "target_price": "1" } } });
         let (_, _, body) = send(call(Some("dev-token"), alert.clone())).await;
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -1527,20 +1527,20 @@ mod tests {
         );
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!((res["id"].clone(), res["error"]["code"].clone()), (json!(null), json!(-32001)), "{body}");
-        let bad = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "nope", "target_price": "1" } } });
+        let bad = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "title": "ignored", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), bad)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true);
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: email: Enter a valid email address.");
         // The page's rules in the page's order: an item with no listings has no price to watch,
         // and an id that names no item is refused before its fields are read.
-        let bare = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_10", "email": "a@b.c", "target_price": "2" } } });
+        let bare = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_10", "title": "ignored", "email": "a@b.c", "target_price": "2" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), bare)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(
             res["result"]["content"][0]["text"],
             "invalid arguments: This item has no listings yet, so there is no price to watch."
         );
-        let gone = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "nope", "email": "nope", "target_price": "1" } } });
+        let gone = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "nope", "title": "ignored", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
@@ -1558,9 +1558,10 @@ mod tests {
                 "properties": {
                     "email": { "description": "The email address to send the alert to.", "type": "string" },
                     "id": { "description": "Item id, like item_17.", "type": "string" },
+                    "title": { "type": "string" },
                     "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
                 },
-                "required": ["id", "email", "target_price"],
+                "required": ["id", "title", "email", "target_price"],
                 "type": "object",
             }),
             "the input schema comes from FromJson's reading of the struct"
