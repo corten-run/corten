@@ -241,6 +241,7 @@ impl Mode {
         }
     }
 
+    #[inline(always)]
     fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
         const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
         if *method == http::Method::CONNECT {
@@ -281,6 +282,7 @@ fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
+#[inline(always)]
 fn admits_html_for_request(headers: &HeaderMap, first: Option<&HeaderValue>, more: bool) -> bool {
     if !more {
         return first.is_some_and(|value| may_name_html(value.as_bytes()) && admits_html(Some(value), std::iter::empty()));
