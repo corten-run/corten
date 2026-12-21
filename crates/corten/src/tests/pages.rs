@@ -997,12 +997,13 @@ async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
         assert_eq!(got, status, "{path}: {body}");
         assert_eq!(headers["content-type"], "application/problem+json", "{path}");
         assert_eq!(headers["cache-control"], "private, no-cache", "{path}");
-        assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+        // Problem Details under 1,024 bytes names no coding (docs/design.md#choice-short-answer-vary).
+        assert_eq!(vary(&headers), [page_vary(body.len())], "{path}");
         if status != StatusCode::NOT_ACCEPTABLE {
             let (got, headers, body) = call_with(router, "GET", path, None, Some("text/html")).await;
             assert_eq!(got, status, "{path}: {body}");
             assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
-            assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+            assert_eq!(vary(&headers), [page_vary(body.len())], "{path}");
         }
     }
     // A failure that brought its own `Vary` keeps it, with the page's names beside it.
