@@ -249,13 +249,13 @@ impl Mode {
             return ((Mode::Document, false), false);
         }
         let accepts = headers.get_all(header::ACCEPT);
-        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        let asked = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
             Mode::said(None, || None)
         } else {
             Mode::said(headers.get(MODE_HEADER), || accepts.iter().next())
-        };
+        }.0;
         let accepts_html = asked.0 == Mode::Data && admits_html(accepts.iter());
         if asked != (Mode::Document, false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             ((Mode::Document, false), false)
