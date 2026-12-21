@@ -18429,9 +18429,9 @@ rules something out.
     checks any, Corten neither widening it nor issuing another, so the route takes a token issued
     for the endpoint's resource or refuses it; one that reads a session cookie finds a caller
     only when the MCP request carries that cookie. A route that refuses its caller answers the
-    call with the endpoint's HTTP status, as [Choice 93](#choice-tool-caller) makes the endpoint's own refusal, so a
-    client learns where to get a token (MCP's authorization spec asks a 401 of a request without
-    a valid token): a 401 is the endpoint's 401, with the challenge the route sent when it is in
+    call with the endpoint's HTTP status, as [Choice 93](#choice-tool-caller) makes the
+    endpoint's own refusal, so a client learns where to get a token (MCP's authorization spec asks
+    a 401 of a request without a valid token): a 401 is the endpoint's 401, with the challenge the route sent when it is in
     the form `Challenge::param` writes, or the endpoint's own (a cookie route's sign-in comes back
     as the endpoint's `Bearer` challenge, which that route will not accept), `resource_metadata`
     and the endpoint's scopes added under `Tools::authorization` and `error="invalid_token"` when a
@@ -18466,20 +18466,23 @@ rules something out.
 
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, at
-    `34825cb719` and at `be498765aa`: a call to a closure tool is 24,379.1 instructions and 51
-    allocations against 24,240.0 and 51 before, 139.1 (0.6%) more, one whose tool takes the caller
-    27,592.4 and 57 against 27,450.5 and 57, and a refused call 27,118.1 and 56 against 26,988.0 and
-    56, which callgrind puts in what the compiler inlined differently into the endpoint's answer,
-    not in work a closure tool's call does; a route alone is 10,479.8 and 20 against 10,456.8 and
-    20; a call to a route tool is a closure tool's call and a request to its route: 33,935.4 and 65
-    for a `GET`, 39,243.2 and 81 for a JSON `POST` and 40,065.1 and 81 for a form's, about 9,560
-    instructions and 14 allocations over a closure tool's `GET` (one of them the box that keeps what
-    a call forwards out of the future of an endpoint without a route tool); the Request Cost kit's
-    `page`, `json`, `screen-json`, `post`, `text`, `get-browser` and `page-browser` were within one
-    instruction and the same allocations, `34825cb719` against `401b55c928`, whose request path
-    `be498765aa` leaves as it was); reasoned (a tool call that reaches its route as a request does
-    keeps one set of stages, one caller lookup and one refusal path for each action, and the build
-    refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
+    `34825cb719` and at `fef01d5a32`: a call to a closure tool is 24,333.9 instructions and 51
+    allocations against 24,260.4 and 51 before, 73.5 (0.3%) more, one whose tool takes the caller
+    27,547.8 and 57 against 27,472.0 and 57, a refused call 27,053.4 and 56 against 27,008.7 and
+    56, and `tools/list` 60,842.6 and 159 against 60,740.0 and 159; callgrind puts the difference
+    in what the compiler inlines differently into the endpoint's answer (the endpoint's `handle`
+    and `json::to_vec` no longer inlined into their callers) and 14 instructions in the check that
+    no head was kept, not in work a closure tool's call does; a route alone is 10,449.6 and 20
+    against 10,475.6 and 20, and one that takes its caller 13,305.1 and 26 against 13,314.1 and 26;
+    a call to a route tool is a closure tool's call and a request to its route: 33,974.5 and 62
+    for a `GET`, 39,186.4 and 77 for a JSON `POST` and 40,012.6 and 77 for a form's, about 9,640
+    instructions and 11 allocations over a closure tool's call, and `tools/list` on an endpoint
+    with route tools 53,229.4 and 129; the Request Cost kit's `page`, `json`, `screen-json`,
+    `post`, `text`, `get-browser` and `page-browser` were 5 to 8 instructions fewer at
+    `fef01d5a32` than at `34825cb719` with the same allocations, and the same answers but the
+    shell's key, which the build's ID sets); reasoned (a tool call that reaches its route as a
+    request does keeps one set of stages, one caller lookup and one refusal path for each action,
+    and the build refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
     envelopes, RFC 9457's `detail`); value (Value 4, no route reached another way and mistakes
     caught at build; Value 5, one way to find a caller; Value 8, one server for every surface).
 
@@ -18490,7 +18493,7 @@ rules something out.
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
     unsafe to forward; or a route tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `be498765aa`, the route-tool tests in `crates/corten/src/agent.rs`
+    Last checked: 2026-12-21, at `fef01d5a32`, the route-tool tests in `crates/corten/src/agent.rs`
     (`derived_routes`, the doctests on `RouteTool`), `Reentry` in `crates/corten/src/router.rs`,
     the generation in `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`.
 
