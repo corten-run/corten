@@ -540,7 +540,7 @@ impl __ProvideCaller for () {
     fn __provide(self, _: &mut http::Extensions) {}
 }
 
-impl<T: Send + Sync + 'static> __ProvideCaller for Caller<T> {
+impl<T: Clone + Send + Sync + 'static> __ProvideCaller for Caller<T> {
     fn __provide(self, extensions: &mut http::Extensions) {
         extensions.insert(Provided(self));
     }

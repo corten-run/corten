@@ -475,6 +475,7 @@ pub fn __route_call<A, S, K>(
 ) -> RouteToolFuture
 where
     A: crate::caller::__ProvideCaller,
+    S: Clone + Send + Sync + 'static,
 {
     Box::pin(async move {
         let body = if method == http::Method::GET || method == http::Method::HEAD {
