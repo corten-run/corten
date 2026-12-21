@@ -3750,8 +3750,9 @@ mod tests {
         let lines = crate::tests::Lines(Arc::default());
         let writer = lines.clone();
         let format = tracing_subscriber::fmt::layer().with_ansi(false).without_time().with_writer(move || writer.clone());
-        let guard =
-            crate::tests::log_with(tracing_subscriber::registry().with(format).with(tracing_subscriber::filter::filter_fn(takes)));
+        let guard = crate::tests::log_with(
+            tracing_subscriber::registry().with(format).with(tracing_subscriber::filter::filter_fn(takes)),
+        );
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(requests);
         drop(guard);
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
@@ -3859,15 +3860,12 @@ mod tests {
             .access_log(true)
             .api::<Mcp>(|api| api.route::<Mcp>(tools.route()).deadline(std::time::Duration::from_millis(50)))
             .router();
-        let lines = access_lines(
-            |event| event.target().starts_with("corten::access"),
-            async {
-                derived_rpc(&router, call("waits.start", json!({ "id": "7" })), &[]).await;
-                derived_rpc(&router, call("section.get", json!({ "section": "mcp", "id": "7" })), &[]).await;
-                let own = Request::get("/mcp/7").body(Body::empty()).unwrap();
-                assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::NOT_FOUND);
-            },
-        );
+        let lines = access_lines(|event| event.target().starts_with("corten::access"), async {
+            derived_rpc(&router, call("waits.start", json!({ "id": "7" })), &[]).await;
+            derived_rpc(&router, call("section.get", json!({ "section": "mcp", "id": "7" })), &[]).await;
+            let own = Request::get("/mcp/7").body(Body::empty()).unwrap();
+            assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::NOT_FOUND);
+        });
         assert_eq!(
             lines,
             [
