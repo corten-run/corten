@@ -519,10 +519,13 @@ where
             .map_err(ToolError::internal)?;
         request.extensions_mut().insert(crate::Signal::with_body_limit(body_limit));
         caller.__provide(request.extensions_mut());
+        eprintln!("derived route request {method} {path}");
         let response = methods.__tool_call(request, &path).await;
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
-            return Err(__route_status_error(response.status(), retry_after.as_ref()));
+            let status = response.status();
+            eprintln!("derived route response {status}");
+            return Err(__route_status_error(status, retry_after.as_ref()));
         }
         let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
         if screen {
