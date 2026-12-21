@@ -1971,7 +1971,12 @@ the same deferral when served directly: the page
 `If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
-a redirect and the error page keep the ordinary path.
+a redirect and the error page keep the ordinary path for the document. Any other answer of a
+page scope that is given its lines in one pass (a handler's text or JSON with its type alone,
+for example, or its HTML where the policy gives a document no line of its own) takes the
+scope's lines as one block the same way, to a `GET` that names no `If-None-Match` and accepts
+no coding, under the same gate; an answer whose request took a nonce keeps the
+ordinary path, so its nonce is new each time.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
@@ -3459,7 +3464,9 @@ host's sandbox origin, which each host chooses (and may vary by conversation), n
 an API it calls with `fetch` must allow that origin by CORS. `frames` names one it shows in an
 `<iframe>` (`frameDomains`), and `base` one its `<base href>` may name (`baseUriDomains`). An
 origin is `https` and a host, perhaps with a port, or `http` on `localhost` or a loopback address,
-and for `connects` `wss` too, or `ws` on loopback; a path, a wildcard (`https://*.example.com`,
+and for `connects` `wss` too, or `ws` on loopback. A host whose last label is a number is an IPv4
+address, written as the browser writes it (`127.1` is `127.0.0.1`), and panics if it is not one
+(`999.0.0.1`, `cards.123`), as `new URL` throws on it; a path, a wildcard (`https://*.example.com`,
 which would let every subdomain run scripts in the view), a keyword (`'self'`) or a scheme alone
 (`data:`) panics when it is given, naming the method. `allow` asks for an `agent::Permission`
 (`Camera`, `Microphone`, `Geolocation` or `ClipboardWrite`, the spec's `permissions`), which a
@@ -3488,27 +3495,54 @@ loads nothing in the host's frame: `loads`, `connects`, `frames` and `base` pani
 given to `Ui::new`). The app's static
 stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
 app's origin, through the host: `http://localhost:8080` in development, the public origin in
-production.
+production. The origin is read as `loads` reads one (`https`, `http` only on `localhost` or a
+loopback address, a port from 1 to 65535) and written lowercase without its default port, so a
+public origin over plain HTTP panics as the app starts rather than send the view's links there.
 
 The host reads the document once, before any call and without the call's arguments, so the server
 draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
-the tool's result. What a document cannot hold panics as the app starts, naming the view and what
-it found: a document that does not start with `<!DOCTYPE html>`, which a browser would draw in
-quirks mode (where the root is as tall as the frame, so the view could grow but not shrink), or has
-no `<Corten />`; a live part (`<corten-live>`), a part to read again
-(`ReadAgain`) or a `data-patch` form, which need the app's server; a script module the render used
-that none of the listed components has; a handler that takes a format, a field or an upload's
-progress, whose modules a view does not hold; a script that imports another module than `corten`,
-`corten/host` and `corten/views`, imports from them other than by name, or exports other than
-`export function` and `export async function`; an element that loads a URL (`<link>`, `<img
-src>` other than `data:`, `<iframe>`) or has a `style` attribute; a mark only the whole runtime
-reads, however it was written; a component's stylesheet with a `url(..)` or `image-set(..)` that
-is not a `data:` URL, or an `@import`, named by its component; and a stylesheet or script with
-`</script`, `</style`, `<!--` or a NUL in it. Line ends are written as `\n`, as the HTML parser
-reads them before it checks the hashes, so a component saved with Windows line ends runs. A
-script with a top-level `await` is not refused (Corten does not parse scripts) but stops the
-document's other scripts, so keep `await` inside its functions. Card-market's item view
-(`views::ITEM_APP`) is 26,351 bytes, 10,021 gzipped, as `resources/read` returned it at `13b361d295`.
+the tool's result. What a document cannot hold panics as the app starts, naming the view and what it
+found: a document that does not start with `<!DOCTYPE html>`, which a browser would draw in quirks
+mode (where the root is as tall as the frame, so the view could grow but not shrink), or has no
+`<Corten />`; a live part (`<corten-live>`), a part to read again (`ReadAgain`) or a `data-patch`
+form, which need the app's server; a script module the render used that none of the listed
+components has; a handler that takes a format, a field or an upload's progress, whose modules a view
+does not hold; a script that imports another module than `corten`, `corten/host` and `corten/views`,
+imports from them other than by name, or exports other than `export function` and
+`export async function`; a `<link>`, an `<iframe>` or another element that loads, or a `style`
+attribute; a `<meta http-equiv="refresh">`, which would navigate the host's frame where the
+policy does not reach (a view's links open through the host); a mark only the whole runtime reads,
+however it was written; a component's stylesheet with an `@import`, named by its component;
+anything in its markup or stylesheets that would make a
+request the view's policy blocks, but a form's address (`action`, `formaction`), the one exception,
+whose post the policy refuses as it is sent; a link's `ping` and an `attributionsrc`, whatever they
+hold; a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in what
+is checked (write the character, or a numeric reference such as `&#40;`); and a stylesheet or
+script with `</script`, `</style`, `<!--` or a NUL in it. The policy allows `data:` URLs only for
+images and fonts, so a `data:` URL is held only as one: the `src` of an `<img>`, an
+`<input type="image">` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the old
+`background` attribute on any element, the `href` of SVG's `<image>` and `<feImage>`, an image in
+CSS (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+`#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is held
+only where it names an element: an `href` on anything but a link (`<a>` and `<area>`, which are not
+checked) and `<image>` and `<feImage>` (which fetch it as an image), such as `<use href="#icon">` or
+a gradient's, and the `url(..)` of `fill`, `stroke`, `filter`, `clip-path`, a marker or a mask, in a
+stylesheet or a presentation attribute. Anything else is refused: the `src` of a `<video>`, an
+`<audio>`, a `<source>` or a `<track>`, even a `data:` one; a `data:` URL as a paint server or in a
+`<use>`; a `url(..)` in a custom property, whose value could go anywhere; an image a `var()` gives;
+and an SVG `<set>` or `<animate>` that sets an `href`, or sets `fill` and the rest to a URL they
+refuse. CSS is read as the browser reads it (`\75 rl(` is a `url(`, a comment or a string is not,
+and `src(..)` and `image(..)` name URLs as `url(..)` does). Markup is read as the browser's HTML
+parser reads it; what it reads as text in HTML but as elements in an `<svg>` or a `<math>` (the
+content of a `<title>`, a `<textarea>` or a `<noscript>`) is read both ways, so markup written into
+such text is refused if it would load. A quoted value in such text that holds `<` or `>` can hide
+tags another reading reads, so each reading reads them again; markup that would take the check more
+than 16 reads of its length is refused (write those characters as `&lt;` and `&gt;`). Line ends are
+written as `\n`, as the HTML parser reads them before it checks the hashes, so a component saved
+with Windows line ends runs. A script with a top-level `await` is not refused (Corten does not parse
+scripts) but stops the document's other scripts, so keep `await` inside its functions. Card-market's
+item view (`views::ITEM_APP`) is 26,351 bytes, 10,021 gzipped, as `resources/read` returned it at
+`13b361d295`.
 
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)

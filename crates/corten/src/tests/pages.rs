@@ -2499,3 +2499,35 @@ fn two_threads_providing_a_value_for_a_request_at_once_both_finish() {
         assert!(matches!(signal.provided::<u32>(), Some(1 | 2)));
     }
 }
+
+/// `vary_as_the_page` names `corten, accept` once on a failure's answer: on a map with no `Vary`
+/// as one line, replacing a lone `corten` line, appending only the name an existing line lacks
+/// (names read case-insensitively, across lines and commas), and leaving a `*` or a line set that
+/// names both as it is.
+#[test]
+fn a_failure_s_vary_names_corten_and_accept_once() {
+    use crate::http::{header::VARY, HeaderMap, HeaderValue};
+    let merged = |lines: &[&'static str]| {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append(VARY, HeaderValue::from_static(line));
+        }
+        crate::page::vary_as_the_page(&mut headers);
+        headers.get_all(VARY).iter().map(|line| line.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let cases: &[(&[&'static str], &[&str])] = &[
+        (&[], &["corten, accept"]),
+        (&["corten"], &["corten, accept"]),
+        (&["*"], &["*"]),
+        (&["origin, *"], &["origin, *"]),
+        (&["origin"], &["origin", "corten, accept"]),
+        (&["Accept"], &["Accept", "corten"]),
+        (&["origin, CORTEN"], &["origin, CORTEN", "accept"]),
+        (&["corten", "origin"], &["corten", "origin", "accept"]),
+        (&["origin ,accept", " Corten "], &["origin ,accept", " Corten "]),
+        (&["accept-language"], &["accept-language", "corten, accept"]),
+    ];
+    for (lines, want) in cases {
+        assert_eq!(merged(lines), *want, "{lines:?}");
+    }
+}

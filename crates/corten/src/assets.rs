@@ -1803,8 +1803,10 @@ pub(crate) fn inline_stylesheet(components: &[Component]) -> io::Result<String> 
         with_breakpoints(&mut css, component.name, &style, &breakpoints)?;
         if let Some(what) = crate::agent::view::css_loads(&css[from..]) {
             return Err(io::Error::other(format!(
-                "the stylesheet of {} ({}) has {what}, which its policy refuses: a view's document loads nothing from a URL, so an image or a font in it is a data: URL",
-                component.name, style.file
+                "the stylesheet of {} ({}) has {what}, which its policy refuses: {}",
+                component.name,
+                style.file,
+                crate::agent::view::CSS_RULE
             )));
         }
         css.push('\n');

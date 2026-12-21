@@ -32,6 +32,7 @@
 // Without JavaScript, links and forms still work as plain HTML.
 
 import { patchOf, snapshotOf } from "./feed.js";
+import { fragmentOf } from "./fragment.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
 import { EMBED, FULL } from "./full.js";
@@ -3123,20 +3124,6 @@ const sourceIn = (event, selector) => event.sourceElement instanceof Element && 
 /** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
 const followed = new WeakMap();
 const pageLinks = () => document.querySelectorAll("main a[href]");
-
-/**
- * The element a page's `#fragment` names, found as HTML finds the one a full load scrolls to: an
- * id, else an `<a name>`, as written, then percent-decoded. Decoded as HTML does, never throwing: a
- * `%` without two hex digits stays as written, and bytes that are not UTF-8 read as U+FFFD.
- * @param {string} fragment an address's, which is ASCII: the URL parser escapes every other character
- */
-function fragmentOf(fragment) {
-  const find = (/** @type {string} */ name) =>
-    name ? (document.getElementById(name) ?? Array.from(document.getElementsByName(name)).find((el) => localNameOf(el) === "a")) : undefined;
-  // One character per byte: each escape's, and each ASCII character's own.
-  const bytes = fragment.replace(/%([\da-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  return find(fragment) ?? find(new TextDecoder(undefined, { ignoreBOM: true }).decode(Uint8Array.from(bytes, (c) => c.charCodeAt(0))));
-}
 
 // Only this module has these symbol keys; another script's info has none of them.
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {

@@ -386,12 +386,18 @@ accepted socket read the complete request, received `ECONNRESET` instead of EOF,
 before opening the next socket. The reset is inside the window, not a way to clean up after
 it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
 The driver parks each client until the serving thread has entered its second blocked
-`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v1`)
+`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v2`)
 requires the same listener accept, two ready reactor turns, complete request read, answer,
 `ECONNRESET`, failed write-side shutdown, epoll removal and close on every warm and counted
 socket. Clock samples and unrelated maintenance-thread calls are not part of this socket
 sequence; a different serving-thread sequence refuses the window, and an instruction spread
 over the +0.5% budget is inconclusive rather than averaged.
+Like `body-reset-own`, the counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). With them on, the serving thread could wait on a
+private futex during warmup while the clock thread purged pages, which the witness refuses
+([#3554 Request Cost's reset-own warmup refuses an off-thread futex, failing unrelated counted changes again](https://github.com/corten-run/corten/issues/3554)).
+A serving-thread futex is still refused in either window. v1 receipts were taken with purges on;
+do not compare their figures to v2 as a change in server cost.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without
@@ -815,7 +821,7 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-Only this counted case disables jemalloc's timed page purges
+This counted case and `reset-own` disable jemalloc's timed page purges
 (`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
 `madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
 futex after TCP socket setup. The clock thread woke that same futex before the next accept.
@@ -1222,8 +1228,9 @@ A draft pull request is not counted: the job skips its preparation and readings,
 ready for review, which starts a run of its own.
 
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
-`request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
-stay together on one runner; all turnover readings use the other.
+`request-cost` verdict. Base and head still share a CPU for each row. Kept and idle readings,
+plus every other turnover allocation in turnover-plan order, stay together on one runner; all
+turnover instructions and the remaining turnover allocations use the other.
 
 1. Preparation uses [`job.sh`](job.sh) to build the probe against the merge base and then against the head, in one directory, with
    the kit of the pull request's merge, so the probe's source is the same for both. The head
@@ -1237,9 +1244,12 @@ stay together on one runner; all turnover readings use the other.
    `job.sh read --reuse-identical --part` to take its answers and the readings
    [`compare.mjs`](compare.mjs) names, pairing base then head for distinct probes, or reading
    just one set for matching binaries and capabilities. Kept takes kept instructions (three windows
-   each), five depth-16 rows, kept allocations and the six idle readings. Turnover takes turnover
-   instructions and allocations. A failed answer capture leaves later cases eligible for capture.
-   A kept answer is saved only after the socket closes with no bytes left over.
+   each), five depth-16 rows, kept allocations, the six idle readings and the allocations of the
+   first, third, fifth and so on turnover cases in plan order. Turnover takes all turnover
+   instructions and the remaining turnover allocations. The moved allocation runs need no answer
+   capture; turnover answers are still captured just before the turnover part's first instruction.
+   A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
+   after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
    past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent

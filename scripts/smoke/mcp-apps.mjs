@@ -273,6 +273,132 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         })
         .catch((/** @type {Error} */ e) => ({ stayed: false, url: view.url(), top: 0, inside: false, focused: false, error: e.message }));
     };
+    /** @param {import("@playwright/test").Frame} view */
+    const followEncodedFragments = async (view) => {
+      const ordinary = await context.newPage();
+      try {
+        await ordinary.setContent("<!doctype html><body></body>");
+        for (const fragment of ["a%20b", "caf%E9"]) {
+          const expected = await ordinary.evaluate((current) => {
+            document.body.replaceChildren();
+            for (const id of ["a b", "a%20b", "caf\uFFFD"]) {
+              const target = document.createElement("p");
+              target.id = id;
+              target.textContent = id;
+              document.body.append(target);
+            }
+            const link = document.createElement("a");
+            link.href = `#${current}`;
+            link.textContent = "Target";
+            document.body.prepend(link);
+            link.click();
+            return document.querySelector(":target")?.id ?? null;
+          }, fragment);
+          await view.locator(`a[href="#${fragment}"]`).click();
+          await page.waitForTimeout(100);
+          const found = await view.evaluate((id) => {
+            const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+            const target = id ? document.getElementById(id) : null;
+            const at = box.getBoundingClientRect();
+            const targetBox = target?.getBoundingClientRect();
+            return {
+              expected: id,
+              focused: document.activeElement?.id ?? null,
+              inside: !!targetBox && targetBox.top >= at.top - 1 && targetBox.bottom <= at.bottom + 1,
+            };
+          }, expected);
+          check(
+            `${name}: ${fragment} follows the ordinary page's fragment target`,
+            found.expected !== null && found.focused === found.expected && found.inside,
+            JSON.stringify(found),
+          );
+        }
+
+        await view.evaluate(() => {
+          const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+          const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, into = box) => {
+            const target = document.createElement(tag);
+            for (const [key, value] of Object.entries(attrs)) target.setAttribute(key, value);
+            into.append(target);
+            return target;
+          };
+          add("a", { name: "n%20m", "data-smoke-target": "named-written", tabindex: "-1" }).textContent = "Named written";
+          add("a", { name: "p q", "data-smoke-target": "named-decoded", tabindex: "-1" }).textContent = "Named decoded";
+          add("a", { name: "same", "data-smoke-target": "name-shadow", tabindex: "-1" }).textContent = "Name shadow";
+          add("p", { id: "same", "data-smoke-target": "id-wins", tabindex: "-1" }).textContent = "ID wins";
+          const form = /** @type {HTMLFormElement} */ (add("form", { name: "f", id: "smoke-clobbered-form" }));
+          const input = document.createElement("input");
+          input.name = "localName";
+          input.value = "a";
+          form.append(input);
+          add("a", { href: "#n%20m", id: "smoke-named-written-link" }, document.body).textContent = "Named written";
+          add("a", { href: "#p%20q", id: "smoke-named-decoded-link" }, document.body).textContent = "Named decoded";
+          add("a", { href: "#same", id: "smoke-id-wins-link" }, document.body).textContent = "ID wins";
+          add("a", { href: "#f", id: "smoke-clobbered-form-link" }, document.body).textContent = "Clobbered form";
+        });
+
+        const cases = [
+          { fragment: "n%20m", key: "named-written", ordinaryId: "n%20m", link: "#smoke-named-written-link" },
+          { fragment: "p%20q", key: "named-decoded", ordinaryId: "p q", link: "#smoke-named-decoded-link" },
+          { fragment: "same", key: "id-wins", ordinaryId: "same", link: "#smoke-id-wins-link" },
+          { fragment: "f", key: null, ordinaryId: null, link: "#smoke-clobbered-form-link" },
+        ];
+        for (const current of cases) {
+          const expected = await ordinary.evaluate(({ fragment, ordinaryId, key }) => {
+            document.body.replaceChildren();
+            if (ordinaryId !== null) {
+              const target = document.createElement("p");
+              target.id = ordinaryId;
+              target.dataset.smokeTarget = key;
+              document.body.append(target);
+            } else {
+              const form = document.createElement("form");
+              form.name = "f";
+              const input = document.createElement("input");
+              input.name = "localName";
+              input.value = "a";
+              form.append(input);
+              document.body.append(form);
+            }
+            const link = document.createElement("a");
+            link.href = `#${fragment}`;
+            document.body.prepend(link);
+            link.click();
+            return document.querySelector(":target")?.dataset.smokeTarget ?? null;
+          }, current);
+          await view.evaluate(() => {
+            /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box")).scrollTop = 0;
+          });
+          await view.locator(current.link).click();
+          await page.waitForTimeout(100);
+          const found = await view.evaluate(({ key, expected }) => {
+            const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+            const target = key ? document.querySelector(`[data-smoke-target="${key}"]`) : null;
+            const at = box.getBoundingClientRect();
+            const targetBox = target?.getBoundingClientRect();
+            const focused = document.activeElement?.getAttribute("data-smoke-target") ?? null;
+            return {
+              expected,
+              focused,
+              inside: !!targetBox && targetBox.top >= at.top - 1 && targetBox.bottom <= at.bottom + 1,
+              top: box.scrollTop,
+              focusedForm: document.activeElement === document.getElementById("smoke-clobbered-form"),
+              formLocalName: document.getElementById("smoke-clobbered-form")?.localName,
+            };
+          }, { ...current, expected });
+          check(
+            `${name}: ${current.fragment} follows the ordinary page's fragment target`,
+            found.expected === current.key && found.focused === current.key && (current.key === null ? !found.inside && found.top === 0 && !found.focusedForm : found.inside && found.top > 0),
+            JSON.stringify(found),
+          );
+          if (current.key === null) {
+            check(`${name}: a form's localName clobber is not the string a`, found.formLocalName !== "a", String(found.formLocalName));
+          }
+        }
+      } finally {
+        await ordinary.close();
+      }
+    };
 
     // An item the app does not have: the tool's result is an error, which the view shows.
     let view = await open({ id: "item_none" }, false);
@@ -330,6 +456,30 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       fragment.stayed && fragment.top > 0 && fragment.inside && fragment.focused && !fragment.url.includes("#"),
       JSON.stringify(fragment),
     );
+    await view.evaluate(() => {
+      const box = document.createElement("div");
+      box.id = "smoke-encoded-box";
+      box.style.height = "60px";
+      box.style.overflow = "auto";
+      const spacer = document.createElement("div");
+      spacer.style.height = "2000px";
+      for (const id of ["a b", "a%20b", "caf\uFFFD"]) {
+        const target = document.createElement("p");
+        target.id = id;
+        target.tabIndex = -1;
+        target.textContent = id;
+        box.append(target);
+      }
+      const links = ["a%20b", "caf%E9"].map((fragment) => {
+        const link = document.createElement("a");
+        link.href = `#${fragment}`;
+        link.textContent = fragment;
+        return link;
+      });
+      document.body.prepend(...links, box);
+      box.prepend(spacer);
+    });
+    await followEncodedFragments(view);
     // No natural case in the example: a form, and a dialog's.
     await view.evaluate(() => {
       const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, /** @type {Element} */ into = document.body) => {
@@ -357,6 +507,64 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       `${name}: openLink reads a path against the app's origin, and a fragment link stays in the view`,
       links.join() === new URL("/items/item_9", origin ?? "").href,
       `${links.join()} (origin ${origin})`,
+    );
+    // No natural case in the example: the other links a view may have, an image map's area, SVG's
+    // links, whose `href` comes before an `xlink:href`, and one in an open shadow tree. Each goes
+    // where an `<a href>` does.
+    await view.evaluate(() => {
+      const [svgNs, xlink] = ["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"];
+      const map = document.createElement("map");
+      map.name = "smoke-map";
+      const area = document.createElement("area");
+      area.setAttribute("href", "/items/area");
+      map.append(area);
+      const image = document.createElement("img");
+      image.id = "smoke-area";
+      image.alt = "Map";
+      image.useMap = "#smoke-map";
+      image.width = image.height = 40;
+      image.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+      area.shape = "default";
+      const svg = document.createElementNS(svgNs, "svg");
+      svg.setAttribute("width", "120");
+      svg.setAttribute("height", "40");
+      /** @type {[string, string | null, string | null][]} */
+      const links = [["svg", "/items/svg", null], ["xlink", null, "/items/xlink"], ["both", "/items/both", "/items/not"], ["xlink-fragment", null, "#smoke-target"]];
+      for (const [i, [id, href, old]] of links.entries()) {
+        const link = document.createElementNS(svgNs, "a");
+        if (href) link.setAttribute("href", href);
+        if (old) link.setAttributeNS(xlink, "xlink:href", old);
+        const shape = document.createElementNS(svgNs, "rect");
+        shape.id = `smoke-${id}`;
+        for (const [k, v] of Object.entries({ x: i * 30, y: 0, width: 25, height: 40 })) shape.setAttribute(k, String(v));
+        link.append(shape);
+        svg.append(link);
+      }
+      const shadowed = document.createElement("div");
+      const within = document.createElement("a");
+      within.setAttribute("href", "/items/shadow");
+      const text = document.createElement("span");
+      text.id = "smoke-shadow";
+      text.textContent = "Shadow";
+      within.append(text);
+      shadowed.attachShadow({ mode: "open" }).append(within);
+      document.body.prepend(map, image, svg, shadowed);
+      /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop = 0;
+    });
+    // The area takes the image's clicks, so Playwright would say it covers the image.
+    await view.click("#smoke-area", { force: true });
+    // A click the script does not take navigates the frame, and the next link is gone with the view.
+    for (const id of ["svg", "xlink", "both", "shadow", "xlink-fragment"]) await view.click(`#smoke-${id}`, { timeout: 3000 }).catch(() => {});
+    await page.waitForFunction(() => /** @type {any} */ (window).__host.links.length > 5, null, { timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const others = await state().then((s) => s.links.slice(1));
+    const scrolled = await view
+      .evaluate(() => /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop > 0 && document.activeElement?.id === "smoke-target")
+      .catch((/** @type {Error} */ e) => e.message);
+    check(
+      `${name}: an area's link, SVG's by href or xlink:href and one in a shadow tree go to the host, and an xlink:href fragment scrolls the view`,
+      others.join() === ["area", "svg", "xlink", "both", "shadow"].map((path) => new URL(`/items/${path}`, origin ?? "").href).join() && scrolled === true,
+      `${others.join()}; scrolled ${scrolled}; at ${view.url()}`,
     );
     const forms = await view.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));

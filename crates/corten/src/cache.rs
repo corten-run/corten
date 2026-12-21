@@ -314,35 +314,54 @@ pub(crate) struct Seen {
     pub dev: bool,
 }
 
+/// A head of one line, its `Host`, as a client that sends nothing else writes it: no other line a
+/// staged request looks up (`Accept-Encoding`, `Cookie`, `Authorization`) is in it, so each lookup
+/// is skipped, as a planned read skips its offer on a head of one line. The one name is compared,
+/// not assumed: a head of one other line (HTTP/1.0 needs no `Host`) is still looked up.
+#[inline(always)]
+pub(crate) fn host_alone(headers: &HeaderMap) -> bool {
+    headers.len() == 1 && headers.keys().next() == Some(&header::HOST)
+}
+
 /// The staged request's credentials. Keep the cookie iterator so inspecting more than one line
 /// (for the zone-only exception or the visitor's zone) needs no second lookup.
 pub(crate) struct Credentials<'a> {
-    cookies: header::GetAll<'a, HeaderValue>,
+    /// `None` for a head of its `Host` alone ([`host_alone`]), which has no `Cookie` or
+    /// `Authorization` to look up.
+    cookies: Option<header::GetAll<'a, HeaderValue>>,
 }
 
 impl<'a> Credentials<'a> {
+    #[inline]
     pub(crate) fn read(headers: &'a HeaderMap) -> Self {
-        Self { cookies: headers.get_all(header::COOKIE) }
-    }
-
-    pub(crate) fn cookies(&self) -> header::ValueIter<'a, HeaderValue> {
-        self.cookies.iter()
+        Self { cookies: (!host_alone(headers)).then(|| headers.get_all(header::COOKIE)) }
     }
 
     pub(crate) fn has_cookie(&self) -> bool {
-        self.cookies().next().is_some()
+        self.cookies.as_ref().is_some_and(|cookies| cookies.iter().next().is_some())
     }
 
-    /// The zone cookie by itself says nothing about who is asking.
+    /// The zone cookie by itself says nothing about who is asking. `authorized` looks for an
+    /// `Authorization` line, which a head of its `Host` alone has not: it is not called for one.
     pub(crate) fn personal(&self, authorized: impl FnOnce() -> bool) -> bool {
-        let mut cookies = self.cookies();
+        let Some(cookies) = &self.cookies else { return false };
+        let mut cookies = cookies.iter();
         cookies.next().is_some_and(|cookie| !zone_only(cookie) || cookies.next().is_some()) || authorized()
     }
 
+    /// The visitor's zone, from the zone cookie.
+    #[cfg(feature = "zones")]
+    pub(crate) fn zone(&self) -> Option<crate::client::ZoneName> {
+        self.cookies.as_ref().and_then(|cookies| crate::client::ZoneName::of(cookies.iter()))
+    }
+
     pub(crate) fn for_error_page(&self, headers: &HeaderMap) -> crate::page::Credentials {
-        crate::page::Credentials {
-            cookie: self.cookies().next().cloned(),
-            authorization: headers.get(header::AUTHORIZATION).cloned(),
+        match &self.cookies {
+            None => crate::page::Credentials::default(),
+            Some(cookies) => crate::page::Credentials {
+                cookie: cookies.iter().next().cloned(),
+                authorization: headers.get(header::AUTHORIZATION).cloned(),
+            },
         }
     }
 }
@@ -1460,6 +1479,48 @@ mod tests {
         assert!(Credentials::read(&headers).personal(|| panic!("the extra cookie settles it")));
         headers.insert(header::COOKIE, HeaderValue::from_static("session=abc"));
         assert!(Credentials::read(&headers).personal(|| panic!("the session cookie settles it")));
+    }
+
+    /// Only a head of one line, its `Host`, skips the lookups; the credentials of one are no one's.
+    #[test]
+    fn a_head_of_its_host_alone_has_no_credentials_to_look_up() {
+        let line = |name: header::HeaderName, value: &'static str| (name, HeaderValue::from_static(value));
+        let head = |lines: &[(header::HeaderName, HeaderValue)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in lines {
+                headers.append(name, value.clone());
+            }
+            headers
+        };
+        let host = line(header::HOST, "localhost");
+        let alone = head(std::slice::from_ref(&host));
+        assert!(host_alone(&alone));
+        let credentials = Credentials::read(&alone);
+        assert!(!credentials.has_cookie());
+        assert!(!credentials.personal(|| panic!("a head of its Host alone has no Authorization")));
+        let page = credentials.for_error_page(&alone);
+        assert!(page.cookie.is_none() && page.authorization.is_none());
+        for lines in [
+            vec![],
+            vec![line(header::ACCEPT_ENCODING, "gzip")],
+            vec![line(header::AUTHORIZATION, "Bearer t")],
+            vec![host.clone(), host.clone()],
+            vec![host.clone(), line(header::ACCEPT_ENCODING, "gzip")],
+            vec![line(header::ACCEPT_ENCODING, "gzip"), host.clone()],
+        ] {
+            assert!(!host_alone(&head(&lines)), "{lines:?}");
+        }
+        for lines in [vec![line(header::AUTHORIZATION, "Bearer t")], vec![host.clone(), line(header::AUTHORIZATION, "Bearer t")]]
+        {
+            let headers = head(&lines);
+            let credentials = Credentials::read(&headers);
+            assert!(credentials.personal(|| headers.contains_key(header::AUTHORIZATION)), "{lines:?}");
+            assert_eq!(credentials.for_error_page(&headers).authorization, Some(HeaderValue::from_static("Bearer t")));
+        }
+        let cookie = head(&[host, line(header::COOKIE, "session=abc")]);
+        let credentials = Credentials::read(&cookie);
+        assert!(credentials.has_cookie() && credentials.personal(|| false));
+        assert_eq!(credentials.for_error_page(&cookie).cookie, Some(HeaderValue::from_static("session=abc")));
     }
 
     fn seen() -> Seen {

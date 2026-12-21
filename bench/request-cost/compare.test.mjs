@@ -1039,10 +1039,11 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
   for (const name of ["page-prose", "media", "media-stream", "json", "json-prose", "json-value", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
-    assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
+    const runs = all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]);
+    assert.deepEqual(runs.toSorted((a, b) => a[0].localeCompare(b[0])), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],
-    ]);
+    ].toSorted((a, b) => a[0].localeCompare(b[0])));
   }
   assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000, connection: "historical" } });
   assert.deepEqual(all.filter(({ options }) => options.includes("--depth")).map(({ file, options, expect: of }) => [file, options.join(" "), of.requests]), [
@@ -1054,16 +1055,21 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   ]);
   const kept = names.filter((name) => !cases[name]?.turnover);
   const turnover = names.filter((name) => cases[name]?.turnover);
-  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)), [...kept, ...turnover]);
+  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)).sort(), [...kept, ...turnover].sort());
   // An idle reading's three runs are not one after another: the other readings are between them.
   const idle = all.filter(({ script }) => script === "idle.mjs");
   assert.deepEqual(idle.map(({ file, options }) => `${file} ${options.join(" ")}`), [1, 2, 3].flatMap((run) => [`idle-request-${run}.json --json --allocator`, `idle-browser-${run}.json --json --allocator --case get-browser --requests 3`, `idle-silent-${run}.json --json --allocator --silent`, `idle-request-own-${run}.json --json --allocator --case pipeline-own`, `idle-browser-own-${run}.json --json --allocator --case get-browser-own --requests 3`, `idle-silent-own-${run}.json --json --allocator --silent --case pipeline-own`]));
   assert.deepEqual(diagnosticPlan, idle.map(({ file, script, options, expect: of }) => ({
     file: file.replace("idle-", "idle-allocator-"), script, options, expect: { ...of, kind: "idle-allocator" },
   })));
-  assert.deepEqual(all.slice(-(turnover.length * 2)).map(({ file }) => file),
-    ["count", "allocations"].flatMap((kind) => turnover.map((name) => `${kind}-${name}.json`)));
-  assert.equal(all.at(-turnover.length * 2 - 1)?.file, "idle-silent-own-3.json");
+  assert.deepEqual(all.slice(-(turnover.length + Math.floor(turnover.length / 2))).map(({ file }) => file), [
+    ...turnover.map((name) => `count-${name}.json`),
+    ...turnover.filter((_, index) => index % 2 !== 0).map((name) => `allocations-${name}.json`),
+  ]);
+  const moved = Math.ceil(turnover.length / 2);
+  const turnoverPartRuns = turnover.length + Math.floor(turnover.length / 2);
+  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[turnover.length - 2]}.json`);
+  assert.equal(all.at(-(turnoverPartRuns + moved) - 1)?.file, "idle-silent-own-3.json");
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
   assert.ok(all.every(({ options }) => !options.some((option) => option === "--cpu" || option === "--port")));
@@ -1076,11 +1082,17 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   const all = readings();
   const kept = readings({ part: "kept" });
   const turnover = readings({ part: "turnover" });
+  const turnoverNames = names.filter((name) => cases[name]?.turnover);
+  const moved = new Set(turnoverNames.filter((_, index) => index % 2 === 0));
   assert.deepEqual([...kept, ...turnover], all);
   assert.equal(new Set([...kept, ...turnover].map(({ file }) => file)).size, all.length);
   assert.ok(kept.some(({ script }) => script === "idle.mjs"));
-  assert.ok(kept.every(({ expect: { case: name }, script }) => script === "idle.mjs" || !cases[name]?.turnover));
-  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script }) => script === "count.mjs" && cases[name]?.turnover));
+  assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
+  assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
+  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
+  // 230 is the current larger part: 215 original kept runs plus 15 moved allocations. A larger
+  // part would silently undo this rebalance instead of making a future plan change explicit.
+  assert.ok(Math.max(kept.length, turnover.length) <= 230);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -1291,7 +1303,7 @@ test("every reset-own reading binds the parked sequence and request", () => {
     for (const reading of run.windows ?? [run]) {
       const receipt = reading.resetReads;
       for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
-        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" },
+        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" }, { ...receipt, sequence: "parked-reset-own/v1" },
         { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
         reading.resetReads = wrong;
         assert.equal(figure(JSON.stringify(run), expect[file]), null);

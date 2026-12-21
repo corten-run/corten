@@ -2898,21 +2898,6 @@ pub(crate) fn runtime_workers() -> usize {
     tokio::runtime::Handle::current().metrics().num_workers()
 }
 
-/// The depth [`serve`] needs after it knows whether its app will share the listener. `listeners`
-/// cannot make this choice because it takes only a port; Linux can raise an already-listening
-/// socket with another `listen(2)` call without disturbing its address or accepted connections.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
-    if cfg!(target_os = "linux")
-        && workers >= OWN_SOCKETS_FROM
-        && (!connections.per_core || !own_sockets(connections.sockets, workers, connections.max.is_some()))
-    {
-        shared_backlog(workers)
-    } else {
-        backlog(workers)
-    }
-}
-
 #[cfg(target_os = "linux")]
 /// Raise a framework-owned shared listener for the workers that drain it. `bind_depth` is the
 /// depth requested by the original bind; passing it prevents a custom runtime with fewer workers
@@ -5627,7 +5612,7 @@ impl Offered for Offer<false> {
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
-        crate::compress::negotiate(req.headers())
+        staged_offer(req)
     }
     #[inline(always)]
     fn negotiated((): ()) -> crate::router::Negotiated {
@@ -5636,6 +5621,18 @@ impl Offered for Offer<false> {
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn held(_: crate::router::Negotiated) {}
+}
+
+/// The coding offer the stages answer with, where no plan read it: none from a head of its `Host`
+/// alone, which is not looked up ([`cache::host_alone`]).
+#[cfg(feature = "compress-rust")]
+#[inline(always)]
+fn staged_offer(req: &Request) -> crate::compress::Accepts {
+    if cache::host_alone(req.headers()) {
+        crate::compress::Accepts::default()
+    } else {
+        crate::compress::negotiate(req.headers())
+    }
 }
 
 #[cfg(all(test, feature = "compress-rust"))]
@@ -5673,7 +5670,7 @@ impl Offered for Offer<true> {
     }
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
-        held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+        held.unwrap_or_else(|| staged_offer(req))
     }
     #[inline(always)]
     fn negotiated(held: Self::Held) -> crate::router::Negotiated {
@@ -6243,8 +6240,18 @@ impl<S: Steps> Layer<S> {
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
         // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
         // caller or drew a submit key needs `private`: the stages settle it.
+        // A page scope's answer takes its block only where no tag stage follows, as its document
+        // does (below): a `304` in its place is made from the whole map. The block is made in
+        // the call, so the future holds nothing more across the tag stage's wait.
         let ready = (!(caller || drew_key) || self.policy.cache_default())
-            && self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+            && self.policy.ready(
+                &mut res,
+                &scope.lines,
+                page.nonce.as_ref(),
+                csp,
+                caller,
+                wire.and_then(|wire| wire.ready(&scope.lines, has.is_some())),
+            );
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
         // not replaced by a `304`.
@@ -6330,7 +6337,7 @@ impl<S: Steps> Layer<S> {
     fn signal(&self, credentials: &cache::Credentials<'_>, body_limit: usize) -> Signal {
         #[cfg(feature = "zones")]
         if self.shared.client_zone {
-            return Signal::for_app_in(self.shared.clone(), crate::client::ZoneName::of(credentials.cookies()), body_limit);
+            return Signal::for_app_in(self.shared.clone(), credentials.zone(), body_limit);
         }
         #[cfg(not(feature = "zones"))]
         let _ = credentials;

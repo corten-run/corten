@@ -422,7 +422,7 @@ export async function alert(email, message) {
 
 `shown` and `context` take a `signal` and return nothing; `call` and `openLink(url)` return
 promises. Tool names, arguments and outputs are typed from the server (`Types::tools(&tools)`
-writes `Tools` into `types/app.d.ts`). A link opens through the host at the app's origin, a
+writes `Tools` into `types/app.d.ts`). A link (`<a>`, `<area>`, SVG's `<a>`) opens through the host at the app's origin, a
 same-document `#fragment` scrolls the view (in script, so the frame never navigates), and a form's submit is cancelled unless it is
 `method="dialog"`: a write is a `call`. Not in a view: `<corten-live>`, `ReadAgain`, `data-patch`
 forms, formats (`t.js().money(..)`), form fields, uploads, `corten/keys`, `corten/events`,

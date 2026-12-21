@@ -3304,8 +3304,9 @@ rules something out.
     once when the router is built. The scope keeps them in an ordered slice, since the pass
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
-    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
-    in the map for compression. Public routers, outer layers, access logging and `corten dev`
+    fixed policy lines directly from bytes compiled from that same slice, and a page scope's
+    answer's too, where no tag stage follows (below); `Cache-Control` stays in the map for
+    compression. Public routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
@@ -3357,7 +3358,29 @@ rules something out.
     inserted as before. The block's values (`route::HSTS_LINES`) repeat the three that
     `unstaged_headers` inserts: a second list, kept equal by a test rather than derived.
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
-    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
+    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed.
+    Until 2026-12-20 a page scope's answer other than its document had its lines inserted even
+    where the pass took it: the block stood for an API's fixed lines and a page's own document
+    (each a closed case with a test of its own), and a page scope's other answers had no
+    measured cost to set against a third case. Request Cost then showed the inserts as most of
+    what is left of such an answer's stage work (`close`, a page route's short text on a
+    connection that closes: 1,740 of its 20,312 instructions, measured once the change was made). So
+    a page scope's answer the pass takes (`Applied::ready`) now writes the scope's lines
+    before `Cache-Control` from one block too (`Wire::lines`, the same compile as an API's):
+    under the API's gate (the native server, no coding offered, a `200`, no caller read or submit
+    key drawn, a plain whole buffered body), but on a `GET` alone where an API's also takes a
+    `POST`, and on a request that names no tag, as for the document, so a `304` and its tag are
+    made from the whole map. The pass already leaves to the stages a request that took its
+    nonce, a style block's hash and a document or worker's script the policy gives a line of
+    its own, so the block holds no per-request value: a nonce is drawn and written for each
+    request as before. A page scope's deferral holds its two blocks as indexes, with its
+    `Cache-Control` read from the last of the scope's lines, so it takes no more room than an
+    API's (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` compares the native wire
+    bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
+    uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
+    it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`, a coding offered,
+    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken). The
     pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
@@ -4060,9 +4083,22 @@ rules something out.
     `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
     +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
-    no allocation rising and all 114 slots the same); measured (the text write's hosted count
-    at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
-    plan above, and its wire tests against the stages);
+    no allocation rising and all 114 slots the same);
+    measured (a page scope's other answers given its lines as one block, `bench/request-cost`,
+    `7e24a4b13c` against `1f5d4287cd`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50819131940/job/156861897089),
+    Callgrind, rustc 1.100.1, median of three counts: `close`, a page route's short text on a
+    connection that closes, 20,312 to 18,572 instructions a request, 1,740 fewer; the scope's
+    other buffered text, JSON and media answers about 1,765 fewer each; the page's document,
+    which already took its block, 14 to 18 more; no row above +0.112% (`cookie-path`, whose
+    `Set-Cookie` leaves it to the stages), no allocation or idle reading rising, and every
+    answer the same but for the build's shell key); reasoned (a page scope's block holds no
+    per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
+    taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
+    is still drawn and written for each request that takes one);
+    measured (the text write's hosted count at `703f451667` and its declined writes' local
+    count at `bac5f499d8`, given with the write plan above, and its wire tests against the
+    stages);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
@@ -4099,6 +4135,21 @@ rules something out.
     more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
     `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
     the 404 page 153 and was taken out);
+    measured (the #3536 follow-up at `6c66240834` against main `1f5d4287cd`, the same native
+    request-cost fixture on CPU 0 with Callgrind and three counts per row: the vacant-`Vary`
+    page failures fell by 9 to 12 instructions a request, `page-data-406` 23,978 to 23,969,
+    `screen-data-404` 17,868 to 17,858, and `without-data-404` 17,869 to 17,857, and the
+    plain-text typed-parameter failure fell 24, `rejected-text-400` 21,214 to 21,190. The
+    browser failures, sign-in redirect and ordinary `json`, `text` and `get-browser` rows were
+    unchanged within the count, `screen-browser-404` 28,625 to 28,624, `screen-other-404`
+    23,559 unchanged, `without-browser-404` 28,625 unchanged, `sign-in-browser` 25,585 to
+    25,585, `json` 14,149 unchanged, `text` 13,897 to 13,896 and `get-browser` 19,244
+    unchanged, `page` was 27,135 unchanged and `page-browser` 208,549 to 208,565. The
+    allocations were unchanged on all measured rows. The in-process `router_cost` rows, with
+    the two request windows subtracted and divided by 1,000, were parameter 10,976.116 to
+    10,976.116, API 8,332.033 to 8,332.130 and POST 11,202.995 to 11,202.992, and that fixture
+    has no global allocator and so has no allocation count. The answer files' `Vary` lines were
+    identical, with no duplicate line added, and only generated shell and connection digests differed.);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4234,6 +4285,11 @@ rules something out.
     read a document line, a public or kept page is to defer (measure cache hits and invalidation
     first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
     `8953ae2692`, Stands on).
+    Revisit a page scope's block for its other answers if the native writer and the stages
+    disagree on their lines or their order, a stage after `Layer::secure` comes to read one of
+    those lines or to put a per-request value among them, the pass comes to take an answer whose
+    nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
+    at `7e24a4b13c`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4251,7 +4307,14 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
+    Last checked: 2026-12-21, a page scope's other answers given its lines as one block, at
+    `7e24a4b13c` against `1f5d4287cd`:
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and its
+    hosted Request Cost record (`close` 20,312 to 18,572 instructions, a handler's text, JSON
+    and a media answer about 1,765 fewer, a page's document 14 to 18 more, no allocation or
+    idle memory change, every answer the same but for the build's shell key);
+    2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
     again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
     the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
     and the native API deferral tests with a screen's data and a type with one `Vary`;
@@ -18317,8 +18380,12 @@ rules something out.
     `ClipboardWrite`), so a permission the spec lacks does not build; and `Ui::border` for
     `prefersBorder`. An origin is parsed as the endpoint's own are: `https` and a host, perhaps
     with a non-zero port, `http` only on `localhost` or a loopback address, written lowercase
-    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; anything
-    else panics at startup naming the method and the value. That refuses the spec's wildcard
+    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; a host whose
+    last label is a number (digits, or `0x` and hex digits) is an IPv4 address, read and written as
+    the WHATWG URL parser does (`127.1` is `127.0.0.1`), or refused where that parser fails
+    (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), so no numeric host is written that `new URL` throws on
+    or that names another host than the browser reads; anything else panics at startup naming the
+    method and the value. That refuses the spec's wildcard
     subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
     scripts in the view, one serving users' uploads included, so each origin is named. The one
     field left unwritten is `domain`, the view's own sandbox origin, whose format each host
@@ -18356,7 +18423,7 @@ rules something out.
     are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
 
     `Ui::view` writes the document from an `html!` document, an explicit list of components and
-    the app's public origin when the app starts
+    the app's public origin (parsed and written as the origins above are) when the app starts
     ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)):
     one inline `<style>` (the components' stylesheets, `tokens!` files among them, and the values
     the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
@@ -18367,19 +18434,53 @@ rules something out.
     and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
     nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
     on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
-    and its own together. What it cannot hold panics at startup, naming the view: live parts,
-    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    and its own together. What it cannot hold panics at startup, naming the view: live parts, parts
+    to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
     `data-patch` forms (they need the app's server), script forms a function body cannot be
     (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
-    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
-    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
-    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
-    not parse scripts, and stops every script of the document: a documented limit. A script that
-    talks to the host imports `corten/host`
+    modules by name, a `style` attribute, a stylesheet's `@import`, inline text with `</script`,
+    `<!--`, `</style` or a NUL, and anything in its markup or stylesheet that would make a request
+    its policy blocks, with one exception: a form's address (`action`, `formaction`), whose post
+    the policy refuses as it is sent. A link's `ping` and an `attributionsrc`, which make requests
+    of their own, are refused whatever they hold. The policy allows `data:` only for `img-src` and
+    `font-src`, so a `data:` URL is held only where the fetch is an image or a font: the `src` of
+    an `<img>`, an `<input>` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the
+    obsolete `background` on any element, the `href` of SVG's `image` and `feImage`, a CSS image
+    (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+    `#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is
+    held only where it names an element rather than fetches: an `href` on any element but `<a>` and
+    `<area>` (whose addresses are where the user goes, not loads) and SVG's `image` and `feImage`
+    (which fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a paint server,
+    filter, clip path, marker or mask (`fill`, `stroke`, `filter`, `clip-path`, `marker-start`,
+    `mask`) in a stylesheet or a presentation attribute. Everything else is refused: any URL in the
+    `src` of a `<video>`, an `<audio>`, a `<source>` or a `<track>` and in `html!`'s other URL
+    attributes, a `data:` URL that names a document (a paint server's, a `<use>`'s), a URL in a
+    custom property or another property (where what it loads is not known), an image a `var()`
+    gives, and an SVG animation (`set`, `animate` and the rest) that sets an attribute that loads,
+    or sets a presentation attribute to a URL its property refuses. A stylesheet is read as CSS
+    Syntax tokens, with the tokenizer the components' stylesheets are compiled with, each URL (of a
+    `url(..)`, a `src(..)`, an `image(..)` or an `image-set(..)`) by the declaration it is in.
+    Markup is read as the HTML tokenizer reads it, and where that depends on whether an element is
+    HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the check does
+    not follow, it is read both ways and refused if either reading loads. A quoted value in a tag
+    one reading reads can hold the tags another reads (`<textarea><a title='</textarea>`), which
+    read again from each would take time in the square of the length, so the check reads at most
+    16 times the markup's length and refuses markup that would need more (its error names `&lt;`
+    and `&gt;` for such values); in what it checks, a named character reference other than the
+    five Corten writes is refused rather than read, since the parser knows some two thousand.
+    Each errs toward refusing markup that would load nothing over starting a view whose loads its
+    policy blocks. A `<meta http-equiv="refresh">` (its `http-equiv` in any case, its references
+    read) is refused as `<base>` is: it is navigation, which the policy does not govern, and would
+    send the host's frame anywhere, and a view, whose links open through the host, never needs it.
+    A top-level `await` in a script is not refused, since Corten does not parse scripts,
+    and stops every script of the document: a documented limit. A script that talks to the host
+    imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
-    promises, a link's click (but a `#fragment`'s, which scrolls in script since a view loaded by
+    promises, a link's click (an `<a href>`'s, an `<area href>`'s, or SVG's `<a>`'s by its `href` or
+    `xlink:href`, in an open shadow tree too; but a `#fragment`'s, which scrolls
+    in script using HTML's potential indicated-element lookup since a view loaded by
     `srcdoc` would leave its document for one) becomes `ui/open-link` read against the app's
     origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
     writes. On a page the module is served like `corten/keys` and does nothing, since only the
@@ -18407,7 +18508,10 @@ rules something out.
     any server can define its own, additional capabilities", so the `extensions` key that MCP
     2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
     2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
-    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    `resources` meets; the WHATWG URL Standard's host parser, for an IPv4 address and a host whose
+    last label is a number; the HTML tokenizer's RCDATA, RAWTEXT and CDATA states, which the
+    markup scan follows; and CSP Level 3's `img-src` for SVG `<image>`, `<feImage>` and a `mask`
+    without `#`, and `form-action` in a policy a `<meta>` delivers); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
     of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
     first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
@@ -18422,7 +18526,8 @@ rules something out.
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
     tool's input and result, a failed result and a failed call, a second tool called, a cancelled
     and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
-    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    the view drawn in standards mode (`compatMode`), links (an `<a>`'s, an `<area>`'s and an
+    SVG `<a>`'s by `href` and by `xlink:href`, and one in a shadow tree) and `openLink` through the host, a
     fragment link scrolled to and focusing its target in script, with the view written by the proxy
     and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
     no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
@@ -18456,7 +18561,13 @@ rules something out.
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
     `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
     spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
-    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit; 2026-12-21, in review
+    at `1d73cf122d`, the origin rule ported to JavaScript against Node's WHATWG `URL` on 277,499
+    random hosts of digits, `a` to `g`, `x` and dots, with no disagreement, and the markup scan
+    traced against the HTML tokenizer's states and CSS Syntax, with no input found that loads past
+    it (the CSP premises were reasoned from the specification, not run in a browser for this change);
+    2026-12-21, at `93028ea7e0`, the `<area>`, SVG and shadow-tree links in `examples/card-market/smoke.mjs`, in
+    Chromium, Firefox and WebKit.
 
 95. <a id="choice-route-tools"></a>**A route can be an MCP tool, and a call to it is a request to the route through the app's own routes and stages.**
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
@@ -19032,12 +19143,12 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `@layer_other` are not supported. Unknown statements are refused even inside raw bodies.
     Escaped or non-ASCII at-rule and class names are not supported.
 
-   The macro and startup custom-property check share [CSS Syntax Level 3
-   tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization). URL payloads are opaque,
-   even with escaped names, and comments between tokens are not spaces. Source spans keep
-   the original UTF-8 bytes: for a quoted `url()`, the function span ends at `(` and all
-   following whitespace is trivia (including both bytes of CRLF), rather than absorbing
-   all but the last whitespace code point as the spec algorithm does. A comment before
+   The macro, the startup custom-property check and a view's check of what its stylesheet loads
+   share [CSS Syntax Level 3 tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization).
+   URL payloads are opaque, even with escaped names, and comments between tokens are not spaces.
+   Source spans keep the original UTF-8 bytes: for a quoted `url()`, the function span ends at
+   `(` and all following whitespace is trivia (including both bytes of CRLF), rather than
+   absorbing all but the last whitespace code point as the spec algorithm does. A comment before
    the quote takes the unquoted URL path, not the quoted function path. The macro refuses
    mismatched block delimiters, bad strings and bad URLs instead of letting browser recovery
    consume later components. Static CSS is checked as UTF-8, with one leading BOM removed
@@ -19134,8 +19245,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
    names
    ([#980 Check at startup that a listed component's styled children are served with it, so the list check runs in every build and covers areas](https://github.com/corten-run/corten/issues/980)).
 10. <a id="limit-tested-browsers"></a>`corten-ui` is tested in Playwright's builds: Chromium
-    160.0.8195.19 (revision 1259), Firefox 162.0 (revision 1586) and WebKit 27.2
-    (revision 2405) in Playwright 1.66.0.
+    161.0.8219.4 (revision 1260), Firefox 162.0.1 (revision 1589) and WebKit 27.2
+    (revision 2413) in Playwright 1.66.1.
     Its popups are placed by the design system's CSS with anchor positioning (Baseline since
     January 2026); a browser without it shows them where `popover` puts them by default, centered.
     Tabs are horizontal.
