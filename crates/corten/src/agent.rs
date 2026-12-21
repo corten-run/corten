@@ -375,6 +375,11 @@ use crate::json::{
     FromJson, ToJson,
 };
 
+pub(crate) mod view;
+
+/// What writes a type's schema for `corten::types` (`Types::tools`).
+type Declare = fn(&mut Generator) -> Value;
+
 /// Protocol revisions this server speaks, newest first. A request other than `initialize` whose
 /// `MCP-Protocol-Version` names another is answered 400, once its caller is found (an endpoint
 /// whose tools take one finds it before the body is read, as a route does).
@@ -547,7 +552,9 @@ pub trait RouteTool: Sized {
     fn __name() -> &'static str;
     fn __description() -> &'static str;
     fn __input_schema() -> Value;
+    fn __input_type(generator: &mut Generator) -> Value;
     fn __output_schema() -> Value;
+    fn __output_type(generator: &mut Generator) -> Value;
     fn __read_only() -> bool;
     fn __idempotent() -> bool;
     fn __screen() -> bool;
@@ -641,6 +648,10 @@ fn __route_error_with_message(error: ToolError, message: String) -> ToolError {
 pub trait RouteToolBodyArgs {
     const __FIELD_NAMES: &'static [&'static str];
     fn __schema() -> Value;
+    fn __schema_with(generator: &mut Generator) -> Value {
+        let _ = generator;
+        Self::__schema()
+    }
     fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>;
 }
 
@@ -696,6 +707,10 @@ macro_rules! route_body_args {
         {
             const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __schema() -> Value { Generator::root_for_read::<T>() }
+            fn __schema_with(generator: &mut Generator) -> Value {
+                let schema = T::json_schema(generator);
+                generator.resolve(&schema).clone()
+            }
             fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
                 let value = __route_body_value(args, &Self::__schema())?;
                 Ok((serde_json::to_vec(&value).map_err(ToolError::internal)?, "application/json"))
@@ -708,6 +723,10 @@ macro_rules! route_body_args {
         {
             const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __schema() -> Value { Generator::root_for_read::<T>() }
+            fn __schema_with(generator: &mut Generator) -> Value {
+                let schema = T::json_schema(generator);
+                generator.resolve(&schema).clone()
+            }
             fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
                 let value = __route_body_value(args, &Self::__schema())?;
                 Ok((__route_form_body(value)?, "application/x-www-form-urlencoded"))
@@ -760,6 +779,15 @@ where
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
 {
     <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__schema()
+}
+
+#[doc(hidden)]
+pub fn __route_body_schema_with<H, T, S>(_: H, generator: &mut Generator) -> Value
+where
+    H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
+{
+    <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__schema_with(generator)
 }
 
 #[doc(hidden)]
@@ -859,6 +887,15 @@ where
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
 {
     __route_merge_schema(R::__tool_schema(), __route_body_schema::<H, T, S>(handler))
+}
+
+#[doc(hidden)]
+pub fn __route_input_type<H, T, S, R: crate::route::FromUrl + ?Sized>(handler: H, generator: &mut Generator) -> Value
+where
+    H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
+{
+    __route_merge_schema(R::__tool_schema_with(generator), __route_body_schema_with::<H, T, S>(handler, generator))
 }
 
 fn __route_merge_schema(params: Value, body: Value) -> Value {
@@ -1277,6 +1314,8 @@ pub struct Ui {
     bases: Vec<String>,
     /// The `permissions` it asks for, each once.
     permissions: Vec<Permission>,
+    /// Written by [`Ui::view`], whose document's own policy loads nothing, so it declares no origin.
+    written: bool,
 }
 
 /// A permission a view asks the host for (MCP Apps' `permissions`); a host may refuse it, so the
@@ -1329,7 +1368,61 @@ impl Ui {
             frames: Vec::new(),
             bases: Vec::new(),
             permissions: Vec::new(),
+            written: false,
         }
+    }
+
+    /// A view named `name` whose document Corten writes from `document`, an `html!` document with
+    /// `<Corten />` after its `<title>`, as a page's: Corten puts the stylesheets of `components`
+    /// (the view's own and its token files, as `App::components` takes them) and the scripts its
+    /// render used into it, inline, with the view runtime and `corten/host`, and a policy that
+    /// allows those two elements and nothing else, so the document loads nothing in the host's
+    /// frame. Its links open in the user's browser through the host, from `origin`, the app's
+    /// own (`https://cards.example`). Written once, as the app starts.
+    ///
+    /// The host reads the document before any call and without its arguments, so the view is a
+    /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
+    /// cannot hold panics here, naming it: a document that does not start with `<!DOCTYPE html>`
+    /// (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
+    /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
+    /// the render used that none of `components` has, a handler that takes a format, a field or an
+    /// upload's progress, a script that imports another module than `corten`, `corten/host` and
+    /// `corten/views` (or imports from them other than by name), or exports other than
+    /// `export function` and `export async function`, an element that loads from a URL or a
+    /// `style` attribute, a stylesheet with a `url(..)`, `image-set(..)` or `@import` that is not a
+    /// `data:` URL, and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it.
+    /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
+    /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
+    /// every script of the document: keep `await` inside functions.
+    ///
+    /// ```should_panic
+    /// use corten::prelude::*;
+    ///
+    /// let patch = html! {
+    ///     <!DOCTYPE html>
+    ///     <html lang="en"><head><title>"Item"</title><Corten /></head>
+    ///     <body><main><form method="post" data-patch><button>"Save"</button></form></main></body></html>
+    /// };
+    /// corten::agent::Ui::view("item", "https://cards.example", &[], patch);
+    /// ```
+    pub fn view(name: &str, origin: &str, components: &[crate::Component], document: impl crate::Document) -> Self {
+        let mut ui = Ui::new(name, String::new());
+        let written =
+            view::document(name, origin, components, &document).unwrap_or_else(|why| panic!("corten: the view {name}: {why}"));
+        ui.html = written.html;
+        ui.written = true;
+        ui
+    }
+
+    /// Panics for `method` on a view [`Ui::view`] wrote: its document's own policy
+    /// (`default-src 'none'`) would refuse whatever an origin the host allows serves.
+    fn declares(&self, method: &str) {
+        assert!(
+            !self.written,
+            "corten: the view {}: Ui::{method} names an origin, and Ui::view writes a document that loads nothing \
+             (its policy is default-src 'none'): put what it needs in the document, or write the document with Ui::new",
+            self.name
+        );
     }
 
     /// The view's name for people (`title` in `resources/list`), which a host may show.
@@ -1372,6 +1465,7 @@ impl Ui {
     /// alike (the spec has one list for all of them), so an origin named here for its images may
     /// also run scripts in the view: name only one the app trusts with its scripts.
     pub fn loads(mut self, origin: &str) -> Self {
+        self.declares("loads");
         add_origin(&mut self.loads, "loads", origin, false);
         self
     }
@@ -1381,12 +1475,14 @@ impl Ui {
     /// loopback address. The view runs on the host's sandbox origin, which each host chooses, so
     /// an API it calls with `fetch` allows that origin by CORS.
     pub fn connects(mut self, origin: &str) -> Self {
+        self.declares("connects");
         add_origin(&mut self.connects, "connects", origin, true);
         self
     }
 
     /// An origin the view may show in an `<iframe>` (`frameDomains`).
     pub fn frames(mut self, origin: &str) -> Self {
+        self.declares("frames");
         add_origin(&mut self.frames, "frames", origin, false);
         self
     }
@@ -1394,6 +1490,7 @@ impl Ui {
     /// An origin the view's `<base href>` may name (`baseUriDomains`); with none named, the host
     /// allows only the view's own origin (`base-uri 'self'`).
     pub fn base(mut self, origin: &str) -> Self {
+        self.declares("base");
         add_origin(&mut self.bases, "base", origin, false);
         self
     }
@@ -1550,6 +1647,9 @@ struct Tool<A> {
     description: String,
     input_schema: Value,
     output_schema: Value,
+    /// Its input's and output's schemas as `corten::types` declares them (`Types::tools`).
+    input_type: Declare,
+    output_type: Declare,
     read_only: bool,
     /// Calling it again with the same arguments does nothing more (`idempotentHint`): its input
     /// requires a `SubmitKey`, or it was added with [`Tools::idempotent_tool`].
@@ -1784,6 +1884,8 @@ impl<A: Send + 'static> Tools<A> {
             description: description.into(),
             input_schema,
             output_schema,
+            input_type: <I as FromJsonSchema>::json_schema,
+            output_type: <O as ToJsonSchema>::json_schema,
             read_only,
             idempotent,
             well_formed,
@@ -1816,6 +1918,8 @@ impl<A: Send + 'static> Tools<A> {
             description: R::__description().into(),
             input_schema,
             output_schema,
+            input_type: R::__input_type,
+            output_type: R::__output_type,
             read_only: R::__read_only(),
             idempotent: R::__idempotent(),
             well_formed: R::__well_formed(),
@@ -1823,6 +1927,11 @@ impl<A: Send + 'static> Tools<A> {
         };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
         self
+    }
+
+    /// Each tool's name, with what declares its input's type and its output's (`Types::tools`).
+    pub(crate) fn types(&self) -> impl Iterator<Item = (&str, Declare, Declare)> {
+        self.tools.iter().map(|(name, tool)| (name.as_str(), tool.input_type, tool.output_type))
     }
 
     /// The `POST` route for the endpoint, usually mounted at `/mcp` under [`crate::App::api`]:

@@ -606,6 +606,12 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
             let args = route.args.as_deref().map(route_tool_type_args).unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
+            let input_name = proc_macro::Literal::string(&format!("{}Input", route.name));
+            let input_type = if method.to_string() == "get" {
+                q("<Self as ::corten::route::FromUrl>::__tool_schema_with(__g)", &[])
+            } else {
+                q("::corten::agent::__route_input_type::<_, _, Self::State, Self>(__A9, __g)", std::slice::from_ref(handler))
+            };
             let description = proc_macro::Literal::string(&route.doc);
             let name = proc_macro::Literal::string(tool);
             let idempotent = if method.to_string() == "get" || *explicit_idempotent { "true" } else { "false" };
@@ -619,7 +625,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
                     fn __input_schema() -> ::corten::json::schema::__private::JsonValue { __A11 }
+                    fn __input_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
+                        __g.define::<Self>(true, __A14, |__g| { __A15 })
+                    }
                     fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A4>() }
+                    fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
+                        <__A4 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
+                    }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
                     fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State, __A4>(__A9) }
@@ -671,6 +683,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     } else {
                         q("::corten::agent::__route_body::<_, _, Self::State>(__A0, &args)", std::slice::from_ref(handler))
                     },
+                    TokenTree::Literal(input_name).into(),
+                    input_type,
                 ],
             ));
         }

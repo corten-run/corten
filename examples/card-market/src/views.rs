@@ -12,6 +12,7 @@ corten::assets::embed! {
 
 mod alert;
 mod condition_guide;
+mod item_app;
 mod item_card;
 mod item_detail;
 mod item_list;
@@ -22,6 +23,7 @@ mod site_header;
 
 pub use alert::{AlertForm, AlertFormView, AlertMessage};
 pub use condition_guide::ConditionGuide;
+pub use item_app::{ITEM_APP, item_app_document};
 pub use item_card::ItemCard;
 pub use item_detail::{ItemDetail, ItemPage};
 pub use item_list::ItemList;

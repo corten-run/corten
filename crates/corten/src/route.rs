@@ -3985,6 +3985,12 @@ pub trait FromUrl {
 
     #[doc(hidden)]
     #[cfg(feature = "json")]
+    fn __tool_schema_with(_: &mut crate::json::schema::Generator) -> serde_json::Value {
+        Self::__tool_schema()
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "json")]
     fn __tool_path(_: &serde_json::Value, _: &serde_json::Value) -> Result<String, String> {
         Err("this route has no derived tool path".into())
     }

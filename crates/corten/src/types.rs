@@ -60,12 +60,16 @@ struct Declarations {
     generator: Generator,
     /// Each typed event's class in `corten/events`, by name.
     events: BTreeMap<&'static str, String>,
+    /// Each MCP tool's entry in `corten/tools`, by its name.
+    tools: BTreeMap<std::sync::Arc<str>, String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Registration {
     Add(TsType, &'static str),
     Event(EventDef),
+    /// An MCP tool: its name, and what declares its input's type and its output's.
+    Tool(std::sync::Arc<str>, TsType, TsType),
 }
 
 enum Output<'a> {
@@ -97,9 +101,21 @@ impl Types {
 
     fn register(&mut self, entry: Registration) {
         if self.handlers.is_empty() {
-            self.base.register(entry);
+            self.base.register(entry.clone());
         }
         self.registrations.push(entry);
+    }
+
+    /// Adds the tools of an MCP endpoint ([`crate::agent::Tools`]) to `corten/tools`, by name,
+    /// each with the type its input reads and the type its output writes, and those types and the
+    /// types they refer to: what a view's script calls through `corten/host` is checked against
+    /// the server's own types.
+    #[cfg(feature = "agent")]
+    pub fn tools<A: Send + 'static>(mut self, tools: &crate::agent::Tools<A>) -> Self {
+        for (name, input, output) in tools.types() {
+            self.register(Registration::Tool(name.into(), input, output));
+        }
+        self
     }
 
     /// Adds the typed events among the app's components (the list it gives `App::components`)
@@ -145,8 +161,8 @@ impl Types {
                 describe(&mut out.generator);
             }
         }
-        for &entry in &self.registrations {
-            out.register(entry);
+        for entry in &self.registrations {
+            out.register(entry.clone());
         }
         Cow::Owned(out)
     }
@@ -203,7 +219,14 @@ impl Types {
             }
             out.push_str("}\n");
         }
-        if !declarations.events.is_empty() || !self.views.is_empty() {
+        if !declarations.tools.is_empty() {
+            out.push_str("\n/** The app's MCP tools (agent::Tools), by name: the type each one's input reads and its output writes, for corten/host. */\ndeclare module \"corten/tools\" {\n  interface Tools {\n");
+            for entry in declarations.tools.values() {
+                out.push_str(entry);
+            }
+            out.push_str("  }\n}\n");
+        }
+        if !declarations.events.is_empty() || !self.views.is_empty() || !declarations.tools.is_empty() {
             out.push_str("\nexport {};\n");
         }
         out
@@ -238,6 +261,12 @@ impl Declarations {
                 self.add_schema(describe, &format!("Types::add::<{name}>()"));
             }
             Registration::Event(event) => self.add_event(event),
+            Registration::Tool(name, input, output) => {
+                let input = ts(&self.add_schema(input, &format!("tool {name}'s input")), "    ");
+                let output = ts(&self.add_schema(output, &format!("tool {name}'s output")), "    ");
+                let key = serde_json::to_string(&*name).expect("a string serializes");
+                self.tools.insert(name, format!("    {key}: {{ input: {input}; output: {output} }};\n"));
+            }
         }
     }
 

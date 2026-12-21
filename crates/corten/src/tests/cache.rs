@@ -828,9 +828,12 @@ async fn a_public_page_is_shared_only_when_nothing_makes_it_personal() {
     for personal in [("cookie", "session=abc"), ("authorization", "Bearer t")] {
         assert_eq!(cache_control(&router, "/", &[personal]).await, "private, no-cache", "{personal:?}");
     }
-    for partial in [("corten", "nav"), ("corten", "action"), ("accept", "application/json")] {
+    for partial in [("corten", "nav"), ("corten", "action"), ("accept", "application/json, text/html")] {
         assert_eq!(cache_control(&router, "/", &[partial]).await, "private, max-age=60", "only the document: {partial:?}");
     }
+    // A data client that takes no HTML is refused the page (#3525), and the refusal is not shared.
+    let refused = cache_control(&router, "/", &[("accept", "application/json")]).await;
+    assert!(!refused.contains("public") && refused.starts_with("private"), "{refused}");
     assert_eq!(cache_control(&router, "/cookie", &[]).await, "private, no-cache", "it sets a cookie");
     assert_eq!(cache_control(&router, "/cookies", &[]).await, "private, no-cache", "it sets cookies");
     assert_eq!(cache_control(&router, "/text", &[]).await, "public, max-age=60", "a closure's Public");
@@ -898,7 +901,7 @@ async fn a_public_page_that_draws_a_submit_key_is_not_shared() {
         );
     let router = App::new(Routes::from(routes)).router();
     for uri in ["/keyed", "/keyed-rendered", "/keyed-by-hand"] {
-        for asked in [&[][..], &[("corten", "nav")], &[("accept", "application/json")]] {
+        for asked in [&[][..], &[("corten", "nav")], &[("accept", "application/json, text/html")]] {
             assert_eq!(cache_control(&router, uri, asked).await, "private, no-cache", "{uri} {asked:?}");
         }
     }
@@ -2723,7 +2726,7 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header() {
     for asked in [
         &[("corten", "nav")][..],
         &[("corten", "action")],
-        &[("accept", "application/json")],
+        &[("accept", "application/json, text/html")],
         &[("corten", "page"), ("accept", "text/html")],
     ] {
         let headers = answered(&router, "/", asked).await;
@@ -2732,6 +2735,12 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header() {
         }
     }
     assert!(wrong.is_empty(), "the browser's alone, still open to a CDN: {wrong:#?}");
+    // A data client that takes no HTML is refused the page (#3525): its refusal is no CDN's either.
+    let (status, headers) = asked_for(&router, "/", &[("accept", "application/json")]).await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    for name in CDN_OVERRIDES {
+        assert!(!headers.contains_key(name), "{name}: {headers:?}");
+    }
     let headers = answered(&router, "/", &[]).await;
     assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
     for name in CDN_OVERRIDES {
@@ -2830,7 +2839,13 @@ async fn a_no_store_answer_goes_out_private_no_store_whatever_a_middleware_made_
             }
         }
     };
-    let asks: [&[(&str, &str)]; 4] = [&[], &[("cookie", "session=abc")], &[("corten", "nav")], &[("accept", "application/json")]];
+    let asks: [&[(&str, &str)]; 5] = [
+        &[],
+        &[("cookie", "session=abc")],
+        &[("corten", "nav")],
+        &[("accept", "application/json")],
+        &[("accept", "application/json, text/html")],
+    ];
     // No middleware: the handler's own word.
     let router = App::new(Routes::from(routes())).router();
     for uri in ["/statement", "/code"] {
@@ -3180,7 +3195,7 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header_whatever_a_
         for asked in [
             &[("corten", "nav")][..],
             &[("corten", "action")],
-            &[("accept", "application/json")],
+            &[("accept", "application/json, text/html")],
             &[("corten", "page"), ("accept", "text/html")],
         ] {
             let (status, headers) = asked_for(&router, "/", asked).await;

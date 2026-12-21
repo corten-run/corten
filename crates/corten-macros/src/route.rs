@@ -432,15 +432,19 @@ fn from_url(
     let mut path = TokenStream::new();
     if tool {
         schema.extend(q(
-        "fn __tool_schema() -> ::corten::json::schema::__private::JsonValue {
+        "fn __tool_schema_with(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
             #[allow(unused_imports)]
             use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
-            let mut __g = ::corten::json::schema::Generator::new();
             let mut __p = ::corten::json::schema::__private::JsonMap::new();
             let mut __r = ::std::vec::Vec::new();
             __A0
             let mut __o = ::corten::json::schema::__private::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
             if !__r.is_empty() { __o[\"required\"] = ::corten::json::schema::__private::JsonValue::Array(__r.into_iter().map(::corten::json::schema::__private::JsonValue::String).collect()); }
+            __o
+        }
+        fn __tool_schema() -> ::corten::json::schema::__private::JsonValue {
+            let mut __g = ::corten::json::schema::Generator::new();
+            let mut __o = Self::__tool_schema_with(&mut __g);
             let __defs = __g.definitions();
             if !__defs.is_empty() { __o[\"$defs\"] = ::corten::json::schema::__private::JsonValue::Object(__defs.into_iter().collect()); }
             __g.missing(::core::any::type_name::<Self::Params>());
