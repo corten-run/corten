@@ -82,7 +82,7 @@ pub(crate) const VARY_COOKIE: &str = "corten, accept, cookie";
 ///
 /// Inlined, so the common answer (a page's own line, or nothing negotiated) costs the lookup the
 /// security headers would make anyway and a comparison.
-#[cold]
+#[inline(always)]
 pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
     match headers.get(header::VARY) {
         None if !asked => false,
@@ -103,16 +103,18 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
 /// a handler's) keeps its lines, with the names they lack beside. A redirect's lone `corten`
 /// ([`Req::redirect`]'s, as the error page may answer) is replaced by `corten, accept`, the one
 /// line a page's own answer has, rather than given a second line.
-#[inline(always)]
+#[cold]
 pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
-    // One look for the name, whatever is done with it.
-    let mut lines = match headers.entry(header::VARY) {
+    match headers.entry(header::VARY) {
         header::Entry::Vacant(none) => {
             none.insert(const { HeaderValue::from_static(VARY) });
-            return;
         }
-        header::Entry::Occupied(lines) => lines,
-    };
+        header::Entry::Occupied(lines) => merge_existing_vary(lines),
+    }
+}
+
+#[cold]
+fn merge_existing_vary(mut lines: http::header::OccupiedEntry<'_, HeaderValue>) {
     let mut each = lines.iter();
     let alone = matches!((each.next(), each.next()), (Some(only), None) if only.as_bytes() == MODE_VARY.as_bytes());
     if alone {
