@@ -211,26 +211,26 @@ rules something out.
    what to find, [Choice 57](#choice-field-arguments)), since it claims nothing the call does not
    check);
    platform (apps require TypeScript 6.0 or later for the runtime's Navigation API DOM types;
-   TypeScript 7.0.2 is pinned for framework CI to match npm's newest stable release installed by
+   TypeScript 7.1.2 is pinned for framework CI to match npm's newest stable release installed by
    the getting-started guide. It checks JSDoc types as it checks annotations, except where
    JavaScript infers a type, in the cases probed so far: a property first given after an empty
    object literal, which a JSDoc type on the object catches; a value whose type nothing fixes (an
    untyped `new Promise` or `new Set()`, a type parameter no argument decides), `any` in JavaScript
    and `unknown` in TypeScript, which a JSDoc type fixes; a function called with `new` that sets
    `this`'s properties, and extra arguments to a function reading `arguments`: 6.x accepts these
-   in JavaScript and 7.0.2 refuses them (a class and a rest parameter fix them); and a property
+   in JavaScript and 7.1.2 refuses them (a class and a rest parameter fix them); and a property
    a class's constructor or method sets first, which JavaScript takes as declared even when the
    class declares its fields, so a misspelled write is
    flagged only when `this` is retyped to a typedef that repeats the fields (`@this` on a method, a
    cast in the constructor), and a read of the misspelled name only when a method other than the
    constructor set it and `undefined` is not accepted, and a field declared with no value that the
-   constructor writes only through such a typedef is refused under `strict` by 7.0.2 (TS2564) and
+   constructor writes only through such a typedef is refused under `strict` by 7.1.2 (TS2564) and
    accepted in JavaScript by 6.0.3, so it is declared with a first value; TypeScript 5.8 added
    `erasableSyntaxOnly`.
-   TypeScript 7.0.2 exports no stable parsing entry point: its root exports only `version` and
-   `versionMajorMinor`, and its parser and AST entry points are all under `typescript/unstable/`.
-   The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
-   `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
+   TypeScript 7.1.2 exports its native parser through `typescript/sync`, `typescript/fs` and
+   `typescript/ast`; its root still exports only `version` and `versionMajorMinor`. The
+   repository's AST checks import those three entry points, with the root dependency pinned exactly
+   to `7.1.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
    as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
@@ -249,11 +249,13 @@ rules something out.
    rather than a typedef of its fields, are not seen, and review holds those; the classes it
    generates, one per view (the macro writes them) and one per typed event (`assets.rs` writes
    them), are typed by the declarations written beside them; each of the runtime's untyped `new Promise`s and `new Set()`s
-   was read, and none's value is used as a type it is not; the unstable parser API lets
+   was read, and none's value is used as a type it is not; the compiler's own parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
-   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The exact pin and negative parser fixtures bound this dependency, but do not make the API
-   stable); measured (deck-builder's and
+   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency. Since 7.1
+   that API is released under `typescript/sync`, `typescript/fs` and `typescript/ast`, no longer
+   under `typescript/unstable/` (only `typescript/wasm` is marked experimental); 7.0 to 7.1 still
+   renamed its snapshot and filesystem calls, so the root stays pinned exactly and the negative
+   parser fixtures stay, and a compiler update is a change of its own); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -277,11 +279,12 @@ rules something out.
    `arguments`; or TypeScript stops reading a JSDoc form the scripts use (7.0 dropped several,
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
-   show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or the
+   show; or a TypeScript 7.x update changes or removes the sync, filesystem or AST APIs they use,
+   or TypeScript commits to keeping them compatible across minor releases (then a version range
+   could replace the exact pin); or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
-   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
+   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.1.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
@@ -325,8 +328,8 @@ rules something out.
    The [HTML checkbox activation steps](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox))
    were read for the plain `input` event (no interface override);
    2026-11-14, TypeScript 7.0.2's installed `package.json` export map, `lib/version.cjs` and
-   root module exports inspected at `e8d4165cd`: only version information is stable, and all
-   parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
+   root module exports inspected at `e8d4165cd`: only version information was stable, and all
+   parsing entry points were explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
    2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
@@ -365,7 +368,15 @@ rules something out.
    (TS2564), 6.0.3 accepted them;
    2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
    parser removed the last benchmark harness import of the classic API. Its separate package
-   and install steps are gone. The framework still checks both supported compilers.
+   and install steps are gone. The framework still checks both supported compilers;
+   2026-12-21, reopened for TypeScript 7.1.2 on `34825cb71` and the change: the
+   [7.1 release notes](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) list
+   `typescript/sync`, `typescript/fs` and `typescript/ast` as the release's API and mark only
+   `typescript/wasm` experimental, and 7.1.2's installed export map has no `./unstable/*` entry,
+   so the condition that TypeScript ship a stable parsing API is met and removed. The AST checks
+   moved to those entry points, `createSnapshot` and `getConfiguredProject` replacing 7.0's
+   `updateSnapshot` and `getProject`, which is why the exact pin stays. Their negative parser
+   fixtures and `npm run check` pass on 7.1.2.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -5985,7 +5996,10 @@ rules something out.
     with a compiler probe requiring TS18048 for an unguarded read;
     2026-11-14, at `630ceb703` and the change: dialog and toaster use lib.dom's Navigation
     types rather than hand-declared shapes, with an optional boundary for older browsers.
-    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass).
+    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass);
+    2026-12-21, TypeScript 7.1.2 on `34825cb71` and the change: its DOM library still declares
+    `navigation` always present, `NavigateEvent.info` as `any` and `NavigationResult`'s promises
+    optional, and the runtime type-checks with it and with 6.0.3.
 
 41. <a id="choice-tcp-nodelay"></a>**Each TCP connection Corten accepts has Nagle's algorithm off.** Corten's
     `Listener` for tokio's `TcpListener`, which `serve`, `serve_on` and `serve_wrapped` accept

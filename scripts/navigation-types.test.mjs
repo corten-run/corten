@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { API } from "typescript/unstable/sync";
+import { API } from "typescript/sync";
+import { createFileSystemLayer } from "typescript/fs";
 import { version } from "typescript";
 
 console.log(`Navigation type probes: TypeScript ${version}`);
@@ -23,11 +24,12 @@ for (const [where, before, after, code, marker] of [
     assert.equal(source.split(before).length, 2, "the probe must match exactly one runtime expression");
     const changed = source.replace(before, after);
     const position = changed.indexOf(marker, source.indexOf(before));
-    const api = new API({ fs: { readFile: (file) => file.replaceAll("\\", "/") === runtime ? changed : undefined } });
+    const api = new API();
+    const fileSystem = createFileSystemLayer([[config, readFileSync(config, "utf8")], [runtime, changed]]);
     try {
-      const snapshot = api.updateSnapshot({ openProjects: [config] });
+      const snapshot = api.createSnapshot({ fileSystem, openProjects: [config] });
       try {
-        const project = snapshot.getProject(config);
+        const project = snapshot.getConfiguredProject(config);
         assert.ok(project, "the runtime's check project must load");
         const errors = project.program.getSemanticDiagnostics(runtime);
         assert.ok(errors.some((error) => error.code === code && error.pos === position),

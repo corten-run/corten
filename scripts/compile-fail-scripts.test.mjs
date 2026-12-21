@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { API } from "typescript/unstable/sync";
+import { API } from "typescript/sync";
+import { createFileSystemLayer } from "typescript/fs";
 
 // The scripts of compile_fail doctests that TypeScript refuses too, which jsconfig.json leaves
 // out: each is compiled here with jsconfig.json's options and has exactly its one error, and
@@ -29,18 +30,12 @@ test("jsconfig.json leaves out exactly the scripts checked here", () => {
 function errors(file, text) {
   const path = `${root}${file}`;
   const alone = JSON.stringify({ compilerOptions: repo.compilerOptions, include: [file] });
-  const api = new API({
-    fs: {
-      readFile: (name) => {
-        const at = name.replaceAll("\\", "/");
-        return at === config ? alone : at === path ? text : undefined;
-      },
-    },
-  });
+  const api = new API();
+  const fileSystem = createFileSystemLayer([[config, alone], [path, text]]);
   try {
-    const snapshot = api.updateSnapshot({ openProjects: [config] });
+    const snapshot = api.createSnapshot({ fileSystem, openProjects: [config] });
     try {
-      const project = snapshot.getProject(config);
+      const project = snapshot.getConfiguredProject(config);
       assert.ok(project, "the script's check project must load");
       return [...project.program.getSyntacticDiagnostics(path), ...project.program.getSemanticDiagnostics(path)];
     } finally {
