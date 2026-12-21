@@ -511,7 +511,7 @@ where
         let (body, content_type) =
             if method == http::Method::GET || method == http::Method::HEAD { (Vec::new(), "application/json") } else { body? };
         let mut request = crate::http::Request::builder()
-            .method(method)
+            .method(method.clone())
             .uri(&path)
             .header(http::header::ACCEPT, "application/json")
             .header(http::header::CONTENT_TYPE, content_type)
