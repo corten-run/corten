@@ -627,16 +627,20 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     where
                         __A7: ::corten::caller::__ProvideCaller,
                     {
-                        ::corten::agent::__route_call::<__A7, Self::State, _>(
-                            ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
-                            ::corten::http::Method::__A10,
-                            __A12,
-                            caller,
-                            args,
-                            __A11,
-                            __A13,
-                            body_limit,
-                        )
+                        ::std::boxed::Box::pin(async move {
+                            let __path = __A12;
+                            let __body = __A13;
+                            ::corten::agent::__route_call::<__A7, Self::State, _>(
+                                ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
+                                ::corten::http::Method::__A10,
+                                __path,
+                                caller,
+                                args,
+                                __A11,
+                                __body,
+                                body_limit,
+                            ).await
+                        })
                     }
                 }",
                 &[

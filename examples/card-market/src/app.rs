@@ -544,12 +544,14 @@ pub(crate) async fn create_alert(
     let output = AlertSet { message: message.clone(), partner: None };
     let patch_message = message.clone();
     let page_message = message.clone();
+    let page_item = item.clone();
+    let data_item = item.clone();
     // Without JavaScript the browser posted a plain form: answer with the whole page. A data
     // client receives the same success data that the derived MCP tool returns.
     req.patch_or_with_data(
         move |action| async move { action.patch(AlertMessage { message: &patch_message }) },
-        move || async move { req.page(ItemPage::new(t, &item, page_message).document(&req)) },
-        move || async move { req.screen(&output, ItemPage::new(t, &item, message).document(&req)) },
+        || async { req.page(ItemPage::new(t, &page_item, page_message).document(&req)) },
+        || async { req.screen(&output, ItemPage::new(t, &data_item, message).document(&req)) },
     )
     .await
 }
