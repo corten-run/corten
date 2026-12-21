@@ -1278,7 +1278,11 @@ fn route_send(
     routes: &crate::router::Reentry,
 ) -> Result<crate::router::Answering, ToolError> {
     let request = route_request(input, args, forward)?;
-    let line = if routes.logs_calls() { crate::access::ToolLine::start(&request, input.tool, input.written) } else { None };
+    // An API whose prefix holds the path may answer it in the route's place, as an unknown URL.
+    let line = routes.logs_calls().and_then(|scopes| {
+        let route = (!scopes.foreign(input.pattern, request.uri().path())).then_some(input.written);
+        crate::access::ToolLine::start(&request, input.tool, route)
+    });
     let answering = routes.answer(request, input.pattern).map_err(|unreached| {
         match unreached {
             crate::router::Unreached::NotServed => ToolError::internal("the app serves no route at the tool's path"),
@@ -3737,17 +3741,35 @@ mod tests {
         }
     }
 
+    /// Which events a test's subscriber takes.
+    type Takes = fn(&tracing::Metadata<'_>) -> bool;
+
+    /// The access events `requests` write that `takes` takes, without the time each took.
+    fn access_lines(takes: Takes, requests: impl std::future::Future<Output = ()>) -> Vec<String> {
+        use tracing_subscriber::layer::SubscriberExt;
+        let lines = crate::tests::Lines(Arc::default());
+        let writer = lines.clone();
+        let format = tracing_subscriber::fmt::layer().with_ansi(false).without_time().with_writer(move || writer.clone());
+        let guard =
+            crate::tests::log_with(tracing_subscriber::registry().with(format).with(tracing_subscriber::filter::filter_fn(takes)));
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(requests);
+        drop(guard);
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        text.lines()
+            .filter(|line| line.contains("corten::access"))
+            .map(|line| line.trim_start().split(" bytes=").next().unwrap().split(" duration=").next().unwrap().to_owned())
+            .collect()
+    }
+
     /// Under the access log, the request a route tool's call sends its route writes an event of its
     /// own before the MCP request's line, under a target no client request's line has: the tool, and
     /// the method, path (no query), route as written and status the call reached. A tool that sends
     /// no request, and a call that reaches no route, writes none, nor does any call with the log
     /// off, with a filter that leaves the target out, or a client's own request to the route. An
-    /// app with a layer and one with per-core workers write the same.
+    /// app with a layer writes the same (per-core workers share one set of routes under the log).
     #[test]
     fn a_route_tool_s_call_writes_its_event_under_the_access_log() {
-        use crate::tests::Lines;
-        use tracing_subscriber::layer::SubscriberExt;
-        type Takes = fn(&tracing::Metadata<'_>) -> bool;
         let app = |log: bool, layered: bool| {
             let tools = Tools::<()>::new("derived", "1.0")
                 .from_route::<derived_routes::DerivedItem>()
@@ -3765,13 +3787,7 @@ mod tests {
             }
         };
         let lines = |router: &Router, takes: Takes| {
-            let lines = Lines(Arc::default());
-            let writer = lines.clone();
-            let format = tracing_subscriber::fmt::layer().with_ansi(false).without_time().with_writer(move || writer.clone());
-            let guard = crate::tests::log_with(
-                tracing_subscriber::registry().with(format).with(tracing_subscriber::filter::filter_fn(takes)),
-            );
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            access_lines(takes, async {
                 let ada = [("authorization", "Bearer ada")];
                 let denied = [ada[0], ("x-deny", "1")];
                 let get = json!({ "id": "a b", "tag": ["secret"] });
@@ -3783,15 +3799,7 @@ mod tests {
                 derived_rpc(router, call("closure", json!({ "note": "" })), &ada).await;
                 let own = Request::get("/derived/feeds/news.xml").body(Body::empty()).unwrap();
                 assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::OK);
-            });
-            drop(guard);
-            let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-            assert!(!text.contains("secret"), "{text}");
-            // Without the time each took.
-            text.lines()
-                .filter(|line| line.contains("corten::access"))
-                .map(|line| line.trim_start().split(" bytes=").next().unwrap().split(" duration=").next().unwrap().to_owned())
-                .collect::<Vec<_>>()
+            })
         };
         let mcp = r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=200"#;
         let tool = |fields: &str| format!("INFO corten::access::tool: corten: tool call {fields}");
@@ -3807,14 +3815,69 @@ mod tests {
         // A filter on one of the event's fields sees it.
         let tools: Takes = |event| event.fields().field("tool").is_some();
         let all = [&*get, mcp, &*remove, mcp, &*feed, mcp, mcp, mcp, own];
-        for (name, router) in
-            [("plain", app(true, false)), ("a worker's copy", app(true, false).for_worker()), ("layered", app(true, true))]
-        {
+        for (name, router) in [("plain", app(true, false)), ("layered", app(true, true))] {
             assert_eq!(lines(&router, access), all, "{name}");
             assert_eq!(lines(&router, clients), [mcp, mcp, mcp, mcp, mcp, own], "{name}");
             assert_eq!(lines(&router, tools), [&*get, &*remove, &*feed], "{name}");
         }
         assert_eq!(lines(&app(false, false), access), Vec::<String>::new());
+    }
+
+    /// Starts work and never answers.
+    async fn waits_start(_: crate::Params<unanswered_routes::Waits>) -> crate::JsonResult<DerivedValue> {
+        std::future::pending().await
+    }
+
+    async fn section_item(crate::Params(at): crate::Params<unanswered_routes::SectionItem>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {}", at.section, at.id) }))
+    }
+
+    #[crate::routes]
+    mod unanswered_routes {
+        #[route("/waits/{id}", post = waits_start, tool = "waits.start", tool_output = DerivedValue)]
+        pub struct Waits {
+            pub id: String,
+        }
+
+        #[route("/{section}/{id}", get = section_item, tool = "section.get", tool_output = DerivedValue)]
+        pub struct SectionItem {
+            pub section: String,
+            pub id: String,
+        }
+    }
+
+    /// The event of a call its route did not answer: one the endpoint's own deadline ended names
+    /// the route, which may have done its work, and no status; one whose path an API's prefix
+    /// holds, which the API answers as an unknown URL of its own, names no route, as a client's
+    /// line for that URL does.
+    #[test]
+    fn a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known() {
+        let tools = Tools::<()>::new("events", "1.0")
+            .from_route::<unanswered_routes::Waits>()
+            .from_route::<unanswered_routes::SectionItem>();
+        let router = crate::App::new(unanswered_routes::router())
+            .access_log(true)
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()).deadline(std::time::Duration::from_millis(50)))
+            .router();
+        let lines = access_lines(
+            |event| event.target().starts_with("corten::access"),
+            async {
+                derived_rpc(&router, call("waits.start", json!({ "id": "7" })), &[]).await;
+                derived_rpc(&router, call("section.get", json!({ "section": "mcp", "id": "7" })), &[]).await;
+                let own = Request::get("/mcp/7").body(Body::empty()).unwrap();
+                assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::NOT_FOUND);
+            },
+        );
+        assert_eq!(
+            lines,
+            [
+                r#"INFO corten::access::tool: corten: tool call tool="waits.start" method=POST path="/waits/7" route="/waits/{id}""#,
+                r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=503"#,
+                r#"INFO corten::access::tool: corten: tool call tool="section.get" method=GET path="/mcp/7" status=404"#,
+                r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=200"#,
+                r#"INFO corten::access: corten: request method=GET path="/mcp/7" status=404"#,
+            ]
+        );
     }
 
     /// A route that refuses its caller as unknown (401) is the endpoint's 401, with the route's

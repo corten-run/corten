@@ -968,9 +968,9 @@ pub(crate) fn any<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static
 /// handlers: what [`Router::new`] serves once they are all in.
 pub(crate) struct Table<S = ()> {
     routes: Vec<Placed<S>>,
-    /// Whether a route tool's call writes its event ([`Table::logging_calls`]).
+    /// The app's scopes when a route tool's call writes its event ([`Table::logging_calls`]).
     #[cfg(feature = "agent")]
-    logs_calls: bool,
+    logs_calls: Option<Arc<crate::app::Scopes>>,
 }
 
 impl<S> Clone for Table<S> {
@@ -978,7 +978,7 @@ impl<S> Clone for Table<S> {
         Table {
             routes: self.routes.clone(),
             #[cfg(feature = "agent")]
-            logs_calls: self.logs_calls,
+            logs_calls: self.logs_calls.clone(),
         }
     }
 }
@@ -1014,7 +1014,7 @@ impl<S> Default for Table<S> {
         Table {
             routes: Vec::new(),
             #[cfg(feature = "agent")]
-            logs_calls: false,
+            logs_calls: None,
         }
     }
 }
@@ -1093,10 +1093,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
     }
 
     /// Under the access log: the request a route tool's call sends its route writes an event of its
-    /// own ([`crate::access::ToolLine`]), since it reaches the route inside the log.
+    /// own ([`crate::access::ToolLine`]), since it reaches the route inside the log. `scopes` says
+    /// which API answers in a route's place ([`crate::app::Scopes::foreign`]).
     #[cfg(feature = "agent")]
-    pub(crate) fn logging_calls(mut self) -> Self {
-        self.logs_calls = true;
+    pub(crate) fn logging_calls(mut self, scopes: Arc<crate::app::Scopes>) -> Self {
+        self.logs_calls = Some(scopes);
         self
     }
 
@@ -1112,7 +1113,7 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
         Table {
             routes: routes.collect(),
             #[cfg(feature = "agent")]
-            logs_calls: self.logs_calls,
+            logs_calls: self.logs_calls.clone(),
         }
     }
 }
@@ -1216,7 +1217,7 @@ struct Dispatch {
     plans: u8,
     /// [`Table::logging_calls`].
     #[cfg(feature = "agent")]
-    logs_calls: bool,
+    logs_calls: Option<Arc<crate::app::Scopes>>,
 }
 
 /// A path's handlers, ready to answer.
@@ -1628,9 +1629,10 @@ pub(crate) enum Unreached {
 
 #[cfg(feature = "agent")]
 impl Reentry {
-    /// Whether a call through these routes writes its event ([`Table::logging_calls`]).
-    pub(crate) fn logs_calls(&self) -> bool {
-        self.0.logs_calls
+    /// The app's scopes when a call through these routes writes its event
+    /// ([`Table::logging_calls`]).
+    pub(crate) fn logs_calls(&self) -> Option<&crate::app::Scopes> {
+        self.0.logs_calls.as_deref()
     }
 
     /// `req` through the route its path matches, which must be the one written `pattern`, as
@@ -1713,7 +1715,7 @@ impl Dispatch {
             policies: self.policies.clone(),
             plans: self.plans,
             #[cfg(feature = "agent")]
-            logs_calls: self.logs_calls,
+            logs_calls: self.logs_calls.clone(),
         }
     }
 

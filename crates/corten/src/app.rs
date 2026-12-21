@@ -1275,7 +1275,8 @@ impl<M: Middleware> App<M> {
     /// The request a route tool's call sends its route (`agent::Tools::from_route`) is no client
     /// request, so it writes an `INFO` event with target `corten::access::tool` instead, with
     /// fields `tool`, `method`, `path`, `route`, `status` and `duration`, before the line of the
-    /// MCP request that asked for it.
+    /// MCP request that asked for it. A call the endpoint's own deadline or a client that left ends
+    /// before the route answers has no `status`: the route may have done its work.
     pub fn access_log(mut self, enabled: bool) -> Self {
         self.access_log = enabled;
         self
@@ -2479,7 +2480,7 @@ impl<M: Middleware> App<M> {
         }
         #[cfg(feature = "agent")]
         if self.access_log {
-            table = table.logging_calls();
+            table = table.logging_calls(scopes.clone());
         }
         // An app whose areas and APIs have no middleware of their own runs the app's alone.
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
