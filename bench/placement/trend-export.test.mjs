@@ -78,7 +78,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/2.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/3.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
@@ -157,6 +157,22 @@ test("a source file's Rust path after a generic is not an address", t => {
   const { run } = setup(t, { "run/check-plain/work/src/lib.rs": "fn f<T>() { Vec::<T>::new(); <T>::a(); }\n" });
   const result = run();
   assert.equal(result.status, 0, result.stderr);
+});
+
+for (const source of ["crates/corten/src/tests/mcp_apps.rs", "crates/corten/src/tests/time.rs"]) {
+  test("a listed test that names a loopback address is withheld, not refused: " + source, t => {
+    const path = "run/check-plain/work/" + source, loopback = [127, 0, 0, 1].join(".");
+    const { dir, get, run } = setup(t, { [path]: `bind("${loopback}:0")\n` });
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(get("out/git/" + name + "/omitted.tsv").includes("\t" + path + "\tprivacy: source excluded by listed path\n"));
+    assert.ok(!existsSync(join(dir, "out/export/" + name + "/" + path)));
+  });
+}
+
+test("the same address in an unlisted source file still refuses", t => {
+  const loopback = [127, 0, 0, 1].join(".");
+  setup(t, { "run/check-plain/work/crates/corten/src/tests/other.rs": `bind("${loopback}:0")\n` }).refuse(/unscreened address/);
 });
 
 test("a UTF-16 receipt is withheld as opaque, not read as text", t => {
