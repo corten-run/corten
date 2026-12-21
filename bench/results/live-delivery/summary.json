@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "live-delivery",
-    "commit": "2c95a9b3685aabba3949a72c9735b6ed451403a6",
+    "commit": "34825cb7196f4c886d426909c1ec77b7bf6dce64",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-20T04:58:42Z",
+    "startedAt": "2026-12-21T05:05:01Z",
     "exitCode": 0,
     "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
@@ -24,27 +24,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 24,
-            "serverCpuUs": 49711,
-            "serverMemoryCurrentBytes": 9691136
+            "visibleLatencyP95Ms": 29.60009765625,
+            "serverCpuUs": 47695,
+            "serverMemoryCurrentBytes": 9535488
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 24.2001953125,
-            "serverCpuUs": 51579,
-            "serverMemoryCurrentBytes": 9572352
+            "visibleLatencyP95Ms": 26.5,
+            "serverCpuUs": 49491,
+            "serverMemoryCurrentBytes": 9744384
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 25.60009765625,
-            "serverCpuUs": 53357,
-            "serverMemoryCurrentBytes": 9748480
+            "visibleLatencyP95Ms": 26,
+            "serverCpuUs": 52168,
+            "serverMemoryCurrentBytes": 9805824
           }
         ]
       },
@@ -59,27 +59,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 29.10009765625,
-            "serverCpuUs": 233252,
-            "serverMemoryCurrentBytes": 39706624
+            "visibleLatencyP95Ms": 29.400146484375,
+            "serverCpuUs": 367196,
+            "serverMemoryCurrentBytes": 42315776
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 25.800048828125,
-            "serverCpuUs": 223295,
-            "serverMemoryCurrentBytes": 39862272
+            "visibleLatencyP95Ms": 26.300048828125,
+            "serverCpuUs": 264300,
+            "serverMemoryCurrentBytes": 42700800
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 25.199951171875,
-            "serverCpuUs": 274343,
-            "serverMemoryCurrentBytes": 40189952
+            "visibleLatencyP95Ms": 36.5,
+            "serverCpuUs": 320398,
+            "serverMemoryCurrentBytes": 43274240
           }
         ]
       },
@@ -94,27 +94,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 35.800048828125,
-            "serverCpuUs": 88339,
-            "serverMemoryCurrentBytes": 35299328
+            "visibleLatencyP95Ms": 27.400146484375,
+            "serverCpuUs": 85378,
+            "serverMemoryCurrentBytes": 35491840
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 30.800048828125,
-            "serverCpuUs": 85644,
-            "serverMemoryCurrentBytes": 34299904
+            "visibleLatencyP95Ms": 36.699951171875,
+            "serverCpuUs": 83242,
+            "serverMemoryCurrentBytes": 34480128
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 32.89990234375,
-            "serverCpuUs": 90362,
-            "serverMemoryCurrentBytes": 34799616
+            "visibleLatencyP95Ms": 27.199951171875,
+            "serverCpuUs": 88929,
+            "serverMemoryCurrentBytes": 34521088
           }
         ]
       },
@@ -129,27 +129,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 26,
-            "serverCpuUs": 177137,
-            "serverMemoryCurrentBytes": 143769600
+            "visibleLatencyP95Ms": 30.2001953125,
+            "serverCpuUs": 162268,
+            "serverMemoryCurrentBytes": 145719296
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 34.999755859375,
-            "serverCpuUs": 226015,
-            "serverMemoryCurrentBytes": 129011712
+            "visibleLatencyP95Ms": 30.60009765625,
+            "serverCpuUs": 219371,
+            "serverMemoryCurrentBytes": 130625536
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 28.10009765625,
-            "serverCpuUs": 248653,
-            "serverMemoryCurrentBytes": 128110592
+            "visibleLatencyP95Ms": 31,
+            "serverCpuUs": 248224,
+            "serverMemoryCurrentBytes": 130363392
           }
         ]
       },
@@ -164,27 +164,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 42.39990234375,
-            "serverCpuUs": 174923,
-            "serverMemoryCurrentBytes": 99876864
+            "visibleLatencyP95Ms": 51.099853515625,
+            "serverCpuUs": 171278,
+            "serverMemoryCurrentBytes": 102006784
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 44.599853515625,
-            "serverCpuUs": 228089,
-            "serverMemoryCurrentBytes": 101515264
+            "visibleLatencyP95Ms": 49.800048828125,
+            "serverCpuUs": 236241,
+            "serverMemoryCurrentBytes": 101449728
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 49.099853515625,
-            "serverCpuUs": 323409,
-            "serverMemoryCurrentBytes": 103043072
+            "visibleLatencyP95Ms": 44.300048828125,
+            "serverCpuUs": 316390,
+            "serverMemoryCurrentBytes": 103931904
           }
         ]
       },
@@ -199,27 +199,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 35.800048828125,
-            "serverCpuUs": 61887,
-            "serverMemoryCurrentBytes": 8581120
+            "visibleLatencyP95Ms": 29.599853515625,
+            "serverCpuUs": 62922,
+            "serverMemoryCurrentBytes": 8642560
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 33.5,
-            "serverCpuUs": 65218,
-            "serverMemoryCurrentBytes": 8695808
+            "visibleLatencyP95Ms": 22,
+            "serverCpuUs": 63312,
+            "serverMemoryCurrentBytes": 8982528
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 35.800048828125,
-            "serverCpuUs": 69808,
-            "serverMemoryCurrentBytes": 7352320
+            "visibleLatencyP95Ms": 31.300048828125,
+            "serverCpuUs": 66556,
+            "serverMemoryCurrentBytes": 7266304
           }
         ]
       },
@@ -234,27 +234,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 35.900146484375,
-            "serverCpuUs": 58738,
-            "serverMemoryCurrentBytes": 16728064
+            "visibleLatencyP95Ms": 35.800048828125,
+            "serverCpuUs": 61569,
+            "serverMemoryCurrentBytes": 16769024
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 22.099853515625,
-            "serverCpuUs": 71216,
-            "serverMemoryCurrentBytes": 14475264
+            "visibleLatencyP95Ms": 34.7998046875,
+            "serverCpuUs": 67843,
+            "serverMemoryCurrentBytes": 14409728
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 33.10009765625,
-            "serverCpuUs": 81997,
-            "serverMemoryCurrentBytes": 14516224
+            "visibleLatencyP95Ms": 28.000244140625,
+            "serverCpuUs": 84398,
+            "serverMemoryCurrentBytes": 14942208
           }
         ]
       },
@@ -269,27 +269,27 @@
             "outcome": "measured",
             "deliveredEffects": 60,
             "expectedEffects": 60,
-            "visibleLatencyP95Ms": 35.5,
-            "serverCpuUs": 51713,
-            "serverMemoryCurrentBytes": 10723328
+            "visibleLatencyP95Ms": 30.39990234375,
+            "serverCpuUs": 48151,
+            "serverMemoryCurrentBytes": 10149888
           },
           {
             "clients": 2,
             "outcome": "measured",
             "deliveredEffects": 120,
             "expectedEffects": 120,
-            "visibleLatencyP95Ms": 29.300048828125,
-            "serverCpuUs": 52158,
-            "serverMemoryCurrentBytes": 10657792
+            "visibleLatencyP95Ms": 25.60009765625,
+            "serverCpuUs": 49956,
+            "serverMemoryCurrentBytes": 10133504
           },
           {
             "clients": 4,
             "outcome": "measured",
             "deliveredEffects": 240,
             "expectedEffects": 240,
-            "visibleLatencyP95Ms": 32.199951171875,
-            "serverCpuUs": 56496,
-            "serverMemoryCurrentBytes": 10698752
+            "visibleLatencyP95Ms": 32.800048828125,
+            "serverCpuUs": 53828,
+            "serverMemoryCurrentBytes": 10567680
           }
         ]
       }

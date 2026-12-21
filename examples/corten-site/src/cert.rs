@@ -51,25 +51,25 @@ pub struct Group {
 
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
-const NIGHTLY_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
+const NIGHTLY_RUN: Run = Run { measures: "", commit: "34825cb7196f", date: "2026-12-21", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
 const FULLSTACK_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
 /// JSON API uses the current nightly run on its c-32 host.
-const JSON_API_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-32" };
+const JSON_API_RUN: Run = Run { measures: "", commit: "34825cb7196f", date: "2026-12-21", host: "c-32" };
 
 pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, 45,304 successful requests a second from memory and 12,502 over HTTP, ahead of axum + Maud's 37,027 and 11,691. FastAPI timed out at 256 users, so the report is incomplete.",
+        corten: "At 64 users, 55,349 successful requests a second from memory and 16,287 over HTTP, ahead of axum + Maud's 43,428 and 14,809. All eight adapters passed, including FastAPI at 256 users.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 14,507 against Topcoat's 2,820, HTML over HTTP 5,413 against Topcoat's 2,063, JSON from memory 25,682 against ASP.NET's 7,621, JSON over HTTP 9,573 against ASP.NET's 3,739. The report marks other adapters' failed 256-user profiles.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,053 against Topcoat's 1,991, HTML over HTTP 3,711 against Topcoat's 1,501, JSON from memory 19,464 against ASP.NET's 5,941, JSON over HTTP 6,458 against ASP.NET's 2,691. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -81,7 +81,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", ..JSON_API_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 56,144 requests a second against axum + Maud's 49,523 and marketplace-v2 47,466 against axum + Maud's 34,666; over an HTTP upstream, catalog-v1 19,163 against axum + Maud's 17,673 and marketplace-v2 13,686 against axum + Maud's 10,490. FastAPI recorded no failed requests across the loads.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,153 requests a second against ntex's 51,138 and marketplace-v2 46,903 against ntex's 37,030; over an HTTP upstream, catalog-v1 19,595 against axum + Maud's 16,941 and marketplace-v2 13,358 against axum + Maud's 10,339. FastAPI recorded three failed requests across the loads.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -99,19 +99,19 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten created 1000 rows in 50.5 ms against Solid's 53.7 ms; React had a lower mount-ready time at 34.1 ms against Corten's 34.4 ms. Three samples per adapter, not a ranking.",
+        corten: "Corten had the lowest mount-ready time at 39.8 ms against React's 44.5 ms and created 1000 rows in 54.2 ms against Solid's 54.9 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
         run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..NIGHTLY_RUN },
-        corten: "At four clients, the second-smallest container memory sample (9.3 MiB against Gin's 7.0 MiB); p95 25.6 ms against ASP.NET's 25.2 ms. One run per fan-out level, so small gaps are not conclusive.",
+        corten: "At four clients, the second-smallest container memory sample (9.4 MiB against Gin's 6.9 MiB); at two clients, p95 26.5 ms against Gin's 22.0 ms. One run per fan-out level, so small gaps are not conclusive.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (4.3 MiB against Topcoat's 10.0 MiB). One run per fan-out level.",
+        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (7.4 MiB); p95 at two clients was 27.8 ms against Topcoat's 24.9 ms. One run per fan-out level.",
     },
 ];
 
@@ -129,78 +129,73 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
 
 pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static [&'static str])];
 
-pub const TRAILING: [(Workload, &str, Behind); 5] = [
+pub const TRAILING: [(Workload, &str, Behind); 4] = [
     (
         Workload::RecoverableLive,
-        "In Recoverable Live, ASP.NET, Phoenix and Leptos had a lower p95 at one client (25.1, 31.6 and 31.0 ms against Corten's 35.6), ASP.NET and Topcoat at two (28.1 and 24.6 ms against 29.0), and ASP.NET, Phoenix and Topcoat at four (21.7, 33.2 and 30.5 ms against 36.3).",
+        "In Recoverable Live, Leptos and Topcoat had a lower p95 at two clients (27.4 and 24.9 ms against Corten's 27.8). Leptos used less CPU at four clients (53.4 ms against Corten's 53.6).",
         &[
-            (
-                "",
-                "p95 ms (1 client)",
-                "ASP.NET, Phoenix and Leptos had a lower p95 at one client",
-                &["phoenix", "aspnet", "leptos"],
-            ),
-            ("", "p95 ms (2 clients)", "ASP.NET and Topcoat at two", &["aspnet", "topcoat"]),
-            ("", "p95 ms (4 clients)", "ASP.NET, Phoenix and Topcoat at four", &["phoenix", "aspnet", "topcoat"]),
+            ("", "p95 ms (2 clients)", "Leptos and Topcoat had a lower p95 at two clients", &["leptos", "topcoat"]),
+            ("", "CPU ms", "Leptos used less CPU", &["leptos"]),
         ],
     ),
     (
         Workload::LiveDelivery,
-        "In Live Delivery, Drogon had a lower p95 at two clients (22.1 ms against Corten's 24.2), and ASP.NET at four (25.2 ms against 25.6). Gin used less memory at four clients (7.0 MiB against Corten's 9.3).",
+        "In Live Delivery, ASP.NET and Express had a lower p95 at one client (29.4 and 27.4 ms against Corten's 29.6), ASP.NET, Gin and Leptos at two (26.3, 22.0 and 25.6 ms against 26.5). Gin used less memory at four clients (6.9 MiB against Corten's 9.4).",
         &[
-            ("", "p95 ms (2 clients)", "Drogon had a lower p95 at two clients", &["drogon"]),
-            ("", "p95 ms (4 clients)", "ASP.NET at four", &["aspnet"]),
+            ("", "p95 ms (1 client)", "ASP.NET and Express had a lower p95 at one client", &["aspnet", "express"]),
+            ("", "p95 ms (2 clients)", "ASP.NET, Gin and Leptos at two", &["aspnet", "gin", "leptos"]),
             ("", "Current MiB", "Gin used less memory", &["gin"]),
         ],
     ),
     (
         Workload::JsonApi,
-        "In JSON API's catalog-v1 from memory and over HTTP, axum + Maud had a lower p95 (1.48 and 4.28 ms against Corten's 1.65 and 4.39).",
+        "In JSON API's catalog-v1 from memory, axum + Maud had a lower p95 (1.49 ms against Corten's 1.67). Over HTTP, ntex had a lower peak memory sample (12.74 MiB against Corten's 12.94).",
         &[
             ("catalog-v1 / fixture", "p95 ms", "axum + Maud had a lower p95", &["axum-maud"]),
-            ("catalog-v1 / api", "p95 ms", "axum + Maud had a lower p95", &["axum-maud"]),
+            ("catalog-v1 / api", "Peak MiB", "ntex had a lower peak memory sample", &["ntex"]),
         ],
     ),
     (
         Workload::LocalizedMarketplace,
-        "In Localized Marketplace, Corten trailed by up to 15 ms from container start to the first 200 with identity encoding. Topcoat had a lower successful request time for HTML from memory (10.57 ms against 10.58), Topcoat, Leptos and Gin served HTML over HTTP sooner (148, 149 and 153 ms against 163), Topcoat, Leptos and Gin served JSON over HTTP sooner (149, 150 and 151 ms against 152), Leptos had a lower successful request time for JSON from memory (10.32 ms against 10.60), and ASP.NET, Django, Topcoat, Leptos, Gin and Drogon recorded a higher fixed request rate, 150.01 requests a second against Corten's 150.00, in locale-neutral JSON over HTTP.",
+        "In Localized Marketplace, Corten trailed by up to 8 ms from container start to the first 200 with identity encoding. Leptos had a lower first-200 time for rotating HTML from memory (212 ms against 213), Topcoat and Leptos served rotating HTML over HTTP sooner (197 and 192 ms against 200), Leptos and Drogon had lower successful request times for rotating HTML over HTTP (18.55 and 18.81 ms against 19.08), Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON from memory (13.89, 12.95, 13.81 and 12.94 ms against 14.59), Leptos served locale-neutral JSON from HTTP sooner (192 ms against 194), and Leptos and Drogon had lower successful request times for locale-neutral JSON from HTTP (15.30 and 14.63 ms against 16.18).",
         &[
             (
                 "Rotating pages (en-US/fr-FR/de-DE) / Memory source · Identity offer / Cold start",
-                "Successful request ms",
-                "Topcoat had a lower successful request time for HTML from memory",
-                &["topcoat"],
+                "First 200 from container start ms",
+                "Leptos had a lower first-200 time for rotating HTML from memory",
+                &["leptos"],
             ),
             (
                 "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
                 "First 200 from container start ms",
-                "Topcoat, Leptos and Gin served HTML over HTTP sooner",
-                &["topcoat", "leptos", "gin"],
+                "Topcoat and Leptos served rotating HTML over HTTP sooner",
+                &["topcoat", "leptos"],
+            ),
+            (
+                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
+                "Successful request ms",
+                "Leptos and Drogon had lower successful request times for rotating HTML over HTTP",
+                &["leptos", "drogon"],
             ),
             (
                 "Locale-neutral JSON / Memory source · Identity offer / Cold start",
                 "Successful request ms",
-                "Leptos had a lower successful request time for JSON from memory",
-                &["leptos"],
+                "Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON from memory",
+                &["topcoat", "leptos", "gin", "drogon"],
             ),
             (
                 "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
                 "First 200 from container start ms",
-                "Topcoat, Leptos and Gin served JSON over HTTP sooner",
-                &["topcoat", "leptos", "gin"],
+                "Leptos served locale-neutral JSON from HTTP sooner",
+                &["leptos"],
             ),
             (
-                "Locale-neutral JSON / HTTP source · Browser offer / Fixed 150 req/s",
-                "req/s",
-                "ASP.NET, Django, Topcoat, Leptos, Gin and Drogon recorded a higher fixed request rate",
-                &["aspnet", "django", "topcoat", "leptos", "gin", "drogon"],
+                "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
+                "Successful request ms",
+                "Leptos and Drogon had lower successful request times for locale-neutral JSON from HTTP",
+                &["leptos", "drogon"],
             ),
         ],
-    ),
-    (
-        Workload::ClientHeavy,
-        "In Client Heavy, React had a lower mount-ready time (34.1 ms against Corten's 34.4).",
-        &[("", "Mount-ready (ms)", "React had a lower mount-ready time", &["react"])],
     ),
 ];
 
@@ -624,8 +619,8 @@ mod tests {
         assert!(said(Workload::CatalogPage).contains(&catalog_said), "{catalog_said}");
         let (_, _, apps) = tables(catalog).into_iter().find(|(_, heads, _)| heads[0] == "Framework").expect("Catalog apps");
         assert_eq!(apps.len(), 8);
-        assert_eq!(apps.iter().find(|row| row[0] == "fastapi").expect("FastAPI's row")[3], "Fail");
-        assert!(apps.iter().filter(|row| row[0] != "fastapi").all(|row| row[3] == "Pass"));
+        assert_eq!(apps.iter().find(|row| row[0] == "fastapi").expect("FastAPI's row")[3], "Pass");
+        assert!(apps.iter().all(|row| row[3] == "Pass"));
         let far_side = "Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP";
         assert!(flat(include_str!("after.rs")).contains(far_side), "after.rs does not say {far_side}");
 
@@ -662,8 +657,8 @@ mod tests {
 
         let json = Workload::JsonApi.report();
         let cases = [
-            ("catalog-v1", "fixture", "axum-maud"),
-            ("marketplace-v2", "fixture", "axum-maud"),
+            ("catalog-v1", "fixture", "ntex"),
+            ("marketplace-v2", "fixture", "ntex"),
             ("catalog-v1", "api", "axum-maud"),
             ("marketplace-v2", "api", "axum-maud"),
         ];
@@ -685,14 +680,18 @@ mod tests {
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
-        assert_eq!(failed.len(), 1);
+        assert_eq!(failed.len(), 2);
         assert!(failed.iter().all(|row| row[0] == "fastapi" && row[2] == "sat256" && row[4] == "none"));
+        assert_eq!(
+            failed.iter().map(|row| row[1].clone()).collect::<Vec<_>>(),
+            ["catalog-v1-api-neutral-json", "marketplace-v2-api-neutral-json"]
+        );
 
-        // Client Heavy: React mounted slightly sooner and Corten created rows fastest.
+        // Client Heavy: Corten mounted and created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
-        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str()), ("react", "corten"));
+        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str()), ("corten", "react"));
         assert!(said(Workload::ClientHeavy).contains(&format!(
-            "React had a lower mount-ready time at {:.1} ms against Corten's {:.1} ms",
+            "Corten had the lowest mount-ready time at {:.1} ms against React's {:.1} ms",
             mount[0].1, mount[1].1
         )));
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
@@ -711,9 +710,9 @@ mod tests {
         let recoverable = Workload::RecoverableLive.report();
         assert_eq!(rows_of(recoverable, "corten").next().expect("Corten's row")[1], "passed (6/6)");
         assert!(recoverable.contains("pass/fail within their 10-second bound"));
-        let (next, ours, theirs) = top_two(&ranked(recoverable, "", "Current MiB", false), 1);
-        assert_eq!(next, "topcoat");
-        assert!(said(Workload::RecoverableLive).contains(&format!("({ours} MiB against Topcoat's {theirs} MiB)")));
+        let memory = ranked(recoverable, "", "Current MiB", false);
+        assert_eq!(memory[0].0, "corten");
+        assert!(said(Workload::RecoverableLive).contains(&format!("({:.1} MiB)", memory[0].1)));
 
         let hardening = Workload::Hardening.report();
         let corten = rows_of(hardening, "corten").next().expect("Corten's row");

@@ -1,9 +1,9 @@
 {
   "group": "json-api",
-  "commit": "2c95a9b3685aabba3949a72c9735b6ed451403a6",
+  "commit": "34825cb7196f4c886d426909c1ec77b7bf6dce64",
   "size": "c-32",
   "region": "sfo2",
-  "startedAt": "2026-12-20T04:58:42Z",
+  "startedAt": "2026-12-21T05:05:11Z",
   "exitCode": 0,
   "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
   "architecture": "x86_64"
