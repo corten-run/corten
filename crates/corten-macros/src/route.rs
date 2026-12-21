@@ -292,6 +292,11 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         return Ok(TokenStream::new());
     }
     let tool = item.attrs.iter().any(is_route_tool);
+    eprintln!(
+        "route tool marker {} = {tool}: {:?}",
+        item.name,
+        item.attrs.iter().map(|attr| attr.stream().to_string()).collect::<Vec<_>>()
+    );
     if fields.is_empty() && !tool {
         let path = item.attr_string("route")?.map(|(path, _)| path).unwrap_or_else(|| "/".into());
         return Ok(q(
