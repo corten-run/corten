@@ -1,0 +1,1 @@
+- Static JSON routes can derive read-only or explicitly idempotent MCP tools through `Tools::from_route`, reusing the route handler and endpoint caller. [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692)

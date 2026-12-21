@@ -18338,6 +18338,44 @@ rules something out.
     2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`.
 
+95. <a id="choice-route-tools"></a>**A route-derived MCP tool reuses the route's existing handler, while the endpoint's Tools<A> remains authoritative for its caller.**
+    A static route may name tool = "name" for a read-only GET, or
+    tool(idempotent) = "name" for one non-GET; tool_output = T names the JSON object the
+    handler returns. Tools::from_route registers the generated descriptor, and the endpoint's
+    Tools<A> still decides whether the call is for anyone or takes the one Caller<T> found by
+    the endpoint's route state ([Choice 93](#choice-tool-caller)). The route's successful JSON
+    response is the tool result; when the response is a screen, the tool returns its data member.
+    This first slice accepts only static routes with an empty JSON input. It does not make
+    patch_or answer Screen<T> implicitly: a future mixed answer will name lazy patch, page and
+    data sides explicitly, as [Choice 55](#choice-screen-read) requires.
+    The status table is one framework mapping: 400, 401, 404 and 422 are Invalid; 403 is
+    Forbidden; 409, 410, 412 and 429 are Refused (retaining Retry-After for 429); 502, 503 and
+    504 are Upstream; redirects and other 4xx are Invalid; and every other status is Internal.
+    There is no new ToolError variant.
+    Not chosen: a second authorization closure beside Tools<A>; making patch_or infer Screen<T>;
+    inventing a tool-specific error variant for 429; or keeping the attribute spelling as
+    tool_name or idempotent_tool instead of tool =, tool_output = T and tool(idempotent) =.
+
+    Stands on: reasoned (calling the existing route handler removes the second action closure
+    while Tools<A> continues to make authentication and authorization one typed endpoint decision,
+    and [Choice 55](#choice-screen-read) keeps the screen/data boundary explicit); measured (the existing MCP
+    call-cost harness and the first-slice route controls, with the derived-route counts recorded
+    outside the repository); platform (HTTP status classes and MCP tool result/error envelopes);
+    bet (a static JSON route with no input can be exposed without changing its existing handler,
+    and a later mixed answer can add lazy sides without changing this route contract); value
+    (Value 5's one caller and one refusal path, Value 8's one server surface).
+
+    Revisit when: a route-derived tool needs path or query input, a form or JSON body, a route
+    output that is not one JSON object, or a non-idempotent route whose retry semantics need a
+    different declaration; the MCP error contract gains a status-specific error the table cannot
+    represent; patch_or is given an explicit mixed answer that can prove its page, patch and
+    data sides independently; or a measured call-cost comparison shows the route path exceeds the
+    accepted hand-written tool cost.
+
+    Last checked: 2026-12-20, commit `93b910705c`, the route-tool macro, endpoint dispatch and status-table tests in
+    crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
+    and crates/corten/src/router.rs, and the first-slice guide and architecture wording.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

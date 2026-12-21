@@ -298,6 +298,54 @@ answer that is not a page, or after a reload) draws the page as the server does,
 second Back past an entry a script pushed on the same page. Without the Navigation API every
 navigation is a full load, and the browser fills the page itself.
 
+### Route-derived MCP tools
+
+An MCP tool can be derived from the route that already performs an action, so the route and the
+tool call the same handler rather than carrying two closures that can drift. The first supported
+shape is a static route with a JSON object response and an empty JSON input. Declare its public
+tool name and output type on the route:
+
+```rust,ignore
+#[corten::routes(state = Source)]
+mod alerts {
+    #[route("/alerts", get = list_alerts, tool = "alerts.list", tool_output = AlertList)]
+    pub struct List;
+
+    #[route(
+        "/alerts",
+        post = refresh_alerts,
+        tool(idempotent) = "alerts.refresh",
+        tool_output = AlertList,
+    )]
+    pub struct Refresh;
+}
+```
+
+`tool = "name"` derives a read-only tool from a `GET`; `tool(idempotent) = "name"` derives a
+non-`GET` tool and records that repeating the call is safe. `tool_output = T` names the JSON
+object returned by the existing handler. Register the generated route type with
+`Tools::from_route::<alerts::List>()` or `Tools::from_route::<alerts::Refresh>()`, then mount the
+endpoint as usual. The endpoint's `Tools<A>` remains authoritative for the caller: a route-derived
+tool uses the same `Caller<T>` lookup and refusal as its endpoint's other tools, not a second auth
+closure.
+
+This first shape deliberately does not read path parameters, query values, forms or JSON body
+fields, and it does not accept a route with a redirect response. A route tool reads a successful
+JSON response and, for a screen response, returns its `data` member. The status mapping is fixed:
+
+| Route status | Tool error |
+| --- | --- |
+| `400`, `401`, `404`, `422` | `Invalid` |
+| `403` | `Forbidden` |
+| `409`, `410`, `412`, `429` | `Refused` (`Retry-After` is retained for `429`) |
+| `502`, `503`, `504` | `Upstream` |
+| Any redirect or other `4xx` | `Invalid` |
+| Any other status | `Internal` |
+
+The existing `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain available. The
+mixed form/page/data answer and the card-market `alerts.create` migration are intentionally left
+for a later slice, because this slice has no derived input reader yet.
+
 ### Where a form posts
 
 Where a form posts decides what a browser without JavaScript is left at. A form that belongs to
