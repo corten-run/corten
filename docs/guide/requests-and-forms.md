@@ -376,7 +376,12 @@ The endpoint's `Tools<A>` decides who may call the endpoint at all
 headers the client sent with the MCP request: they go with the call as the client sent them,
 before the app's middleware and the endpoint's area's or API's ran, so a header one of those adds
 or rewrites on the MCP request (a trusted identity header, say) does not reach the route, which a
-client's own request to it would not carry either. Those that frame, encode, describe (a digest,
+client's own request to it would not carry either. A tower layer (`App::layer`) runs before the
+router, so a header it adds goes with the call as one the client sent: one it adds to every
+request reaches the route as on the client's own request, but one it adds on the endpoint's path
+alone (an `x-client: verified` after a check it makes there) reaches the route too, which the
+client's own request to that route would not carry. Add such a header in middleware, or on every
+path. Those that frame, encode, describe (a digest,
 language or range) or negotiate the MCP request's own body and answer stay behind; the client's
 address and the connection's value go too. So `Caller<T>`, `Option<Caller<T>>` and
 `Caller::find` read the same caller over MCP as over HTTP. A call's result is for its caller alone.
@@ -400,8 +405,8 @@ through too:
    without end.
 2. A concurrency limit should not take a second place for a marked request where the MCP request
    holds one of the same places: it holds it while its call is answered, and with no place left
-   the call would wait for one without end. A limit of one route's places, which the MCP request
-   holds none of, takes one for the call.
+   the call would wait for one until the request's deadline ends it. A limit of one route's
+   places, which the MCP request holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
 

@@ -467,8 +467,8 @@ type RouteHandler = Arc<dyn Fn(Value, Forward) -> BoxFuture<String> + Send + Syn
 ///   limit the call, or an agent gets past it without end.
 /// - A concurrency limit should not take a second place for a marked request where the MCP
 ///   request holds one of the same places: it holds it while its call is answered, and with no
-///   place left the call would wait for one without end. A limit of one route's places, which the
-///   MCP request holds none of, takes one for the call.
+///   place left the call would wait for one until the request's deadline ends it. A limit of one
+///   route's places, which the MCP request holds none of, takes one for the call.
 /// - An authorization check must not take the mark as authorization. It says what the request
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
@@ -3494,7 +3494,7 @@ mod tests {
 
     /// A concurrency limit of one place that admits a route tool's call answers the call: its MCP
     /// request holds the place while the call is answered. One that asks a place of the call too
-    /// waits for it without end, which is why [`ToolCall`] says to admit it.
+    /// waits for it until a deadline ends the request, which is why [`ToolCall`] says to admit it.
     #[tokio::test]
     async fn a_limit_of_one_place_that_admits_a_tool_call_answers_it() {
         let router = |admits: bool| {
