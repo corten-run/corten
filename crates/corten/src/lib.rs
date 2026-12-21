@@ -832,7 +832,7 @@ pub mod prelude {
         ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
     };
     #[cfg(feature = "json")]
-    pub use crate::{FromJson, Json, JsonLd, JsonResult, ToJson};
+    pub use crate::{FromJson, Json, JsonLd, JsonResult, Mixed, ToJson};
 }
 
 /// The runtime, embedded so apps never copy it: `js/corten.js` minified by `scripts/build-js.mjs`
