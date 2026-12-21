@@ -1016,6 +1016,11 @@ fn vary_names(headers: &http::HeaderMap) -> Vec<String> {
         .collect()
 }
 
+/// A failure's `Vary` lines, as sent.
+fn vary_lines(headers: &http::HeaderMap) -> Vec<&str> {
+    headers.get_all("vary").iter().map(|line| line.to_str().unwrap()).collect()
+}
+
 /// How many times a failure's `Vary` names the mode header and `Accept`.
 fn mode_and_accept(headers: &http::HeaderMap) -> (usize, usize) {
     let names = vary_names(headers);
@@ -1050,6 +1055,14 @@ async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
         .route("/slow", get(std::future::pending::<&'static str>))
         .route("/mine", get(must_sign_in))
         .route(
+            "/mine-varied",
+            get(|| async {
+                let mut res = crate::Refused::sign_in(&caller_url::SignIn).into_response();
+                res.headers_mut().insert(http::header::VARY, http::HeaderValue::from_static("Accept, Cookie"));
+                res
+            }),
+        )
+        .route(
             "/as-is",
             get(|| async {
                 let mut res = (StatusCode::NOT_FOUND, "gone").into_response();
@@ -1076,11 +1089,25 @@ async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
             assert_eq!(mode_and_accept(&headers), (1, 1), "{at}: {headers:?}");
         }
     }
-    // A sign-in: a data client is told 401, a browser is sent to sign in.
+    // A sign-in: a data client is told 401, a browser is sent to sign in, on the one line a page's
+    // answer has rather than the redirect's `corten` and a line of its own for `accept`.
     for (accept, status) in [(json, 401), (Some("text/html"), 303), (None, 303)] {
         let (got, headers, _) = call_with(router.clone(), "GET", "/mine", None, accept).await;
         assert_eq!(got.as_u16(), status, "{accept:?}");
         assert_eq!(mode_and_accept(&headers), (1, 1), "{accept:?}: {headers:?}");
+        if status == 303 {
+            assert_eq!(vary_lines(&headers), ["corten, accept"], "{accept:?}");
+        }
+    }
+    // A refusal that brought its own `Vary` adds only the names that line lacks, once each.
+    for (accept, status) in [(json, 401), (Some("text/html"), 303)] {
+        let (got, headers, _) = call_with(router.clone(), "GET", "/mine-varied", None, accept).await;
+        assert_eq!(got.as_u16(), status, "{accept:?}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{accept:?}: {headers:?}");
+        assert_eq!(vary_names(&headers).iter().filter(|name| *name == "cookie").count(), 1, "{accept:?}: {headers:?}");
+        if status == 303 {
+            assert_eq!(vary_lines(&headers), ["corten, accept", "Cookie"], "{accept:?}");
+        }
     }
     // Sent as it is, and a body that is not plain text: every client's.
     for (path, ty) in [("/as-is", "text/plain"), ("/html", "text/html")] {
@@ -1091,6 +1118,38 @@ async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
             assert!(headers[CONTENT_TYPE].to_str().unwrap().starts_with(ty), "{at}: {headers:?}");
             assert_eq!(mode_and_accept(&headers), (0, 0), "{at}: {headers:?}");
         }
+    }
+}
+
+/// The error page names `corten, accept` whatever it answers, since a data client gets Problem
+/// Details in its place (#3532): a redirect it gives (`Req::redirect`, `Req::moved`), on the one
+/// line a page's answer has in place of the redirect's `corten`, and an answer of its own that
+/// brought no `Vary`. A data client's own failure names them once.
+#[tokio::test]
+async fn the_error_page_names_corten_and_accept_whatever_it_answers() {
+    use crate::http::header::CONTENT_TYPE;
+    let routes = || Table::new().route("/missing", get(|| async { Err::<Response, _>(Error::status(StatusCode::NOT_FOUND)) }));
+    let redirects = App::new(Routes::from(routes()))
+        .error_page(|_: Failure, req: Req| async move { req.redirect(&caller_url::SignIn) }, ())
+        .router();
+    let moves =
+        App::new(Routes::from(routes())).error_page(|_: Failure, req: Req| async move { req.moved(&caller_url::SignIn) }, ()).router();
+    let bare = App::new(Routes::from(routes()))
+        .error_page(
+            |_: Failure| async {
+                let res = (StatusCode::OK, [(CONTENT_TYPE, "text/html; charset=utf-8")], "<p>gone</p>").into_response();
+                Ok::<_, Error>(crate::answer::HtmlResponse::new(res))
+            },
+            (),
+        )
+        .router();
+    for (router, status, lines) in [(redirects, 303, "corten, accept"), (moves, 301, "corten, accept"), (bare, 404, PAGE_VARY)] {
+        let (got, headers, body) = call_with(router.clone(), "GET", "/missing", None, Some("text/html")).await;
+        assert_eq!(got.as_u16(), status, "{body}");
+        assert_eq!(vary_lines(&headers), [lines], "{status}: {headers:?}");
+        let (got, headers, body) = call_with(router, "GET", "/missing", None, Some("application/json")).await;
+        assert_eq!((got, headers[CONTENT_TYPE].to_str().unwrap()), (StatusCode::NOT_FOUND, "application/problem+json"), "{body}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{status}: {headers:?}");
     }
 }
 

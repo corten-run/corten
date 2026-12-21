@@ -93,12 +93,14 @@ A data client's success and failures share one form: a page without data does no
 the data client gets that status as Problem Details instead of the page.
 A page route's failure names `corten, accept` in `Vary` wherever those headers chose its answer
 over another client's at the same URL, so a cache tells them apart. That is a data client's
-Problem Details and what anyone else gets in their place: the error page, the failure as the
-handler made it on a route `without(error_pages)`, the plain text sent where a browser gets the
-page to a client that asks for neither HTML nor JSON, and the redirect a sign-in is (a data
-client is told `401`). A failure every client gets alike names neither: a relayed answer, one Corten
-sends as it is (`/favicon.ico`'s `404`), a body of the handler's that is not plain text, and any
-failure of a JSON route.
+Problem Details and what anyone else gets in their place: the error page, whatever it answers (a
+redirect it gives, or its plain text when it fails, included), the failure as the handler made
+it on a route `without(error_pages)`, the plain text sent where a browser gets the page to a
+client that asks for neither HTML nor JSON, and the redirect a sign-in is (a data client is told
+`401`). A redirect's answer says `corten, accept` on one line, as a page's does, with any names
+the failure's own `Vary` adds after it. A failure every client gets alike names neither: a
+relayed answer, one Corten sends as it is (`/favicon.ico`'s `404`), a body of the handler's that
+is not plain text, and any failure of a JSON route.
 A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
