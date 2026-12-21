@@ -892,8 +892,6 @@ impl Server {
         if listeners.is_empty() {
             return Err(no_listeners("Server"));
         }
-        #[cfg(feature = "agent")]
-        D::forward();
         self.run(listeners, wrap, service, stop, prepare_supplied).await;
         Ok(())
     }
@@ -2780,8 +2778,6 @@ where
     M: Middleware,
     R: FnOnce(&[L], usize),
 {
-    #[cfg(feature = "agent")]
-    D::forward();
     let (tasks, grace) = (std::mem::take(&mut app.tasks), app.grace);
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
@@ -4473,12 +4469,6 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C>;
 
-    /// Lets a route-derived MCP tool's call copy this kind of connection's value into the request
-    /// it sends its route (`crate::client::forward_info`): called once when serving starts, so a
-    /// request pays nothing for it.
-    #[cfg(feature = "agent")]
-    fn forward();
-
     #[cfg(test)]
     fn insert(&self, extensions: &mut http::Extensions);
 }
@@ -4490,9 +4480,6 @@ impl ConnectionData for () {
         connection
     }
 
-    #[cfg(feature = "agent")]
-    fn forward() {}
-
     #[cfg(test)]
     fn insert(&self, _: &mut http::Extensions) {}
 }
@@ -4501,12 +4488,12 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
     type Service<C: NativeService> = Informed<C, T>;
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C> {
-        Informed { connection, info: self }
-    }
-
-    #[cfg(feature = "agent")]
-    fn forward() {
-        crate::client::forward_info::<T>();
+        Informed {
+            connection,
+            info: self,
+            #[cfg(feature = "agent")]
+            forward: crate::client::ForwardInfo::of::<T>(),
+        }
     }
 
     #[cfg(test)]
@@ -4518,6 +4505,8 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 pub(crate) struct Informed<C, T> {
     connection: C,
     info: crate::ConnectionInfo<T>,
+    #[cfg(feature = "agent")]
+    forward: crate::client::ForwardInfo,
 }
 
 impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
@@ -4552,6 +4541,8 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
+        #[cfg(feature = "agent")]
+        req.extensions_mut().insert(self.forward);
         self.connection.call(req)
     }
 }
