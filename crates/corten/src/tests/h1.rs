@@ -570,13 +570,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
         ("wide GET with credentials, then another", get, format!("{host}{wide}{signed}"), next, 2),
-        (
-            "a key, then an offer alone",
-            get,
-            format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"),
-            after_key,
-            1,
-        ),
+        ("a key, then an offer alone", get, format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), after_key, 1),
         ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
     // Heads the native connection holds outside their map behind a read the plan answered

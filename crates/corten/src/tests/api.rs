@@ -63,11 +63,9 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     };
     // The proxy's credentials, origin, conditions and range every plan declines. A request given
     // to the router itself has no note from a connection, so the plan reads its names and
-    // declines each. Without compression a coding offer declines it too; with it, the plan
-    // answers the offer.
+    // declines each.
     let date = "Wed, 11 Dec 2024 00:00:00 GMT";
-    #[cfg_attr(feature = "compress-rust", allow(unused_mut))]
-    let mut declined = vec![
+    let declined = [
         ("proxy-authorization", "Basic YTpi"),
         ("x-api-key", "probe"),
         ("origin", "http://localhost"),
@@ -78,8 +76,6 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         ("if-range", "\"x\""),
         ("range", "bytes=0-0"),
     ];
-    #[cfg(not(feature = "compress-rust"))]
-    declined.push(("accept-encoding", "gzip"));
     for (name, value) in declined {
         let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
@@ -87,8 +83,8 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
-    // With compression the plan answers a coding offer, so a declined read that offers one needs
-    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // The plan answers a coding offer, so a declined read that offers one needs a field the plan
+    // declines. With compression it takes the ordinary stages, which defer the policy of the same
     // read without the offer and must not defer it with one.
     #[cfg(feature = "compress-rust")]
     {
