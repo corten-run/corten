@@ -6308,8 +6308,9 @@ impl<S: Steps> Layer<S> {
         if self.shared.dev {
             crate::LiveShared::note(&res, page.target.uri.path());
         }
-        // An answer given its scope's lines in one pass brought no line but its type, so what
-        // its lines say of buffered coding is its scope's. The tag stage may replace the answer.
+        // An answer given its scope's lines in one pass brought no line but its type and a
+        // `Vary`, neither of which blocks coding, so what its lines say of buffered coding is its
+        // scope's. The tag stage may replace the answer.
         #[cfg(feature = "compress-rust")]
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
