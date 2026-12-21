@@ -18581,44 +18581,55 @@ rules something out.
     while `Mixed<T>` gives each of its three clients the answer it reads from one handler, each
     side written and checked by its type.
 
-    Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
-    preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, rustc
-    1.100.1, at `34825cb719` and at `80511b694a`: a call to a closure tool is 24,311.6
-    instructions and 51 allocations against 24,239.9 and 51 before, 71.7 (0.3%) more, one whose
-    tool takes the caller 27,496.8 and 57 against 27,450.6 and 57, a refused call 27,036.6 and 56
-    against 26,988.3 and 56, a call to a tool the endpoint does not have 24,666.3 and 49 against
-    24,634.8 and 49, and `tools/list` 60,850.6 and 159 (the test at `34825cb719` has no such
-    case; 60,740.0 and 159 when it was added there for `fef01d5a32`'s count); callgrind put the
-    difference, at `fef01d5a32`, in what the compiler inlines differently into the endpoint's
-    answer (the endpoint's `handle` and `json::to_vec` no longer inlined into their callers) and
-    14 instructions in the check that no head was kept, not in work a closure tool's call does; a
-    route alone is 10,450.9 and 20 against 10,456.8 and 20, and one that takes its caller 13,289.5
-    and 26 against 13,295.4 and 26; a call to a route tool is a closure tool's call and a request
-    to its route: 34,454.1 and 62 for a `GET`, 39,671.6 and 77 for a JSON `POST` and 40,496.7 and
-    77 for a form's, the `GET` 10,142.5 instructions and 11 allocations over a closure tool's call, and
-    `tools/list` on an endpoint with route tools 53,266.1 and 129; against the counts at
-    `c741d07075`, before review 4's changes (each middleware once, a route's 401 to a found caller),
-    every case counted the same allocations, a route tool's call about 505 instructions more
-    (33,950.2, 39,165.6 and 39,991.6 then), `tools/list` on its endpoint 52 more and the rest within
-    16; in an app with
-    middleware of its own (one that writes six caching headers), where a request in a build with
-    `agent` is checked for the call's mark (`Reentered`) before it, a route is 18,814.0 and 27
-    against 18,713.0 and 27 before, 101 (0.5%) more, 36 of them reading the request's extensions
-    for the mark and most of the rest in the larger future that holds either path (30 in
-    `memcpy`), and a
-    closure tool's call 32,669.1 and 58 against 32,498.3 and 58; a `GET` route tool's call there is
-    45,287.5 and 71, 10,833.4 and 9 over the same call in an app without the middleware, where a
-    closure tool's call pays 8,357.5 and 7 for it, so less than the about 16,700 (estimated, twice
-    that) two passes would take; the
-    Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5 to
-    8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
+    Stands on: measured (`tests::cache::what_an_mcp_call_costs` and
+    `tests::cache::what_a_wrapped_request_costs` under callgrind with jemalloc preloaded, 1,200
+    requests less 200 over 1,000, allocations as calls into the allocator, rustc 1.100.1 and
+    valgrind 3.26.0, on 2026-12-21 at main `1f5d4287cd`, at `326691ad30` (review 4's form, each
+    middleware once, merged with that main) and at `4178fe9178`, the six cases counted a second
+    time moving by at most 1.2 instructions, and the wrapped test copied into the first two, which
+    lack it: a call to a closure tool is 24,306.0 instructions and 51 allocations against main's
+    24,247.8 and 51, 58.2 (0.24%) more, one whose tool takes the caller 27,501.4 and 57 against
+    27,452.7 and 57, a refused call 27,034.0 and 56 against 26,997.6 and 56, a call to a tool the
+    endpoint does not have 24,672.0 and 49 against 24,646.0 and 49, and `tools/list` 60,850.7 and
+    159 (main's test has no such case); a route alone is 10,450.8 and 20 against 10,461.1 and 20,
+    and one that takes its caller 13,289.2 and 26 against 13,298.4 and 26; in an app with
+    middleware of its own (one that writes six caching headers) a route is 18,705.9 and 27
+    against main's 18,715.0 and 27, where review 4's check for its mark made it 18,819.1, and a
+    closure tool's call 32,552.6 and 58 against 32,494.0 and 58. An ordinary request on a
+    connection `serve_wrapped_with` serves, in a build with `agent`, is 17,219.4 and 11 against
+    main's 17,229.6 and 11, where `326691ad30`, which copied the connection's value per request
+    for a call that might need it, made it 17,421.7 and 12; the connection's value types are now
+    registered once as serving starts (`client::forward_info`) and read only for a route tool's
+    call. A call to a route tool is a closure tool's call and a request to its route: 34,445.4
+    and 63 for a `GET`, 39,662.4 and 78 for a JSON `POST` and 40,487.6 and 78 for a form's, against
+    34,476.0 and 62, 39,696.0 and 77 and 40,525.6 and 77 at `326691ad30`: one allocation more,
+    since the mark is the first value in the route's request's extensions and the map grows once
+    more as the stages add theirs (`route_call` and `reserve_rehash` against `Extensions::insert`
+    by callgrind's callers), and 30 to 38 instructions fewer; `tools/list` on an endpoint with
+    route tools is 53,257.9 and 129 against 53,279.8 and 129. The accepted correctness cost
+    ([CONTRIBUTING](../CONTRIBUTING.md#accepting-a-correctness-cost)): in an app with middleware,
+    a route tool's call now runs that middleware for the route's request as well as for the MCP
+    request, a `GET`'s call 50,391.3 instructions and 77 allocations against 45,314.2 and 71 at
+    `326691ad30` (5,077.1, 11.2%, and 6 more) and a JSON `POST`'s 55,599.7 and 92 against 50,506.8
+    and 86 (5,092.9 and 6 more), where the same middleware costs a closure tool's call 8,246.6 and
+    7; the fix needs it, since only a middleware that runs for the route's request sees the
+    route's method and path and can decide for them, and only on that path: closure tools, other
+    MCP messages and every other request counted as above. The cost grows with what the app's
+    middleware does; it is instructions, not cycles or time, which were not measured, and no
+    middleware but this one was counted. The test that the fix holds,
+    `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, was not run on
+    `326691ad30`, whose own test asserted that the app's middleware saw only the endpoint's path.
+    The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
+    to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
-    shell's key, which the build's ID sets; its probe builds Corten without `agent`, under which
-    review 4's changes compile to what they replace); reasoned (a tool call that reaches its route as a
+    shell's key, which the build's ID sets; its probe builds Corten without `agent`, and it was not
+    counted again for this round, whose ordinary requests are the `route` and wrapped cases
+    above); reasoned (a tool call that reaches its route as a
     request does keeps one set of stages, one caller lookup and one refusal path for each action,
     and the build refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
-    envelopes, RFC 9457's `detail`); value (Value 4, no route reached another way and mistakes
-    caught at build; Value 5, one way to find a caller; Value 8, one server for every surface).
+    envelopes, RFC 9457's `detail`, RFC 6750's `scope`); value (Value 4, no route reached another
+    way and mistakes caught at build; Value 5, one way to find a caller; Value 8, one server for
+    every surface).
 
     Revisit when: a route tool needs an input that is not one JSON object of named values (a
     `#[route(prefix = ..)]` family, a body that is not a struct, a streamed body), or an output
@@ -18626,19 +18637,22 @@ rules something out.
     per-call idempotency key or a status-specific error the table cannot say; a plan should answer
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
     unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
-    or a route tool's call costs more over a closure tool's than measured above.
+    a middleware needs more than the mark to tell a tool's call from its MCP request; or a route
+    tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `80511b694a`, the route-tool tests in
+    Last checked: 2026-12-21, at `4178fe9178`, the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
-    `a_route_tool_s_call_runs_each_middleware_once`,
-    `a_route_tool_s_call_takes_no_second_place_in_the_app_s_limit` and
-    `a_route_s_401_is_the_endpoint_s_only_where_the_endpoint_found_no_caller`, the doctests on
-    `RouteTool` and `Mixed`), `Reentry` and `Reentered` in `crates/corten/src/router.rs`, where
-    `crates/corten/src/app.rs`'s `Steps` read the mark, the generation in
+    `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
+    `a_limit_that_skips_a_tool_call_counts_each_call_once`,
+    `a_limit_of_one_place_that_admits_a_tool_call_answers_it`,
+    `a_client_cannot_mark_its_request_a_tool_call`,
+    `a_route_s_401_is_the_endpoint_s_unless_the_endpoint_took_the_request_s_token` and
+    `a_route_tool_s_route_reads_the_client_s_address_and_the_connection_s_value`, the doctests on
+    `ToolCall`, `RouteTool` and `Mixed`), `Reentry` in `crates/corten/src/router.rs`,
+    `forward_info` and `forwarded_info` in `crates/corten/src/client.rs`, the generation in
     `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, the
-    `what_an_mcp_call_costs` counts above at `34825cb719`, `c741d07075` and `80511b694a`, and the
-    Request Cost kit's at `fef01d5a32`, whose ordinary request path the later commits keep in a
-    build without `agent`.
+    counts above at `1f5d4287cd`, `326691ad30` and `4178fe9178`, and the Request Cost kit's at
+    `fef01d5a32`.
 
 ## Rules
 

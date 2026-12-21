@@ -3255,8 +3255,13 @@ mod tests {
         let feed = derived_rpc(&router, call("derived.feed", json!({ "name": "news" })), &[]).await;
         assert_eq!(feed["result"]["structuredContent"]["value"], "news", "{feed}");
         let area_seen = area_seen.lock().unwrap().clone();
-        let routes =
-            ["/derived/items/a%20b%2Fc", "/derived/items/7/notes", "/derived/items/7/notes", "/derived/form", "/derived/feeds/news.xml"];
+        let routes = [
+            "/derived/items/a%20b%2Fc",
+            "/derived/items/7/notes",
+            "/derived/items/7/notes",
+            "/derived/form",
+            "/derived/feeds/news.xml",
+        ];
         assert_eq!(area_seen, routes);
         let app_seen = app_seen.lock().unwrap().clone();
         assert_eq!(app_seen, routes.iter().flat_map(|route| ["/mcp", route]).collect::<Vec<_>>());
