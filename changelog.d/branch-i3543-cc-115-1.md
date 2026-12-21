@@ -1,0 +1,1 @@
+- The workspace now builds with `cc` 1.15.0, the C build helper for `ring`, `zstd-sys` and `libsqlite3-sys`. Apps resolve their own versions. [#3543 Cargo.lock and the Catalog and Marketplace locks build cc 1.14.0 while 1.15.0 has cleared the 3-day publish age](https://github.com/corten-run/corten/issues/3543)
