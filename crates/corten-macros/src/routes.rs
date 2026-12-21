@@ -622,7 +622,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     fn __output_schema() -> ::serde_json::Value { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
-                    fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State>(__A9) }
+                    fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State, __A4>(__A9) }
                     fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
                     fn __call<__A7>(state: Self::State, caller: __A7, args: ::serde_json::Value, body_limit: usize) -> ::corten::agent::RouteToolFuture
                     where

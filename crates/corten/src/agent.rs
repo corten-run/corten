@@ -835,10 +835,10 @@ impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::E
 }
 
 #[doc(hidden)]
-pub const fn __route_output_screen<H, T, S>(_: H) -> bool
+pub const fn __route_output_screen<H, T, S, D: ?Sized>(_: H) -> bool
 where
     H: Copy + crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
-    <H as crate::answer::Signature<T>>::Out: RouteToolOutput<T>,
+    <H as crate::answer::Signature<T>>::Out: RouteToolOutput<D>,
 {
     <<H as crate::answer::Signature<T>>::Out as RouteToolOutput<T>>::__SCREEN
 }
