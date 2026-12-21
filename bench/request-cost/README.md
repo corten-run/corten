@@ -821,7 +821,7 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-This counted case and `reset-own`'s disable jemalloc's timed page purges
+This counted case and `reset-own` disable jemalloc's timed page purges
 (`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
 `madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
 futex after TCP socket setup. The clock thread woke that same futex before the next accept.
