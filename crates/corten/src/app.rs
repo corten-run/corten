@@ -5567,7 +5567,7 @@ impl Offered for Offer<false> {
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
-        crate::compress::negotiate(req.headers())
+        staged_offer(req)
     }
     #[inline(always)]
     fn negotiated((): ()) -> crate::router::Negotiated {
@@ -5576,6 +5576,18 @@ impl Offered for Offer<false> {
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn held(_: crate::router::Negotiated) {}
+}
+
+/// The coding offer the stages answer with, where no plan read it: none from a head of its `Host`
+/// alone, which is not looked up ([`cache::host_alone`]).
+#[cfg(feature = "compress-rust")]
+#[inline(always)]
+fn staged_offer(req: &Request) -> crate::compress::Accepts {
+    if cache::host_alone(req.headers()) {
+        crate::compress::Accepts::default()
+    } else {
+        crate::compress::negotiate(req.headers())
+    }
 }
 
 #[cfg(all(test, feature = "compress-rust"))]
@@ -5613,7 +5625,7 @@ impl Offered for Offer<true> {
     }
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
-        held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+        held.unwrap_or_else(|| staged_offer(req))
     }
     #[inline(always)]
     fn negotiated(held: Self::Held) -> crate::router::Negotiated {
@@ -6280,7 +6292,7 @@ impl<S: Steps> Layer<S> {
     fn signal(&self, credentials: &cache::Credentials<'_>, body_limit: usize) -> Signal {
         #[cfg(feature = "zones")]
         if self.shared.client_zone {
-            return Signal::for_app_in(self.shared.clone(), crate::client::ZoneName::of(credentials.cookies()), body_limit);
+            return Signal::for_app_in(self.shared.clone(), credentials.zone(), body_limit);
         }
         #[cfg(not(feature = "zones"))]
         let _ = credentials;

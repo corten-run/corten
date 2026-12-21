@@ -10338,3 +10338,69 @@ async fn a_planned_read_reads_no_offer_the_head_has_no_coding_in() {
     }
     native.stop().await;
 }
+
+/// A staged request whose head is its `Host` alone looks up no `Accept-Encoding`, `Cookie` or
+/// `Authorization` line (`cache::host_alone`), and is answered as the same request with another
+/// line beside `Host`, which is looked up; a head with any of those lines is answered by it (its
+/// offer coded only with `compress-rust`), and a head of one such line without `Host` is still
+/// read. An API's route and a page's, each staged by the body its handler takes.
+#[tokio::test]
+async fn a_staged_head_of_its_host_alone_is_answered_as_with_another_line() {
+    let minute = Duration::from_secs(60);
+    let long = move |_: String| async move { (Cache::public(minute), "x".repeat(4096)) };
+    let app = || {
+        App::new(Routes::from(Table::new().route("/text", get(long)))).dev(false).api::<ApiRoot>(|api| {
+            api.route::<ApiRates>(crate::Methods::reads(get(long)))
+                .route::<ApiItems>(crate::Methods::reads(get(|| async { "end" })))
+        })
+    };
+    let router = app().router();
+    for own in BOTH {
+        let served = Served::start(app(), own).await;
+        for path in ["/api/rates", "/text"] {
+            // The asked head, then one that closes the connection: the first answer is the asked one's.
+            let ask = |lines: &'static str| {
+                let request = format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}\r\nGET /api/items HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                );
+                let served = &served;
+                async move {
+                    let got = served.closed_bytes(&request).await;
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    assert_eq!(statuses(&text), [200, 200], "{own} {path} {lines:?}: {text}");
+                    let head = text.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+                    (undated(&got), head)
+                }
+            };
+            let (alone, head) = ask("").await;
+            assert_eq!(alone, ask("X-Other: 1\r\n").await.0, "{own} {path}");
+            assert!(!head.contains("\r\ncontent-encoding: "), "{own} {path}: {head}");
+            assert!(head.contains("\r\ncache-control: public, max-age=60\r\n"), "{own} {path}: {head}");
+            let (_, coded) = ask("Accept-Encoding: gzip\r\n").await;
+            let gzip = cfg!(feature = "compress-rust");
+            assert_eq!(coded.contains("\r\ncontent-encoding: gzip\r\n"), gzip, "{own} {path}: {coded}");
+            for credential in ["Authorization: Bearer t\r\n", "Cookie: session=abc\r\n"] {
+                let (_, personal) = ask(credential).await;
+                assert!(personal.contains("\r\ncache-control: private, no-cache\r\n"), "{own} {path} {credential:?}: {personal}");
+            }
+        }
+        served.stop().await;
+    }
+    // A head of one line that is not `Host` (HTTP/1.0 needs none) is looked up.
+    for path in ["/api/rates", "/text"] {
+        let one = |name: header::HeaderName, value: &'static str| {
+            let router = router.clone();
+            async move {
+                let req = Request::get(path).header(name, value).body(Body::empty()).unwrap();
+                router.oneshot(req).await.unwrap().into_parts().0.headers
+            }
+        };
+        let coded = one(header::ACCEPT_ENCODING, "gzip").await;
+        let gzip = cfg!(feature = "compress-rust").then_some(&b"gzip"[..]);
+        assert_eq!(coded.get(header::CONTENT_ENCODING).map(|value| value.as_bytes()), gzip, "{path}");
+        for (name, value) in [(header::AUTHORIZATION, "Bearer t"), (header::COOKIE, "session=abc")] {
+            let personal = one(name.clone(), value).await;
+            assert_eq!(personal[header::CACHE_CONTROL], "private, no-cache", "{path} {name}");
+        }
+    }
+}
