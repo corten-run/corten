@@ -1505,6 +1505,8 @@ mod tests {
         assert_eq!(get["_meta"], json!({ "ui": { "resourceUri": "ui://card-market-item-page/item" } }));
         let create = tools.iter().find(|tool| tool["name"] == "alerts.create").unwrap();
         assert!(create.get("_meta").is_none(), "{create}");
+        // Its key may be left out, so a retried call may set the alert twice.
+        assert_eq!(create["annotations"], json!({ "readOnlyHint": false, "idempotentHint": false }), "{create}");
         let resources = ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).await;
         assert_eq!(
             resources["result"]["resources"],

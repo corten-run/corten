@@ -447,15 +447,46 @@ type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
 /// text. It takes no caller: its route finds its own, from the request it is sent.
 type RouteHandler = Arc<dyn Fn(Value, Forward) -> BoxFuture<String> + Send + Sync>;
 
+/// What an endpoint with a route-derived tool keeps of the MCP request's head when it drops the
+/// rest before reading the body, for a call that reaches a route tool to forward ([`Forward`]):
+/// the HTTP version, the scheme and authority when the target had them, the client's address, the
+/// connection's value ([`crate::ConnectionInfo`], as Corten's [`crate::serve_wrapped_with`] gives
+/// it), and the app that serves the request. No header is copied and nothing allocated for it
+/// (but the connection's value, where there is one): the headers are the request's own, kept for
+/// its message, and copied only for a call that reaches a route tool.
+pub(crate) struct Head {
+    version: http::Version,
+    origin: Option<(http::uri::Scheme, http::uri::Authority)>,
+    peer: Option<crate::PeerAddr>,
+    info: Option<http::Extensions>,
+    shared: Option<Arc<crate::page::Shared>>,
+}
+
+impl Head {
+    fn of(parts: &http::request::Parts) -> Head {
+        let info = parts.extensions.get::<crate::client::ForwardInfo>().map(|info| {
+            let mut extensions = http::Extensions::new();
+            (info.0)(&parts.extensions, &mut extensions);
+            extensions
+        });
+        Head {
+            version: parts.version,
+            origin: parts.uri.scheme().cloned().zip(parts.uri.authority().cloned()),
+            peer: parts.extensions.get::<crate::PeerAddr>().copied(),
+            info,
+            shared: crate::Signal::staged(&parts.extensions).and_then(crate::Signal::shared).cloned(),
+        }
+    }
+}
+
 /// What a route-derived tool's call ([`Tools::from_route`]) sends its route of the MCP request
 /// that asked for it, so the route's [`Identify`](crate::Identify), policy and middleware read
-/// the request as they would read one a client sent the route itself: the HTTP version, the
-/// scheme and authority when the target had them, every header but those that frame or negotiate
-/// the MCP request's own body and answer ([`forwarded`]), the client's address and the
-/// connection's value ([`crate::PeerAddr`], and [`crate::ConnectionInfo`] as Corten's
-/// [`crate::serve_wrapped_with`] gives it), and the app's routes to send it through. Nothing else of the
-/// MCP request's extensions: what Corten's stages put there (its caller, once found, its signal,
-/// its matched path) is that request's, and the route's request gets its own.
+/// the request as they would read one a client sent the route itself: what [`Head`] kept, every
+/// header but those that frame or negotiate the MCP request's own body and answer
+/// ([`forwarded`]), and the app's routes to send it through. Nothing else of the MCP request's
+/// extensions: what Corten's stages put there (its caller, once found, its signal, its matched
+/// path) is that request's, and the route's request gets its own. Made only for a call that
+/// reaches a route tool.
 pub(crate) struct Forward {
     version: http::Version,
     origin: Option<(http::uri::Scheme, http::uri::Authority)>,
@@ -465,27 +496,18 @@ pub(crate) struct Forward {
 }
 
 impl Forward {
-    fn of(parts: &http::request::Parts) -> Forward {
-        let mut headers = HeaderMap::with_capacity(parts.headers.len());
-        for (name, value) in &parts.headers {
+    fn of(head: Head, sent: &HeaderMap) -> Forward {
+        let mut headers = HeaderMap::with_capacity(sent.len());
+        for (name, value) in sent {
             if forwarded(name) {
                 headers.append(name.clone(), value.clone());
             }
         }
-        let mut extensions = http::Extensions::new();
-        if let Some(peer) = parts.extensions.get::<crate::PeerAddr>() {
-            extensions.insert(*peer);
+        let mut extensions = head.info.unwrap_or_default();
+        if let Some(peer) = head.peer {
+            extensions.insert(peer);
         }
-        if let Some(info) = parts.extensions.get::<crate::client::ForwardInfo>() {
-            (info.0)(&parts.extensions, &mut extensions);
-        }
-        Forward {
-            version: parts.version,
-            origin: parts.uri.scheme().cloned().zip(parts.uri.authority().cloned()),
-            headers,
-            extensions,
-            shared: crate::Signal::staged(&parts.extensions).and_then(crate::Signal::shared).cloned(),
-        }
+        Forward { version: head.version, origin: head.origin, headers, extensions, shared: head.shared }
     }
 }
 
@@ -523,11 +545,13 @@ fn forwarded(name: &HeaderName) -> bool {
 }
 
 /// A route that is an MCP tool: written by `#[corten::routes]` for a route that says
-/// `tool = "name"` (a `GET`, read-only) or `tool(idempotent) = "name"` (one other method).
-/// Not a public API: add it with [`Tools::from_route`].
+/// `tool = "name"` (its `GET`, read-only, or its one other method) or `tool(idempotent) = "name"`
+/// (a write that a retried call repeats safely). Not a public API: add it with
+/// [`Tools::from_route`].
 ///
 /// A route's handler for another method reads the tool's input with its last argument, a
-/// `Json<T>` or a `Form<T>`, or takes no input; one that reads the body another way is no tool:
+/// `Json<T>` or a `Form<T>`, or reads no body (its arguments read only the head, the URL or the
+/// caller); one that reads the body another way is no tool:
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -541,7 +565,7 @@ fn forwarded(name: &HeaderName) -> bool {
 ///
 /// #[corten::routes]
 /// mod routes {
-///     #[route("/save", post = save, tool(idempotent) = "save", tool_output = Saved)]
+///     #[route("/save", post = save, tool = "save", tool_output = Saved)]
 ///     pub struct Save;
 /// }
 /// # fn main() {}
@@ -670,7 +694,8 @@ pub trait RouteTool: crate::Route {
     const __DESCRIPTION: &'static str;
     /// The name its input's type is declared by (`ItemInput` for `Item`).
     const __INPUT_NAME: &'static str;
-    /// A `GET`'s, or one marked `tool(idempotent)`.
+    /// A `GET`'s, or one marked `tool(idempotent)`; another is idempotent when its input requires
+    /// a [`crate::SubmitKey`], as a closure tool's is.
     const __IDEMPOTENT: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
@@ -686,18 +711,17 @@ pub trait RouteTool: crate::Route {
     fn __output_schema() -> Value;
     /// Its output's schema for `corten::types`.
     fn __output_type(generator: &mut Generator) -> Value;
-    /// Its output's `ToJson` writes well-formed JSON by construction.
-    fn __well_formed() -> bool;
 }
 
-/// The arguments of a route tool's handler for a method other than `GET`: their last is how it
-/// reads the tool's input, a `Json<T>` or a `Form<T>`, or it takes nothing from the request but
-/// its state. Not a public API.
+/// A route tool's handler for a method other than `GET`, by its [`crate::answer::Signature`]'s
+/// shape (how its last argument is read, then its arguments): the last reads the tool's input from
+/// the body, a `Json<T>` or a `Form<T>`, or it reads no body (every argument is read from the
+/// head: `Params`, a `Caller`, `State`, `Req`, ..). Not a public API.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "a route tool's handler cannot take `{Self}`",
+    message = "a route tool's handler reads its body in a way its tool cannot send: `{Self}`",
     label = "not the arguments of a tool's handler",
-    note = "a route that is an MCP tool reads its input from the body with its handler's last argument, `Json<T>` or `Form<T>`, or its handler takes no input (no arguments, or `State<S>` alone)"
+    note = "a route that is an MCP tool reads its input from the body with its handler's last argument, `Json<T>` or `Form<T>`, or reads no body (arguments read from the request's head alone: Params, Caller, State, Req)"
 )]
 pub trait RouteToolBodyArgs {
     /// The names the body reads, as it reads them (a serde rename's), for the check that no path
@@ -709,17 +733,25 @@ pub trait RouteToolBodyArgs {
 
 macro_rules! route_body_args {
     ([$($A:ident),*]) => {
-        impl<$($A,)* T: FromJsonSchema> RouteToolBodyArgs for ($($A,)* crate::Json<T>,) {
+        impl<$($A,)* T: FromJsonSchema> RouteToolBodyArgs for (crate::handler::private::ViaRequest, $($A,)* crate::Json<T>,) {
             const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __body(generator: &mut Generator) -> Option<(bool, Value)> {
                 Some((false, T::__inline(generator)))
             }
         }
 
-        impl<$($A,)* T: FromJsonSchema> RouteToolBodyArgs for ($($A,)* crate::Form<T>,) {
+        impl<$($A,)* T: FromJsonSchema> RouteToolBodyArgs for (crate::handler::private::ViaRequest, $($A,)* crate::Form<T>,) {
             const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __body(generator: &mut Generator) -> Option<(bool, Value)> {
                 Some((true, T::__inline(generator)))
+            }
+        }
+
+        // Its last argument, as every other, is read from the head: no body, no input of its own.
+        impl<$($A,)* L> RouteToolBodyArgs for (crate::handler::private::ViaParts, $($A,)* L,) {
+            const __FIELD_NAMES: &'static [&'static str] = &[];
+            fn __body(_: &mut Generator) -> Option<(bool, Value)> {
+                None
             }
         }
     };
@@ -742,14 +774,8 @@ route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15]);
 
-impl RouteToolBodyArgs for () {
-    const __FIELD_NAMES: &'static [&'static str] = &[];
-    fn __body(_: &mut Generator) -> Option<(bool, Value)> {
-        None
-    }
-}
-
-impl<S> RouteToolBodyArgs for (crate::extract::State<S>,) {
+/// A handler with no arguments.
+impl RouteToolBodyArgs for ((),) {
     const __FIELD_NAMES: &'static [&'static str] = &[];
     fn __body(_: &mut Generator) -> Option<(bool, Value)> {
         None
@@ -761,9 +787,9 @@ impl<S> RouteToolBodyArgs for (crate::extract::State<S>,) {
 pub fn __route_body<H, T, S>(_: &H, generator: &mut Generator) -> Option<(bool, Value)>
 where
     H: crate::route::__private::RouteHandler<T, S>,
-    <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
+    T: RouteToolBodyArgs,
 {
-    <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__body(generator)
+    T::__body(generator)
 }
 
 /// Fails the build, as a `const _` the routes module writes, when one of a route tool's path or
@@ -773,9 +799,9 @@ where
 pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], _: &H)
 where
     H: crate::route::__private::RouteHandler<T, S>,
-    <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
+    T: RouteToolBodyArgs,
 {
-    no_body_name(keys, <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__FIELD_NAMES);
+    no_body_name(keys, T::__FIELD_NAMES);
 }
 
 const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
@@ -827,7 +853,7 @@ const fn same_text(a: &[u8], b: &[u8], prefix: bool) -> bool {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "a route tool whose output is `{T}` cannot answer `{Self}`",
-    note = "a route tool's output is its handler's answer to a data client: `JsonResult<T>`, `HtmlResult<Screen<T>>` (`data = T`) or `HtmlResult<Mixed<T>>` (`Req::patch_or_with_data`), with `tool_output = T` naming that `T`"
+    note = "a route tool's output is its handler's answer to a data client: `JsonResult<T>`, `HtmlResult<Screen<T>>` (`data = T`) or `HtmlResult<Mixed<T>>` (`Req::patch_or_with_data`), or `Public` or `NoStore` of one, with `tool_output = T` naming that `T`"
 )]
 pub trait RouteToolOutput<T: ?Sized> {
     const __SCREEN: bool;
@@ -850,6 +876,14 @@ impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate:
 }
 
 impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::Error> {
+    const __SCREEN: bool = A::__SCREEN;
+}
+
+impl<T: ?Sized, A: RouteToolOutput<T> + crate::answer::Shareable> RouteToolOutput<T> for crate::Public<A> {
+    const __SCREEN: bool = A::__SCREEN;
+}
+
+impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for crate::NoStore<A> {
     const __SCREEN: bool = A::__SCREEN;
 }
 
@@ -1022,7 +1056,7 @@ fn pairs(serializer: &mut form_urlencoded::Serializer<'_, String>, name: &str, v
 /// (JSON, or a form's fields), with what the MCP request forwards. An argument the input does not
 /// have is refused, as its schema says (`additionalProperties: false`), as is a value its place
 /// cannot carry.
-fn route_request(input: &RouteInput, args: Value, forward: &Forward) -> Result<crate::http::Request, ToolError> {
+fn route_request(input: &RouteInput, args: Value, forward: Forward) -> Result<crate::http::Request, ToolError> {
     let Value::Object(args) = args else { return Err(ToolError::Invalid("arguments must be an object".into())) };
     let mut query = form_urlencoded::Serializer::new(String::new());
     let mut form = form_urlencoded::Serializer::new(String::new());
@@ -1063,10 +1097,9 @@ fn route_request(input: &RouteInput, args: Value, forward: &Forward) -> Result<c
         target.push('?');
         target.push_str(&query);
     }
-    let uri = match &forward.origin {
-        Some((scheme, authority)) => {
-            http::Uri::builder().scheme(scheme.clone()).authority(authority.clone()).path_and_query(target).build()
-        }
+    let Forward { version, origin, mut headers, extensions, shared: _ } = forward;
+    let uri = match origin {
+        Some((scheme, authority)) => http::Uri::builder().scheme(scheme).authority(authority).path_and_query(target).build(),
         None => http::Uri::try_from(target).map_err(http::Error::from),
     }
     .map_err(ToolError::internal)?;
@@ -1075,65 +1108,110 @@ fn route_request(input: &RouteInput, args: Value, forward: &Forward) -> Result<c
         Some(FORM) => form.finish().into_bytes(),
         Some(_) => serde_json::to_vec(&json).map_err(ToolError::internal)?,
     };
-    let length = content.len();
-    let mut request = crate::http::Request::new(crate::http::Body::from(content));
-    *request.method_mut() = input.method.clone();
-    *request.uri_mut() = uri;
-    *request.version_mut() = forward.version;
-    let headers = request.headers_mut();
-    headers.clone_from(&forward.headers);
     headers.insert(header::ACCEPT, HeaderValue::from_static(crate::api::JSON));
     if let Some(media) = input.body {
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(media));
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(content.len()));
     }
-    *request.extensions_mut() = forward.extensions.clone();
+    let mut request = crate::http::Request::new(crate::http::Body::from(content));
+    *request.method_mut() = input.method.clone();
+    *request.uri_mut() = uri;
+    *request.version_mut() = version;
+    *request.headers_mut() = headers;
+    *request.extensions_mut() = extensions;
     Ok(request)
+}
+
+/// The most of a route's failure the endpoint reads for its Problem Details `detail`: a document
+/// Corten writes is far smaller; past it, the status's reason is the message.
+const PROBLEM_LIMIT: usize = 64 * 1024;
+
+/// Whether a response's `Content-Type` is the media type `media` (its parameters aside, in any case).
+fn is_media(headers: &HeaderMap, media: &str) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(media))
 }
 
 /// A route tool's call: its request sent through the app's routes to its route, through the
 /// stages a client's request to that URL goes through, and the answer read as the tool's output
-/// (a screen's `data`) or, for a failure, as the tool's failure ([`route_failure`]). Its output is
-/// read whole, as a tool's written by a closure is.
-async fn route_call(input: Arc<RouteInput>, args: Value, forward: Forward) -> Result<String, Ran> {
-    let request = route_request(&input, args, &forward).map_err(Ran::Corten)?;
-    let Some(shared) = &forward.shared else {
+/// (a screen's `data`) or, for a failure, as the tool's failure ([`route_refusal`]). The status and
+/// the media type are read before the body: a success that is not JSON is the tool's internal
+/// error, its body not read. Its output is read whole, as a tool's written by a closure is, and
+/// parsed, so what goes into the JSON-RPC envelope is one JSON value, whatever a middleware did to
+/// the route's bytes.
+async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -> Result<String, Ran> {
+    let Some(shared) = forward.shared.take() else {
         return Err(Ran::Corten(ToolError::internal("a route tool's endpoint is not served by an App, which its route needs")));
     };
+    let request = route_request(&input, args, forward).map_err(Ran::Corten)?;
     let answering = shared.reentry.answer(request, input.pattern).map_err(|why| Ran::Corten(ToolError::internal(why)))?;
-    let (parts, body) = answering.await.into_parts();
-    let media = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
-    let body = crate::body::to_bytes(body, usize::MAX).await.map_err(|error| Ran::Corten(ToolError::internal(error)))?;
+    // The MCP request's connection keeps that request's deadline for its shutdown; the route's
+    // deadline stage, which tells a connection its route's, does not reach it.
+    let (parts, body) = crate::client::Unbound(answering).await.into_parts();
     if !parts.status.is_success() {
-        let problem = media.starts_with(crate::api::JSON) || media.starts_with("application/problem+json");
-        let detail = problem
-            .then(|| serde_json::from_slice::<Value>(&body).ok())
-            .flatten()
-            .and_then(|problem| problem.get("detail").and_then(Value::as_str).map(str::to_owned));
-        return Err(Ran::Tool(route_failure(parts.status, parts.headers.get(header::RETRY_AFTER), detail)));
+        return Err(route_refusal(parts, body).await);
     }
-    if !media.starts_with(crate::api::JSON) {
+    if !is_media(&parts.headers, crate::api::JSON) {
+        let media = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
         return Err(Ran::Corten(ToolError::internal(format!("its route answered {media:?}, not JSON"))));
     }
+    let body = crate::body::to_bytes(body, usize::MAX).await.map_err(|error| Ran::Corten(ToolError::internal(error)))?;
     if input.screen {
         #[derive(serde::Deserialize)]
         struct Screen<'a> {
             #[serde(borrow)]
             data: &'a serde_json::value::RawValue,
         }
+        // The whole screen is parsed, its data as one value.
         let screen: Screen<'_> = serde_json::from_slice(&body)
             .map_err(|error| Ran::Corten(ToolError::internal(format!("its route's screen has no data: {error}"))))?;
         Ok(screen.data.get().to_owned())
     } else {
+        serde_json::from_slice::<serde::de::IgnoredAny>(&body)
+            .map_err(|error| Ran::Corten(ToolError::internal(format!("its route answered JSON that does not parse: {error}"))))?;
         String::from_utf8(body.into()).map_err(|error| Ran::Corten(ToolError::internal(error)))
     }
 }
 
-/// A route's failure as its tool's, by its status, with the Problem Details `detail` the route
-/// answered a data client with as the message, or the status's reason: 409, 410, 412 and 429 (with
-/// its `Retry-After`) a state that moved on; 401 and 403 a caller the route refused, as it found it
-/// from the forwarded request; 502, 503 and 504 a service it calls; a redirect no result; another
-/// 4xx an argument the agent corrects; anything else the route's internal error, logged, not sent.
+/// A route's failure, read from its head and, for its Problem Details `detail` (at most
+/// [`PROBLEM_LIMIT`]), its body. A 401 is the endpoint's own 401 ([`Ran::Unauthorized`]) with the
+/// challenge the route sent when Corten can read it (one [`crate::Refused::unauthorized`] wrote), so
+/// a client without a token learns where to get one, and a 403 whose `Bearer` challenge says
+/// `error="insufficient_scope"` is the endpoint's 403 for that scope, as a closure tool's
+/// [`ToolError::InsufficientScope`] is (both HTTP statuses, as `docs/design.md#choice-tool-caller`
+/// makes a refusal of a caller). Another status is the tool's failure ([`route_failure`]).
+async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) -> Ran {
+    let problem = is_media(&parts.headers, crate::api::JSON) || is_media(&parts.headers, "application/problem+json");
+    let detail = if problem {
+        crate::body::to_bytes(body, PROBLEM_LIMIT)
+            .await
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .and_then(|problem| problem.get("detail").and_then(Value::as_str).map(str::to_owned))
+    } else {
+        None
+    };
+    let mut challenges = parts.headers.get_all(header::WWW_AUTHENTICATE).iter().filter_map(crate::Challenge::read);
+    match parts.status {
+        StatusCode::UNAUTHORIZED => Ran::Unauthorized(Unauthorized { challenge: challenges.next(), message: detail }),
+        StatusCode::FORBIDDEN => {
+            match challenges.find(|challenge| challenge.is_bearer() && challenge.get("error").as_deref() == Some("insufficient_scope")) {
+                Some(challenge) => Ran::Scope(challenge.get("scope").filter(|scope| scope.split(' ').all(scope_token))),
+                None => Ran::Tool(route_failure(parts.status, None, detail)),
+            }
+        }
+        status => Ran::Tool(route_failure(status, parts.headers.get(header::RETRY_AFTER), detail)),
+    }
+}
+
+/// A route's failure as its tool's, by its status (but a 401, and a 403 for a scope,
+/// [`route_refusal`]), with the Problem Details `detail` the route answered a data client with as the
+/// message, or the status's reason: 409, 410, 412 and 429 (with its `Retry-After`) a state that
+/// moved on; 403 a caller the route refused, as it found it from the forwarded request; 502, 503
+/// and 504 a service it calls; a redirect no result; another 4xx an argument the agent corrects;
+/// anything else the route's internal error, logged, not sent.
 fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: Option<String>) -> ToolError {
     let mut message = detail.unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_owned());
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -1146,7 +1224,7 @@ fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: 
         StatusCode::CONFLICT | StatusCode::GONE | StatusCode::PRECONDITION_FAILED | StatusCode::TOO_MANY_REQUESTS => {
             ToolError::Refused(message)
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ToolError::Forbidden(message),
+        StatusCode::FORBIDDEN => ToolError::Forbidden(message),
         StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => ToolError::Upstream(message),
         status if status.is_redirection() => ToolError::Invalid("its route answered a redirect, which is no tool result".into()),
         status if status.is_client_error() => ToolError::Invalid(message),
@@ -1154,11 +1232,23 @@ fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: 
     }
 }
 
+/// A route's 401, which the endpoint answers as its own ([`route_refusal`]): the challenge it sent,
+/// when Corten can read it, and its message.
+struct Unauthorized {
+    challenge: Option<crate::Challenge>,
+    message: Option<String>,
+}
+
 /// Why a tool's call ended without its output: what the tool answered, or Corten's reading of its
 /// input or writing of its output, which is no tool's own answer.
 enum Ran {
     Tool(ToolError),
     Corten(ToolError),
+    /// A route tool's route answered 401: the endpoint's 401.
+    Unauthorized(Unauthorized),
+    /// A route tool's route answered 403 for a scope, which it names when it can be sent: the
+    /// endpoint's 403 for it.
+    Scope(Option<String>),
 }
 
 /// Where an MCP client gets a token for the endpoint: its OAuth 2.0 protected-resource metadata
@@ -2077,15 +2167,18 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// Adds the route `R` as a tool, which its routes module names one (`#[route("/items/{id}",
-    /// post = save, tool(idempotent) = "alerts.create", tool_output = AlertSet)]`): the tool's input
-    /// is the route's path and query parameters and its handler's body, its output what the
-    /// handler answers a data client, and a call is a request to the route, sent through the app's
-    /// routes and the route's stages (its area's or API's middleware, deadline and policy) as a
-    /// client's request to it would be, with the MCP request's credentials, so the route's own
+    /// post = save, tool = "alerts.create", tool_output = AlertSet)]`): the tool's input is the
+    /// route's path and query parameters and its handler's body, its output what the handler
+    /// answers a data client, and a call is a request to the route, sent through the app's routes
+    /// and the route's stages (the app's and its area's or API's middleware, deadline and policy)
+    /// as a client's request to it would be, with the MCP request's credentials, so the route's own
     /// [`Identify`](crate::Identify) finds its caller ([`Forward`]). The route reads its own
     /// state; the endpoint's `A` only says who may call the endpoint at all. A call answers for its
     /// sender alone ([`crate::cache::Personal`]). The endpoint must be served by the same
     /// [`crate::App`] as the route: a call that cannot reach the route is the tool's internal error.
+    ///
+    /// The tool is marked `idempotentHint` as a closure tool is: a `GET`, a write the route marks
+    /// `tool(idempotent)`, or one whose input requires a [`crate::SubmitKey`] it stores.
     ///
     /// # Panics
     ///
@@ -2111,6 +2204,7 @@ impl<A: Send + 'static> Tools<A> {
             screen: R::__SCREEN,
         });
         let handler: RouteHandler = Arc::new(move |args, forward| Box::pin(route_call(route.clone(), args, forward)));
+        let idempotent = R::__IDEMPOTENT || keyed(&input_schema);
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
         let tool = Tool {
             description: R::__DESCRIPTION.into(),
@@ -2119,8 +2213,9 @@ impl<A: Send + 'static> Tools<A> {
             input_type: route_input_type::<R>,
             output_type: R::__output_type,
             read_only: R::__method() == http::Method::GET,
-            idempotent: R::__IDEMPOTENT,
-            well_formed: R::__well_formed(),
+            idempotent,
+            // Parsed by the call ([`route_call`]), so not again.
+            well_formed: true,
             handler: ToolHandler::Route(handler),
         };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
@@ -2189,10 +2284,10 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The answer to a request whose caller is known: its body read, then its message.
     async fn answer(&self, parts: http::request::Parts, body: crate::http::Body, caller: A) -> Response {
-        // What a route tool's call forwards, read before the head is dropped; nothing for an
-        // endpoint without one.
-        // Boxed, so an endpoint without one does not carry a head's worth of state in its futures.
-        let forward = self.routes.then(|| Box::new(Forward::of(&parts)));
+        // What a route tool's call forwards beyond the headers, read before the head is dropped;
+        // nothing for an endpoint without one. Nothing is allocated for it, so a message that is
+        // no call to a route tool pays only these reads.
+        let head = self.routes.then(|| Head::of(&parts));
         // Only the headers go on: the rest of the head is dropped before the body is read,
         // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
         let (limit, headers) = {
@@ -2204,12 +2299,12 @@ impl<A: Send + 'static> Tools<A> {
             Err(error) => return error.into_response(),
         };
         match crate::extract::whole(body, limit).await {
-            Ok(body) => self.handle(headers, &body, caller, forward).await,
+            Ok(body) => self.handle(headers, &body, caller, head).await,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, forward: Option<Box<Forward>>) -> Response {
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, head: Option<Head>) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -2251,14 +2346,23 @@ impl<A: Send + 'static> Tools<A> {
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
-            "tools/call" => match self.call(caller, params, forward).await {
-                Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, &scope),
+            "tools/call" => match self.call(caller, params, &headers, head).await {
+                Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, scope.as_deref()),
+                // A route tool's route refused its caller as unknown: the endpoint's 401, so the
+                // client learns where to get credentials.
+                Err(CallError::Unauthorized(Unauthorized { challenge, message })) => {
+                    let challenge = match challenge {
+                        Some(challenge) => self.completed(challenge),
+                        None => self.own_challenge(),
+                    };
+                    return self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, &headers);
+                }
                 Err(CallError::Rpc(code, message)) => return rpc_error(id, StatusCode::OK, code, message),
                 // A result the endpoint made in the tool's place: Corten's, as its errors are.
                 Err(CallError::Failed(result)) => return crate::cache::unshared(reply_raw(&id, &result)),
                 // A route's result is its caller's, found from what this request forwarded.
-                Ok(result) if self.routes => return crate::cache::personal(reply_raw(&id, &result)),
-                Ok(result) => return answer(reply_raw(&id, &result)),
+                Ok((result, true)) => return crate::cache::personal(reply_raw(&id, &result)),
+                Ok((result, false)) => return answer(reply_raw(&id, &result)),
             },
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
@@ -2315,26 +2419,9 @@ impl<A: Send + 'static> Tools<A> {
     fn turned_away(&self, refused: &crate::Refused, headers: &HeaderMap) -> Response {
         use crate::caller::Told;
         let (status, message, challenge, retry_after) = match refused.told() {
-            Told::SignIn(message) => {
-                let challenge = match self.challenge.get() {
-                    Some(protected) => protected.unauthorized.clone(),
-                    None => self.named.clone(),
-                };
-                (refused.status(), message, Some(challenge), None)
-            }
+            Told::SignIn(message) => (refused.status(), message, Some(self.own_challenge()), None),
             Told::Refusal { status, message, challenge, retry_after } => {
-                let challenge = challenge.map(|challenge| match self.challenge.get() {
-                    Some(protected) => {
-                        let challenge = challenge.or_param("resource_metadata", &protected.metadata);
-                        // `scope` is a `Bearer` parameter (RFC 6750 3); another scheme's is the app's.
-                        match &protected.scope {
-                            Some(scope) if challenge.is_bearer() => challenge.or_param("scope", scope),
-                            _ => challenge,
-                        }
-                    }
-                    None => challenge,
-                });
-                (status, message, challenge, retry_after)
+                (status, message, challenge.map(|challenge| self.completed(challenge)), retry_after)
             }
             Told::Unavailable(error) => {
                 tracing::error!(error, "corten: who is asking the MCP endpoint cannot be known");
@@ -2342,13 +2429,52 @@ impl<A: Send + 'static> Tools<A> {
                 return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
             }
         };
+        self.refused_caller(Value::Null, status, message, challenge, retry_after, headers)
+    }
+
+    /// The endpoint's own challenge, for a caller with no scheme to name (one sent to sign in): its
+    /// [`Authorization`]'s, or `Bearer` and its realm.
+    fn own_challenge(&self) -> crate::Challenge {
+        match self.challenge.get() {
+            Some(protected) => protected.unauthorized.clone(),
+            None => self.named.clone(),
+        }
+    }
+
+    /// An app's challenge as the endpoint sends it: with RFC 9728's `resource_metadata` when it has
+    /// an [`Authorization`], and its scopes when the challenge is `Bearer`.
+    fn completed(&self, challenge: crate::Challenge) -> crate::Challenge {
+        match self.challenge.get() {
+            Some(protected) => {
+                let challenge = challenge.or_param("resource_metadata", &protected.metadata);
+                // `scope` is a `Bearer` parameter (RFC 6750 3); another scheme's is the app's.
+                match &protected.scope {
+                    Some(scope) if challenge.is_bearer() => challenge.or_param("scope", scope),
+                    _ => challenge,
+                }
+            }
+            None => challenge,
+        }
+    }
+
+    /// A refusal of who is asking, at its status, with its message or the status's, its challenge
+    /// and its wait: for the message `id`, `null` when its body was not read.
+    fn refused_caller(
+        &self,
+        id: Value,
+        status: StatusCode,
+        message: Option<&str>,
+        challenge: Option<crate::Challenge>,
+        retry_after: Option<&HeaderValue>,
+        headers: &HeaderMap,
+    ) -> Response {
         let message = message.unwrap_or(match status {
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::FORBIDDEN => "not allowed",
             StatusCode::TOO_MANY_REQUESTS => "too many requests",
             _ => "refused",
         });
-        let mut res = rpc_error(Value::Null, status, -32001, message.into());
+        let mut res = rpc_error(id, status, -32001, message.into());
         if let Some(mut challenge) = challenge {
             if status == StatusCode::UNAUTHORIZED && challenge.is_bearer() && sent_bearer(headers) {
                 challenge = challenge.or_param("error", "invalid_token");
@@ -2361,16 +2487,23 @@ impl<A: Send + 'static> Tools<A> {
         res
     }
 
-    /// The 403 for a token without a scope the request needs.
-    fn forbidden(&self, id: Value, scope: &str) -> Response {
+    /// The 403 for a token without a scope the request needs, which it names when it knows it (a
+    /// route tool's route may not).
+    fn forbidden(&self, id: Value, scope: Option<&str>) -> Response {
         let mut res = rpc_error(id, StatusCode::FORBIDDEN, -32001, "insufficient scope".into());
         res.headers_mut().insert(header::WWW_AUTHENTICATE, self.insufficient_scope(scope));
         res
     }
 
     /// The 403's `WWW-Authenticate` for a call that needs `scope`.
-    fn insufficient_scope(&self, scope: &str) -> HeaderValue {
+    fn insufficient_scope(&self, scope: Option<&str>) -> HeaderValue {
         let mut value = crate::Challenge::scheme("Bearer").param("error", "insufficient_scope");
+        let Some(scope) = scope else {
+            if let Some(challenge) = self.challenge.get() {
+                value = value.param("resource_metadata", &challenge.metadata);
+            }
+            return value.value().clone();
+        };
         if scope.split(' ').all(scope_token) {
             value = value.param("scope", scope);
         } else {
@@ -2404,8 +2537,9 @@ impl<A: Send + 'static> Tools<A> {
             .collect()
     }
 
-    /// The call's `result`, as JSON text, for `caller`.
-    async fn call(&self, caller: A, params: Value, forward: Option<Box<Forward>>) -> Result<String, CallError> {
+    /// The call's `result`, as JSON text, for `caller`, and whether a route tool's route answered it
+    /// (for the caller its `Identify` found from what the request forwarded).
+    async fn call(&self, caller: A, params: Value, headers: &HeaderMap, head: Option<Head>) -> Result<(String, bool), CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -2413,10 +2547,14 @@ impl<A: Send + 'static> Tools<A> {
             return Err(CallError::Rpc(-32602, "arguments must be an object".into()));
         }
         // Tool failures are results with isError, so the agent can read them and retry.
-        let result = match &tool.handler {
-            ToolHandler::Closure(handler) => handler(caller, args).await,
-            // An endpoint with a route tool forwards for every call.
-            ToolHandler::Route(handler) => handler(args, *forward.expect("an endpoint with a route tool forwards")).await,
+        let (result, routed) = match &tool.handler {
+            ToolHandler::Closure(handler) => (handler(caller, args).await, false),
+            // An endpoint with a route tool keeps the head for every request; its headers are
+            // copied here, for a call that reaches a route tool alone.
+            ToolHandler::Route(handler) => {
+                let head = head.expect("an endpoint with a route tool keeps the head");
+                (handler(args, Forward::of(head, headers)).await, true)
+            }
         };
         match result {
             Ok(output) => {
@@ -2435,17 +2573,21 @@ impl<A: Send + 'static> Tools<A> {
                 // The output as written, and once more as a JSON string for the text block, into
                 // one string sized for both: a large result is not copied as it grows.
                 let text = serde_json::to_string(&output).map_err(|e| CallError::Rpc(-32603, e.to_string()))?;
-                Ok([
+                let result = [
                     r#"{"content":[{"type":"text","text":"#,
                     &text,
                     r#"}],"structuredContent":"#,
                     &output,
                     r#","isError":false}"#,
                 ]
-                .concat())
+                .concat();
+                Ok((result, routed))
             }
-            Err(Ran::Tool(ToolError::InsufficientScope(scope))) => Err(CallError::InsufficientScope(scope)),
-            Err(Ran::Tool(error)) => Ok(self.failed(name, error)),
+            Err(Ran::Tool(ToolError::InsufficientScope(scope))) => Err(CallError::InsufficientScope(Some(scope))),
+            Err(Ran::Scope(scope)) => Err(CallError::InsufficientScope(scope)),
+            Err(Ran::Unauthorized(unauthorized)) => Err(CallError::Unauthorized(unauthorized)),
+            // A route's failure is about its caller, as its result is.
+            Err(Ran::Tool(error)) => Ok((self.failed(name, error), routed)),
             // Arguments that do not fit the input, or an output that could not be written.
             Err(Ran::Corten(error)) => Err(CallError::Failed(self.failed(name, error))),
         }
@@ -2535,8 +2677,11 @@ fn sent_bearer(headers: &HeaderMap) -> bool {
 }
 
 enum CallError {
-    /// The tool needs a scope its caller's token lacks: a 403 naming the scopes.
-    InsufficientScope(String),
+    /// The tool needs a scope its caller's token lacks: a 403 naming the scopes, when they are
+    /// known.
+    InsufficientScope(Option<String>),
+    /// A route tool's route answered 401: the endpoint's 401, with the route's challenge or its own.
+    Unauthorized(Unauthorized),
     /// A call the endpoint cannot make (no tool, an unknown one, arguments that are not an
     /// object) or whose output it cannot write: a JSON-RPC error, answered by [`rpc_error`] alone.
     Rpc(i64, String),
@@ -2731,8 +2876,34 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: format!("{} {} {}", owner.0, fields.flag, fields.count) }))
     }
 
-    async fn derived_feed(crate::Params(feed): crate::Params<derived_routes::DerivedFeed>) -> crate::JsonResult<DerivedValue> {
-        Ok(crate::Json(DerivedValue { value: feed.name }))
+    async fn derived_feed(
+        crate::Params(feed): crate::Params<derived_routes::DerivedFeed>,
+    ) -> crate::Public<crate::JsonResult<DerivedValue>> {
+        crate::Public::new(std::time::Duration::from_secs(60), crate::JsonResult::Ok(crate::Json(DerivedValue { value: feed.name })))
+    }
+
+    /// A write that reads no body: its URL and its caller.
+    async fn derived_remove(
+        crate::Caller(agent): crate::Caller<Agent>,
+        crate::Params(item): crate::Params<derived_routes::DerivedRemove>,
+    ) -> crate::NoStore<crate::JsonResult<DerivedValue>> {
+        crate::NoStore(Ok(crate::Json(DerivedValue { value: format!("{} removed {}", agent.0, item.id) })))
+    }
+
+    /// What `derived.order` reads: a write an agent may retry with its key.
+    #[derive(crate::json::FromJson)]
+    pub struct DerivedOrderBody {
+        sku: String,
+        submit: crate::SubmitKey,
+    }
+
+    async fn derived_order(crate::Json(order): crate::Json<DerivedOrderBody>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {}", order.sku, order.submit.as_str()) }))
+    }
+
+    /// A caller its route sends to sign in.
+    async fn derived_visit(_: crate::Caller<Visitor>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: String::new() }))
     }
 
     #[crate::routes(area = DerivedArea, state = DerivedState)]
@@ -2755,8 +2926,21 @@ mod tests {
             pub id: String,
         }
 
-        #[route("/derived/form", post = derived_form, tool(idempotent) = "derived.form", tool_output = DerivedValue)]
+        #[route("/derived/form", post = derived_form, tool = "derived.form", tool_output = DerivedValue)]
         pub struct DerivedForm;
+
+        /// Removes an item.
+        #[route("/derived/items/{id}/removal", delete = derived_remove, tool = "derived.remove", tool_output = DerivedValue)]
+        pub struct DerivedRemove {
+            pub id: String,
+        }
+
+        /// Places an order.
+        #[route("/derived/orders", post = derived_order, tool = "derived.order", tool_output = DerivedValue)]
+        pub struct DerivedOrder;
+
+        #[route("/derived/visit", get = derived_visit, tool = "derived.visit", tool_output = DerivedValue)]
+        pub struct DerivedVisit;
 
         #[route("/derived/feeds/{name}.xml", get = derived_feed, tool = "derived.feed", tool_output = DerivedValue)]
         pub struct DerivedFeed {
@@ -2764,17 +2948,39 @@ mod tests {
         }
     }
 
-    /// Writes each path it sees into the list; with `deny`, refuses one that says `x-deny`.
+    /// Writes each path it sees into the list; with `deny` (the area's), refuses one that says
+    /// `x-deny`, refuses one that says `x-scope` for a scope its token lacks, and spoils the
+    /// answer to one that says `x-garble` (JSON that does not parse) or `x-text` (not JSON).
     struct Seen(SeenPaths, bool);
 
     impl crate::Middleware for Seen {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
             use crate::response::IntoResponse;
             self.0.lock().unwrap().push(req.uri().path().to_owned());
-            if self.1 && req.headers().contains_key("x-deny") {
+            if !self.1 {
+                return next.run(req).await;
+            }
+            let [deny, scope, garble, text] = ["x-deny", "x-scope", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
+            if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
             }
-            next.run(req).await
+            if scope {
+                let mut res = StatusCode::FORBIDDEN.into_response();
+                res.headers_mut().insert(
+                    header::WWW_AUTHENTICATE,
+                    HeaderValue::from_static(r#"Bearer error="insufficient_scope", scope="items:write""#),
+                );
+                return res;
+            }
+            let mut res = next.run(req).await;
+            if garble {
+                res.headers_mut().remove(header::CONTENT_LENGTH);
+                *res.body_mut() = Body::from(r#"{"value":"#);
+            }
+            if text {
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            }
+            res
         }
     }
 
@@ -2783,14 +2989,32 @@ mod tests {
 
     /// The endpoint's tools, every route above, and what the app's and the area's middleware saw.
     fn derived_app(mounted: bool) -> (Router, SeenPaths, SeenPaths) {
-        let tools = Tools::<()>::new("derived", "1.0")
+        derived_app_with(mounted, None)
+    }
+
+    /// [`derived_app`], its endpoint with `authorization`.
+    fn derived_app_with(mounted: bool, authorization: Option<Authorization>) -> (Router, SeenPaths, SeenPaths) {
+        let protected = authorization.is_some();
+        let tools = Tools::<()>::new("derived", "1.0");
+        let tools = match authorization {
+            Some(authorization) => tools.authorization(authorization),
+            None => tools,
+        };
+        let tools = tools
             .from_route::<derived_routes::DerivedItem>()
             .from_route::<derived_routes::DerivedSave>()
             .from_route::<derived_routes::DerivedForm>()
-            .from_route::<derived_routes::DerivedFeed>();
+            .from_route::<derived_routes::DerivedFeed>()
+            .from_route::<derived_routes::DerivedRemove>()
+            .from_route::<derived_routes::DerivedOrder>()
+            .from_route::<derived_routes::DerivedVisit>();
         let (app_seen, area_seen) = (Arc::default(), Arc::default());
-        let mut app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
-            .middleware(Seen(Arc::clone(&app_seen), false));
+        // An Authorization names its endpoint's typed route.
+        let app = match protected {
+            true => crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())),
+            false => crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))),
+        };
+        let mut app = app.middleware(Seen(Arc::clone(&app_seen), false));
         if mounted {
             let area_seen = Arc::clone(&area_seen);
             app = app.area(move |area| derived_routes::area(area, DerivedState("kept")).middleware(Seen(area_seen, true)));
@@ -2842,6 +3066,14 @@ mod tests {
         assert_eq!(form["properties"]["flag"]["type"], "boolean", "{form}");
         assert_eq!(form["required"], json!(["flag", "count"]), "{form}");
         assert_eq!(tool("derived.feed")["inputSchema"]["required"], json!(["name"]));
+        // A write is idempotent as a closure tool's is: said so, or keyed.
+        let hints = |name: &str| tool(name)["annotations"].clone();
+        assert_eq!(hints("derived.form"), json!({ "readOnlyHint": false, "idempotentHint": false }));
+        assert_eq!(hints("derived.remove"), json!({ "readOnlyHint": false, "idempotentHint": false }));
+        assert_eq!(hints("derived.order"), json!({ "readOnlyHint": false, "idempotentHint": true }), "keyed");
+        // A write that reads no body takes its URL alone.
+        let remove = &tool("derived.remove")["inputSchema"];
+        assert_eq!((&remove["required"], remove["properties"].as_object().unwrap().len()), (&json!(["id"]), 1), "{remove}");
     }
 
     /// A call whose arguments fit the tool's own schema is a request to its route, through the
@@ -2889,6 +3121,12 @@ mod tests {
                 "/derived/feeds/news.xml"
             ]
         );
+        // A write that reads no body, whose answer is `NoStore`; and one keyed.
+        let removed = derived_rpc(&router, call("derived.remove", json!({ "id": "7" })), &ada).await;
+        assert_eq!(removed["result"]["structuredContent"]["value"], "ada removed 7", "{removed}");
+        let key = "6f1c1e1c-3c4f-4c51-9a3f-6f0b8f6e2a10";
+        let order = derived_rpc(&router, call("derived.order", json!({ "sku": "a", "submit": key })), &ada).await;
+        assert_eq!(order["result"]["structuredContent"]["value"], format!("a {key}"), "{order}");
     }
 
     /// What the route refuses is the tool's failure, by its status: the area's middleware, the
@@ -2914,11 +3152,106 @@ mod tests {
         assert!(text(&object).starts_with("invalid arguments: tag:"), "{object}");
         let none = derived_rpc(&router, call("derived.get", json!({ "id": "missing" })), &ada).await;
         assert_eq!(text(&none), "invalid arguments: no item missing");
-        let anonymous = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[]).await;
-        assert!(text(&anonymous).starts_with("not allowed:"), "{anonymous}");
         let unreadable = derived_rpc(&router, call("derived.save", json!({ "id": "7", "note": 5 })), &ada).await;
         assert!(text(&unreadable).starts_with("invalid arguments:"), "{unreadable}");
-        assert_eq!(area_seen.lock().unwrap().len(), 4, "the refused arguments sent no request");
+        assert_eq!(area_seen.lock().unwrap().len(), 3, "the refused arguments sent no request");
+        // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse,
+        // or a success that is not JSON, is the tool's internal error, logged, not sent.
+        for spoiled in ["x-garble", "x-text"] {
+            let (res, log) =
+                logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], (spoiled, "1")])).await;
+            assert_eq!(text(&res), "internal error", "{spoiled}: {res}");
+            assert!(log.contains("its route answered"), "{spoiled}: {log}");
+        }
+    }
+
+    /// A route that refuses its caller as unknown (401) is the endpoint's 401, with the route's
+    /// challenge, or the endpoint's own for a caller sent to sign in, and RFC 9728's
+    /// `resource_metadata` and the endpoint's scopes with an [`Authorization`], so a client with no
+    /// token learns where to get one; a token it sent is named invalid. A route's 403 for a scope
+    /// its token lacks is the endpoint's 403 for that scope. Each is an HTTP status, not a result.
+    #[tokio::test]
+    async fn a_route_tool_s_refusal_of_its_caller_is_the_endpoint_s() {
+        let metadata = "https://cards.example/.well-known/oauth-protected-resource/mcp";
+        let authorization = || Authorization::new::<Mcp>("https://cards.example", "https://auth.example").scopes(&["items:read"]);
+        for protected in [false, true] {
+            let (router, _, area_seen) = derived_app_with(true, protected.then(authorization));
+            let refused = |name: &'static str, headers: Vec<(&'static str, &'static str)>| {
+                let router = router.clone();
+                async move {
+                    let mut req = Request::post("/mcp").header("content-type", "application/json");
+                    for (name, value) in headers {
+                        req = req.header(name, value);
+                    }
+                    let body = call(name, if name == "derived.visit" { json!({}) } else { json!({ "id": "1" }) });
+                    let (status, headers, body) = send(&router, req.body(Body::from(body.to_string())).unwrap()).await;
+                    let body: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!((&body["id"], &body["error"]["code"]), (&json!(2), &json!(-32001)), "{name}: {body}");
+                    let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap().to_owned());
+                    (status, challenge, body["error"]["message"].as_str().unwrap().to_owned())
+                }
+            };
+            let completed = |challenge: &str| match protected {
+                true => format!(r#"{challenge}, resource_metadata="{metadata}", scope="items:read""#),
+                false => challenge.to_owned(),
+            };
+            let (status, challenge, _) = refused("derived.get", vec![]).await;
+            assert_eq!((status, challenge), (StatusCode::UNAUTHORIZED, Some(completed(r#"Bearer realm="test""#))), "{protected}");
+            let (status, challenge, _) = refused("derived.get", vec![("authorization", "Bearer expired")]).await;
+            let expired = completed(r#"Bearer realm="test", error="invalid_token""#);
+            assert_eq!((status, challenge), (StatusCode::UNAUTHORIZED, Some(expired)), "{protected}");
+            // Sent to sign in, which an agent cannot do: the endpoint's own challenge.
+            let own = match protected {
+                true => format!(r#"Bearer resource_metadata="{metadata}", scope="items:read""#),
+                false => r#"Bearer realm="derived""#.to_owned(),
+            };
+            let (status, challenge, message) = refused("derived.visit", vec![]).await;
+            assert_eq!((status, challenge, &*message), (StatusCode::UNAUTHORIZED, Some(own), "unauthorized"), "{protected}");
+            let (status, challenge, message) =
+                refused("derived.get", vec![("authorization", "Bearer ada"), ("x-scope", "1")]).await;
+            let scope = match protected {
+                true => format!(r#"Bearer error="insufficient_scope", scope="items:write", resource_metadata="{metadata}""#),
+                false => r#"Bearer error="insufficient_scope", scope="items:write""#.to_owned(),
+            };
+            assert_eq!((status, challenge, &*message), (StatusCode::FORBIDDEN, Some(scope), "insufficient scope"), "{protected}");
+            assert_eq!(area_seen.lock().unwrap().len(), 4, "each reached its route");
+        }
+    }
+
+    async fn macro_save(crate::Json(body): crate::Json<DerivedBody>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: body.note }))
+    }
+
+    /// A routes module a `macro_rules!` writes, with its route's `tool` passed in from outside the
+    /// macro: the tool's input schema, which the module writes at `tool`'s span, still reads the
+    /// generator the module declared, whose name has the macro's hygiene.
+    macro_rules! a_tool_route {
+        ($($tool:tt)*) => {
+            #[crate::routes(area = MacroArea, state = DerivedState)]
+            mod macro_routes {
+                #[route("/macro")]
+                pub struct MacroArea;
+
+                /// Saved through a macro.
+                #[route("/macro/save", post = macro_save, $($tool)*)]
+                pub struct MacroSave;
+            }
+        };
+    }
+
+    a_tool_route!(tool = "macro.save", tool_output = DerivedValue);
+
+    #[tokio::test]
+    async fn a_route_tool_a_macro_writes_reads_its_body() {
+        let tools = Tools::<()>::new("macro", "1.0").from_route::<macro_routes::MacroSave>();
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+            .area(|area| macro_routes::area(area, DerivedState("kept")))
+            .router();
+        let listed = derived_rpc(&app, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]).await;
+        let input = &listed["result"]["tools"][0]["inputSchema"];
+        assert_eq!(input["required"], json!(["note"]), "{listed}");
+        let saved = derived_rpc(&app, call("macro.save", json!({ "note": "hi" })), &[]).await;
+        assert_eq!(saved["result"]["structuredContent"]["value"], "hi", "{saved}");
     }
 
     /// A tool whose route the app does not serve is the tool's internal error, logged, not sent.
@@ -2936,7 +3269,6 @@ mod tests {
         let retry_after = HeaderValue::from_static("7");
         let cases = [
             (StatusCode::BAD_REQUEST, "invalid"),
-            (StatusCode::UNAUTHORIZED, "forbidden"),
             (StatusCode::FORBIDDEN, "forbidden"),
             (StatusCode::NOT_FOUND, "invalid"),
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),

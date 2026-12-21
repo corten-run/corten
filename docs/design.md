@@ -18386,48 +18386,83 @@ rules something out.
     in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
 
 95. <a id="choice-route-tools"></a>**A route can be an MCP tool, and a call to it is a request to the route through the app's own routes and stages.**
-    A route names its tool, `tool = "name"` on a `GET` (read-only) or `tool(idempotent) = "name"`
-    on its one other method (`POST`, `PUT`, `PATCH` or `DELETE`, which says a retried call is
-    safe), and `Tools::from_route::<R>()` adds it to an endpoint. The input is the route's path and
-    query parameters (a `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]`
-    family, whose names are data, is left out) with each field's doc comment, then the fields of the
-    handler's last argument, a `Json<T>` or a `Form<T>`. The output is what the handler answers a
-    data client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`
-    from `Req::patch_or_with_data`, whose page, patch and data sides are each written, so
-    `patch_or` never answers `Screen<T>` by itself. The build refuses what cannot be one tool: a
-    handler for another method that reads its body another way, a path or query parameter with a
-    body field's wire name (its serde rename), a handler whose data is not the named output, an
-    `unstaged` route, another method, two writes on one route, a write that does not say a retry
-    is safe, and a route generic over a type. A call writes the arguments into the route's URL and
-    body, refusing as invalid one the input does not have, a missing one and an object where the
-    URL takes text, and is sent through the app's own routes (`Reentry` in
-    `crates/corten/src/router.rs`, set when `App::router` makes them): the path must reach the
-    same route, which then runs its entry's stages as a client's request does: the app's and its
-    area's or API's middleware, deadline, policy and the route's `without(..)`, with the app's
-    shared state. It runs inside the app's tower layers and access log, which have seen the MCP
-    request, not through them again; no plan answers it, since a plan reads what Corten's
-    connection noted of a head this request does not have. The call carries the MCP request's
-    HTTP version, scheme and authority, its headers but those that frame, encode, negotiate or
-    make conditional the MCP request's own body and answer and those of MCP and Corten's runtime,
-    and the client's `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), so the
-    route's own `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
-    `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. The endpoint's
+    A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
+    (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint.
+    A write's tool is marked `idempotentHint` by the rule `Tools::tool` follows: when its input
+    requires a `SubmitKey`, or when the route says `tool(idempotent) = "name"`, a write a repeated
+    call leaves as one would. The input is the route's path and query parameters (a
+    `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]` family, whose names
+    are data, is left out) with each field's doc comment, then the fields of the handler's last
+    argument, a `Json<T>` or a `Form<T>`, or nothing more for a handler whose arguments read no
+    body (`Params`, a `Caller`, `State`, `Req`). The output is what the handler answers a data
+    client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`, each
+    also inside `Public` or `NoStore`. Only `Req::patch_or_with_data`, whose page, patch and data
+    sides are each written, makes a `Mixed<T>` (and `req.invalid`, which answers a data client
+    its refusal's Problem Details): `patch_or`, `patch_or_with` and `Action::patch` answer no data,
+    so a handler that says `Mixed<T>` with them does not compile. The build refuses what cannot be
+    one tool: a handler for another method that reads its body another way, a path or query
+    parameter with a body field's wire name (its serde rename), a handler whose data is not the
+    named output, an `unstaged` route, another method, two writes on one route, and a route
+    generic over a type. A call writes the arguments into the route's URL and body, refusing as
+    invalid one the input does not have, a missing one and an object where the URL takes text,
+    and is sent through the app's own routes (`Reentry` in `crates/corten/src/router.rs`, set
+    when `App::router` makes them): the path must reach the same route, which then runs its
+    entry's stages as a client's request does: the app's and its area's or API's middleware,
+    deadline, policy and the route's `without(..)`, with the app's shared state. The app's own
+    middleware is one of those stages, so it runs twice for a call, once for the MCP request and
+    once for the route's. The call runs inside the app's tower layers and access log, which have
+    seen the MCP request, not through them again; no plan answers it, since a plan reads what
+    Corten's connection noted of a head this request does not have. The route's deadline bounds
+    the call, but the connection it came on keeps the MCP request's deadline for shutdown
+    (`client::Unbound`): that is the request the connection read and answers. The call carries
+    the MCP request's HTTP version, scheme and authority, its headers but those that frame, encode,
+    negotiate or make conditional the MCP request's own body and answer and those of MCP and
+    Corten's runtime, and the client's `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with`
+    gives it), so the route's own `Identify` finds its caller as over HTTP, in each extractor form
+    (`Caller<T>`, `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. An
+    endpoint with a route tool keeps that much of the head as it drops the rest before reading the
+    body, without copying a header; the headers are copied only for a call that reaches a route
+    tool, so another message, and a call to a closure tool, pays only those reads. The endpoint's
     `Tools<A>` still decides who may call the endpoint at all ([Choice 93](#choice-tool-caller)).
-    The route's status is the tool's failure, with its Problem Details `detail` as the message:
-    401 and 403 are `Forbidden` (the route refused the caller it found); 409, 410, 412 and 429
-    are `Refused` (429 keeps `Retry-After`); 502, 503 and 504 are `Upstream`; a redirect and any
-    other 4xx are `Invalid`; anything else is `Internal`, logged, not sent. A route the
-    endpoint's app does not serve at the tool's path is `Internal` for each call. The answer is
-    read whole, as a closure tool's output is, and a call's result is personal
-    (`cache::Personal`), since the route answered its caller.
+    A route on an area or API finds its caller with its own `Identify`: one that reads a bearer
+    token reads the token the MCP client sent for the endpoint and checks its audience as it
+    checks any, Corten neither widening it nor issuing another, so the route takes a token issued
+    for the endpoint's resource or refuses it; one that reads a session cookie finds a caller
+    only when the MCP request carries that cookie. A route that refuses its caller answers the
+    call with the endpoint's HTTP status, as Choice 93 makes the endpoint's own refusal, so a
+    client learns where to get a token (MCP's authorization spec asks a 401 of a request without
+    a valid token): a 401 is the endpoint's 401, with the challenge the route sent when it is in
+    the form `Challenge::param` writes, or the endpoint's own (a cookie route's sign-in comes back
+    as the endpoint's `Bearer` challenge, which that route will not accept), `resource_metadata`
+    and the endpoint's scopes added under `Tools::authorization` and `error="invalid_token"` when a
+    token was sent; a 403 whose `Bearer` challenge says `error="insufficient_scope"` is the
+    endpoint's 403 for that scope, named when it is a list of scope tokens. Every other status is
+    the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
+    (the route refused the caller it found); 409, 410, 412 and 429 are `Refused` (429 keeps
+    `Retry-After`); 502, 503 and 504 are `Upstream`; a redirect and any other 4xx are `Invalid`;
+    anything else is `Internal`, logged, not sent. A route the endpoint's app does not serve at
+    the tool's path is `Internal` for each call. The status and `Content-Type` are read before the
+    body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
+    Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
+    success is read whole, as a closure tool's output is, and parsed, so what a middleware did to
+    the route's bytes cannot reach the JSON-RPC answer unparsed. A call's result, and a tool
+    failure its route answered, is personal (`cache::Personal`), since the route answered its
+    caller.
     Not chosen: calling the handler with a method set of its own and a test signal, which skipped
     every stage, so an area's middleware that checks a caller did not run for the tool (Value 4:
     no route reaches the app another way); an override that hands the route the endpoint's
     caller, which only the required `Caller<T>` read, which app code could forge, and which would
     make a route's caller depend on the surface; going through the tower layers again, which would
-    log and count one client request twice; keeping two closures, a tool's and a route's, for one
-    action; a failure kind of its own for the tool (`ToolError` has the kinds the table needs);
-    and the endpoint's body limit on the route's answer, which no closure tool's output has.
+    log and count one client request twice (the app's middleware, a stage of the route's entry,
+    does run again); keeping two closures, a tool's and a route's, for one action; a route's 401
+    and 403 as the tool's `Forbidden` result, a 200 that tells a client with no token nothing of
+    where to get one; requiring `tool(idempotent)` of every write, which marked one that a retry
+    repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
+    needs); letting the route's deadline stage tell the MCP request's connection its deadline,
+    which made the connection's shutdown bound the route's, not its request's; the endpoint's body
+    limit on the route's successful answer, which no closure tool's output has; and splicing a
+    route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
+    need not be.
 
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, at

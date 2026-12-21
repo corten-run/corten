@@ -421,6 +421,30 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
     }
 }
 
+/// A request Corten makes while it answers another on the same connection (a route-derived MCP
+/// tool's call, `crate::router::Reentry`), polled without the place [`answering`] tells the
+/// connection a deadline: the connection keeps the deadline of the request it read, not that of
+/// the route the request reaches.
+#[cfg(feature = "agent")]
+pub(crate) struct Unbound<F>(pub(crate) F);
+
+#[cfg(feature = "agent")]
+impl<F: std::future::Future + Unpin> std::future::Future for Unbound<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+        /// Puts the connection's place back, also when the poll panics.
+        struct Restore(Option<Arc<Bound>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                BOUND.set(self.0.take());
+            }
+        }
+        let _restore = Restore(BOUND.take());
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+
 /// Tells the connection of the request being polled the request's deadline, for shutdown
 /// ([`crate::app::Drain::each`]); nothing where it keeps none.
 pub(crate) fn answering(deadline: Option<std::time::Duration>) {
@@ -544,6 +568,33 @@ mod tests {
         assert!(polled.is_err());
         assert!(!lent(), "the thread has it no more");
         assert_eq!(Arc::strong_count(&bound), 2, "the request has it back");
+    }
+
+    /// A request Corten makes while it answers another (a route tool's call) does not tell the
+    /// connection its own deadline: the connection keeps the one of the request it read, and has
+    /// its place back after each poll, also when the poll panics.
+    #[cfg(feature = "agent")]
+    #[test]
+    fn a_request_made_inside_another_keeps_the_connection_s_deadline() {
+        use std::{future::Future, task::Poll, time::Duration};
+        let bound = Arc::new(Bound::new());
+        bound.set(Some(Duration::from_secs(5)));
+        let read = format!("{bound:?}");
+        BOUND.set(Some(Arc::clone(&bound)));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut inner = Unbound(std::future::poll_fn(|_| -> Poll<()> {
+            answering(Some(Duration::from_secs(90)));
+            Poll::Ready(())
+        }));
+        assert!(std::pin::Pin::new(&mut inner).poll(&mut cx).is_ready());
+        assert_eq!(format!("{bound:?}"), read, "the inner request's deadline does not reach it");
+        let mut panics = Unbound(std::future::poll_fn(|_| -> Poll<()> { panic!("the route's handler panics") }));
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::pin::Pin::new(&mut panics).poll(&mut cx)));
+        assert!(polled.is_err());
+        // The outer request still tells it its own.
+        answering(Some(Duration::from_secs(90)));
+        assert_ne!(format!("{bound:?}"), read, "the place is back on the thread");
+        assert!(BOUND.take().is_some_and(|had| Arc::ptr_eq(&had, &bound)));
     }
 
     fn nets(list: &[&str]) -> Vec<Network> {

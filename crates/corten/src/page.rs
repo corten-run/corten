@@ -2274,6 +2274,17 @@ impl Action<'_> {
         status: StatusCode,
         view: impl crate::view::Patch,
     ) -> crate::Result<HtmlResponse<For, Kind>> {
+        self.refusing(status, view)
+    }
+
+    /// [`Action::patch_with_status`] for a refused submit ([`Req::invalid`]), whose answer may
+    /// also be a [`Mixed`](crate::answer::Mixed): its data client is answered the refusal, not
+    /// this patch.
+    pub(crate) fn refusing<For, Kind: crate::answer::RefusingKind>(
+        self,
+        status: StatusCode,
+        view: impl crate::view::Patch,
+    ) -> crate::Result<HtmlResponse<For, Kind>> {
         view.__check_whole_patch();
         let mut body = String::new();
         let drawing = crate::form::Drawing::start();
@@ -4126,8 +4137,10 @@ impl Req {
     /// The runtime moves focus to the first invalid field only for a 422; a refusal's message is a
     /// `role="alert"` that is announced where it lands.
     ///
-    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]).
-    pub async fn invalid<For, Kind: crate::answer::PatchingKind, F, Fut>(
+    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]), and,
+    /// for a handler whose success is [`Req::patch_or_with_data`], an `HtmlResult<Mixed<T>>`
+    /// ([`crate::answer::RefusingKind`]).
+    pub async fn invalid<For, Kind: crate::answer::RefusingKind, F, Fut>(
         &self,
         errors: &crate::Errors,
         form: impl crate::view::Patch,
@@ -4139,7 +4152,7 @@ impl Req {
     {
         let status = errors.refusal().status();
         match self.mode {
-            Mode::Action => Action(self).patch_with_status(status, form),
+            Mode::Action => Action(self).refusing(status, form),
             #[cfg(feature = "json")]
             Mode::Data => Ok(HtmlResponse::new(errors.response())),
             _ => {
@@ -4207,7 +4220,7 @@ impl Req {
     ///     req.invalid_with(&errors, |_form| async { req.redirect(&corten::Local::parse("/").unwrap()) }, || async { req.redirect(&corten::Local::parse("/").unwrap()) }).await
     /// }
     /// ```
-    pub async fn invalid_with<'r, For, Kind: crate::answer::PatchingKind, F, FormFut, P, PageFut>(
+    pub async fn invalid_with<'r, For, Kind: crate::answer::RefusingKind, F, FormFut, P, PageFut>(
         &'r self,
         errors: &crate::Errors,
         form: F,

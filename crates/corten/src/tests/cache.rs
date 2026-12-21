@@ -11958,6 +11958,12 @@ async fn a_body_error_is_the_request_s_refusal_whoever_made_it() {
 fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     // The file, what the line holds, how many lines hold it, and why each may.
     const OWN: &[(&str, &str, usize, &str)] = &[
+        (
+            "agent.rs",
+            "return self.refused_caller(id, StatusCode::UNAUTHORIZED",
+            1,
+            "a route tool's route refused its caller: `refused_caller` answers through `rpc_error`, which marks it",
+        ),
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
             "assets.rs",

@@ -320,7 +320,7 @@ mod url {
     }
 
     /// Sets a price alert on the item.
-    #[route("/items/{id}/alert", post = create_alert, tool(idempotent) = "alerts.create", tool_output = AlertSet)]
+    #[route("/items/{id}/alert", post = create_alert, tool = "alerts.create", tool_output = AlertSet)]
     pub struct Alert {
         /// Item id, like item_17.
         pub id: String,
@@ -328,20 +328,27 @@ mod url {
 }
 ```
 
-`tool = "name"` makes a read-only tool of a `GET`; `tool(idempotent) = "name"` makes one of the
-route's other method (`POST`, `PUT`, `PATCH` or `DELETE`, one per route) and says a retried call is
-safe. The route's doc comment is the tool's description. The output is what the handler answers a
-data client: its `Json<T>`, a screen's data (`data = T`), or `Mixed<T>` from
-`req.patch_or_with_data`, the answer of a form that draws a page for a browser, a patch for the
-runtime and data for a tool; `tool_output = T` names it where the route has no `data`, and a
-handler that answers another type does not compile. Add the route to the endpoint with
-`Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as the route.
+`tool = "name"` makes a tool of the route's `GET`, read-only, or of its other method (`POST`,
+`PUT`, `PATCH` or `DELETE`, one per route). A write's tool is marked `idempotentHint` as one
+`Tools::tool` adds is: when its input requires a `SubmitKey`, which the agent sends again on a
+retry, or when the route says `tool(idempotent) = "name"`, a write that a repeated call leaves as
+one call would (setting a value, not adding one). The route's doc comment is the tool's
+description. The output is what the handler answers a data client: its `Json<T>`, a screen's data
+(`data = T`), or `Mixed<T>` from `req.patch_or_with_data`, the answer of a form that draws a page
+for a browser, a patch for the runtime and data for a tool, each also inside `Public` or
+`NoStore`; `tool_output = T` names it where the route has no `data`, and a handler that answers
+another type does not compile. Only `patch_or_with_data` makes a `Mixed<T>`: `patch_or` and
+`Action::patch` answer no data, so a handler that says `Mixed<T>` with them does not compile
+(`req.invalid` does: a refused submit answers a data client its Problem Details). Add the route to
+the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
+the route.
 
 The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
 each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
 doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
-sends as that body. A handler for a method other than `GET` that reads its body another way is no
-tool and does not compile; neither does a path or query parameter that has a body field's name
+sends as that body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
+`Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
+reads its body another way is no tool and does not compile; neither does a path or query parameter that has a body field's name
 (by the names the URL and the body read, serde renames included). A call with an argument the
 input does not have, without a required one, or with an object where the URL takes text is
 refused as invalid before the route runs.
@@ -351,17 +358,42 @@ The endpoint's `Tools<A>` decides who may call the endpoint at all
 MCP request's credentials: its headers go with the call, except those that frame, encode or
 negotiate the MCP request's own body and answer, and so do the client's address and the
 connection's value. So `Caller<T>`, `Option<Caller<T>>` and `Caller::find` read the same caller
-over MCP as over HTTP, and an area's middleware that refuses runs for the tool too. A call's
-result is for its caller alone. Its route's status becomes the tool's failure, with the Problem
-Details `detail` the route answered as its message:
+over MCP as over HTTP, and an area's middleware that refuses runs for the tool too. The app's own
+middleware runs twice for a call: once for the MCP request and once for the route's. A call's
+result is for its caller alone.
+
+What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
+bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
+`Authorization`, the token the client got for the endpoint: that `Identify` checks its audience
+as it checks any token, and Corten neither widens it nor issues another, so the route takes a
+token issued for the endpoint's resource or refuses it. A route whose `Identify` reads a session
+cookie finds the caller only when the MCP request carries that cookie; an MCP client usually has
+none, and the route's sign-in refusal comes back as the endpoint's own 401, a `Bearer` challenge
+that a cookie route will not accept. Give such an action a route whose `Identify` reads a token,
+or keep a `Tools::tool` for it.
+
+A route that refuses its caller answers the call with the endpoint's own HTTP status, as the
+endpoint's `Tools<A>` does ([Choice 93](../design.md#choice-tool-caller)), so a client with no
+token learns where to get one: a `401` is the endpoint's `401` with the challenge the route sent
+(or the endpoint's own, for a caller sent to sign in), `resource_metadata` and the endpoint's
+scopes added under `Tools::authorization`; a `403` whose `Bearer` challenge says
+`error="insufficient_scope"` is the endpoint's `403` naming that scope. Any other status becomes
+the tool's failure, with the Problem Details `detail` the route answered as its message:
 
 | Route status | Tool error |
 | --- | --- |
-| `401`, `403` | `Forbidden` |
+| `403` | `Forbidden` |
 | `409`, `410`, `412`, `429` | `Refused` (with `Retry-After` for `429`) |
 | `502`, `503`, `504` | `Upstream` |
 | A redirect, or another `4xx` | `Invalid` |
 | Any other status | `Internal` (logged, not sent) |
+
+The status and `Content-Type` are read before the body: a failure's body is read for its `detail`
+only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's internal error, its
+body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
+middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
+parse is the tool's internal error. The route's deadline bounds the call; the connection the MCP
+request came on keeps that request's deadline for shutdown, not the route's.
 
 A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
 cannot be a tool. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain for a tool

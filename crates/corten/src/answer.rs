@@ -582,9 +582,49 @@ pub struct Patches;
 /// `get` handler answers (the examples are on `Req::screen`).
 pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 
-/// A mixed answer used by a route-derived tool: the browser receives the route's patch or page,
-/// while an MCP or data caller receives the same screen data. Only `Req::patch_or_with_data` makes
-/// this kind; a plain patch-or answer remains `Patches` and is never implicitly a `Screen<T>`.
+/// The kind of a handler's answer that is a patch for the runtime, a page for a browser without
+/// JavaScript, and a screen of `T` for a data client (a route-derived MCP tool's call, whose
+/// `tool_output` it can be): made by [`Req::patch_or_with_data`](crate::Req::patch_or_with_data),
+/// which writes each side, by [`Req::screen`](crate::Req::screen) (its data side), and by a
+/// refused submit ([`RefusingKind`]), which answers a data client its Problem Details. A
+/// patch-making method answers no data, so it does not make one:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let page = || async { req.page(html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> }) };
+///     req.patch_or(html! { <p id={SavedId}>"Saved"</p> }, page).await
+/// }
+/// ```
+///
+/// (with the data side written, it compiles:)
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let doc = || html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> };
+///     req.patch_or_with_data(
+///         |action| async move { action.patch(html! { <p id={SavedId}>"Saved"</p> }) },
+///         || async { req.page(doc()) },
+///         || async { req.screen(&Saved { ok: true }, doc()) },
+///     )
+///     .await
+/// }
+/// ```
 #[cfg(feature = "json")]
 pub struct Mixed<T: ?Sized>(PhantomData<fn(&T)>);
 
@@ -797,11 +837,25 @@ impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Mixed<T> {}
     label = "this answer is said to be `{Self}`",
     note = "answer the data with req.screen(&data, page), or return `HtmlResult` (or `HtmlResult<Patches>`) from a handler whose route does not say `data`"
 )]
-pub trait PatchingKind: sealed::Kind {}
+pub trait PatchingKind: RefusingKind {}
 impl PatchingKind for AnyAnswer {}
 impl PatchingKind for Patches {}
+
+/// The kinds a refused submit answers as ([`Req::invalid`](crate::Req::invalid),
+/// [`Req::invalid_with`](crate::Req::invalid_with)): each kind a patch-making method makes
+/// ([`PatchingKind`]), and [`Mixed<T>`] (feature `json`), since a data client is answered the
+/// refusal's Problem Details, not data, so a handler whose success is
+/// [`Req::patch_or_with_data`](crate::Req::patch_or_with_data) refuses with them too.
+#[diagnostic::on_unimplemented(
+    message = "a refused submit cannot answer as `{Self}`: only req.screen, given the route's data, makes a `Screen<..>`",
+    label = "this answer is said to be `{Self}`",
+    note = "answer the data with req.screen(&data, page), or return `HtmlResult` (or `HtmlResult<Patches>`, or `HtmlResult<Mixed<T>>`) from a handler whose route does not say `data`"
+)]
+pub trait RefusingKind: sealed::Kind {}
+impl RefusingKind for AnyAnswer {}
+impl RefusingKind for Patches {}
 #[cfg(feature = "json")]
-impl<T: ?Sized> PatchingKind for Mixed<T> {}
+impl<T: ?Sized> RefusingKind for Mixed<T> {}
 
 /// Who an answer that sets a cookie can be for: [`ForOne`] alone.
 #[diagnostic::on_unimplemented(

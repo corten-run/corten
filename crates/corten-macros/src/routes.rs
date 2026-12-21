@@ -617,10 +617,15 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]),
                 )
             };
+            // The call's path and the handler point an error at `tool`; `__g`, the parameter it is
+            // given, keeps the span it is declared with, so it is found from a `macro_rules!`
+            // that passes `tool = ..` in.
             let body = if get {
                 q("::core::option::Option::None", &[])
             } else {
-                respan(q("::corten::agent::__route_body::<_, _, __A0>(&__A1, __g)", &[state_ty.clone(), handler.clone()]), *at)
+                let call = respan(q("::corten::agent::__route_body::<_, _, __A0>", std::slice::from_ref(&state_ty)), *at);
+                let handler = respan(q("&__A0", std::slice::from_ref(handler)), *at);
+                q("__A0(__A1, __g)", &[call, handler])
             };
             let mut tool_impl = q(
                 "#[automatically_derived]
@@ -638,7 +643,6 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                         <__A6 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
                     }
-                    fn __well_formed() -> bool { <__A6 as ::corten::json::ToJson>::__well_formed() }
                 }",
                 &[
                     ty.clone(),
@@ -1680,7 +1684,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             }
         }
     }
-    if let Some((_, at, idempotent)) = &serves.tool {
+    if let Some((_, at, _)) = &serves.tool {
         // An unstaged route reads no caller and no body; a tool's call goes through the stages.
         if serves.unstaged.is_some() {
             return err(
@@ -1700,9 +1704,6 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             return err(*at, "a route tool calls one handler: give a route with several writes no tool, or split it");
         }
         if writes.len() == 1 {
-            if !*idempotent {
-                return err(*at, "a route tool that writes says that a retried call is safe: tool(idempotent) = \"name\"");
-            }
             if serves.tool_output.is_none() {
                 return err(*at, "a route tool that writes names its output: tool_output = T");
             }
