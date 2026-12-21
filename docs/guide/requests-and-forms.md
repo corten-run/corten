@@ -329,7 +329,8 @@ mod url {
 ```
 
 `tool = "name"` makes a tool of the route's `GET`, read-only, or of its other method (`POST`,
-`PUT`, `PATCH` or `DELETE`, one per route). A write's tool is marked `idempotentHint` as one
+`PUT`, `PATCH` or `DELETE`, one per route); a route with a `get` and a write, a form's page and
+its submit, makes its tool of the write. A write's tool is marked `idempotentHint` as one
 `Tools::tool` adds is: when its input requires a `SubmitKey`, which the agent sends again on a
 retry, or when the route says `tool(idempotent) = "name"`, a write that a repeated call leaves as
 one call would (setting a value, not adding one). The route's doc comment is the tool's
@@ -337,9 +338,15 @@ description. The output is what the handler answers a data client: its `Json<T>`
 (`data = T`), or `Mixed<T>` from `req.patch_or_with_data`, the answer of a form that draws a page
 for a browser, a patch for the runtime and data for a tool, each also inside `Public` or
 `NoStore`; `tool_output = T` names it where the route has no `data`, and a handler that answers
-another type does not compile. Only `patch_or_with_data` makes a `Mixed<T>`: `patch_or` and
-`Action::patch` answer no data, so a handler that says `Mixed<T>` with them does not compile
-(`req.invalid` does: a refused submit answers a data client its Problem Details). Add the route to
+another type does not compile. Only `patch_or_with_data` makes a `Mixed<T>`, its data side a
+`Screen<T>` from `req.screen`: `patch_or` and `Action::patch` answer no data, and `req.screen`
+alone answers the runtime's read a whole page, so a handler that says `Mixed<T>` with them does
+not compile (`req.invalid` does: a refused submit answers a data client its Problem Details).
+A write tool's handler answers `Mixed<T>` rather than `Json<T>`, which would answer a browser
+that posted the form without JavaScript with JSON, or `Screen<T>`, which would answer the
+runtime's submit with a whole page where it applies a patch: each of a form's three clients
+gets its own answer from one handler. A route that says `data = T` takes a `get` that answers a
+`Screen<T>`, not a `Mixed<T>`. Add the route to
 the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
 the route.
 
@@ -355,10 +362,11 @@ refused as invalid before the route runs.
 
 The endpoint's `Tools<A>` decides who may call the endpoint at all
 ([JSON-only routes](app.md#json-only-routes)); the route finds its own caller, as it would for any client, from the
-MCP request's credentials: its headers go with the call, except those that frame, encode or
-negotiate the MCP request's own body and answer, and so do the client's address and the
-connection's value. So `Caller<T>`, `Option<Caller<T>>` and `Caller::find` read the same caller
-over MCP as over HTTP, and an area's middleware that refuses runs for the tool too. The app's own
+MCP request's headers: they go with the call as the endpoint's route received them, after the
+app's middleware and the endpoint's area's or API's, except those that frame, encode, describe
+(a digest, language or range) or negotiate the MCP request's own body and answer, and so do the
+client's address and the connection's value. So `Caller<T>`, `Option<Caller<T>>` and
+`Caller::find` read the same caller over MCP as over HTTP, and an area's middleware that refuses runs for the tool too. The app's own
 middleware runs twice for a call: once for the MCP request and once for the route's. A call's
 result is for its caller alone.
 
@@ -366,8 +374,11 @@ What the client sends is what the route's `Identify` reads. A route whose `Ident
 bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
 `Authorization`, the token the client got for the endpoint: that `Identify` checks its audience
 as it checks any token, and Corten neither widens it nor issues another, so the route takes a
-token issued for the endpoint's resource or refuses it. A route whose `Identify` reads a session
-cookie finds the caller only when the MCP request carries that cookie; an MCP client usually has
+token issued for the endpoint's resource or refuses it. An area's `Identify` that accepts the
+endpoint's audience accepts it on every route of that area, over plain HTTP as over MCP: a client
+holding a token for the endpoint can call each of them directly. Put the tools' routes in an area
+of their own, or check the audience in the route, when that reaches further than the tools. A
+route whose `Identify` reads a session cookie finds the caller only when the MCP request carries that cookie; an MCP client usually has
 none, and the route's sign-in refusal comes back as the endpoint's own 401, a `Bearer` challenge
 that a cookie route will not accept. Give such an action a route whose `Identify` reads a token,
 or keep a `Tools::tool` for it.
@@ -375,16 +386,19 @@ or keep a `Tools::tool` for it.
 A route that refuses its caller answers the call with the endpoint's own HTTP status, as the
 endpoint's `Tools<A>` does ([Choice 93](../design.md#choice-tool-caller)), so a client with no
 token learns where to get one: a `401` is the endpoint's `401` with the challenge the route sent
-(or the endpoint's own, for a caller sent to sign in), `resource_metadata` and the endpoint's
-scopes added under `Tools::authorization`; a `403` whose `Bearer` challenge says
-`error="insufficient_scope"` is the endpoint's `403` naming that scope. Any other status becomes
-the tool's failure, with the Problem Details `detail` the route answered as its message:
+(its `Bearer` one when it sent several, or the endpoint's own, for a caller sent to sign in),
+`resource_metadata` and the endpoint's scopes added under `Tools::authorization`, and
+`error="invalid_token"` when the request sent a bearer token and the endpoint's own `Tools<A>`
+found no caller by it (on an endpoint whose `Identify` accepted the token, the route's challenge
+names its own error or none, so a client does not fetch a new token for the same refusal); a
+`403` whose `Bearer` challenge says `error="insufficient_scope"` is the endpoint's `403` naming
+that scope. Any other status becomes the tool's failure, with the Problem Details `detail` the route answered as its message:
 
 | Route status | Tool error |
 | --- | --- |
 | `403` | `Forbidden` |
 | `409`, `410`, `412`, `429` | `Refused` (with `Retry-After` for `429`) |
-| `502`, `503`, `504` | `Upstream` |
+| `502`, `503`, `504` | `Upstream` (with `Retry-After` for `503`) |
 | A redirect, or another `4xx` | `Invalid` |
 | Any other status | `Internal` (logged, not sent) |
 
@@ -393,7 +407,12 @@ only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's int
 body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
 middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
 parse is the tool's internal error. The route's deadline bounds the call; the connection the MCP
-request came on keeps that request's deadline for shutdown, not the route's.
+request came on keeps that request's deadline for shutdown, not the route's. Of the route's
+answer the tool's reads its status, its body and, of its headers, `Content-Type`,
+`WWW-Authenticate` and a `429`'s or `503`'s `Retry-After`; a `Set-Cookie` the route sends is
+dropped. An MCP client is not the browser the route sets it for, and the endpoint's answer would
+set it for the endpoint's path, not the route's; an action whose result is a cookie, signing in,
+is no tool.
 
 A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
 cannot be a tool. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain for a tool

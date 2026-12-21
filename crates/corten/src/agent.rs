@@ -482,8 +482,9 @@ impl Head {
 /// What a route-derived tool's call ([`Tools::from_route`]) sends its route of the MCP request
 /// that asked for it, so the route's [`Identify`](crate::Identify), policy and middleware read
 /// the request as they would read one a client sent the route itself: what [`Head`] kept, every
-/// header but those that frame or negotiate the MCP request's own body and answer
-/// ([`forwarded`]), and the app's routes to send it through. Nothing else of the MCP request's
+/// header the endpoint's route received (as the app's middleware and the endpoint's area's or
+/// API's left them) but those that frame, describe or negotiate the MCP request's own body and
+/// answer ([`forwarded`]), and the app's routes to send it through. Nothing else of the MCP request's
 /// extensions: what Corten's stages put there (its caller, once found, its signal, its matched
 /// path) is that request's, and the route's request gets its own. Made only for a call that
 /// reaches a route tool.
@@ -513,19 +514,25 @@ impl Forward {
     }
 }
 
-/// Whether a header of the MCP request goes to a route-derived tool's route: not one that frames
-/// or codes its body, negotiates or makes its answer conditional, manages its connection, or is
-/// MCP's or Corten's runtime's own. The route's request says `Accept: application/json` and its
-/// own body's type and length instead.
+/// Whether a header of the MCP request goes to a route-derived tool's route: not one that frames,
+/// codes or describes its body (its digest, language or range: the route's body is another),
+/// negotiates or makes its answer conditional, manages its connection, or is MCP's or Corten's
+/// runtime's own. The route's request says `Accept: application/json` and its own body's type and
+/// length instead.
 fn forwarded(name: &HeaderName) -> bool {
     !matches!(
         name.as_str(),
         "accept"
             | "accept-encoding"
             | "connection"
+            | "content-digest"
             | "content-encoding"
+            | "content-language"
             | "content-length"
+            | "content-md5"
+            | "content-range"
             | "content-type"
+            | "digest"
             | "expect"
             | "if-match"
             | "if-modified-since"
@@ -539,6 +546,7 @@ fn forwarded(name: &HeaderName) -> bool {
             | "prefer"
             | "proxy-connection"
             | "range"
+            | "repr-digest"
             | "te"
             | "trailer"
             | "transfer-encoding"
@@ -1181,7 +1189,8 @@ async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -
 
 /// A route's failure, read from its head and, for its Problem Details `detail` (at most
 /// [`PROBLEM_LIMIT`]), its body. A 401 is the endpoint's own 401 ([`Ran::Unauthorized`]) with the
-/// challenge the route sent when Corten can read it (one [`crate::Refused::unauthorized`] wrote), so
+/// challenge the route sent when Corten can read it (one [`crate::Refused::unauthorized`] wrote),
+/// its `Bearer` one when it sent several, since an MCP client gets a bearer token, so
 /// a client without a token learns where to get one, and a 403 whose `Bearer` challenge says
 /// `error="insufficient_scope"` is the endpoint's 403 for that scope, as a closure tool's
 /// [`ToolError::InsufficientScope`] is (both HTTP statuses, as `docs/design.md#choice-tool-caller`
@@ -1199,7 +1208,20 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
     };
     let mut challenges = parts.headers.get_all(header::WWW_AUTHENTICATE).iter().filter_map(crate::Challenge::read);
     match parts.status {
-        StatusCode::UNAUTHORIZED => Ran::Unauthorized(Box::new(Unauthorized { challenge: challenges.next(), message: detail })),
+        StatusCode::UNAUTHORIZED => {
+            // The first `Bearer` challenge, or else the first readable one.
+            let mut first = None;
+            let challenge = loop {
+                match challenges.next() {
+                    Some(challenge) if challenge.is_bearer() => break Some(challenge),
+                    Some(challenge) => {
+                        first.get_or_insert(challenge);
+                    }
+                    None => break first,
+                }
+            };
+            Ran::Unauthorized(Box::new(Unauthorized { challenge, message: detail }))
+        }
         StatusCode::FORBIDDEN => {
             match challenges
                 .find(|challenge| challenge.is_bearer() && challenge.get("error").as_deref() == Some("insufficient_scope"))
@@ -1214,13 +1236,15 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
 
 /// A route's failure as its tool's, by its status (but a 401, and a 403 for a scope,
 /// [`route_refusal`]), with the Problem Details `detail` the route answered a data client with as the
-/// message, or the status's reason: 409, 410, 412 and 429 (with its `Retry-After`) a state that
-/// moved on; 403 a caller the route refused, as it found it from the forwarded request; 502, 503
-/// and 504 a service it calls; a redirect no result; another 4xx an argument the agent corrects;
-/// anything else the route's internal error, logged, not sent.
+/// message, or the status's reason: 409, 410, 412 and 429 a state that moved on; 403 a caller the
+/// route refused, as it found it from the forwarded request; 502, 503 and 504 a service it calls;
+/// a redirect no result; another 4xx an argument the agent corrects; anything else the route's
+/// internal error, logged, not sent. A 429's or a 503's `Retry-After`, which says when to try
+/// again for both (RFC 9110, 10.2.3), is kept in the message, the one place a tool's failure
+/// can say it.
 fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: Option<String>) -> ToolError {
     let mut message = detail.unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed").to_owned());
-    if status == StatusCode::TOO_MANY_REQUESTS {
+    if matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) {
         if let Some(retry_after) = retry_after.and_then(|value| value.to_str().ok()) {
             message.push_str("; Retry-After: ");
             message.push_str(retry_after);
@@ -2431,15 +2455,21 @@ impl<A: Send + 'static> Tools<A> {
                 return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
             }
         };
-        self.refused_caller(Value::Null, status, message, challenge, retry_after, headers)
+        let invalid = status == StatusCode::UNAUTHORIZED && sent_bearer(headers);
+        self.refused_caller(Value::Null, status, message, challenge, retry_after, invalid)
     }
 
     /// The endpoint's 401 for a route tool's route that refused its caller as unknown: with the
-    /// challenge the route sent, completed as the endpoint's are, or the endpoint's own.
+    /// challenge the route sent, completed as the endpoint's are, or the endpoint's own. It names a
+    /// bearer token the request sent invalid only when the endpoint's own `Identify` did not accept
+    /// the request: one it accepted is valid for the endpoint, and a client told otherwise would
+    /// get a new token, then the same refusal, again (a route that holds it invalid says
+    /// `error="invalid_token"` in its own challenge, which is kept).
     fn unauthorized(&self, id: Value, unauthorized: Unauthorized, headers: &HeaderMap) -> Response {
         let Unauthorized { challenge, message } = unauthorized;
         let challenge = challenge.map_or_else(|| self.own_challenge(), |challenge| self.completed(challenge));
-        self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, headers)
+        let invalid = !self.checked && sent_bearer(headers);
+        self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, invalid)
     }
 
     /// The endpoint's own challenge, for a caller with no scheme to name (one sent to sign in): its
@@ -2468,7 +2498,9 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// A refusal of who is asking, at its status, with its message or the status's, its challenge
-    /// and its wait: for the message `id`, `null` when its body was not read.
+    /// and its wait: for the message `id`, `null` when its body was not read. A 401's `Bearer`
+    /// challenge that names no error says `error="invalid_token"` when `invalid`: the request sent
+    /// a bearer token ([`sent_bearer`]) that was refused.
     fn refused_caller(
         &self,
         id: Value,
@@ -2476,7 +2508,7 @@ impl<A: Send + 'static> Tools<A> {
         message: Option<&str>,
         challenge: Option<crate::Challenge>,
         retry_after: Option<&HeaderValue>,
-        headers: &HeaderMap,
+        invalid: bool,
     ) -> Response {
         let message = message.unwrap_or(match status {
             StatusCode::UNAUTHORIZED => "unauthorized",
@@ -2486,7 +2518,7 @@ impl<A: Send + 'static> Tools<A> {
         });
         let mut res = rpc_error(id, status, -32001, message.into());
         if let Some(mut challenge) = challenge {
-            if status == StatusCode::UNAUTHORIZED && challenge.is_bearer() && sent_bearer(headers) {
+            if status == StatusCode::UNAUTHORIZED && challenge.is_bearer() && invalid {
                 challenge = challenge.or_param("error", "invalid_token");
             }
             res.headers_mut().insert(header::WWW_AUTHENTICATE, challenge.value().clone());
@@ -2969,7 +3001,8 @@ mod tests {
     }
 
     /// Writes each path it sees into the list; with `deny` (the area's), refuses one that says
-    /// `x-deny`, refuses one that says `x-scope` for a scope its token lacks, and spoils the
+    /// `x-deny`, refuses one that says `x-scope` for a scope its token lacks, refuses one that
+    /// says `x-unknown` as unknown with a `Basic` challenge and then a `Bearer` one, and spoils the
     /// answer to one that says `x-garble` (JSON that does not parse) or `x-text` (not JSON).
     struct Seen(SeenPaths, bool);
 
@@ -2980,10 +3013,17 @@ mod tests {
             if !self.1 {
                 return next.run(req).await;
             }
-            let [deny, scope, garble, text] =
-                ["x-deny", "x-scope", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
+            let [deny, scope, unknown, garble, text] =
+                ["x-deny", "x-scope", "x-unknown", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
             if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
+            }
+            if unknown {
+                let mut res = StatusCode::UNAUTHORIZED.into_response();
+                for challenge in [r#"Basic realm="area""#, r#"Bearer realm="area""#] {
+                    res.headers_mut().append(header::WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+                }
+                return res;
             }
             if scope {
                 let mut res = StatusCode::FORBIDDEN.into_response();
@@ -3239,6 +3279,70 @@ mod tests {
         }
     }
 
+    /// A route's 401 that sends several challenges is the endpoint's 401 with its `Bearer` one,
+    /// the scheme an MCP client's token has. It names the bearer token sent invalid only on an
+    /// endpoint that did not accept it: on one whose own `Identify` found the caller by that token,
+    /// the token is valid for the endpoint, so the route's challenge goes as the route sent it.
+    #[tokio::test]
+    async fn a_route_s_401_names_a_token_invalid_only_where_the_endpoint_did_not_accept_it() {
+        let challenges = |router: Router| async move {
+            let req = Request::post("/mcp")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer ada")
+                .header("x-unknown", "1");
+            let body = call("derived.get", json!({ "id": "1" }));
+            let (status, headers, body) = send(&router, req.body(Body::from(body.to_string())).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            headers.get_all("www-authenticate").iter().map(|value| value.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        // An endpoint for anyone found no caller: the token the route refused is named invalid.
+        let (anyone, _, _) = derived_app(true);
+        assert_eq!(challenges(anyone).await, [r#"Bearer realm="area", error="invalid_token""#]);
+        // An endpoint whose `Identify` found `ada` by the token.
+        let tools = Tools::<crate::Caller<Agent>>::new("derived", "1.0").from_route::<derived_routes::DerivedItem>();
+        let area_seen = SeenPaths::default();
+        let checked = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+            .area(move |area| derived_routes::area(area, DerivedState("kept")).middleware(Seen(area_seen, true)))
+            .router();
+        assert_eq!(challenges(checked.clone()).await, [r#"Bearer realm="area""#]);
+        // The control: without the area's refusal, the same call reaches the route as `ada`.
+        let found = derived_rpc(&checked, call("derived.get", json!({ "id": "1" })), &[("authorization", "Bearer ada")]).await;
+        assert_eq!(found["result"]["structuredContent"]["value"], "ada kept 1 ", "{found}");
+    }
+
+    /// A route tool's call forwards the MCP request's headers but those that frame, code or
+    /// describe that request's own body (a digest, language or range of the JSON-RPC message
+    /// would be wrong of the route's body), negotiate or condition its answer, or are MCP's or
+    /// Corten's runtime's own.
+    #[test]
+    fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
+        let (parts, ()) = Request::post("/mcp").body(()).unwrap().into_parts();
+        let mut sent = HeaderMap::new();
+        for (name, value) in [
+            ("authorization", "Bearer ada"),
+            ("cookie", "session=1"),
+            ("accept-language", "fr"),
+            ("x-trace", "7"),
+            ("content-digest", "sha-256=:AAAA:"),
+            ("repr-digest", "sha-256=:AAAA:"),
+            ("digest", "SHA-256=AAAA"),
+            ("content-md5", "AAAA"),
+            ("content-range", "bytes 0-1/2"),
+            ("content-language", "fr"),
+            ("content-type", "application/json"),
+            ("content-length", "2"),
+            ("if-none-match", "\"1\""),
+            ("mcp-session-id", "s"),
+            ("corten-mode", "data"),
+        ] {
+            sent.append(HeaderName::from_static(name), HeaderValue::from_static(value));
+        }
+        let forward = Forward::of(&Head::of(&parts), &sent);
+        let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["accept-language", "authorization", "cookie", "x-trace"]);
+    }
+
     async fn macro_save(crate::Json(body): crate::Json<DerivedBody>) -> crate::JsonResult<DerivedValue> {
         Ok(crate::Json(DerivedValue { value: body.note }))
     }
@@ -3305,7 +3409,7 @@ mod tests {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         ];
         for (status, expected) in cases {
-            let error = route_failure(status, (status == StatusCode::TOO_MANY_REQUESTS).then_some(&retry_after), None);
+            let error = route_failure(status, Some(&retry_after), None);
             match (expected, error) {
                 ("invalid", ToolError::Invalid(message)) => {
                     if status.is_redirection() {
@@ -3317,9 +3421,11 @@ mod tests {
                         assert_eq!(message, "Too Many Requests; Retry-After: 7");
                     }
                 }
-                ("forbidden", ToolError::Forbidden(_))
-                | ("upstream", ToolError::Upstream(_))
-                | ("internal", ToolError::Internal(_)) => {}
+                ("upstream", ToolError::Upstream(message)) => {
+                    let wait = if status == StatusCode::SERVICE_UNAVAILABLE { "; Retry-After: 7" } else { "" };
+                    assert_eq!(message, format!("{}{wait}", status.canonical_reason().unwrap()));
+                }
+                ("forbidden", ToolError::Forbidden(_)) | ("internal", ToolError::Internal(_)) => {}
                 (expected, error) => panic!("{status} mapped to {error:?}, expected {expected}"),
             }
         }

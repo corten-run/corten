@@ -4055,10 +4055,11 @@ impl Req {
 
     /// [`Req::patch_or_with`] with a third side, `data`, for a client that asks for JSON (a
     /// route-derived MCP tool's call, `corten::agent::Tools::from_route`): the runtime's read gets
-    /// the part, a browser without JavaScript the page, and a data client the screen `data` makes
-    /// with [`Req::screen`], whose data it reads. Only the side the request asks for runs. The
-    /// answer is a [`crate::Mixed`], which a route's `tool_output` can name; a `patch_or` answer
-    /// stays a patch, never a screen.
+    /// the part, a browser without JavaScript the page, and a data client the [`crate::Screen`]
+    /// `data` makes with [`Req::screen`], whose data it reads. Only the side the request asks for
+    /// runs. The answer is a [`crate::Mixed`], which a route's `tool_output` can name; a
+    /// `patch_or` answer stays a patch, never a screen, and `req.screen` alone, a page for the
+    /// runtime's read, makes no `Mixed`.
     ///
     /// ```
     /// use corten::prelude::*;
@@ -4108,12 +4109,12 @@ impl Req {
         G: FnOnce() -> PageFut,
         PageFut: Future<Output = crate::Result<HtmlResponse<For>>>,
         D: FnOnce() -> DataFut,
-        DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>>,
+        DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::Screen<T>>>>,
     {
         if let Some(action) = self.action() {
             part(action).await.map(HtmlResponse::of)
         } else if self.mode == Mode::Data {
-            data().await
+            data().await.map(HtmlResponse::of)
         } else {
             page().await.map(HtmlResponse::of)
         }

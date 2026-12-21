@@ -585,9 +585,9 @@ pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 /// The kind of a handler's answer that is a patch for the runtime, a page for a browser without
 /// JavaScript, and a screen of `T` for a data client (a route-derived MCP tool's call, whose
 /// `tool_output` it can be): made by [`Req::patch_or_with_data`](crate::Req::patch_or_with_data),
-/// which writes each side, by [`Req::screen`](crate::Req::screen) (its data side), and by a
-/// refused submit ([`RefusingKind`]), which answers a data client its Problem Details. A
-/// patch-making method answers no data, so it does not make one:
+/// which writes each side (its data side a [`Screen<T>`] from [`Req::screen`](crate::Req::screen)),
+/// and by a refused submit ([`RefusingKind`]), which answers a data client its Problem Details.
+/// A patch-making method answers no data, so it does not make one:
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -625,6 +625,53 @@ pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 ///     .await
 /// }
 /// ```
+///
+/// Nor does `req.screen` alone, which answers a whole page to the runtime's read while `Mixed`
+/// says that read gets a patch:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Saved { ok: bool }
+///
+/// async fn save(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     req.screen(&Saved { ok: true }, html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> })
+/// }
+/// ```
+///
+/// A route that says `data = T` takes a `get` that answers a [`Screen<T>`], not a `Mixed<T>`: a
+/// screen's data is what the runtime's read gets too, which a `Mixed` answers with a patch.
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// pub struct Saved { ok: bool }
+///
+/// #[derive(Id)]
+/// struct SavedId;
+///
+/// #[corten::routes]
+/// pub mod url {
+///     #[route("/saved", get = saved, data = Saved)]
+///     pub struct Shown;
+/// }
+///
+/// async fn saved(req: Req) -> HtmlResult<Mixed<Saved>> {
+///     let doc = || html! { <html><head><title>"Saved"</title><Corten /></head><body><main>"Saved"</main></body></html> };
+///     req.patch_or_with_data(
+///         |action| async move { action.patch(html! { <p id={SavedId}>"Saved"</p> }) },
+///         || async { req.page(doc()) },
+///         || async { req.screen(&Saved { ok: true }, doc()) },
+///     )
+///     .await
+/// }
+///
+/// fn main() {
+///     let _ = url::router();
+/// }
+/// ```
 #[cfg(feature = "json")]
 pub struct Mixed<T: ?Sized>(PhantomData<fn(&T)>);
 
@@ -635,8 +682,6 @@ pub struct Mixed<T: ?Sized>(PhantomData<fn(&T)>);
 pub trait ScreenKind<U: ?Sized>: sealed::Kind {}
 impl<U: ?Sized> ScreenKind<U> for AnyAnswer {}
 impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Screen<T> {}
-#[cfg(feature = "json")]
-impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Mixed<T> {}
 
 /// The kinds the methods that answer a patch make ([`Action::patch`](crate::Action::patch),
 /// [`Action::patch_with_status`](crate::Action::patch_with_status), [`Req::patch_or`](crate::Req::patch_or),

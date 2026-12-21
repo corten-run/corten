@@ -5131,8 +5131,6 @@ pub mod __private {
     )]
     pub trait ScreenOf<D: ?Sized> {}
     impl<D: ?Sized> ScreenOf<D> for crate::answer::Screen<D> {}
-    #[cfg(feature = "json")]
-    impl<D: ?Sized> ScreenOf<D> for crate::answer::Mixed<D> {}
 
     /// `data = D`: the route's `get` handler answers a screen of `D` ([`ScreenOf`]). A `const`
     /// with nothing to run: the bounds are the check, at the handler's name in `#[route(..)]`.
