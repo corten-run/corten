@@ -149,7 +149,7 @@ stays declares its fields with a first value (`status = 0;`, which TypeScript 7 
 the constructor writes only through `Fields`) and writes them only through `Fields`, as the
 runtime's two classes do. For a function called with `new` and a call with more
 arguments than a function reading `arguments` declares, 6.x accepts these in JavaScript and
-7.0.2 refuses them; use a class and a rest parameter (`...rest`) instead. A value whose type
+7.1.2 refuses them; use a class and a rest parameter (`...rest`) instead. A value whose type
 nothing fixes (`new Promise((resolve) => ..)`, a type parameter no argument decides) is `any` in
 JavaScript and `unknown` in TypeScript: give it one (`/** @type {Promise<boolean>} */`). TypeScript
 source would also need a pass that removes TypeScript's syntax before a browser could run the

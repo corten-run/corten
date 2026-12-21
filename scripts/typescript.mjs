@@ -2,8 +2,8 @@
 // source virtual so checks of fixture text never write files or read an app's config.
 // The API is unstable, held to the exact compiler pin: docs/design.md#choice-handlers-checked-where-called.
 import { resolve, basename } from "node:path";
-import { API } from "typescript/unstable/sync";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
+import { API } from "typescript/sync";
+import { createFileSystem } from "typescript/fs";
 import { version } from "typescript";
 
 console.log(`TypeScript AST checks: ${version}`);
@@ -12,7 +12,7 @@ console.log(`TypeScript AST checks: ${version}`);
  * @template T
  * @param {string} file
  * @param {string} text
- * @param {(source: import("typescript/unstable/ast").SourceFile) => T} inspect
+ * @param {(source: import("typescript/ast").SourceFile) => T} inspect
  * @returns {T}
  */
 export function parse(file, text, inspect) {
@@ -23,23 +23,22 @@ export function parse(file, text, inspect) {
  * Parse a scan in one native process and snapshot, keeping files with the same basename distinct.
  * @template T
  * @param {{ file: string, text: string }[]} files
- * @param {(file: string, text: string, source: import("typescript/unstable/ast").SourceFile) => T} inspect
+ * @param {(file: string, text: string, source: import("typescript/ast").SourceFile) => T} inspect
  * @returns {T[]}
  */
 export function parseFiles(files, inspect) {
   const root = resolve("work", "typescript-parser").replaceAll("\\", "/");
   const config = `${root}/tsconfig.json`;
   const paths = files.map(({ file }, index) => `${index}/${basename(file)}`);
-  const api = new API({
-    fs: createVirtualFileSystem({
-      [config]: JSON.stringify({ compilerOptions: { allowJs: true, noLib: true, types: [] }, files: paths }),
-      ...Object.fromEntries(files.map(({ text }, index) => [`${root}/${paths[index]}`, text])),
-    }),
-  });
+  const fileSystem = createFileSystem([
+    [config, JSON.stringify({ compilerOptions: { allowJs: true, noLib: true, types: [] }, files: paths })],
+    ...files.map(({ text }, index) => [`${root}/${paths[index]}`, text]),
+  ]);
+  const api = new API();
   try {
-    const snapshot = api.updateSnapshot({ openProjects: [config] });
+    const snapshot = api.createSnapshot({ fileSystem, openProjects: [config] });
     try {
-      const project = snapshot.getProject(config);
+      const project = snapshot.getConfiguredProject(config);
       return files.map(({ file, text }, index) => {
         const parsed = project?.program.getSourceFile(`${root}/${paths[index]}`);
         if (!parsed) throw new Error(`TypeScript did not parse ${file}`);

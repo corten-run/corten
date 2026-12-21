@@ -1,0 +1,1 @@
+- Framework tooling now pins TypeScript 7.1.2 for script checks.

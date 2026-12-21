@@ -198,7 +198,7 @@ with a test that drives an example through it (surface rule 6, below).
       script, calls `document.modelContext.registerTool(tool, { signal })`, so the tool goes
       away with the component. On a plain page the tool was listed after the call, answered a
       call with what its `execute` returned, and was gone once the signal aborted. Nothing in
-      Corten needs to change for that. TypeScript 7.0.2's DOM types have no `modelContext`, so
+      Corten needs to change for that. TypeScript 7.1.2's DOM types have no `modelContext`, so
       the script declares it or casts `document`.
    2. A form as a tool: a `<form>` with `toolname` and `tooldescription`, which are plain
       attributes to `html!`, is listed as a tool with no script. The browser writes the tool's
