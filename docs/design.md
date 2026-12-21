@@ -18344,7 +18344,7 @@ rules something out.
     has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
     `04f5ef19fa` change only how views are checked and written at startup, not the path a call
     takes, so they were not counted again; card-market's item view document as `resources/read`
-    returns it at `ece4daa6a0` is 26,054 bytes, 9,894 gzipped, and
+    returns it at `6be93b6430` is 26,220 bytes, 9,967 gzipped, and
     `examples/card-market/smoke.mjs` draws it in a host made with
     `@modelcontextprotocol/ext-apps` 2.2.0's `AppBridge`, behind a sandbox proxy on a second
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the

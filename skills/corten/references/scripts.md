@@ -394,7 +394,8 @@ array's `at()`, so check what it gives), `get(key)`, `of`, `indexOf`, `push`, `r
 
 An MCP tool's view (`agent::Ui::view(name, origin, components, document)`, given to
 `Tools::ui` with `.shows("items.get")`) is one document Corten writes from an `html!` document
-(starting `<!DOCTYPE html>`, or the view would draw in quirks mode) as the app starts: its components' stylesheets and the scripts its render used inline, and a policy
+(starting `<!DOCTYPE html>`, or the view would draw in quirks mode) as the app starts: its
+components' stylesheets and the scripts its render used inline, and a policy
 that loads nothing. The host reads it before any call, so the server draws a shell (labels, an
 empty `<tbody>`, a `<template>` row of a `#[component(view)]`) and the script fills it from the
 result. Its scripts import `corten/host` (and `corten`, `corten/views`, by name only), export

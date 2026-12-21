@@ -3479,7 +3479,7 @@ is not a `data:` URL, or an `@import`, named by its component; and a stylesheet 
 reads them before it checks the hashes, so a component saved with Windows line ends runs. A
 script with a top-level `await` is not refused (Corten does not parse scripts) but stops the
 document's other scripts, so keep `await` inside its functions. Card-market's item view
-(`views::ITEM_APP`) is 26,054 bytes, 9,894 gzipped, as `resources/read` returned it at `ece4daa6a0`.
+(`views::ITEM_APP`) is 26,220 bytes, 9,967 gzipped, as `resources/read` returned it at `6be93b6430`.
 
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
