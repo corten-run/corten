@@ -3478,13 +3478,19 @@ that none of the listed components has; a handler that takes a format, a field o
 progress, whose modules a view does not hold; a script that imports another module than `corten`,
 `corten/host` and `corten/views`, imports from them other than by name, or exports other than
 `export function` and `export async function`; an element that loads a URL (`<link>`,
-`<iframe>`, an `<img src>` or the `href` of SVG's `<image>`, `<feImage>` or `<use>`, other than
-a `data:` URL or, for an `href`, `#id`) or has a `style` attribute; a mark only the whole runtime
-reads, however it was written; a component's stylesheet with a `url(..)` or `image-set(..)` that
-is not a `data:` URL or `#id`, or an `@import`, named by its component, and an SVG presentation
-attribute (`fill`, `clip-path` and the rest) with such a `url(..)`, each read as the browser reads
-CSS (`\75 rl(` is a `url(`, a comment or a string is not); and a stylesheet or script with
-`</script`, `</style`, `<!--` or a NUL in it. Line ends are written as `\n`, as the HTML parser
+`<iframe>`, an `<img src>`, any candidate of a `srcset`, a `poster`, the old `background` of a
+`<table>` or its cells, or an `href` on anything but `<a>` and `<area>`, such as SVG's `<image>`,
+`<feImage>` or `<use>`, other than a `data:` URL or, for an `href`, `#id`) or has a `style`
+attribute; a mark only the whole runtime reads, however it was written; a component's stylesheet
+with a `url(..)` or `image-set(..)` that is not a `data:` URL or a reference to the document's own
+element (`url(#id)`), or an `@import`, named by its component, and an SVG presentation attribute
+(`fill`, `clip-path` and the rest) with such a `url(..)`, each read as the browser reads CSS
+(`\75 rl(` is a `url(`, a comment or a string is not); a named character reference other than
+`&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in those attributes (write the character, or a
+numeric reference such as `&#40;`); and a stylesheet or script with `</script`, `</style`, `<!--`
+or a NUL in it. Markup is read as the browser's HTML parser reads it; what it reads as text in
+HTML but as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
+`<noscript>`) is read both ways, so markup written into such text is refused if it would load. Line ends are written as `\n`, as the HTML parser
 reads them before it checks the hashes, so a component saved with Windows line ends runs. A
 script with a top-level `await` is not refused (Corten does not parse scripts) but stops the
 document's other scripts, so keep `await` inside its functions. Card-market's item view

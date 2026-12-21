@@ -855,12 +855,18 @@ impl Ui {
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
     /// `corten/views` (or imports from them other than by name), or exports other than
     /// `export function` and `export async function`, an element that loads from a URL (a `src`,
-    /// `srcset` or `poster`, or the `href` of SVG's `image`, `feImage` and `use`, that is not a
-    /// `data:` URL, or for an `href` a `#id`) or a `style` attribute, a `url(..)` in a stylesheet
-    /// or an SVG presentation attribute (`fill`, `clip-path` and the rest) or an `image-set(..)`
-    /// image in a stylesheet that is not a `data:` URL or a `#id`, and a stylesheet's `@import`
-    /// (each read as CSS Syntax reads it, so `\75 rl(` is a `url(`), and a stylesheet or script
-    /// with `</script`, `</style`, `<!--` or a NUL in it.
+    /// a `poster`, a `background`, any candidate of a `srcset`, or an `href` on any element but
+    /// `<a>` and `<area>`, as on SVG's `image`, `feImage` and `use`, that is not a `data:` URL, or
+    /// for an `href` a `#id`) or a `style` attribute, a `url(..)` in a stylesheet or an SVG
+    /// presentation attribute (`fill`, `clip-path` and the rest) or an `image-set(..)` image in a
+    /// stylesheet that is neither a `data:` URL nor a reference to the document's own element
+    /// (`url(#id)`), a stylesheet's `@import` (each read as CSS Syntax reads it, so `\75 rl(` is
+    /// a `url(`), a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and
+    /// `&apos;` in an attribute that loads or a presentation attribute (write the character or a
+    /// numeric reference), and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL
+    /// in it. Markup is read as the HTML tokenizer reads it, and what it reads as text in HTML and
+    /// as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
+    /// `<noscript>`, a `<![CDATA[`) is read both ways.
     /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
     /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
     /// every script of the document: keep `await` inside functions.

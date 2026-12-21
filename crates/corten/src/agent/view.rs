@@ -252,8 +252,10 @@ fn whole_only() -> impl Iterator<Item = (Option<&'static str>, Option<&'static s
     })
 }
 
-/// Elements whose text is not markup, which the scan skips to their end tag.
-const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title", "xmp", "noembed", "noframes"];
+/// Elements whose content the HTML parser reads as text to their end tag in an HTML document,
+/// and as markup inside an `<svg>` or a `<math>` (where `<title>` is SVG's, which holds HTML).
+/// A `<noscript>` is text since a view runs scripts. The scan reads their content both ways.
+const TEXT_IN_HTML: &[&str] = &["textarea", "title", "xmp", "noembed", "noframes", "noscript"];
 
 /// The attributes whose value is a URL, as `html!` reads them.
 const URL_ATTRS: &[&str] = corten_macros::__url_attrs!();
@@ -262,22 +264,72 @@ const URL_ATTRS: &[&str] = corten_macros::__url_attrs!();
 const URL_PRESENTATION: &[&str] =
     &["clip-path", "cursor", "fill", "filter", "marker-end", "marker-mid", "marker-start", "mask", "stroke"];
 
-/// Whether `attr` (lowercase), one of [`URL_ATTRS`] on a `<tag>` (lowercase), loads what it
-/// names. A link's or a form's address, and the pings a followed link sends, are where the user
-/// goes, which the host opens (a form's post the policy refuses as it is sent); an `href` loads on
-/// SVG's `image`, `feImage` and `use`.
+/// Whether `attr` (lowercase) on a `<tag>` (lowercase) loads what it names: one of
+/// [`URL_ATTRS`], but a link's or a form's address and the pings a followed link sends, which are
+/// where the user goes and the host opens (a form's post the policy refuses as it is sent), and
+/// the obsolete `background` of `<body>`, `<table>` and its rows and cells, which `html!` does not
+/// read as a URL and the scan reads on any element. An `href` loads on any element but a link
+/// (`<a>`, `<area>`): SVG's `image`, `feImage` and `use`, and the gradients, patterns and paths
+/// that name another document's.
 fn loads(tag: &str, attr: &str) -> bool {
-    URL_ATTRS.contains(&attr)
-        && match attr {
-            "href" | "xlink:href" => matches!(tag, "image" | "feimage" | "use"),
-            "action" | "formaction" | "ping" => false,
-            _ => true,
+    match attr {
+        "href" | "xlink:href" => !matches!(tag, "a" | "area"),
+        "action" | "formaction" | "ping" => false,
+        "background" => true,
+        _ => URL_ATTRS.contains(&attr),
+    }
+}
+
+/// The URL in `read`, the value of `attr` (lowercase, one that [`loads`]), that the policy
+/// refuses: one that is not a `data:` URL, but for an `href` a `#` reference to an element of the
+/// document. Each candidate of a `srcset` is read.
+fn refused_url<'a>(attr: &str, read: &'a str) -> Option<&'a str> {
+    match attr {
+        "srcset" | "imagesrcset" => srcset_urls(read).into_iter().find(|url| !data_url(url)),
+        "href" | "xlink:href" => (!fine_url(read)).then_some(read),
+        _ => (!data_url(read)).then_some(read),
+    }
+}
+
+/// The URLs of a `srcset`'s candidates, as the HTML parser splits them: past spaces and commas a
+/// URL runs to the next space, and commas at its end end the candidate; otherwise its descriptors
+/// run to a comma outside parentheses.
+fn srcset_urls(value: &str) -> Vec<&str> {
+    let mut urls = Vec::new();
+    let mut rest = value;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            return urls;
         }
+        let end = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(',');
+        urls.push(url);
+        let ended = url.len() < end;
+        rest = &rest[end..];
+        if ended {
+            continue;
+        }
+        let mut in_parens = false;
+        let cut = rest
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '(' => in_parens = true,
+                    ')' => in_parens = false,
+                    ',' if !in_parens => return true,
+                    _ => {}
+                }
+                false
+            })
+            .map_or(rest.len(), |(at, _)| at);
+        rest = &rest[cut..];
+    }
 }
 
 /// An attribute's value as the HTML parser reads its character references, for what the scan
 /// checks: the five [`crate::view::escape_into`] writes, `&apos;` and the numeric ones (`&#117;`,
-/// `&#x75;`). Other named references are read as written.
+/// `&#x75;`). A value with another named reference is refused first ([`unread_reference`]).
 fn attribute_value(value: &str) -> Cow<'_, str> {
     if !value.contains('&') {
         return Cow::Borrowed(value);
@@ -313,124 +365,209 @@ fn reference(text: &str) -> Option<(char, usize)> {
     Some((c.unwrap_or('\u{fffd}'), len))
 }
 
-/// Refuses markup the document cannot hold, as the HTML tokenizer reads start tags (a quoted
-/// value is read to its own quote, comments are skipped): a mark only the whole runtime reads (a
-/// `<corten-live>`, a part to read again or now, `js/marks.js`'s `WHOLE_ONLY`), a `data-patch` form,
-/// an element that loads or styles (`<script>`, `<style>`, `<link>`, frames and embeds, `<base>`),
-/// a `style` attribute, an attribute of `html!`'s URL attributes that loads (`src`, `srcset`,
-/// `poster`, an `href` on SVG's `image`, `feImage` and `use`, [`loads`]) and is not a `data:` URL
-/// (or for an `href`, a `#` reference to an element of the document), and a presentation
-/// attribute whose `url(..)` [`css_loads`] refuses. The policy would refuse each in the host;
-/// here the app does not start.
+/// The first named character reference in `value` that [`attribute_value`] does not read, as
+/// written: the HTML parser reads some two thousand names (`&lpar;` is `(`), some without their
+/// `;`, which the scan does not hold, so it refuses a value with one rather than misread it.
+fn unread_reference(value: &str) -> Option<&str> {
+    value.match_indices('&').map(|(at, _)| &value[at..]).find_map(|rest| {
+        if !rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) || reference(rest).is_some() {
+            return None;
+        }
+        let name = 1 + rest[1..].bytes().take_while(u8::is_ascii_alphanumeric).count();
+        Some(&rest[..name + usize::from(rest[name..].starts_with(';'))])
+    })
+}
+
+/// Refuses markup the document cannot hold, read as the HTML tokenizer reads it (a quoted value
+/// is read to its own quote, a comment to its end, an end tag's attributes are read and dropped):
+/// a mark only the whole runtime reads (a `<corten-live>`, a part to read again or now,
+/// `js/marks.js`'s `WHOLE_ONLY`), a `data-patch` form, an element that loads or styles
+/// (`<script>`, `<style>`, `<link>`, frames and embeds, `<base>`), a `style` attribute, an
+/// attribute that loads ([`loads`]: `src`, each candidate of a `srcset`, `poster`, `background`,
+/// an `href` but a link's) a URL that is not a `data:` URL (or for an `href`, a `#` reference to
+/// an element of the document), a presentation attribute whose `url(..)` [`css_loads`] refuses,
+/// and in those a named character reference the scan does not read. The policy would refuse each
+/// in the host; here the app does not start.
+///
+/// What the tokenizer reads as text in an HTML document and as markup in an `<svg>` or a `<math>`
+/// ([`TEXT_IN_HTML`]'s content, a `<![CDATA[`) is read both ways, each reading on to the end:
+/// the scan does not follow which of the two the browser is in, so it refuses what either finds.
 fn refuse_markup(html: &str) -> Result<(), String> {
     let bytes = html.as_bytes();
-    let mut i = 0;
-    while let Some(n) = html[i..].find('<') {
-        i += n;
-        if html[i..].starts_with("<!--") {
-            i = html[i + 4..].find("-->").map_or(html.len(), |end| i + 4 + end + 3);
-            continue;
-        }
-        if !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
-            continue;
-        }
-        let start = i + 1;
-        let mut at = start;
-        while at < bytes.len() && !bytes[at].is_ascii_whitespace() && !matches!(bytes[at], b'/' | b'>') {
-            at += 1;
-        }
-        let tag = html[start..at].to_ascii_lowercase();
-        let mut attrs: Vec<(&str, &str)> = Vec::new();
-        loop {
-            while at < bytes.len() && (bytes[at].is_ascii_whitespace() || bytes[at] == b'/') {
-                at += 1;
-            }
-            if at >= bytes.len() || bytes[at] == b'>' {
-                at += 1;
+    // The `<`s a reading has gone from: a reading reads on from one the same way any other does.
+    let mut gone = vec![false; html.len()];
+    let mut readings = vec![0];
+    while let Some(mut i) = readings.pop() {
+        while let Some(n) = html.get(i..).and_then(|rest| rest.find('<')) {
+            i += n;
+            if std::mem::replace(&mut gone[i], true) {
                 break;
             }
-            let name_at = at;
-            while at < bytes.len() && !bytes[at].is_ascii_whitespace() && !matches!(bytes[at], b'=' | b'>' | b'/') {
-                at += 1;
+            let rest = &html[i..];
+            let letter = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_alphabetic);
+            if let Some(comment) = rest.strip_prefix("<!--") {
+                i += 4 + comment_end(comment);
+            } else if rest.starts_with("<![CDATA[") {
+                // Text to `]]>` in an `<svg>` or a `<math>`; in HTML a comment to `>`.
+                readings.push(past(html, i + 9, "]]>"));
+                i = past(html, i + 9, ">");
+            } else if rest.starts_with("</") && letter(i + 2) {
+                i = tag(html, i + 2).2;
+            } else if rest.starts_with("<!") || rest.starts_with("<?") || rest.starts_with("</") {
+                // A comment to `>` (`</>` is nothing).
+                i = past(html, i + 2, ">");
+            } else if letter(i + 1) {
+                let (name, attrs, end) = tag(html, i + 1);
+                refuse_tag(&name, &attrs)?;
+                if TEXT_IN_HTML.contains(&name.as_str()) {
+                    readings.push(end_tag(html, end, &name));
+                }
+                i = end;
+            } else {
+                i += 1;
             }
-            let name = &html[name_at..at];
+        }
+    }
+    Ok(())
+}
+
+/// Where what follows a comment's `<!--` ends as the HTML tokenizer reads it, past its end: at a
+/// `>` or `->` right after it, else at the first `-->` or `--!>`.
+fn comment_end(text: &str) -> usize {
+    if text.starts_with('>') {
+        return 1;
+    }
+    if text.starts_with("->") {
+        return 2;
+    }
+    let close = text.find("-->").map(|at| at + 3);
+    let bang = text.find("--!>").map(|at| at + 4);
+    close.into_iter().chain(bang).min().unwrap_or(text.len())
+}
+
+/// Where in `html` the first `end` at or after `from` ends, or its end.
+fn past(html: &str, from: usize, end: &str) -> usize {
+    html.get(from..).and_then(|rest| rest.find(end)).map_or(html.len(), |at| from + at + end.len())
+}
+
+/// Where the end tag of a `<{name}>` whose content is text starts, at or after `from`: `</` and
+/// its name in any case, then a space, `/` or `>`; another `</` is text.
+fn end_tag(html: &str, from: usize, name: &str) -> usize {
+    let bytes = html.as_bytes();
+    (from..html.len())
+        .find(|&j| {
+            bytes[j..].starts_with(b"</")
+                && bytes.get(j + 2..j + 2 + name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
+                && matches!(bytes.get(j + 2 + name.len()), Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
+        })
+        .unwrap_or(html.len())
+}
+
+/// The tag whose name starts at `at`, as the HTML tokenizer reads it: its name (lowercase), its
+/// attributes (a quoted value read to its own quote, a name that may start with `=`) and where it
+/// ends, past its `>`.
+fn tag(html: &str, mut at: usize) -> (String, Vec<(&str, &str)>, usize) {
+    let bytes = html.as_bytes();
+    let start = at;
+    while at < bytes.len() && !bytes[at].is_ascii_whitespace() && !matches!(bytes[at], b'/' | b'>') {
+        at += 1;
+    }
+    let name = html[start..at].to_ascii_lowercase();
+    let mut attrs: Vec<(&str, &str)> = Vec::new();
+    loop {
+        while at < bytes.len() && (bytes[at].is_ascii_whitespace() || bytes[at] == b'/') {
+            at += 1;
+        }
+        if at >= bytes.len() || bytes[at] == b'>' {
+            return (name, attrs, (at + 1).min(html.len()));
+        }
+        let name_at = at;
+        if bytes[at] == b'=' {
+            at += 1;
+        }
+        while at < bytes.len() && !bytes[at].is_ascii_whitespace() && !matches!(bytes[at], b'=' | b'>' | b'/') {
+            at += 1;
+        }
+        let attr = &html[name_at..at];
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let mut value = "";
+        if bytes.get(at) == Some(&b'=') {
+            at += 1;
             while at < bytes.len() && bytes[at].is_ascii_whitespace() {
                 at += 1;
             }
-            let mut value = "";
-            if bytes.get(at) == Some(&b'=') {
-                at += 1;
-                while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-                    at += 1;
+            match bytes.get(at) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let end = html[at + 1..].find(q as char).map_or(html.len(), |e| at + 1 + e);
+                    value = &html[at + 1..end];
+                    at = end + 1;
                 }
-                match bytes.get(at) {
-                    Some(&q @ (b'"' | b'\'')) => {
-                        let end = html[at + 1..].find(q as char).map_or(html.len(), |e| at + 1 + e);
-                        value = &html[at + 1..end];
-                        at = end + 1;
+                _ => {
+                    let v = at;
+                    while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'>' {
+                        at += 1;
                     }
-                    _ => {
-                        let v = at;
-                        while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'>' {
-                            at += 1;
-                        }
-                        value = &html[v..at];
-                    }
+                    value = &html[v..at];
                 }
             }
-            attrs.push((name, value));
         }
-        let has = |name: &str| attrs.iter().any(|(a, _)| a.eq_ignore_ascii_case(name));
-        if let Some(mark) = whole_only().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
+        attrs.push((attr, value));
+    }
+}
+
+/// Refuses the start tag `<{tag}>` with `attrs` when the document cannot hold it ([`refuse_markup`]).
+fn refuse_tag(tag: &str, attrs: &[(&str, &str)]) -> Result<(), String> {
+    let has = |name: &str| attrs.iter().any(|(a, _)| a.eq_ignore_ascii_case(name));
+    if let Some(mark) = whole_only().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
+        return Err(format!(
+            "it has a <{tag}>{}, which only the whole runtime reads, from the app's server: a view's document holds the handlers runtime and reaches no server",
+            mark.1.map(|a| format!(" with {a}")).unwrap_or_default()
+        ));
+    }
+    match tag {
+        "form" if has("data-patch") => {
+            return Err(
+                "it has a data-patch form, which posts to the app's server: in a view a write is a tool, called with call() from corten/host"
+                    .into(),
+            )
+        }
+        "script" | "style" | "link" | "iframe" | "frame" | "object" | "embed" | "base" | "portal" => {
             return Err(format!(
-                "it has a <{tag}>{}, which only the whole runtime reads, from the app's server: a view's document holds the handlers runtime and reaches no server",
-                mark.1.map(|a| format!(" with {a}")).unwrap_or_default()
+                "it has a <{tag}>, which its policy refuses: a view's document holds its one stylesheet and one script, from its components, and loads nothing"
+            ))
+        }
+        _ => {}
+    }
+    if has("style") {
+        return Err(format!(
+            "its <{tag}> has a style attribute, which its policy refuses: style it with its component's stylesheet (class={{..}}), or a custom property (style={{TOKEN.px(..)}})"
+        ));
+    }
+    for (attr, value) in attrs {
+        let attr = attr.to_ascii_lowercase();
+        let (loads, presentation) = (loads(tag, &attr), URL_PRESENTATION.contains(&attr.as_str()));
+        if !loads && !presentation {
+            continue;
+        }
+        if let Some(name) = unread_reference(value) {
+            return Err(format!(
+                "its <{tag}> has the character reference {name} in {attr}, which Corten does not read in what a view loads: write the character itself or a numeric reference (&#40; for \"(\")"
             ));
         }
-        match tag.as_str() {
-            "form" if has("data-patch") => {
-                return Err(
-                    "it has a data-patch form, which posts to the app's server: in a view a write is a tool, called with call() from corten/host"
-                        .into(),
-                )
-            }
-            "script" | "style" | "link" | "iframe" | "frame" | "object" | "embed" | "base" | "portal" => {
-                return Err(format!(
-                    "it has a <{tag}>, which its policy refuses: a view's document holds its one stylesheet and one script, from its components, and loads nothing"
-                ))
-            }
-            _ => {}
-        }
-        if has("style") {
-            return Err(format!(
-                "its <{tag}> has a style attribute, which its policy refuses: style it with its component's stylesheet (class={{..}}), or a custom property (style={{TOKEN.px(..)}})"
-            ));
-        }
-        for (attr, value) in &attrs {
-            let attr = attr.to_ascii_lowercase();
-            let read = attribute_value(value);
+        let read = attribute_value(value);
+        if let Some(url) = loads.then(|| refused_url(&attr, &read)).flatten() {
             let href = attr == "href" || attr == "xlink:href";
-            if loads(&tag, &attr) && !(data_url(&read) || (href && fine_url(&read))) {
-                return Err(format!(
-                    "its <{tag}> loads {read:?} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL{}",
-                    if href { " and a reference is to an element of the document (href=\"#id\")" } else { "" }
-                ));
-            }
-            if URL_PRESENTATION.contains(&attr.as_str()) {
-                if let Some(what) = css_loads(&read) {
-                    return Err(format!(
-                        "its <{tag}> loads {what} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL and a reference is to an element of the document (url(#id))"
-                    ));
-                }
-            }
+            return Err(format!(
+                "its <{tag}> loads {url:?} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL{}",
+                if href { " and a reference is to an element of the document (href=\"#id\")" } else { "" }
+            ));
         }
-        i = at.min(html.len());
-        if RAW_TEXT.contains(&tag.as_str()) {
-            let end = format!("</{tag}");
-            i = (i..html.len().saturating_sub(end.len() - 1))
-                .find(|&j| html.as_bytes()[j..j + end.len()].eq_ignore_ascii_case(end.as_bytes()))
-                .unwrap_or(html.len());
+        if let Some(what) = presentation.then(|| css_loads(&read)).flatten() {
+            return Err(format!(
+                "its <{tag}> loads {what} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL and a reference is to an element of the document (url(#id))"
+            ));
         }
     }
     Ok(())

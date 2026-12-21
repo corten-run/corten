@@ -300,6 +300,113 @@ fn markup_that_loads_or_styles_inline_is_refused() {
     assert!(written(&[], crate::raw(svg)).is_ok(), "{:?}", written(&[], crate::raw(svg)).err());
 }
 
+/// The markups of \`cases\` that a view's document is not refused for with an error that says its
+/// text, all of them, so a failure names each.
+fn not_refused<'a>(cases: &[(&'a str, &str)]) -> Vec<&'a str> {
+    cases
+        .iter()
+        .filter(|(markup, says)| !written(&[], crate::raw(*markup)).err().is_some_and(|error| error.contains(says)))
+        .map(|(markup, _)| *markup)
+        .collect()
+}
+
+/// The markups of \`fine\` a view's document is refused for, with the error.
+fn refused(fine: &[&str]) -> Vec<String> {
+    fine.iter().filter_map(|markup| written(&[], crate::raw(*markup)).err().map(|error| format!("{markup}: {error}"))).collect()
+}
+
+#[test]
+fn markup_read_as_text_in_html_and_as_elements_in_svg_is_read_both_ways() {
+    let missed = not_refused(&[
+        // In an <svg> a <textarea> or a <title> holds elements, which load.
+        (r#"<svg><textarea><image href="https://x.example/a.png"></image></textarea></svg>"#, "(href)"),
+        (r#"<svg><title><img src="https://x.example/a.png" alt=""></title></svg>"#, "(src)"),
+        (r#"<math><xmp><img src="https://x.example/a.png" alt=""></xmp></math>"#, "(src)"),
+        // In HTML they hold text to their end tag, which no comment or quote hides, and a
+        // <noscript> does too, since a view runs scripts.
+        (r#"<noscript><!--</noscript><img src="https://x.example/a.png" alt="">--></noscript>"#, "(src)"),
+        (r#"<textarea><a title="</textarea><img src='https://x.example/a.png' alt=''>"></textarea>"#, "(src)"),
+        // Read one way in HTML and the other in SVG, in one document.
+        (
+            r#"<title><!--</title><svg><title><img src="https://x.example/a.png" alt=""></title></svg>--></title>"#,
+            "(src)",
+        ),
+        // Only "</title" and a space, "/" or ">" ends one.
+        (r#"<title></titles a="</title><img src='https://x.example/a.png' alt=''>"></title>"#, "(src)"),
+        // In SVG a CDATA section is text to "]]>"; in HTML a comment to ">".
+        (r#"<svg><![CDATA[<a title="]]><img src="https://x.example/a.png" alt="">">]]></svg>"#, "(src)"),
+        (r#"<![CDATA[ x ]]><img src="https://x.example/a.png" alt="">"#, "(src)"),
+        // "<?" and "<!" start a comment to ">", and an end tag's quoted values are read.
+        (r#"<?<a title='><img src="https://x.example/a.png" alt="">'>"#, "(src)"),
+        (r#"<!x <a title='><img src="https://x.example/a.png" alt="">'>"#, "(src)"),
+        (r#"</x a="<b title='">'<img src="https://x.example/a.png" alt="">'>"#, "(src)"),
+        // An attribute's name may start with "=".
+        (r#"<p =' ><img src="https://x.example/a.png" alt="">'>x</p>"#, "(src)"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let fine = [
+        // An end tag's attributes are read and dropped, and what a comment or a value says is not markup.
+        r#"<p>x</p title='<img src="https://x.example/a.png" alt="">'><!-- <img src="/x"> -->"#,
+        r#"<svg><title>A chart</title><text>x</text></svg><textarea>&lt;img src="/x"&gt;</textarea>"#,
+    ];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn every_candidate_of_a_srcset_and_an_old_background_are_read() {
+    let missed = not_refused(&[
+        (r#"<img srcset="data:image/png;base64,AA 1x, https://x.example/a.png 2x" alt="">"#, "loads \"https://x.example/a.png\" (srcset)"),
+        (r#"<img srcset="data:image/png;base64,AA,, /a.png 2x" alt="">"#, "loads \"/a.png\" (srcset)"),
+        (r#"<img srcset="data:image/png;base64,AA (x, y), /a.png" alt="">"#, "loads \"/a.png\" (srcset)"),
+        (r#"<picture><source srcset="data:image/png;base64,AA 1x,/a.png 2x"><img alt=""></picture>"#, "(srcset)"),
+        (r#"<table background="https://x.example/a.png"><tr><td>x</td></tr></table>"#, "loads \"https://x.example/a.png\" (background)"),
+        (r#"<table><tr><td background="/a.png">x</td></tr></table>"#, "(background)"),
+        // An href loads on any element but a link.
+        (r#"<svg><linearGradient id="g" href="https://x.example/g.svg#g"></linearGradient></svg>"#, "(href)"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let fine = [
+        // A comma inside a URL is the URL's; only a space ends it.
+        r#"<img srcset="data:image/png;base64,AA 1x, data:image/png;base64,AB 2x" alt="">"#,
+        r#"<img srcset="data:image/svg+xml,a,b,https://x.example/a.png 2x" alt="">"#,
+        r#"<img srcset="" src="data:image/png;base64,AA" alt="">"#,
+        r#"<table background="data:image/png;base64,AA"><tr><td>x</td></tr></table>"#,
+        r##"<svg><linearGradient id="h" href="#g"></linearGradient><a href="https://cards.example/x"><text>x</text></a></svg>"##,
+    ];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn a_character_reference_the_scan_does_not_read_is_refused() {
+    let missed = not_refused(&[
+        (r#"<svg><rect fill="url&lpar;https://x.example/a.png)"></rect></svg>"#, "the character reference &lpar; in fill"),
+        (r#"<svg><rect mask="&bsol;75 rl(https://x.example/a.png)"></rect></svg>"#, "&bsol; in mask"),
+        // A reference without its ";" is read too, and none hides a candidate's end.
+        (r#"<svg><rect fill="&amp\75 rl(https://x.example/a.png)"></rect></svg>"#, "&amp in fill"),
+        (r#"<img srcset="data:image/png;base64,AA&NewLine;https://x.example/a.png 2x" alt="">"#, "&NewLine; in srcset"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let error = written(&[], crate::raw(r#"<svg><rect fill="url&lpar;#g)"></rect></svg>"#)).err().unwrap();
+    assert!(error.contains("write the character itself or a numeric reference"), "{error}");
+    // The references Corten writes, and numeric ones, are read; a link's address is not checked.
+    let fine = [
+        r#"<svg><rect fill="url(&quot;#g&quot;)" stroke="&#117;rl(#g)"></rect><a href="https://cards.example/?a=1&b=2"><text>x</text></a></svg>"#,
+    ];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn a_comment_ends_where_the_tokenizer_ends_it() {
+    let missed = not_refused(&[
+        (r#"<!--><img src="https://x.example/a.png" alt=""><!-- -->"#, "(src)"),
+        (r#"<!---><img src="https://x.example/a.png" alt=""><!-- -->"#, "(src)"),
+        (r#"<!-- x --!><img src="https://x.example/a.png" alt=""><!-- -->"#, "(src)"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let fine = [r#"<!-- <img src="/x"> --><!----><!-- --- <img src="/x"> -- ---><!-- <!-- <img src="/x"> -->"#];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
 #[test]
 fn a_script_module_none_of_the_components_has_is_refused() {
     let error = written(&[], html! { <AppCard title="Bolt" /> }).err().unwrap();

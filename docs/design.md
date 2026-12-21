@@ -18359,12 +18359,19 @@ rules something out.
     `data-patch` forms (they need the app's server), script forms a function body cannot be
     (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
-    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
-    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
-    `<!--`, `</style` or a NUL. Loading is read from `html!`'s list of URL attributes (an `href`
-    loads on SVG's `image`, `feImage` and `use`), from an SVG presentation attribute's `url(..)`,
-    and from a stylesheet's CSS Syntax tokens, with the tokenizer the components' stylesheets
-    are compiled with. A top-level `await` in a script is not refused, since Corten does
+    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`
+    or `image-set(..)` image that is neither a `data:` URL nor a reference to the document's own
+    element (`url(#id)`), its `@import`, and inline text with `</script`, `<!--`, `</style` or a
+    NUL. Loading is read from `html!`'s list of URL attributes (every candidate of a `srcset`, and
+    an `href` loads on any element but `<a>` and `<area>`, as on SVG's `image`, `feImage` and
+    `use`), the obsolete `background` attribute, an SVG presentation attribute's `url(..)`, and a
+    stylesheet's CSS Syntax tokens, with the tokenizer the components' stylesheets are compiled
+    with. Markup is read as the HTML tokenizer reads it, and where that depends on whether an
+    element is HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the
+    check does not follow, it is read both ways and refused if either reading loads; in what it
+    checks, a named character reference other than the five Corten writes is refused rather than
+    read, since the parser knows some two thousand. Each errs toward refusing markup that would
+    load nothing over starting a view whose loads its policy blocks. A top-level `await` in a script is not refused, since Corten does
     not parse scripts, and stops every script of the document: a documented limit. A script that
     talks to the host imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
