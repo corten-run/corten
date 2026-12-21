@@ -469,7 +469,7 @@ const SHORT_FIELDS: usize = 4;
 
 /// A short query read directly, before the general reader, for a route of at most
 /// [`SHORT_FIELDS`] query fields, each read by its key alone (no `#[route(query)]` set, prefix or
-/// `#[serde(default)]`): when every field's type is a whole number or an `Option` of one
+/// `#[serde(default)]`), a key with no `%`, `+`, `&` or `=` in it: when every field's type is a whole number or an `Option` of one
 /// (`__private::Whole`, found at compile time; any other type makes the branch `false`), each
 /// field is read from its one value, and the route answers from them. Any value or query that
 /// reader does not take (`short_query`, `__direct`) falls through to the general reader, which
@@ -480,7 +480,9 @@ fn short_query(fields: &[(&Field, &TokenStream)], paths: &TokenStream, twin: &Id
         return Ok(TokenStream::new());
     }
     for &(field, _) in fields {
-        if field.attrs.iter().any(is_route_query) || route_prefix(field)?.is_some() || serde_default(field)?.is_some() {
+        // A key the general reader decodes from its text, or that splits it, is matched by it alone.
+        let plain = !field.key.is_empty() && !field.key.contains(['%', '+', '&', '=']);
+        if !plain || field.attrs.iter().any(is_route_query) || route_prefix(field)?.is_some() || serde_default(field)?.is_some() {
             return Ok(TokenStream::new());
         }
     }

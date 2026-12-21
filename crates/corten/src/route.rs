@@ -5560,49 +5560,37 @@ pub mod __private {
     }
 
     /// Each of `keys`' one value in `query`, `None` where it lacks the key, for a route whose
-    /// query fields are all whole numbers (the derive passes at most four keys). `None`
-    /// for any query the general reader reads differently from its raw text, or may refuse:
-    /// a `%` or a `+` anywhere (either may decode a key into a field's), a field without `=`, an
-    /// empty field (`&&`, a leading or trailing `&`), a key that is not one of `keys`, or a key
-    /// sent twice. A query with more pairs than `keys` has one of those.
+    /// query fields are all whole numbers (the derive passes at most four keys, each without `%`,
+    /// `+`, `&` or `=`, and not empty). `None` for any query whose fields are not each one of
+    /// `keys`, sent once, then `=`: a field of another key (which a `%` or a `+` in it may decode
+    /// into one of `keys`), a key sent twice, a field without `=`, or an empty field (`&&`, a
+    /// leading or trailing `&`). The general reader reads those. A value is the text after `=` to
+    /// the next `&`, as written: one with a `%` or a `+` is not digits, so no field reads it.
     #[inline]
     pub fn short_query<'q, const N: usize>(query: &'q str, keys: [&str; N]) -> Option<[Option<&'q str>; N]> {
         let mut values = [None; N];
         let bytes = query.as_bytes();
-        if bytes.is_empty() {
-            #[cfg(test)]
-            SHORT_READS.set(SHORT_READS.get() + 1);
-            return Some(values);
-        }
         let mut start = 0;
-        loop {
-            let mut at = start;
-            let mut equals = None;
-            while let Some(&byte) = bytes.get(at) {
-                match byte {
-                    b'&' => break,
-                    b'%' | b'+' => return None,
-                    b'=' if equals.is_none() => equals = Some(at),
-                    _ => {}
-                }
-                at += 1;
-            }
-            let equals = equals?;
-            let slot = keys.iter().position(|key| key.as_bytes() == &bytes[start..equals])?;
+        while start < bytes.len() {
+            let rest = &bytes[start..];
+            let slot = keys.iter().position(|key| {
+                let key = key.as_bytes();
+                rest.get(key.len()) == Some(&b'=') && key.iter().zip(rest).all(|(k, r)| k == r)
+            })?;
             if values[slot].is_some() {
                 return None;
             }
-            values[slot] = Some(&query[equals + 1..at]);
-            if at == bytes.len() {
-                #[cfg(test)]
-                SHORT_READS.set(SHORT_READS.get() + 1);
-                return Some(values);
-            }
-            start = at + 1;
+            let from = start + keys[slot].len() + 1;
+            let end = bytes[from..].iter().position(|&byte| byte == b'&').map_or(bytes.len(), |at| from + at);
+            values[slot] = Some(&query[from..end]);
+            start = end + 1;
             if start == bytes.len() {
                 return None;
             }
         }
+        #[cfg(test)]
+        SHORT_READS.set(SHORT_READS.get() + 1);
+        Some(values)
     }
 
     /// How many names `keys` has, sets flattened; only those a link writes when `written`.

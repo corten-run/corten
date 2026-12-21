@@ -2536,6 +2536,14 @@ struct WholeSuffixed {
     a: Option<usize>,
 }
 
+/// A key the general reader decodes from its text: only it reads the route's query.
+#[derive(crate::Route)]
+#[route("/whole-plus")]
+struct WholePlus {
+    #[serde(rename = "a+b")]
+    a: Option<i64>,
+}
+
 /// A short query of whole numbers is read directly, and every query reads into the same values,
 /// or fails with the same error, as the general reader reads it: signs and overflow, leading
 /// zeros, `%`-encoding, `+`, repeated keys and empty values, unknown keys, and the field limit.
@@ -2608,6 +2616,8 @@ fn a_short_numeric_query_reads_as_the_general_reader_reads_it() {
         "name=&a=-1",
         "at=3",
         "at=-1",
+        "a+b=1",
+        "a%2Bb=1",
     ];
     let direct = |read: &dyn Fn(&str)| {
         let before = SHORT_READS.get();
@@ -2648,6 +2658,12 @@ fn a_short_numeric_query_reads_as_the_general_reader_reads_it() {
     });
     // The queries each reads directly: those of its keys alone, each once, with no `%` or `+`, no
     // field without `=` and no empty field.
-    assert_eq!((pair, kinds, suffixed, past, mixed), (21, 12, 3, 0, 0));
+    let plus = direct(&|query| {
+        let got = <WholePlus as FromUrl>::__read((), query).map(|read| read.a);
+        let general = with_sorted_pairs(query, |pairs| read(pairs, "a+b"));
+        assert_eq!(got, general, "{query:?}");
+    });
+    assert_eq!((pair, kinds, suffixed, past, mixed, plus), (26, 12, 3, 0, 0, 0));
+    assert_eq!(<WholePlus as FromUrl>::__read((), "a%2Bb=1").map(|read| read.a), Ok(Some(1)));
     assert_eq!(<WholePair as FromUrl>::__read((), "a=1&b=2").map(|read| (read.a, read.b)), Ok((Some(1), Some(2))));
 }
