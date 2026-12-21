@@ -1636,13 +1636,15 @@ so they take a `signal` and return nothing. `call(tool, args, { signal })` calls
 app's tools through the host and resolves to its output, or rejects with the text of a result that
 failed; `openLink(url)` asks the host to open a URL, a path read against the app's origin. A
 link's click does that by itself, but for a `#fragment` of the view, which scrolls it in script
-(a host may load the view with `srcdoc`, where the browser would leave the document for it), and a
+(a host may load the view with `srcdoc`, where the browser would leave the document for it): to
+the element with that id or `<a name>`, or the top for `#` and `#top`, focusing the target when it
+can take focus (a `tabindex`, a control or a link), without setting `:target`. And a
 form's submit is cancelled, since the view's frame may not leave, but for `method="dialog"`,
 which closes its dialog. Tool names, arguments and outputs are checked against the server's types: `corten::types`
 writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
 
 The view's document holds its scripts inline, each a function rather than a module, after a
-runtime of its own, `embed.js` (14,133 bytes, 5,743 gzipped): the runtime of
+runtime of its own, `embed.js` (14,264 bytes, 5,795 gzipped): the runtime of
 [pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
 after it when a script imports that.
 `corten/host` does the handshake as the document loads (`ui/initialize`, then

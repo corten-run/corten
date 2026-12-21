@@ -250,6 +250,8 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         spacer.style.height = "2000px";
         const target = document.createElement("p");
         target.id = "smoke-target";
+        // A skip link's target: it takes focus when the link is followed.
+        target.tabIndex = -1;
         target.textContent = "Target";
         box.append(spacer, target);
         const link = document.createElement("a");
@@ -266,9 +268,10 @@ export async function mcpAppBridge(browser, name, host, item, check) {
           const at = box.getBoundingClientRect();
           const target = /** @type {HTMLElement} */ (document.getElementById("smoke-target")).getBoundingClientRect();
           const inside = target.top >= at.top - 1 && target.bottom <= at.bottom + 1;
-          return { stayed: document.querySelector("h1") !== null, url: location.href, top: box.scrollTop, inside };
+          const focused = document.activeElement?.id === "smoke-target";
+          return { stayed: document.querySelector("h1") !== null, url: location.href, top: box.scrollTop, inside, focused };
         })
-        .catch((/** @type {Error} */ e) => ({ stayed: false, url: view.url(), top: 0, inside: false, error: e.message }));
+        .catch((/** @type {Error} */ e) => ({ stayed: false, url: view.url(), top: 0, inside: false, focused: false, error: e.message }));
     };
 
     // An item the app does not have: the tool's result is an error, which the view shows.
@@ -323,8 +326,8 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     await view.evaluate(() => /** @type {any} */ (globalThis).__view.openLink("/items/item_9"));
     const fragment = await followFragment(view);
     check(
-      `${name}: a fragment link scrolls the view to its target`,
-      fragment.stayed && fragment.top > 0 && fragment.inside && !fragment.url.includes("#"),
+      `${name}: a fragment link scrolls the view to its target and focuses it`,
+      fragment.stayed && fragment.top > 0 && fragment.inside && fragment.focused && !fragment.url.includes("#"),
       JSON.stringify(fragment),
     );
     // No natural case in the example: a form, and a dialog's.
@@ -373,7 +376,7 @@ export async function mcpAppBridge(browser, name, host, item, check) {
     const srcdoc = await followFragment(view);
     check(
       `${name}: in a view the proxy loads with srcdoc, a fragment link scrolls it and the frame keeps its document`,
-      srcdoc.stayed && srcdoc.url === "about:srcdoc" && srcdoc.top > 0 && srcdoc.inside,
+      srcdoc.stayed && srcdoc.url === "about:srcdoc" && srcdoc.top > 0 && srcdoc.inside && srcdoc.focused,
       JSON.stringify(srcdoc),
     );
   } finally {

@@ -205,15 +205,25 @@ if (HOST) {
     if (!link || event.defaultPrevented) return;
     // A fragment of this document scrolls the view, as on a page, but in script: a host whose
     // proxy loads the view with `srcdoc` would have the browser navigate the frame to the proxy's
-    // URL, which the sandbox refuses.
+    // URL, which the sandbox refuses. The target is found as the browser finds it: an id, then an
+    // `<a name>`, then the top for `#` and `#top`. Since nothing navigates, `:target` is not set.
     if (href.startsWith("#")) {
       event.preventDefault();
       let id = href.slice(1);
       try {
         id = decodeURIComponent(id);
       } catch {}
-      if (id) document.getElementById(id)?.scrollIntoView();
-      else scrollTo(0, 0);
+      const found = id ? (document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`)) : null;
+      // HTML, SVG and MathML elements have `focus`; `Element` does not say so.
+      const target = /** @type {(Element & { focus?: HTMLElement["focus"] }) | null} */ (found);
+      if (target) {
+        target.scrollIntoView();
+        // A skip link moves the keyboard's starting point, as the browser's does: a target that
+        // can take focus (`tabindex`, a control, a link) takes it.
+        target.focus?.({ preventScroll: true });
+      } else if (!id || id.toLowerCase() === "top") {
+        scrollTo(0, 0);
+      }
       return;
     }
     if (!origin()) return;
