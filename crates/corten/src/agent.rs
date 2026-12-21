@@ -465,7 +465,7 @@ pub trait RouteTool: Sized + 'static {
 /// Calls a generated route through its ordinary handler machinery. This is hidden because the
 /// route macro is the only caller that can construct the checked method set and output marker.
 #[doc(hidden)]
-pub fn __route_call<A, S, K>(
+pub fn __route_call<A, S, K: 'static>(
     methods: crate::Methods<S, K>,
     method: http::Method,
     path: &'static str,
