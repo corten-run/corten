@@ -18510,9 +18510,8 @@ rules something out.
     tower-http's compression stops naming the coding it adds, or nginx's `gzip_vary` comes to be
     on by default (then the deploy guide's line goes).
 
-    Last checked: 2026-12-21, tower-http 0.7.1's compression (`c9414514a4`), Caddy's `encode`
-    (`5e8b49ad6f`) and nginx's gzip filter and `gzip_vary` (`b4cf1d277b`) read at the commits
-    linked above; 2026-12-20, RFC 9110 and RFC 9111 read, and the stages' order, the compression
+    Last checked: 2026-12-21, tower-http 0.7.1's compression, Caddy's `encode` and nginx's gzip filter
+    and `gzip_vary`, read in their repositories at the commits linked above; 2026-12-20, RFC 9110 and RFC 9111 read, and the stages' order, the compression
     stage and the tag stage read, at `fae63b21aa`.
 
 ## Rules
