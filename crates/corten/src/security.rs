@@ -1858,7 +1858,8 @@ impl Applied {
         wire: Option<&Wire>,
     ) -> bool {
         let headers = res.headers();
-        let kind = match headers.iter().next() {
+        let mut fields = headers.iter();
+        let kind = match fields.next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
             Some(_) => return false,
@@ -1867,7 +1868,7 @@ impl Applied {
         // lines go after it.
         let varied = match headers.len() {
             0 | 1 => false,
-            2 => match headers.iter().nth(1) {
+            2 => match fields.next() {
                 Some((name, _)) if name == header::VARY => true,
                 _ => return false,
             },
