@@ -925,9 +925,11 @@ async fn an_error_page_that_fails_keeps_the_pages_detail_about_the_apps_code_in_
         )
         .route("/secret", get(|| async { Err::<Response, _>(Error::new("database password wrong")) }));
     let router = App::new(Routes::from(routes)).dev(false).error_page(broken, ()).router();
-    let (status, _, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
+    let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
     assert_eq!(status, 500, "{body}");
     assert!(body.starts_with("The page could not be shown.") && body.contains("the page draws Meter"), "{body}");
+    // A data client gets Problem Details in its place, so it varies as the page would (#3532).
+    assert_eq!(mode_and_accept(&headers), (1, 1), "{headers:?}");
     let (status, _, body) = call_with(router, "GET", "/secret", None, Some("text/html")).await;
     assert_eq!((status.as_u16(), body.as_str()), (500, "The page could not be shown."));
 }
@@ -1003,6 +1005,93 @@ async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
         vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
     assert!(names.starts_with(&["cookie".into(), "accept".into()]), "{names:?}");
     assert_eq!(names.iter().filter(|name| *name == "corten" || *name == "accept").count(), 2, "{names:?}");
+}
+
+/// The names a failure's `Vary` lines give, in lower case.
+fn vary_names(headers: &http::HeaderMap) -> Vec<String> {
+    headers
+        .get_all("vary")
+        .iter()
+        .flat_map(|line| line.to_str().unwrap().split(',').map(|name| name.trim().to_ascii_lowercase()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// How many times a failure's `Vary` names the mode header and `Accept`.
+fn mode_and_accept(headers: &http::HeaderMap) -> (usize, usize) {
+    let names = vary_names(headers);
+    (names.iter().filter(|name| *name == "corten").count(), names.iter().filter(|name| *name == "accept").count())
+}
+
+/// A page route's failure names `corten, accept` in `Vary` exactly where those headers chose
+/// between answers at its URL (#3532): Problem Details for a data client (asked for by `Accept`,
+/// whatever unknown mode the `corten` header names), the error page for a browser and for the
+/// runtime's navigation, the plain text a client that asks for neither is sent, and the redirect a
+/// sign-in is, for a handler's failure, a rejection, a panic, the deadline, an unknown URL and a
+/// refusal. A failure every client gets alike, one sent as it is or with a body that is not plain
+/// text, names neither.
+#[tokio::test]
+async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
+    use http::header::CONTENT_TYPE;
+    async fn must_sign_in() -> crate::Result<&'static str> {
+        Err(crate::Refused::sign_in(&caller_url::SignIn))?;
+        Ok("never")
+    }
+    async fn panics() -> &'static str {
+        if true {
+            panic!("a page that panics")
+        } else {
+            "never"
+        }
+    }
+    let routes = Table::new()
+        .route("/missing", get(|| async { Err::<Response, _>(Error::status(StatusCode::NOT_FOUND)) }))
+        .route("/rejected", get(|| async { (StatusCode::BAD_REQUEST, "no such page number") }))
+        .route("/panic", get(panics))
+        .route("/slow", get(std::future::pending::<&'static str>))
+        .route("/mine", get(must_sign_in))
+        .route(
+            "/as-is",
+            get(|| async {
+                let mut res = (StatusCode::NOT_FOUND, "gone").into_response();
+                res.extensions_mut().insert(crate::page::AsIs);
+                res
+            }),
+        )
+        .route("/html", get(|| async { (StatusCode::NOT_FOUND, [(CONTENT_TYPE, "text/html")], "<p>gone</p>") }));
+    let router =
+        App::new(Routes::from(routes)).error_page(test_error_page, ()).deadline(std::time::Duration::from_millis(50)).router();
+    let json = Some("application/json");
+    for (path, status) in [("/missing", 404), ("/rejected", 400), ("/panic", 500), ("/slow", 503), ("/nowhere", 404)] {
+        for (mode, accept, ty) in [
+            (None, json, "application/problem+json"),
+            (Some("data"), json, "application/problem+json"),
+            (None, Some("text/html"), "text/html"),
+            (Some("nav"), json, "text/html"),
+            (None, Some("*/*"), if path == "/rejected" { "text/plain" } else { "text/html" }),
+        ] {
+            let at = format!("{path} {mode:?} {accept:?}");
+            let (got, headers, body) = call_with(router.clone(), "GET", path, mode, accept).await;
+            assert_eq!(got.as_u16(), status, "{at}: {body}");
+            assert!(headers[CONTENT_TYPE].to_str().unwrap().starts_with(ty), "{at}: {headers:?}");
+            assert_eq!(mode_and_accept(&headers), (1, 1), "{at}: {headers:?}");
+        }
+    }
+    // A sign-in: a data client is told 401, a browser is sent to sign in.
+    for (accept, status) in [(json, 401), (Some("text/html"), 303), (None, 303)] {
+        let (got, headers, _) = call_with(router.clone(), "GET", "/mine", None, accept).await;
+        assert_eq!(got.as_u16(), status, "{accept:?}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{accept:?}: {headers:?}");
+    }
+    // Sent as it is, and a body that is not plain text: every client's.
+    for (path, ty) in [("/as-is", "text/plain"), ("/html", "text/html")] {
+        for (mode, accept) in [(None, json), (None, Some("text/html")), (Some("nav"), None), (None, Some("*/*"))] {
+            let at = format!("{path} {mode:?} {accept:?}");
+            let (got, headers, body) = call_with(router.clone(), "GET", path, mode, accept).await;
+            assert_eq!(got, StatusCode::NOT_FOUND, "{at}: {body}");
+            assert!(headers[CONTENT_TYPE].to_str().unwrap().starts_with(ty), "{at}: {headers:?}");
+            assert_eq!(mode_and_accept(&headers), (0, 0), "{at}: {headers:?}");
+        }
+    }
 }
 
 #[tokio::test]

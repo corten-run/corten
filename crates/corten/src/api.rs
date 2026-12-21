@@ -684,15 +684,19 @@ pub(crate) fn shown(status: StatusCode, detail: Option<&str>, dev: bool) -> &str
 pub(crate) fn json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
     let status = res.status();
     if status.is_client_error() || status.is_server_error() {
-        render_json_failure(res, dev, shape)
+        render_json_failure(res, dev, shape, false)
     } else {
         res
     }
 }
 
 /// The status is already 4xx or 5xx. A relayed or explicitly untouched answer still passes through.
+/// `varied`: the request's mode header and `Accept` chose this JSON over what another client of
+/// the route gets (a page route's request for data), so the JSON that replaces the failure names
+/// them in `Vary` ([`crate::page::vary_as_the_page`]). An answer returned unchanged is every
+/// client's, so it gains nothing.
 #[cold]
-pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>) -> Response {
+pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&ErrorShape>, varied: bool) -> Response {
     if res.extensions().get::<crate::answer::Relayed>().is_some() || res.extensions().get::<crate::page::AsIs>().is_some() {
         return res;
     }
@@ -740,6 +744,9 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
         parts.headers.remove(HeaderName::from_static("content-digest"));
         parts.headers.remove(HeaderName::from_static("repr-digest"));
         parts.headers.remove(HeaderName::from_static("corten-page"));
+    }
+    if varied {
+        crate::page::vary_as_the_page(&mut parts.headers);
     }
     Response::from_parts(parts, Body::from(body))
 }

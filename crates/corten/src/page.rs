@@ -94,13 +94,15 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
     }
 }
 
-/// A request for data's failure from a page route: Problem Details, where a browser gets the error
-/// page (or, on a route without it, the failure as made), chosen by the mode header and `Accept`
-/// as the page's own answer is. So it says `Vary: corten, accept` as the error page does
-/// (RFC 9110, 12.5.5; #3532), the 406 [`Req::page`] gives a data client included. A `Vary` the
-/// failure brought (a screen's own, a handler's) keeps its lines, with the names they lack beside.
+/// A page route's failure whose answer the mode header and `Accept` chose: Problem Details for a
+/// request for data, where a browser gets the error page (or, on a route without it, the failure
+/// as made), and what another client gets in its place. Each names them in `Vary`, as the page's
+/// own answer does (RFC 9110, 12.5.5; #3532), the 406 [`Req::page`] gives a data client
+/// included; a failure every client gets alike (a relayed one, one sent as it is, a body of the
+/// handler's that is not plain text) names neither. A `Vary` the failure brought (a screen's own,
+/// a handler's) keeps its lines, with the names they lack beside.
 #[cold]
-fn vary_as_the_page(headers: &mut HeaderMap) {
+pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
     if !headers.contains_key(header::VARY) {
         headers.insert(header::VARY, HeaderValue::from_static(VARY));
         return;
@@ -1657,7 +1659,10 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
             Some(detail) => (status, format!("The page could not be shown.\n\n{detail}")).into_response(),
             None => (status, "The page could not be shown.").into_response(),
         };
-        res = crate::cache::unshared_in_place_of(res.extensions(), plain);
+        let mut plain = crate::cache::unshared_in_place_of(res.extensions(), plain);
+        // A request for data gets the failure as Problem Details instead ([`vary_as_the_page`]).
+        vary_as_the_page(plain.headers_mut());
+        res = plain;
     }
     // Keep the observation even on the plain fallback when the render refused or failed.
     if drew_key {
@@ -4752,15 +4757,24 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
 /// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
 /// but not empty: one with no body (the router's `501` for a method no route has, a bare status)
 /// says its status in plain text, as an `Error` does without the page. A relayed one, or one sent
-/// as it is, is left alone.
+/// as it is, is left alone. One a request for data gets as Problem Details instead (an `Error`'s,
+/// plain text or empty, [`crate::api::render_json_failure`]) names the headers that chose between
+/// the two ([`vary_as_the_page`]).
 #[cold]
 fn without_the_page(mut res: Response) -> Response {
     let made = res.extensions().get::<crate::answer::Relayed>().is_none() && res.extensions().get::<AsIs>().is_none();
-    if made && res.body().is_known_empty() {
+    if !made {
+        return res;
+    }
+    let empty = res.body().is_known_empty();
+    if empty {
         let reason = res.status().canonical_reason().unwrap_or("Error");
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::response::TEXT));
         res.headers_mut().remove(header::CONTENT_LENGTH);
         *res.body_mut() = Body::from(reason);
+    }
+    if empty || res.extensions().get::<crate::Failed>().is_some() || crate::api::plain_failure_text(&res).is_some() {
+        vary_as_the_page(res.headers_mut());
     }
     res
 }
@@ -4805,15 +4819,12 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         } else if !said.has(Words::ERROR_PAGES) || json || res.extensions().get::<crate::answer::Answered>().is_some() {
             // A JSON route's failure, and any failure a request for data is answered, is JSON with
             // the app's page or without it: the word takes the page alone. (`error_pages` is a
-            // word outside an API only, so `json` here is a request for data.) Outside an API, the
-            // request for data was given JSON where a browser gets the page, so it varies as the
-            // page does, unless its route answers JSON to both ([`vary_as_the_page`]).
-            let asked = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
-            let mut res = crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()));
-            if asked {
-                vary_as_the_page(res.headers_mut());
-            }
-            res
+            // word outside an API only, so `json` here is a request for data.) Outside an API, JSON
+            // in a request for data's failure's place is what a browser gets the page (or the
+            // failure as made) for, so it varies as the page does, unless its route answers JSON
+            // to both ([`vary_as_the_page`]).
+            let varied = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
+            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()), varied)
         } else {
             without_the_page(res)
         };
@@ -4902,7 +4913,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // A JSON route answers every failure as JSON, a path that did not parse included.
     if res.extensions().get::<crate::answer::Answered>().is_some() {
         drop(asked);
-        return crate::api::render_json_failure(res, shared.dev, None);
+        return crate::api::render_json_failure(res, shared.dev, None, false);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
     // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
@@ -4920,7 +4931,11 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
                 let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
                 return carried(kept, marks, error_page(shared, asked, failure).await);
             }
-            return carried(kept, marks, redirect(asked.mode, asked.fetched, to));
+            // A request for data is told 401 in Problem Details instead, so the redirect names
+            // `Accept` beside the mode header ([`vary_as_the_page`]).
+            let mut res = carried(kept, marks, redirect(asked.mode, asked.fetched, to));
+            vary_as_the_page(res.headers_mut());
+            return res;
         };
         tracing::error!("corten: {message}");
         let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
@@ -4947,6 +4962,12 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     if failed.is_none() && cause.is_none() && !empty_error && rejection.is_none() {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
         // streamed, encoded or not plain text. Its marks go out with it.
+        // Plain text that a browser gets the error page for, and a request for data Problem
+        // Details, names the headers that chose it ([`vary_as_the_page`]); any other body is
+        // every client's.
+        if !browser && crate::api::plain_failure_text(&res).is_some() {
+            vary_as_the_page(res.headers_mut());
+        }
         return res;
     }
     let rejected = rejection.is_some();
