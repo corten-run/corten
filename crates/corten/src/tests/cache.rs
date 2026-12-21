@@ -9735,8 +9735,9 @@ mod cost_derived_routes {
 /// `derived-get`, `derived-json` and `derived-form`, the endpoint's one tool is a route the app
 /// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
 /// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. `list` and `derived-list`
-/// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, which
-/// an endpoint with a route tool answers without copying what a call to one forwards. With
+/// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, for
+/// which an endpoint with a route tool still has the router copy the client's headers a call to
+/// one would forward, and drops them. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as

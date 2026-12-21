@@ -519,6 +519,7 @@ pub struct ToolCall(());
 /// request (a trusted identity header, an `Authorization` it rewrites) does not reach a route in
 /// another scope, which a client's own request to that route would not carry either. Only Corten
 /// makes one; the endpoint takes it out of its request ([`Head::of`]).
+#[derive(Clone)]
 pub(crate) struct Sent(HeaderMap);
 
 /// Keeps what the client sent of `req`'s headers ([`Sent`]): called by the router for a `POST` to

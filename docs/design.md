@@ -18477,29 +18477,53 @@ rules something out.
     middleware that decides by route or method decides for the call. The MCP request went through
     the app's middleware and its endpoint's area's or API's before, so a middleware around both
     meets one client request twice; the call's request carries `agent::ToolCall` in its
-    extensions, which only Corten makes (its field is private and no header sets it), so a
-    middleware can tell the call from a client's own request: a rate limit may skip counting it,
-    which its MCP request was counted for, and a concurrency limit should not take a second place
-    for it, which, while the MCP request holds one, a limit of one place would wait for without
-    end (both documented on `ToolCall`, with a middleware that does each); the mark is no
-    authorization, since it says what the request is, not who sent it. The call runs inside the
-    app's tower layers and access log, which have seen the MCP request, not through them again;
-    what they or a middleware put in the MCP request's extensions does not reach the route (below); no plan answers
+    extensions, which only Corten constructs (its field is private and no header sets it; a
+    middleware can copy one from a marked request, not make one), so a middleware can tell the
+    call from a client's own request. A limit may pass a marked request only for a count its MCP
+    request went through too: a rate limit of each client's requests, whatever their route (the
+    app's, or an area's around both the endpoint and the route), may skip counting the call, which
+    its MCP request was counted for, and a concurrency limit whose place the MCP request holds
+    should not take a second one, which a limit of one place would wait for without end; a limit
+    of one route's or one method's requests never counted the MCP request, a `POST` to the
+    endpoint's path, and must count and limit the call, or an agent gets past it without end
+    (`ToolCall` documents each, with a middleware of the first kind;
+    `a_per_route_limit_counts_and_refuses_a_route_tool_s_call` holds the last). The mark is no
+    authorization, since it says what the request is, not who sent it.
+
+    The call runs inside the app's tower layers and access log, which have seen the MCP request, not through them again. This is a decision with a
+    security consequence: an `App::layer` that decides by path or method saw only a `POST` to the
+    endpoint's path and never decides for the call, so a route is reached past a layer's check
+    written for it. Layers are not run again because a layer is a tower `Service` the app puts
+    around the whole app, once, to see each client request once (a trace span, a body cap, a
+    limit of the app's requests, the access log): run for the call too, it would count, log or
+    limit one client request twice, and unlike middleware it could not tell the two apart, since
+    it sees a request before Corten's stages and its route, where the call's mark is set inside
+    them. A check that decides by route or method is middleware's to make, which sees the call
+    as its route's request: `App::layer`'s documentation, `ToolCall`'s and the guide say so.
+    What the layers or a middleware put in the MCP request's extensions does not reach the route
+    (below); no plan answers
     it, since a plan reads what Corten's connection noted of a head this request does not have. The route's deadline bounds
     the call, but the connection it came on keeps the MCP request's deadline for shutdown
     (`client::Unbound`): that is the request the connection read and answers. The call carries
-    the MCP request's HTTP version, scheme and authority, its headers as the endpoint's route
-    received them (after the app's middleware and the endpoint's area's or API's) but those that
+    the MCP request's HTTP version, scheme and authority, the headers the client sent
+    (`agent::Sent`, kept by the router before the stages and any middleware run, so a header the
+    app's middleware or the endpoint's area's or API's adds or rewrites on the MCP request, a
+    trusted identity header among them, does not reach a route in another scope, which a client's
+    own request to that route would not carry either; an `App::layer`'s, which runs before the
+    router, does, as it would on that request) but those that
     frame, encode, describe (a digest, language or range), negotiate or make conditional the MCP
     request's own body and answer and those of MCP and Corten's runtime, and the client's
     `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), and nothing else of the
     MCP request's extensions (what an `App::layer`, a middleware or Corten's stages put there: the
     route's request gets its own), so the route's own
     `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
-    `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. An
-    endpoint with a route tool keeps that much of the head as it drops the rest before reading the
-    body, without copying a header; the headers are copied only for a call that reaches a route
-    tool, so another message, and a call to a closure tool, pays only those reads. The endpoint's
+    `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. For an endpoint
+    with a route tool the router copies the client's forwardable headers for each `POST` it is
+    sent, before the stages, and the endpoint copies the connection's value (where the request has
+    one, as on a connection `serve_wrapped_with` serves) as it drops the head before reading the
+    body, for every message, since only the body says whether the message calls a route tool; a
+    message that is no route tool's call drops both. Every other route, an endpoint without a
+    route tool among them, pays one flag read in the router (in a build with `agent`). The endpoint's
     `Tools<A>` still decides who may call the endpoint at all ([Choice 93](#choice-tool-caller)).
     A route on an area or API finds its caller with its own `Identify`: one that reads a bearer
     token reads the token the MCP client sent for the endpoint and checks its audience as it
@@ -18523,9 +18547,16 @@ rules something out.
     `Tools::authorization` when the route named none (a route's own `scope` is kept: it says what
     this call needs, RFC 6750 section 3, where the endpoint's say what it asks in general), and
     `error="invalid_token"` when a bearer token was sent. On an endpoint whose `Tools<Caller<T>>`
-    found the caller by the bearer token the request sent, that token is good for the endpoint,
-    and MCP clients answer any 401 by authorizing again, so a route's 401 there is the
-    tool's `Forbidden` failure, with the route's `detail` as its message. A 403 whose `Bearer`
+    found a caller for a request that sent a bearer token (an `Authorization: Bearer` line with a
+    token, `sent_bearer`), the endpoint took the request, and MCP clients answer any 401 by
+    authorizing again, then meet the same refusal, so a route's 401 there is the tool's
+    `Forbidden` failure, with the route's `detail` as its message. The rule reads that a token was
+    sent, not that the endpoint's `Identify` read or validated it, which Corten cannot see: an
+    `Identify` that admits anonymous callers and ignores a token it cannot validate turns an
+    expired token into "not allowed", with no sign to get a new one. So an `Identify` an endpoint
+    with route tools uses must refuse a bearer token it cannot validate, which the endpoint then
+    answers with its own 401 and `resource_metadata` before any call
+    (`an_endpoint_that_refuses_a_bad_token_answers_it_with_its_own_401`); the guide says so. A 403 whose `Bearer`
     challenge says `error="insufficient_scope"` is the endpoint's 403 for that scope, named when it
     is a list of scope tokens, its `resource_metadata` the endpoint's. Every other status is the tool's failure, with its Problem Details `detail` as the message: 403 is `Forbidden`
     (the route refused the caller it found); 409, 410, 412 and 429 are `Refused` (429 keeps
@@ -18547,7 +18578,14 @@ rules something out.
     no route reaches the app another way); an override that hands the route the endpoint's
     caller, which only the required `Caller<T>` read, which app code could forge, and which would
     make a route's caller depend on the surface; going through the tower layers or the app's
-    access log again, which would log one client request twice; running each middleware once for
+    access log again, which would count or log one client request twice with no way for a layer
+    to tell them apart (above); forwarding the MCP request's headers as
+    the endpoint's middleware left them (this Choice's form before its sixth review), which let a
+    header that middleware adds or rewrites (a trusted identity header, an `Authorization` it
+    swaps) reach a route in another scope that a client's own request could not reach with it;
+    deciding the 401 by whether the endpoint's `Identify` read the token, which Corten cannot see;
+    a mark that tells a limit to skip every marked request, which a per-route or per-method limit
+    must not; running each middleware once for
     the client's request, the call going past the app's middleware and an area's or API's the
     endpoint shares with the route, which the MCP request had been through (this Choice's form
     before its fifth review): such a middleware saw only the endpoint's path and `POST`, so one
