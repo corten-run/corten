@@ -121,8 +121,8 @@ function checksum(directory) {
  * The runs the rule reads, in the order to take them: kept instructions, the five at a depth
  * of 16, kept allocations, each idle reading `RUNS` times, every other turnover allocation in
  * turnover-plan order, then turnover instructions and the remaining turnover allocations. The
- * allocation runs moved into kept do not need answer captures; job.sh still captures all
- * turnover answers immediately before the first turnover instruction. Each is one run of a kit's
+ * allocation runs moved into kept do not need answer captures; job.sh captures the turnover
+ * answers just before the first turnover reading in the runner's plan. Each is one run of a kit's
  * script for one case, so a run the kit refuses costs that case's figure alone. `expect` is what
  * the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.

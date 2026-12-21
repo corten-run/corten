@@ -1247,7 +1247,7 @@ turnover instructions and the remaining turnover allocations use the other.
    each), five depth-16 rows, kept allocations, the six idle readings and the allocations of the
    first, third, fifth and so on turnover cases in plan order. Turnover takes all turnover
    instructions and the remaining turnover allocations. The moved allocation runs need no answer
-   capture; turnover answers are still captured immediately before the first turnover instruction.
+   capture; turnover answers are still captured just before the turnover part's first instruction.
    A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
    after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
