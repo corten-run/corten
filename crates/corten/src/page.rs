@@ -107,7 +107,10 @@ fn vary_as_the_page(headers: &mut HeaderMap) {
     }
     let named = |name: &[u8]| {
         headers.get_all(header::VARY).iter().any(|line| {
-            line.as_bytes().split(|&b| b == b',').map(<[u8]>::trim_ascii).any(|each| each == b"*" || each.eq_ignore_ascii_case(name))
+            line.as_bytes()
+                .split(|&b| b == b',')
+                .map(<[u8]>::trim_ascii)
+                .any(|each| each == b"*" || each.eq_ignore_ascii_case(name))
         })
     };
     let missing = match (named(b"corten"), named(b"accept")) {

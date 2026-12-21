@@ -964,7 +964,8 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
 /// (#3532).
 #[tokio::test]
 async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
-    let vary = |headers: &http::HeaderMap| headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let vary =
+        |headers: &http::HeaderMap| headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
     let failing = || app(failing(), None);
     for (router, path, status) in [
         (failing(), "/missing", StatusCode::NOT_FOUND),
@@ -993,8 +994,13 @@ async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
         None,
     );
     let (status, headers, body) = call_with(own, "GET", "/own", None, Some("application/json")).await;
-    assert_eq!((status, headers["content-type"].to_str().unwrap()), (StatusCode::NOT_FOUND, "application/problem+json"), "{body}");
-    let names: Vec<String> = vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
+    assert_eq!(
+        (status, headers["content-type"].to_str().unwrap()),
+        (StatusCode::NOT_FOUND, "application/problem+json"),
+        "{body}"
+    );
+    let names: Vec<String> =
+        vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
     assert!(names.starts_with(&["cookie".into(), "accept".into()]), "{names:?}");
     assert_eq!(names.iter().filter(|name| *name == "corten" || *name == "accept").count(), 2, "{names:?}");
 }
