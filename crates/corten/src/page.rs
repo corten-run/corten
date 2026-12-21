@@ -3867,7 +3867,9 @@ impl Req {
         DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>>,
     {
         match self.mode {
-            Mode::Action => part(self.action().ok_or_else(crate::Error::not_found)?).await.map(HtmlResponse::of),
+            Mode::Action => {
+                part(self.action().ok_or_else(|| crate::Error::corten(crate::Error::not_found()))?).await.map(HtmlResponse::of)
+            }
             Mode::Data => data().await,
             _ => page().await.map(HtmlResponse::of),
         }
