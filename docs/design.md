@@ -18655,8 +18655,11 @@ rules something out.
     MCP messages and every other request counted as above. The cost grows with what the app's
     middleware does; it is instructions, not cycles or time, which were not measured, and no
     middleware but this one was counted. The test that the fix holds,
-    `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, was not run on
-    `326691ad30`, whose own test asserted that the app's middleware saw only the endpoint's path.
+    `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, fails on `326691ad30`
+    (run there with the mark's column taken out of what its middleware records, as that commit
+    has no `ToolCall`): the app's middleware saw `POST /derived/mcp` twice and never the routes'
+    `GET /derived/items/1` or `DELETE /derived-api/things/2`. The cost is followed in
+    [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 6 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
