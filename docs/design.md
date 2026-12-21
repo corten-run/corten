@@ -9407,6 +9407,14 @@ rules something out.
     result, and names no caller, as a line names none. A closure tool's call sends no request, so it
     writes none: what a closure did is the app's to log. With the switch off a call tests one flag.
 
+    Counted on 2026-12-21 as below, over `ff4e3d23ef`
+    (`agent::tests::what_an_mcp_call_costs`, whose `MCP_ACCESS` turns the switch on): with the
+    switch off a route tool's call costs 46 instructions more (a `GET`'s) and 38 more (a JSON
+    write's), a closure tool's 4 fewer and `tools/list` 3 more, with no allocation. With it on, the
+    event costs 740 and 727 instructions and 2 allocations before its subscriber formats it, and about
+    6,350 and 6,440 instructions with Corten's own subscriber formatting it, over 40,800 and 46,000
+    for the call and its MCP request's line; a closure tool's call pays none of it.
+
     Measured with CONTRIBUTING's request-path count (release build, Callgrind 3.19, (1,200
     requests minus 200) / 1,000, three runs in alternating order;
     `log::tests::what_an_access_request_costs`, an unlayered app answering through `oneshot` with
