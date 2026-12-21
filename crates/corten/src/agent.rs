@@ -2179,9 +2179,9 @@ impl<A: Send + 'static> Tools<A> {
     /// answers a data client, and a call is a request to the route, sent through the app's routes
     /// and the route's stages (the app's and its area's or API's middleware, deadline and policy)
     /// as a client's request to it would be, with the MCP request's credentials, so the route's own
-    /// [`Identify`](crate::Identify) finds its caller ([`Forward`]). The route reads its own
-    /// state; the endpoint's `A` only says who may call the endpoint at all. A call answers for its
-    /// sender alone ([`crate::cache::Personal`]). The endpoint must be served by the same
+    /// [`Identify`](crate::Identify) finds its caller. The route reads its own state; the
+    /// endpoint's `A` only says who may call the endpoint at all. A call's result is private to its
+    /// sender, never shared by a cache. The endpoint must be served by the same
     /// [`crate::App`] as the route: a call that cannot reach the route is the tool's internal error.
     ///
     /// The tool is marked `idempotentHint` as a closure tool is: a `GET`, a write the route marks
