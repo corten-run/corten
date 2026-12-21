@@ -56,7 +56,7 @@ mod items {
     pub struct Items;
 
     /// An item's page; `view` says which of its offers it shows.
-    #[route("/items/{id}", get = app::show, post = app::create_alert)]
+    #[route("/items/{id}", get = app::show, post = app::create_alert, tool(idempotent) = "alerts.create", tool_output = crate::app::AlertSet)]
     #[derive(Default)]
     pub struct Item<'a> {
         pub id: &'a str,

@@ -3971,6 +3971,21 @@ pub trait FromUrl {
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
+    /// The MCP tool schema and URL builder emitted for route-derived tools. Not an application
+    /// surface; the route derive supplies these only when the `types` feature (and therefore the
+    /// agent feature) is enabled.
+    #[cfg(feature = "types")]
+    #[doc(hidden)]
+    fn __tool_schema() -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+
+    #[cfg(feature = "types")]
+    #[doc(hidden)]
+    fn __tool_path(_: &serde_json::Value, _: &serde_json::Value) -> Result<String, String> {
+        Err("this route has no derived tool path".into())
+    }
+
     /// Its parameters as an OpenAPI document describes them (`corten::openapi`): each path
     /// parameter, query parameter and set's. Written by the derive.
     #[inline]
@@ -4935,6 +4950,59 @@ pub mod __private {
 
     use super::{Encode, Methods, DOTLESS, REST, SEGMENT};
 
+    #[cfg(feature = "types")]
+    pub fn __tool_value(value: &serde_json::Value) -> Result<String, String> {
+        match value {
+            serde_json::Value::String(value) => Ok(value.clone()),
+            serde_json::Value::Bool(value) => Ok(value.to_string()),
+            serde_json::Value::Number(value) => Ok(value.to_string()),
+            serde_json::Value::Null => Err("a route parameter cannot be null".into()),
+            serde_json::Value::Array(_) | serde_json::Value::Object(_) => Err("a route parameter must be a scalar".into()),
+        }
+    }
+
+    #[cfg(feature = "types")]
+    pub fn __tool_segment(value: &str, rest: bool, out: &mut String) -> Result<(), String> {
+        if value.is_empty() {
+            return Err("a route parameter cannot be empty".into());
+        }
+        let mut encoded = Encode { out, keep: if rest { REST } else { SEGMENT } };
+        if encoded.push(value) & DOTLESS == 0 {
+            return Err("a route parameter cannot be a dot segment".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "types")]
+    pub fn __tool_query(out: &mut String, first: &mut bool, name: &str, value: &serde_json::Value) -> Result<(), String> {
+        match value {
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    __tool_query(out, first, name, value)?;
+                }
+            }
+            serde_json::Value::Object(_) => return Err(format!("query field {name} must not be an object")),
+            serde_json::Value::Null => __tool_query_text(out, first, name, ""),
+            serde_json::Value::String(value) => __tool_query_text(out, first, name, value),
+            serde_json::Value::Bool(value) => __tool_query_text(out, first, name, &value.to_string()),
+            serde_json::Value::Number(value) => __tool_query_text(out, first, name, &value.to_string()),
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "types")]
+    fn __tool_query_text(out: &mut String, first: &mut bool, name: &str, value: &str) {
+        if *first {
+            out.push('?');
+            *first = false;
+        } else {
+            out.push('&');
+        }
+        let mut encoded = form_urlencoded::Serializer::new(String::new());
+        encoded.append_pair(name, value);
+        out.push_str(&encoded.finish());
+    }
+
     // `#[corten::routes]` names each handler through one of these, so a handler that cannot serve
     // the route is an error that says why, at the handler's name in `#[route(..)]`: its arguments
     // a request cannot fill, a result that is not an `Answer`, an input a `Public` answer may not
@@ -5109,6 +5177,8 @@ pub mod __private {
     )]
     pub trait ScreenOf<D: ?Sized> {}
     impl<D: ?Sized> ScreenOf<D> for crate::answer::Screen<D> {}
+    #[cfg(feature = "json")]
+    impl<D: ?Sized> ScreenOf<D> for crate::answer::Mixed<D> {}
 
     /// `data = D`: the route's `get` handler answers a screen of `D` ([`ScreenOf`]). A `const`
     /// with nothing to run: the bounds are the check, at the handler's name in `#[route(..)]`.

@@ -572,6 +572,8 @@ use crate::{
 };
 
 pub use ahead::Ahead;
+#[cfg(feature = "json")]
+pub use answer::Mixed;
 pub use answer::{
     Answer, AnyAnswer, FileAnswer, ForAll, ForOne, HtmlResponse, HtmlResult, LiveResponse, Media, NoStore, PageOr, Patches,
     Public, Relay, Screen,

@@ -676,7 +676,9 @@ impl<S: Clone + Send + Sync + 'static> Slot<S> {
     fn call(&self, req: Request) -> Answering {
         match &self.held {
             Held::Bound(route) => route.call(req),
-            Held::Unbound(_) => panic!("corten: a route-derived tool was called before its state was bound"),
+            Held::Unbound(_) => {
+                Box::pin(std::future::ready(crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response())))
+            }
         }
     }
 }
@@ -902,7 +904,10 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
         let mut req = req;
         req.extensions_mut().insert(matched);
         let slot = slot_of(req.method()).and_then(|at| self.slots[at].as_ref()).or(self.fallback.as_ref());
-        slot.expect("corten: a route-derived tool names a method the route does not serve").call(req)
+        match slot {
+            Some(slot) => slot.call(req),
+            None => Box::pin(std::future::ready(crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response()))),
+        }
     }
 }
 

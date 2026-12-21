@@ -524,7 +524,7 @@ pub(crate) async fn create_alert(
     State(source): State<Source>,
     Params(at): Params<items::Item<'_>>,
     Form(form): Form<AlertInput>,
-) -> HtmlResult {
+) -> HtmlResult<Mixed<AlertSet>> {
     let (t, id) = (req.t(), at.id);
     // An alert on an item that does not exist is a 404, whatever its fields say.
     let item = source.item(&id).await?.ok_or_else(Error::not_found)?;
@@ -541,9 +541,17 @@ pub(crate) async fn create_alert(
             return req.invalid(&view.errors, AlertForm { t, form: view.clone() }, page).await;
         }
     };
-    // Without JavaScript the browser posted a plain form: answer with the whole page.
-    let page = || async { req.page(ItemPage::new(t, &item, message.clone()).document(&req)) };
-    req.patch_or(AlertMessage { message: &message }, page).await
+    let output = AlertSet { message: message.clone(), partner: None };
+    let patch_message = message.clone();
+    let page_message = message.clone();
+    // Without JavaScript the browser posted a plain form: answer with the whole page. A data
+    // client receives the same success data that the derived MCP tool returns.
+    req.patch_or_with_data(
+        move |action| async move { action.patch(AlertMessage { message: &patch_message }) },
+        move || async move { req.page(ItemPage::new(t, &item, page_message).document(&req)) },
+        move || async move { req.screen(&output, ItemPage::new(t, &item, message).document(&req)) },
+    )
+    .await
 }
 
 /// Which item, for `items.get`.
@@ -614,20 +622,7 @@ fn tools(source: Source) -> Tools<Caller<Agent>> {
                 }
             },
         )
-        .tool(
-            "alerts.create",
-            "Email the user when the item's lowest price drops below a target.",
-            move |_: Caller<Agent>, input: CreateAlert| {
-                let source = source.clone();
-                async move {
-                    let t = Msg::default();
-                    let item = source.item(&input.id).await.map_err(ToolError::internal)?;
-                    // A tool has no 404: an id that names no item is an argument the agent corrects.
-                    let item = item.ok_or_else(|| ToolError::Invalid(format!("no item {}", input.id)))?;
-                    Ok(AlertSet { message: set_alert(t, &item, &input.email, &input.target_price)?, partner: None })
-                }
-            },
-        )
+        .from_route::<items::Item>()
 }
 
 #[cfg(test)]

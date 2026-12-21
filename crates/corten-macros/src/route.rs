@@ -285,8 +285,30 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 /// request. Only for a struct with fields and no type parameters whose fields are each owned or a
 /// reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
 fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(String, String)]) -> Result<TokenStream, Error> {
-    if fields.is_empty() || !only_lifetimes(&item.impl_generics) {
+    if !only_lifetimes(&item.impl_generics) {
         return Ok(TokenStream::new());
+    }
+    if fields.is_empty() {
+        let path = item.attr_string("route")?.map(|(path, _)| path).unwrap_or_else(|| "/".into());
+        return Ok(q(
+            "#[automatically_derived]
+            impl __A0 ::corten::route::FromUrl for __A1 __A2 __A3 {
+                type Params = ();
+                type Path = ();
+                fn __read(_: (), _: &str) -> ::core::result::Result<Self::Params, ::corten::form::FormError> { Ok(()) }
+                #[cfg(feature = \"types\")]
+                fn __tool_schema() -> ::serde_json::Value { ::serde_json::json!({ \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false }) }
+                #[cfg(feature = \"types\")]
+                fn __tool_path(_: &::serde_json::Value, _: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> { Ok(__A4.to_owned()) }
+            }",
+            &[
+                with_lifetime(&item.impl_generics),
+                TokenTree::Ident(item.name.clone()).into(),
+                item.type_generics.clone(),
+                item.where_clause.clone(),
+                string(&path).into(),
+            ],
+        ));
     }
     // A field that borrows another way (a borrowed query set, `&'a mut T`) has no owned form: its
     // route still builds links, and `Params` of it does not compile, naming the field's type.
@@ -396,6 +418,38 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     };
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
     let describe = describe_body(&typed, &in_path)?;
+    let mut schema = TokenStream::new();
+    let mut path = TokenStream::new();
+    schema.extend(q(
+        "#[cfg(feature = \"types\")]
+        fn __tool_schema() -> ::serde_json::Value {
+            let mut __g = ::corten::json::schema::Generator::new();
+            let mut __p = ::serde_json::Map::new();
+            let mut __r = ::std::vec::Vec::new();
+            __A0
+            let mut __o = ::serde_json::json!({ \"type\": \"object\", \"properties\": __p, \"additionalProperties\": false });
+            if !__r.is_empty() { __o[\"required\"] = ::serde_json::Value::Array(__r.into_iter().map(::serde_json::Value::String).collect()); }
+            let __defs = __g.definitions();
+            if !__defs.is_empty() { __o[\"$defs\"] = ::serde_json::Value::Object(__defs.into_iter().collect()); }
+            __g.missing(::core::any::type_name::<Self::Params>());
+            __o
+        }",
+        &[schema_body(fields, &types)?],
+    ));
+    let mut path_body = q(
+        "#[cfg(feature = \"types\")]
+        fn __tool_path(__args: &::serde_json::Value, __body: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+            let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;
+            let __body_properties = __body.get(\"properties\").and_then(::serde_json::Value::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
+            let mut __out = ::std::string::String::new();
+            let mut __first = true;
+            __A0
+            __A1
+            Ok(__out)
+        }",
+        &[tool_path_body(segments, fields)?, tool_query_body(segments, fields)?],
+    );
+    path.extend(path_body);
     let generics = with_lifetime(&item.impl_generics);
     let where_clause = with_bounds(&item.where_clause, bounds);
     out.extend(q(
@@ -409,6 +463,8 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
                 __A3
             }
             __A8
+            __A9
+            __A10
         }",
         &[
             TokenTree::Ident(twin).into(),
@@ -420,9 +476,64 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
             item.type_generics.clone(),
             where_clause,
             describe,
+            schema,
+            path,
         ],
     ));
     Ok(out)
+}
+
+/// The object schema of a route's owned `Params`, used as the URL half of a derived tool input.
+fn schema_body(fields: &[Field], types: &[TokenStream]) -> Result<TokenStream, Error> {
+    let mut body = TokenStream::new();
+    for (field, ty) in fields.iter().zip(types) {
+        body.extend(q(
+            "__p.insert(__A0.to_owned(), <__A1 as ::corten::json::schema::FromJsonSchema>::json_schema(&mut __g));",
+            &[string(&field.key).into(), ty.clone()],
+        ));
+        if serde_default(field)?.is_none() {
+            body.extend(q(
+                "if !<__A0 as ::corten::json::schema::FromJsonSchema>::__optional() { __r.push(__A1.to_owned()); }",
+                &[ty.clone(), string(&field.key).into()],
+            ));
+        }
+    }
+    Ok(body)
+}
+
+fn tool_path_body(segments: &[Segment], fields: &[Field]) -> Result<TokenStream, Error> {
+    let mut body = TokenStream::new();
+    for segment in segments {
+        match segment {
+            Segment::Static(text) => body.extend(q("__out.push_str(__A0);", &[string(text).into()])),
+            Segment::Param(name) | Segment::Rest(name) => {
+                let rest = matches!(segment, Segment::Rest(_));
+                let field = fields
+                    .iter()
+                    .find(|field| field.name == *name)
+                    .expect("route path fields are checked before FromUrl generation");
+                body.extend(q(
+                    "let __value = __object.get(__A0).ok_or_else(|| format!(\"missing route parameter {}\", __A0))?; let __value = ::corten::route::__private::__tool_value(__value)?; ::corten::route::__private::__tool_segment(&__value, __A1, &mut __out)?;",
+                    &[string(&field.key).into(), TokenTree::Ident(Ident::new(if rest { "true" } else { "false" }, field.ident.span())).into()],
+                ));
+            }
+        }
+    }
+    Ok(body)
+}
+
+fn tool_query_body(segments: &[Segment], fields: &[Field]) -> Result<TokenStream, Error> {
+    let mut body = TokenStream::new();
+    for field in fields {
+        if segments.iter().any(|segment| matches!(segment, Segment::Param(name) | Segment::Rest(name) if *name == field.name)) {
+            continue;
+        }
+        body.extend(q(
+            "if !__body_properties.contains_key(__A0) { if let Some(__value) = __object.get(__A0) { ::corten::route::__private::__tool_query(&mut __out, &mut __first, __A0, __value)?; } }",
+            &[string(&field.key).into()],
+        ));
+    }
+    Ok(body)
 }
 
 /// Each query field read back from `__pairs` the way [`query_writes`] writes it (`name: value,`

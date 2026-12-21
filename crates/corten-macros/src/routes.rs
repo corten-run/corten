@@ -604,7 +604,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 method.clone()
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let ty: TokenStream = format!("{module}::{}", route.name).parse().expect("route tool type parses");
+            let args = route.args.as_ref().map_or_else(String::new, TokenStream::to_string);
+            let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
             let screen = if method.to_string() == "get" && route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
             let name = proc_macro::Literal::string(tool);
@@ -617,22 +618,23 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     type State = __A1;
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
-                    fn __input_schema() -> ::serde_json::Value { ::corten::agent::__route_input_schema() }
+                    fn __input_schema() -> ::serde_json::Value { __A11 }
                     fn __output_schema() -> ::serde_json::Value { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
                     fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
                     fn __call<__A7>(state: Self::State, caller: __A7, args: ::serde_json::Value) -> ::corten::agent::RouteToolFuture
                     where
-                        __A7: ::corten::agent::ToolCaller<Self::State> + ::corten::caller::__ProvideCaller,
+                        __A7: ::corten::caller::__ProvideCaller,
                     {
                         ::corten::agent::__route_call::<__A7, Self::State, _>(
                             ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
                             ::corten::http::Method::__A10,
-                            <Self as ::corten::route::Route>::PATH,
+                            __A12,
                             caller,
                             args,
                             __A11,
+                            __A13,
                         )
                     }
                 }",
@@ -649,6 +651,21 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     handler.clone(),
                     TokenTree::Ident(method_name).into(),
                     TokenTree::Ident(screen).into(),
+                    if method.to_string() == "get" {
+                        q("<Self as ::corten::route::FromUrl>::__tool_schema()", &[])
+                    } else {
+                        q("::corten::agent::__route_input_schema::<_, Self>(__A0)", &[handler.clone()])
+                    },
+                    if method.to_string() == "get" {
+                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::serde_json::json!({ \"type\": \"object\", \"properties\": {} })) .map_err(::corten::agent::ToolError::Invalid)?", &[])
+                    } else {
+                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::agent::__route_body_schema(__A0)).map_err(::corten::agent::ToolError::Invalid)?", &[handler.clone()])
+                    },
+                    if method.to_string() == "get" {
+                        q("Ok((::std::vec::Vec::new(), \"application/json\"))", &[])
+                    } else {
+                        q("::corten::agent::__route_body(__A0, &args)", &[handler.clone()])
+                    },
                 ],
             ));
         }
@@ -1665,14 +1682,6 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
         }
     }
     if let Some((_, at, idempotent)) = &serves.tool {
-        if path.contains('{') {
-            return err(
-                *at,
-                format!(
-                    "route tools in this first slice have static paths: remove parameters from \"{path}\" or use a closure tool"
-                ),
-            );
-        }
         if serves.unstaged.is_some() || serves.no_store.said() {
             return err(*at, "a route tool uses the ordinary staged handler: remove unstaged/no_store from this route");
         }

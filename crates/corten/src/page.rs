@@ -3848,6 +3848,31 @@ impl Req {
         }
     }
 
+    /// Like [`Req::patch_or_with`], but also supplies a typed screen to a data client. A browser
+    /// still gets the patch or page side; only a `Mode::Data` request evaluates `data`. The mixed
+    /// answer is deliberately made here rather than making `Screen<T>` patchable implicitly.
+    #[cfg(feature = "json")]
+    pub async fn patch_or_with_data<'r, For, T: crate::json::ToJson + ?Sized, P, PartFut, G, PageFut, D, DataFut>(
+        &'r self,
+        part: P,
+        page: G,
+        data: D,
+    ) -> crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>
+    where
+        P: FnOnce(Action<'r>) -> PartFut,
+        PartFut: Future<Output = crate::Result<HtmlResponse<For, crate::Patches>>>,
+        G: FnOnce() -> PageFut,
+        PageFut: Future<Output = crate::Result<HtmlResponse<For>>>,
+        D: FnOnce() -> DataFut,
+        DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>>,
+    {
+        match self.mode {
+            Mode::Action => part(self.action().ok_or_else(crate::Error::not_found)?).await.map(HtmlResponse::of),
+            Mode::Data => data().await,
+            _ => page().await.map(HtmlResponse::of),
+        }
+    }
+
     /// Answers a refused submit: its input failed validation (422 Unprocessable Content), it was
     /// made against a state that has moved on or while other work on it is under way
     /// ([`Errors::refuse`](crate::Errors::refuse), 409 for a stale revision or a busy lock, 410 for

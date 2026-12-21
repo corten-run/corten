@@ -335,6 +335,11 @@ impl<T: ?Sized + 'static> AnswerKind for Screen<T> {
     const PATCHES: bool = false;
 }
 
+#[cfg(feature = "json")]
+impl<T: ?Sized + 'static> AnswerKind for Mixed<T> {
+    const PATCHES: bool = true;
+}
+
 /// The kinds an answer `A` can say it is ([`Answer::Kind`]): [`AnyAnswer`] for any answer,
 /// [`Patches`] only for `HtmlResult<Patches>` and `Public<..>` or `NoStore<..>` of it, the
 /// answers only the `Req` methods that answer a patch make, and [`Screen<T>`] only for
@@ -371,6 +376,16 @@ impl<A: sealed::ScreenAnswer<T>, T: ?Sized + 'static> KindOf<A> for Screen<T> {
     where
         A: Shareable;
     type InNoStore = Screen<T>;
+}
+
+#[cfg(feature = "json")]
+impl<A: sealed::MixedAnswer<T>, T: ?Sized + 'static> KindOf<A> for Mixed<T> {
+    type InResult = Mixed<T>;
+    type InPublic
+        = Mixed<T>
+    where
+        A: Shareable;
+    type InNoStore = Mixed<T>;
 }
 
 impl<A: sealed::PatchAnswer> KindOf<A> for Patches {
@@ -567,6 +582,12 @@ pub struct Patches;
 /// `get` handler answers (the examples are on `Req::screen`).
 pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 
+/// A mixed answer used by a route-derived tool: the browser receives the route's patch or page,
+/// while an MCP or data caller receives the same screen data. Only `Req::patch_or_with_data` makes
+/// this kind; a plain patch-or answer remains `Patches` and is never implicitly a `Screen<T>`.
+#[cfg(feature = "json")]
+pub struct Mixed<T: ?Sized>(PhantomData<fn(&T)>);
+
 /// The kinds `Req::screen` answers as, given data of type `U`:
 /// [`AnyAnswer`], for a handler that returns `HtmlResult`, and [`Screen<T>`], for one whose route
 /// says `data = T`, given a `T` or a reference to one or a `Box`, `Rc` or `Arc` of one, whose
@@ -574,6 +595,8 @@ pub struct Screen<T: ?Sized>(PhantomData<fn(&T)>);
 pub trait ScreenKind<U: ?Sized>: sealed::Kind {}
 impl<U: ?Sized> ScreenKind<U> for AnyAnswer {}
 impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Screen<T> {}
+#[cfg(feature = "json")]
+impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Mixed<T> {}
 
 /// The kinds the methods that answer a patch make ([`Action::patch`](crate::Action::patch),
 /// [`Action::patch_with_status`](crate::Action::patch_with_status), [`Req::patch_or`](crate::Req::patch_or),
@@ -777,6 +800,8 @@ impl<T: ?Sized, U: ?Sized + sealed::DataOf<T>> ScreenKind<U> for Screen<T> {}
 pub trait PatchingKind: sealed::Kind {}
 impl PatchingKind for AnyAnswer {}
 impl PatchingKind for Patches {}
+#[cfg(feature = "json")]
+impl<T: ?Sized> PatchingKind for Mixed<T> {}
 
 /// Who an answer that sets a cookie can be for: [`ForOne`] alone.
 #[diagnostic::on_unimplemented(
@@ -789,6 +814,8 @@ pub trait SetsCookies: sealed::Sealed {}
 impl SetsCookies for ForOne {}
 
 pub(crate) mod sealed {
+    #[cfg(feature = "json")]
+    use super::Mixed;
     use super::{AnyAnswer, Error, HtmlResponse, NoStore, Patches, Public, Screen, Shareable};
 
     pub trait Sealed {}
@@ -834,11 +861,15 @@ pub(crate) mod sealed {
     impl Kind for AnyAnswer {}
     impl Kind for Patches {}
     impl<T: ?Sized> Kind for Screen<T> {}
+    #[cfg(feature = "json")]
+    impl<T: ?Sized> Kind for Mixed<T> {}
 
     pub trait KindOf<A> {}
     impl<A> KindOf<A> for AnyAnswer {}
     impl<A: PatchAnswer> KindOf<A> for Patches {}
     impl<A: ScreenAnswer<T>, T: ?Sized> KindOf<A> for Screen<T> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> KindOf<A> for Mixed<T> {}
 
     /// An answer that is a screen of `T`: the answers whose [`super::Answer::Kind`] can be
     /// [`Screen<T>`] ([`super::KindOf`]). Only Corten's: `Req::screen` makes the first.
@@ -852,6 +883,17 @@ pub(crate) mod sealed {
     impl<A: ScreenAnswer<T>, T: ?Sized> ScreenAnswer<T> for Result<A, Error> {}
     impl<A: ScreenAnswer<T> + Shareable, T: ?Sized> ScreenAnswer<T> for Public<A> {}
     impl<A: ScreenAnswer<T>, T: ?Sized> ScreenAnswer<T> for NoStore<A> {}
+
+    #[cfg(feature = "json")]
+    pub trait MixedAnswer<T: ?Sized> {}
+    #[cfg(feature = "json")]
+    impl<For, T: ?Sized> MixedAnswer<T> for HtmlResponse<For, Mixed<T>> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> MixedAnswer<T> for Result<A, Error> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T> + Shareable, T: ?Sized> MixedAnswer<T> for Public<A> {}
+    #[cfg(feature = "json")]
+    impl<A: MixedAnswer<T>, T: ?Sized> MixedAnswer<T> for NoStore<A> {}
 
     /// A value whose JSON is a `T`'s: the `T` itself, a reference to it, or a `Box`, `Rc` or
     /// `Arc` of it (`ToJson` writes each as the `T` it holds), which `req.screen` takes for a
@@ -1038,6 +1080,15 @@ impl<T: ?Sized + 'static> Answer for HtmlResponse<ForOne, Screen<T>> {
     type Kind = Screen<T>;
 }
 
+#[cfg(feature = "json")]
+impl<T: ?Sized + 'static> Answer for HtmlResponse<ForOne, Mixed<T>> {
+    const FORMAT: Format = Format::Html;
+    const PAGE: bool = true;
+    type Inputs = AnyInputs;
+    type Rows = NotAFeed;
+    type Kind = Mixed<T>;
+}
+
 /// An answer that can be [`Public`], and what it is there: the same answer, made for everyone.
 /// An [`HtmlResult`] becomes a `Result<HtmlResponse<ForAll>>`, so the `Req` methods that make
 /// it make it for everyone and it cannot set a cookie; an answer that cannot set one (text, JSON,
@@ -1142,6 +1193,11 @@ impl Shareable for HtmlResponse<ForOne, Patches> {
 
 impl<T: ?Sized> Shareable for HtmlResponse<ForOne, Screen<T>> {
     type ForAll = HtmlResponse<ForAll, Screen<T>>;
+}
+
+#[cfg(feature = "json")]
+impl<T: ?Sized> Shareable for HtmlResponse<ForOne, Mixed<T>> {
+    type ForAll = HtmlResponse<ForAll, Mixed<T>>;
 }
 
 impl<A: Shareable> Shareable for Result<A, Error> {
