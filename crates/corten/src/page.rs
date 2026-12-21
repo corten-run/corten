@@ -82,7 +82,7 @@ pub(crate) const VARY_COOKIE: &str = "corten, accept, cookie";
 ///
 /// Inlined, so the common answer (a page's own line, or nothing negotiated) costs the lookup the
 /// security headers would make anyway and a comparison.
-#[inline(always)]
+#[cold]
 pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
     match headers.get(header::VARY) {
         None if !asked => false,

@@ -779,7 +779,9 @@ pub(crate) fn plain_failure_text(res: &Response) -> Option<&str> {
 pub(crate) fn plain_failure(res: &Response) -> Option<(&[u8], Option<&[u8]>)> {
     let bytes = res.body().held()?;
     let headers = res.headers();
-    let value = headers.get(header::CONTENT_TYPE)?.as_bytes();
+    let types = headers.get_all(header::CONTENT_TYPE);
+    let mut types = types.iter();
+    let value = types.next()?.as_bytes();
     let end = value.iter().position(|&b| b == b';').unwrap_or(value.len());
     if !value[..end].trim_ascii().eq_ignore_ascii_case(b"text/plain")
         || (headers.keys_len() > 1
@@ -789,7 +791,7 @@ pub(crate) fn plain_failure(res: &Response) -> Option<(&[u8], Option<&[u8]>)> {
     }
     // Content-Type is a singleton (RFC 9110 §8.3). Render the generic error instead of trusting
     // any of the parameters when the plain-text failure carries more than one field.
-    if headers.get_all(header::CONTENT_TYPE).iter().nth(1).is_some() {
+    if types.next().is_some() {
         return Some((bytes, None));
     }
     Some((bytes, Some(value.get(end + 1..).unwrap_or_default())))
