@@ -386,12 +386,18 @@ accepted socket read the complete request, received `ECONNRESET` instead of EOF,
 before opening the next socket. The reset is inside the window, not a way to clean up after
 it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
 The driver parks each client until the serving thread has entered its second blocked
-`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v1`)
+`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v2`)
 requires the same listener accept, two ready reactor turns, complete request read, answer,
 `ECONNRESET`, failed write-side shutdown, epoll removal and close on every warm and counted
 socket. Clock samples and unrelated maintenance-thread calls are not part of this socket
 sequence; a different serving-thread sequence refuses the window, and an instruction spread
 over the +0.5% budget is inconclusive rather than averaged.
+Like `body-reset-own`, the counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). With them on, the serving thread could wait on a
+private futex during warmup while the clock thread purged pages, which the witness refuses
+([#3554 Request Cost's reset-own warmup refuses an off-thread futex, failing unrelated counted changes again](https://github.com/corten-run/corten/issues/3554)).
+A serving-thread futex is still refused in either window. v1 receipts were taken with purges on;
+do not compare their figures to v2 as a change in server cost.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without

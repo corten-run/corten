@@ -1291,7 +1291,7 @@ test("every reset-own reading binds the parked sequence and request", () => {
     for (const reading of run.windows ?? [run]) {
       const receipt = reading.resetReads;
       for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
-        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" },
+        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" }, { ...receipt, sequence: "parked-reset-own/v1" },
         { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
         reading.resetReads = wrong;
         assert.equal(figure(JSON.stringify(run), expect[file]), null);
