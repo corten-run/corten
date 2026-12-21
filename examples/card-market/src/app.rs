@@ -1500,7 +1500,8 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             res["result"]["structuredContent"]["message"],
-            "Alert set: we will email a@b.c when Pika <Promo> & \"Friends\" drops below $1.00."
+            "Alert set: we will email a@b.c when Pika <Promo> & \"Friends\" drops below $1.00.",
+            "{body}"
         );
         assert_eq!(res["result"]["structuredContent"].get("partner"), None, "an agent's alert has no partner: {body}");
         // The scheme is matched in any case (RFC 9110 11.1). The endpoint answers an empty token
