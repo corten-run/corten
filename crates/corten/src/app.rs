@@ -2869,21 +2869,6 @@ pub(crate) fn runtime_workers() -> usize {
     tokio::runtime::Handle::current().metrics().num_workers()
 }
 
-/// The depth [`serve`] needs after it knows whether its app will share the listener. `listeners`
-/// cannot make this choice because it takes only a port; Linux can raise an already-listening
-/// socket with another `listen(2)` call without disturbing its address or accepted connections.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
-    if cfg!(target_os = "linux")
-        && workers >= OWN_SOCKETS_FROM
-        && (!connections.per_core || !own_sockets(connections.sockets, workers, connections.max.is_some()))
-    {
-        shared_backlog(workers)
-    } else {
-        backlog(workers)
-    }
-}
-
 #[cfg(target_os = "linux")]
 /// Raise a framework-owned shared listener for the workers that drain it. `bind_depth` is the
 /// depth requested by the original bind; passing it prevents a custom runtime with fewer workers
