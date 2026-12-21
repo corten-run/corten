@@ -958,6 +958,42 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
     assert!(body.contains("<title>Not found</title>"));
 }
 
+/// A page route's failure is the error page for a browser and Problem Details for a data client,
+/// chosen by the `corten` header and `Accept`, so both say so in `Vary` (RFC 9110, 12.5.5): a
+/// handler's 404 and 500, an unknown URL's 404 and the 406 a page without data gives a data client
+/// (#3532). A JSON route's failure is the same JSON whatever was asked, and names neither.
+#[tokio::test]
+async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
+    let vary = |headers: &http::HeaderMap| headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let failing = || app(failing(), None);
+    for (router, path, status) in [
+        (failing(), "/missing", StatusCode::NOT_FOUND),
+        (failing(), "/", StatusCode::INTERNAL_SERVER_ERROR),
+        (failing(), "/nowhere", StatusCode::NOT_FOUND),
+        (app(routes(), None), "/", StatusCode::NOT_ACCEPTABLE),
+    ] {
+        let (got, headers, body) = call_with(router.clone(), "GET", path, None, Some("application/json")).await;
+        assert_eq!(got, status, "{path}: {body}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{path}");
+        assert_eq!(headers["cache-control"], "private, no-cache", "{path}");
+        assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+        if status != StatusCode::NOT_ACCEPTABLE {
+            let (got, headers, body) = call_with(router, "GET", path, None, Some("text/html")).await;
+            assert_eq!(got, status, "{path}: {body}");
+            assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+            assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+        }
+    }
+    #[cfg(feature = "json")]
+    for accept in ["application/json", "text/html"] {
+        let json = app(Table::new().route("/figure", get(|| async { Err::<crate::Json<u32>, Error>(Error::not_found()) })), None);
+        let (status, headers, _) = call_with(json, "GET", "/figure", None, Some(accept)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{accept}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{accept}");
+        assert!(!vary(&headers).iter().any(|line| line.contains("corten")), "{accept}: {headers:?}");
+    }
+}
+
 #[tokio::test]
 async fn page_failure_media_type_uses_the_whole_type_without_case() {
     for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plain-x", false)] {
