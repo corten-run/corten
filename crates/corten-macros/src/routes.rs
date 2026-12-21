@@ -655,17 +655,17 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     if method.to_string() == "get" {
                         q("<Self as ::corten::route::FromUrl>::__tool_schema()", &[])
                     } else {
-                        q("::corten::agent::__route_input_schema::<_, Self>(__A0)", &[handler.clone()])
+                        q("::corten::agent::__route_input_schema::<_, _, Self::State, Self>(__A0)", &[handler.clone()])
                     },
                     if method.to_string() == "get" {
                         q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::serde_json::json!({ \"type\": \"object\", \"properties\": {} })) .map_err(::corten::agent::ToolError::Invalid)?", &[])
                     } else {
-                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::agent::__route_body_schema(__A0)).map_err(::corten::agent::ToolError::Invalid)?", &[handler.clone()])
+                        q("<Self as ::corten::route::FromUrl>::__tool_path(&args, &::corten::agent::__route_body_schema::<_, _, Self::State>(__A0)).map_err(::corten::agent::ToolError::Invalid)?", &[handler.clone()])
                     },
                     if method.to_string() == "get" {
                         q("Ok((::std::vec::Vec::new(), \"application/json\"))", &[])
                     } else {
-                        q("::corten::agent::__route_body(__A0, &args)", &[handler.clone()])
+                        q("::corten::agent::__route_body::<_, _, Self::State>(__A0, &args)", &[handler.clone()])
                     },
                 ],
             ));
