@@ -716,7 +716,7 @@ const fn __same_field_name(a: &str, b: &str) -> bool {
 pub const fn __route_no_input_collision<R, H, T, S>(_: H)
 where
     R: crate::route::FromUrl,
-    H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    H: Copy + crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
 {
     let params = R::__TOOL_FIELD_NAMES;
