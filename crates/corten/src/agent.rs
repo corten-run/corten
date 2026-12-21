@@ -647,7 +647,7 @@ impl RouteToolBodyArgs for () {
 }
 
 #[doc(hidden)]
-pub fn __route_body_schema<H, T, S>(handler: H) -> Value
+pub fn __route_body_schema<H, T, S>(_: H) -> Value
 where
     H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
@@ -656,7 +656,7 @@ where
 }
 
 #[doc(hidden)]
-pub fn __route_body<H, T, S>(handler: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>
+pub fn __route_body<H, T, S>(_: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>
 where
     H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
@@ -670,7 +670,7 @@ where
     H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
 {
-    __route_merge_schema(R::__tool_schema(), H::__route_body_schema())
+    __route_merge_schema(R::__tool_schema(), __route_body_schema::<H, T, S>(handler))
 }
 
 fn __route_merge_schema(params: Value, body: Value) -> Value {
