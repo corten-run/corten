@@ -411,16 +411,17 @@ test("publication keeps the measured host, including when regenerated without th
   const interval = { endedAt: "2026-12-10T01:03:04Z" };
   const plan = { group: "live-delivery", commit: sha, startedAt: "2026-12-10T01:03:04.999Z",
     environment: { arch: "arm64", hostname: "private-name" } };
-  const coverage = { group: plan.group, cells: [] };
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, startedAt: "2026-09-01T12:00:00.000Z" }));
+  const coverage = { group: plan.group, readyForLoad: false, passes: ["pass-1"] };
+  mkdirSync(resolve(download, "results/pass-1"));
+  writeFileSync(resolve(download, "results/pass-1/plan.json"), JSON.stringify({ ...plan, startedAt: "2026-09-01T12:00:00.000Z" }));
   check(plan.group, interval, coverage, "unknown", "unknown");
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify(plan));
+  writeFileSync(resolve(download, "results/pass-1/plan.json"), JSON.stringify(plan));
   check(plan.group, interval, coverage, "unknown", "aarch64");
   check(plan.group, {}, coverage, "unknown", "unknown");
   check(plan.group, { endedAt: "2026-12-10T01:03:04.998Z" }, coverage, "unknown", "unknown");
   check(plan.group, { ...interval, architecture: "x64" }, coverage, "unknown", "unknown");
   check(plan.group, { ...interval, architecture: "aarch64" }, coverage, "unknown", "aarch64");
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, commit: "a".repeat(40) }));
+  writeFileSync(resolve(download, "results/pass-1/plan.json"), JSON.stringify({ ...plan, commit: "a".repeat(40) }));
   check(plan.group, interval, coverage, "unknown", "unknown");
 
   // A compact run predating both fields must still match its own summary, not a different host.

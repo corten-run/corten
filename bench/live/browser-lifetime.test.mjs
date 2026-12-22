@@ -139,14 +139,13 @@ for (const group of ["live-delivery", "recoverable-live"]) test(`publish ${group
   for (const path of ["results/publish.mjs", "results/README.md", "fullstack/inventory.mjs"]) {
     await copyFile(new URL("../" + path, import.meta.url), join(scratch, "bench", path));
   }
-  const program = join(published, "publish.mjs");
-  for (const failed of group === "live-delivery" ? [false] : [false, true]) {
-    const dir = failed ? join(scratch, "failed") : scratch;
-    const results = join(dir, "results");
-    const complete = await runLiveAdapters({ group, out: results, requested: app }, {
+  // Pass 1 is as measured, a journey fails in pass 2, pass 3 differs, and pass 4 never ran.
+  const passes = ["pass-1", "pass-2", "pass-3", "pass-4"];
+  for (const pass of passes.slice(0, 3)) {
+    assert.equal(await runLiveAdapters({ group, out: join(out, pass), requested: app }, {
       spawn, chromium: { async launch() { return { async close() {}, isConnected: () => true }; } },
       async journey(_browser, _base, _workload, { scenario }) {
-        if (failed && scenario === "disconnect") throw new Error("disconnect timed out");
+        if (pass === "pass-2" && scenario === "slow-reader") throw new Error("slow reader timed out");
         const { configuration, controls, capture, network, failures } = artifact(app, scenario, group);
         return { configuration, controls, capture, network, failures };
       },
@@ -154,58 +153,50 @@ for (const group of ["live-delivery", "recoverable-live"]) test(`publish ${group
         const { provenance, qualification, summary, ...observed } = artifact(app, "normal", group, clients);
         return observed;
       },
-    });
-    assert.equal(complete, false, "one adapter cannot qualify the group");
-    const { commit, startedAt } = JSON.parse(await readFile(join(results, "plan.json")));
-    await writeFile(join(dir, "remote.json"), JSON.stringify({ group, commit, startedAt, size: "c-8", region: "sfo3", exitCode: 1 }));
-    const args = [program, group, dir];
-    const publishedRun = spawnSync(process.execPath, args, { encoding: "utf8" });
-    assert.equal(publishedRun.status, 0, publishedRun.stderr);
-    const file = join(published, group, "summary.json");
-    const { data } = JSON.parse(await readFile(file));
-    assert.equal(data.readyForLoad, false);
-    const row = data.rows.find(r => r.app === app);
-    assert.equal(row.disconnectMs, undefined);
-    if (failed) {
-      assert.equal(row.parity, "failed");
-      assert.equal(row.journeys, "5/6");
-      assert.equal(row.measurement, "not-run");
-      assert.ok(row.levels.every(level => level.outcome === "not recorded"));
-      assert.equal(existsSync(join(results, "aspnet-measurements.json")), false);
-      continue;
-    }
-    assert.equal(row.journeys, group === "live-delivery" ? "2/2" : "6/6");
-    assert.equal(row.measurement, "complete");
-    assert.deepEqual(row.levels.map(l => l.clients), [1, 2, 4]);
-    for (const l of row.levels) {
-      assert.equal(l.outcome, "measured");
-      assert.equal(l.deliveredEffects, l.expectedEffects);
-      assert.equal(l.expectedEffects, l.clients * 60);
-      assert.equal(l.visibleLatencyP95Ms, 4);
-      assert.equal(l.serverCpuUs, 3049);
-      assert.equal(l.serverMemoryCurrentBytes, 1048576);
-    }
-    const level = join(results, "aspnet-fanout-4.json.gz");
-    const wrong = await readArtifact(results, "aspnet-fanout-4.json.gz");
-    wrong.app = "express";
-    await writeFile(level, gzipSync(JSON.stringify(wrong)));
-    assert.match(spawnSync(process.execPath, args, { encoding: "utf8" }).stderr, /Live artifact identity mismatch/);
-    await rm(level);
-    assert.equal(spawnSync(process.execPath, args).status, 1);
-    const index = join(results, "aspnet-measurements.json");
-    const manifest = JSON.parse(await readFile(index));
-    // Only a partial run may omit a level.
-    const coverageFile = join(results, "coverage.json");
-    const ledger = JSON.parse(await readFile(coverageFile));
-    ledger.cells.find(c => c.app === app).measurement = "not-run";
-    ledger.cancelled = true;
-    await writeFile(coverageFile, JSON.stringify(ledger));
-    manifest.files.pop();
-    await writeFile(index, JSON.stringify(manifest));
-    assert.equal(spawnSync(process.execPath, args).status, 0);
-    const omitted = JSON.parse(await readFile(file)).data.rows.find(r => r.app === app);
-    assert.deepEqual(omitted.levels.at(-1), { clients: 4, outcome: "not recorded" });
+    }), false, "one adapter cannot qualify the group");
   }
+  const last = await readArtifact(join(out, "pass-3"), "aspnet-fanout-4.json.gz");
+  Object.assign(last.summary, { arrivalP50Ms: 3, arrivalP95Ms: 5, serverCpuUs: 48000, serverMemoryCurrentBytes: 3 * 2 ** 20 });
+  await writeFile(join(out, "pass-3", "aspnet-fanout-4.json.gz"), gzipSync(JSON.stringify(last)));
+  await writeFile(join(out, "coverage.json"), JSON.stringify({ group, readyForLoad: false, passes }));
+  const { commit, startedAt } = JSON.parse(await readFile(join(out, "pass-1", "plan.json")));
+  await writeFile(join(scratch, "remote.json"), JSON.stringify({ group, commit, startedAt, size: "c-8", region: "sfo3", exitCode: 1 }));
+
+  const publish = () => spawnSync(process.execPath, [join(published, "publish.mjs"), group, scratch], { encoding: "utf8" });
+  const first = publish();
+  assert.equal(first.status, 0, first.stderr);
+  const saved = async () => JSON.parse(await readFile(join(published, group, "summary.json"))).data;
+  const data = await saved(), row = data.rows.find((r) => r.app === app);
+  assert.equal(data.readyForLoad, false);
+  assert.deepEqual(row.passes.map((p) => [p.parity, p.measurement]),
+    [["passed", "complete"], ["failed", "not-run"], ["passed", "complete"], ["not-run", "not-run"]]);
+  const total = group === "live-delivery" ? 2 : 6;
+  assert.deepEqual(row.passes.map((p) => p.journeys), [`${total}/${total}`, `${total - 1}/${total}`, `${total}/${total}`, undefined]);
+  assert.ok(row.passes[1].levels.every((level) => level.outcome === "not recorded"));
+  assert.equal(existsSync(join(out, "pass-2", "aspnet-measurements.json")), false);
+  assert.deepEqual(row.passes[0].levels, [1, 2, 4].map((clients) => ({ clients, outcome: "measured", deliveredEffects: clients * 60,
+    expectedEffects: clients * 60, arrivalP50Ms: 1, arrivalP95Ms: 1, serverCpuUs: 3049, serverMemoryCurrentBytes: 1048576 })));
+
+  const report = await readFile(join(published, group, "report.md"), "utf8");
+  assert.ok(report.includes("| aspnet | failed in 1/4 passes, not-run in 1/4 passes | 2/4 | 106 [13–200] (2/4)"
+    + " | 1.0 [1.0–1.0] (2/4) | 1.0 [1.0–1.0] (2/4) | 2.0 [1.0–3.0] (2/4) | 3.0 [1.0–5.0] (2/4) | 2.0 [1.0–3.0] (2/4) |"), report);
+  assert.ok(report.includes("| corten | not-run in 4/4 passes | 0/4 | not recorded |"), report);
+  assert.match(report, /did not complete all parity and measurement gates in every pass/);
+  assert.equal(report.includes("Laravel's is taken after"), group === "recoverable-live");
+
+  // Corrupt pass 1. Only a partial pass may omit a level.
+  const pass = join(out, "pass-1"), level = join(pass, "aspnet-fanout-4.json.gz");
+  const wrong = await readArtifact(pass, "aspnet-fanout-4.json.gz");
+  wrong.app = "express";
+  await writeFile(level, gzipSync(JSON.stringify(wrong)));
+  assert.match(publish().stderr, /Live artifact identity mismatch/);
+  await rm(level);
+  assert.equal(publish().status, 1);
+  const index = join(pass, "aspnet-measurements.json"), manifest = JSON.parse(await readFile(index));
+  manifest.files.pop();
+  await writeFile(index, JSON.stringify(manifest));
+  assert.equal(publish().status, 0);
+  assert.deepEqual((await saved()).rows.find((r) => r.app === app).passes[0].levels.at(-1), { clients: 4, outcome: "not recorded" });
 });
 
 for (const change of ["swapped level", "swapped disconnect", "omitted level"]) {
@@ -477,7 +468,7 @@ for (const mode of ["drained", "close-reject", "shared-budget", "timeout", "late
     assert.deepEqual(events, ["attempt:1", "attempt:2", "configure:2:200", "attach:2",
       ...(mode === "close-reject" ? ["close:1", "close:2"] : ["closed:2", "drain:1"]),
       ...(mode === "drained" ? ["drain:2", "drain:3", "attempt:4", "configure:4:200"] : [])]);
-    assert.equal((await readArtifact(out, "express-fanout-1.json.gz")).schema, "native-live-fanout/v3");
+    assert.equal((await readArtifact(out, "express-fanout-1.json.gz")).schema, "native-live-fanout/v4");
     const failed = await readArtifact(out, "express-fanout-2.json.gz");
     assert.equal(failed.error, mode === "close-reject" ? "native publisher behind offered rate" : "fixture publisher failed");
     assert.equal(failed.schema, "native-live-fanout-failure/v1");

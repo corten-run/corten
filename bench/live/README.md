@@ -87,17 +87,29 @@ text.
 Later levels are unattempted, not replaced with failure artifacts or eligible for
 qualification. Successful levels make no extra requests; the rate and lag gate are unchanged.
 
-Raw browser frame observations retain the first animation frame seeing a version and the
-following frame (a paint opportunity, not a pixel-photometry claim). Visible latency uses
-that second frame against the publisher browser's actual publication start, with Chromium
-time origins retained. Server cost uses actual cgroup CPU usage and current/peak memory,
+Arrival latency runs from the publisher browser's actual publication start to `receivedAt`
+in each subscriber, with Chromium time origins retained. Each client reads `receivedAt` at the
+earliest point its framework gives it: before the update is applied, except in Phoenix (after
+LiveView patches the page) and Laravel (after the follow-up request that renders the update),
+which therefore read high. The browser frame observations retain the first animation frame
+seeing a version and the following one, as evidence that every update could be drawn. They are
+not a latency: the 50 ms publish interval is exactly three 60 Hz frames, so a pass keeps
+whatever frame phase it started with, and that phase moved a p95 by up to 15 ms between passes
+of the same build ([#3416 Live Delivery: Corten's p95 at four clients trails Gin's on five consecutive runs, and its memory sample is above Gin's on three](https://github.com/corten-run/corten/issues/3416)).
+Server cost uses actual cgroup CPU usage and current/peak memory,
 including all processes in the declared container topology. Memory peak is explicitly since
 container start, including qualification/setup; it is not relabeled as an isolated level peak.
 Browser process costs are separately retained, outside the server's one-CPU/1-GiB budget.
 
 ## Results
 
-The runner writes `coverage.json` and the native receipts under
-`bench/live/results/parity/remote`. [Validation](VALIDATION.md) describes which
+A round is five passes of everything above. Each pass gives every app a fresh container and
+browser and starts one app further down the roster. The report shows each figure as the median
+and range of the passes, and treats one app as ahead of another only when their ranges do not
+overlap. A failed pass is counted in the report, not retried or dropped.
+
+The runner writes a `coverage.json` naming the passes under
+`bench/live/results/parity/remote`, and each pass's own `coverage.json` and native receipts
+under `pass-1` to `pass-5`. [Validation](VALIDATION.md) describes which
 measurements can be published and what a failed or incomplete run means.
 See the [port contract](PORTS.md) for application and resource requirements.
