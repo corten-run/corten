@@ -55,10 +55,10 @@ const reviewedRegistry = Object.freeze({
   "react-dom": ["19.3.1", "2d72d7d33a8b0fea5614e1b415d06470877efa8eebbdf638cee04e5b83c2c7a5"],
   "remix": ["3.4.0", "780d6858ff8b09575c82c95e79c5a7d82c2d1cee4f4dbeed97e9f95cfe039075"],
   "solid-js": ["2.0.5", "161043dd62a01d68d4648b20da3f20ec73956ccb83edf708c525e47d9a743e5d"],
-  // Svelte alone was rechecked after the batch above. Bind its exact response time.
-  "svelte": ["5.61.1", "6d2f4e1337d78f6baa93a5754f5d9c4763c9bd99d2432738bde7b218bdbd0f8b", "2026-12-16T14:19:37.986Z"],
-  "vue": ["3.5.47", "0406e8424a13508ada65f8fddda83eec9291f2026120aec46c8cc726d5f22990"],
-  "@vue/compiler-sfc": ["3.5.47", "9f7f171771a7393e2ad5f8a22df12bb3eb826ff5ba21cf2aff96dae27358686b"],
+  // These framework responses were rechecked after the original batch. Bind their exact response times.
+  "svelte": ["5.62.0", "e863a1e9ad1fadf4ba86c730cdb1d0fe9b3e728b821d120011b2c256713fea02", "2026-12-22T14:06:23.000Z"],
+  "vue": ["3.5.48", "225e7b2b7149d877ba2d3787411599b0cc913d512f3f991ef572e26a63d3e42a", "2026-12-22T14:09:39.000Z"],
+  "@vue/compiler-sfc": ["3.5.48", "2f24b63b3254a4540dc29f580e02da6e6ed6185fd76f8c7f8d900c8c16417981", "2026-12-22T14:09:39.000Z"],
   "@babel/parser": ["8.1.7", "f28d0d823c1f6a05e99b9adebb0ac89bdc22822382d59f1abb00031b99795cca"],
   "babel-plugin-jsx-dom-expressions": ["0.40.14", "5b401b6520332ddd9fac5dc2d285e31d8bffa6d14b2c6e02dbf81e5174ce3ed5"],
   "@solidjs/web": ["2.0.5", "75678fc504965724c4fd53d210f4882fa1b867aa800c8b4b4efa99bf2af9176c"],
