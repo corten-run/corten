@@ -927,9 +927,74 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
     })
 }
 
-/// The key a page's tag is made with ([`tag`]): random for each process, so nobody outside it can
-/// make two bodies share a tag.
-pub(crate) static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
+/// The key a page's tag is made with ([`tag`]), random for each process. Drawn as an app's router
+/// is built, so a system with no random source stops the start and not a request.
+pub(crate) static TAG_KEY: std::sync::LazyLock<TagKey> = std::sync::LazyLock::new(|| {
+    let mut fold = [[0; 8]; FOLD_KEY];
+    getrandom::fill(fold.as_flattened_mut()).expect("the OS random source is available");
+    TagKey { hash: std::hash::RandomState::new(), fold: fold.map(u64::from_ne_bytes) }
+});
+
+pub(crate) struct TagKey {
+    hash: std::hash::RandomState,
+    /// [`fold`]'s, from the system: two `RandomState`s of one thread have related keys.
+    fold: [u64; FOLD_KEY],
+}
+
+/// The words of [`fold`]'s key: a block's, and the two its second pass is moved by.
+const FOLD_KEY: usize = FOLD_BLOCK / 8 + 2;
+const FOLD_BLOCK: usize = 1024;
+/// The least bytes of a body whose tag is made from its folds. None is where a word is 32 bits: the
+/// multiplications are four each there, and what they would save is not measured.
+const FOLD_FROM: usize = if cfg!(target_pointer_width = "64") { 1024 } else { usize::MAX };
+
+impl TagKey {
+    /// The keyed hash of a body and its length, for [`tagged`] to add the headers to. It reads a
+    /// long body's folds in the body's place, in half the instructions
+    /// (docs/design.md#choice-page-tag).
+    pub(crate) fn read(&self, body: &[u8]) -> std::hash::DefaultHasher {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = self.hash.build_hasher();
+        // The length first, so no body and headers read as another body and fewer headers, and
+        // no body's folds as those of the same body and a zero.
+        hasher.write_usize(body.len());
+        if body.len() < FOLD_FROM {
+            hasher.write(body);
+        } else {
+            for block in body.chunks(FOLD_BLOCK) {
+                hasher.write(&fold(block, &self.fold));
+            }
+        }
+        hasher
+    }
+}
+
+/// A block of at most [`FOLD_BLOCK`] bytes in 32: NH on 64-bit words, twice, the second time with
+/// the key moved on two words (UMAC's Toeplitz construction). The last 16 bytes are filled with
+/// zeros, so only blocks of one length may be compared by it.
+fn fold(block: &[u8], key: &[u64; FOLD_KEY]) -> [u8; 32] {
+    let product = |pair: &[u8; 16], key: &[u64; 2]| {
+        let pair = u128::from_le_bytes(*pair);
+        u128::from((pair as u64).wrapping_add(key[0])) * u128::from(((pair >> 64) as u64).wrapping_add(key[1]))
+    };
+    let (pairs, rest) = block.as_chunks::<16>();
+    let (keys, _) = key.as_chunks::<2>();
+    let (mut first, mut second) = (0u128, 0u128);
+    for ((pair, key), moved) in pairs.iter().zip(keys).zip(&keys[1..]) {
+        first = first.wrapping_add(product(pair, key));
+        second = second.wrapping_add(product(pair, moved));
+    }
+    if !rest.is_empty() {
+        let mut last = [0; 16];
+        last[..rest.len()].copy_from_slice(rest);
+        first = first.wrapping_add(product(&last, &keys[pairs.len()]));
+        second = second.wrapping_add(product(&last, &keys[pairs.len() + 1]));
+    }
+    let mut folded = [0; 32];
+    folded[..16].copy_from_slice(&first.to_le_bytes());
+    folded[16..].copy_from_slice(&second.to_le_bytes());
+    folded
+}
 
 /// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
@@ -1707,6 +1772,82 @@ mod tests {
         assert_ne!(with(&[("corten-notice", "m=Saved")]), tag);
         assert_ne!(with(&[("corten-location", "/a")]), with(&[("corten-location", "/b")]));
         assert_ne!(with(&[("corten-page", "1")]), with(&[("corten-patch", "1")]));
+    }
+
+    /// The bytes and the key words the folds below were worked out for.
+    fn folded_body(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (31 * i + 7 * (i / 256) + 1) as u8).collect()
+    }
+
+    /// Worked out in Python from the definition in the UMAC paper (sections 4.2 and 5), not by
+    /// this code: the first block of 12,077 bytes, its second cut to 1, 9 and 16 bytes and whole,
+    /// its third cut to 1, and its last, of 813.
+    #[test]
+    fn a_block_folds_to_the_two_passes_of_the_umac_paper() {
+        let key = std::array::from_fn(|i| 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(i as u64 + 1));
+        let body = folded_body(12_077);
+        for (block, folded) in [
+            (0..1024, "00fd248c5994b109421f18e317367eb000c8f00fb9af6ea56937e60358fe1090"),
+            (1024..1025, "34d070734cee1997c38b2082d3925925306e2459af4555282656990f0f8a3b67"),
+            (1024..1033, "4ec420131801482a8f19ef73132a3023bc952400e7428c09b67136f38eb8e862"),
+            (1024..1040, "4eecc0b8e04c8146da123f72a2062e19bc45cb11ff3ad325d4cbcf5265cfd754"),
+            (1024..2048, "00adaa74376b09a49f7867c3a85617ae00784cace765ebb36dd875f8ee2f28c8"),
+            (2048..2049, "ccf4bb4be08e3c33ca8b2082d392592560b7ba09d7869a603356990f0f8a3b67"),
+            (11264..12077, "fa00facb64805b11f5fea726524da661c883c94d2a9729d650d0b0b5d2f4a62f"),
+        ] {
+            let hex: String = fold(&body[block.clone()], &key).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(hex, folded, "{block:?}");
+        }
+    }
+
+    /// A body under 1,024 bytes is hashed as it is; a longer one's folds are, block by block. The
+    /// length is before either.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_long_body_is_tagged_by_its_folds_and_a_short_one_by_its_bytes() {
+        use std::hash::{BuildHasher, Hasher};
+        for len in [0, 1023, 1024, 1025, 2049, 12_077] {
+            let body = folded_body(len);
+            let mut hasher = TAG_KEY.hash.build_hasher();
+            hasher.write_usize(len);
+            if len < 1024 {
+                hasher.write(&body);
+            } else {
+                body.chunks(1024).for_each(|block| hasher.write(&fold(block, &TAG_KEY.fold)));
+            }
+            assert_eq!(TAG_KEY.read(&body).finish(), hasher.finish(), "{len}");
+        }
+    }
+
+    #[test]
+    fn a_long_body_s_tag_changes_with_any_byte_its_order_and_its_length() {
+        let tag = |body: &[u8]| weak_tag(body, &HeaderMap::new());
+        for len in [1023, 1024, 1025, 1033, 1039, 1040, 2048, 2049, 12_077] {
+            let body = folded_body(len);
+            let whole = tag(&body);
+            // The first and the last byte, each side of a word, a pair and a block, and those of
+            // the last pair, which zeros fill.
+            for at in [0, 7, 8, 15, 16, 1023, 1024, 1039, 1040, 2047, 2048, len - len % 16, len - 1] {
+                if at < len {
+                    let mut other = body.clone();
+                    other[at] ^= 1;
+                    assert_ne!(tag(&other), whole, "byte {at} of {len}");
+                }
+            }
+            // Two words, two pairs of words and two blocks, each in the other's place.
+            for size in [8, 16, 1024] {
+                if len >= 2 * size {
+                    let mut other = body.clone();
+                    let (a, b) = other[..2 * size].split_at_mut(size);
+                    a.swap_with_slice(b);
+                    assert_ne!(other, body);
+                    assert_ne!(tag(&other), whole, "the first two {size} bytes of {len}");
+                }
+            }
+            // The zeros a last block is filled with are not the body's.
+            let longer = [&body[..], &[0]].concat();
+            assert_ne!(tag(&longer), whole, "{len} and a zero");
+        }
     }
 
     /// The `Cache-Control` sent for a response with `cache` (from a [`Cache`] when `typed`).

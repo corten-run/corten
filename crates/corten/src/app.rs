@@ -2095,6 +2095,7 @@ impl<M: Middleware> App<M> {
     }
 
     pub(crate) fn build_router(mut self, native: bool) -> Router {
+        std::sync::LazyLock::force(&crate::cache::TAG_KEY);
         // The process's stream budget, if the app sets it: set before any request of this app
         // can reserve from it.
         #[cfg(feature = "compress-rust")]
