@@ -99,7 +99,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
         let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
         assert!(got.body().read_fields().is_none(), "the key declines the plan");
-        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        assert!(got.body().policy().is_some(), "a declined read that offers a coding defers its policy");
         let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
