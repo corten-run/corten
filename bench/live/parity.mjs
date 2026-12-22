@@ -369,8 +369,8 @@ export async function runLiveAdapters({ group, out, requested },
             const teardown = {};
             try {
               const observed = await fanout(browser, base, settings, clients, port, kernelCounters, teardown);
-              a = { schema: "native-live-fanout/v3", profile: fanoutProfile, app, group, provenance, qualification: files,
-                comparative: false, repeats: 1, ...observed };
+              a = { schema: "native-live-fanout/v4", profile: fanoutProfile, app, group, provenance, qualification: files,
+                comparative: false, ...observed };
               assert.ok(!teardown.failure, "native fanout teardown refused");
               assert.equal(a.clients, clients, "wrong fan-out level");
               a.summary = verifyFanout(a, { app, group, provenance, qualification: files, settings, wire: port.wire });
@@ -461,10 +461,32 @@ export async function runLiveAdapters({ group, out, requested },
   return readyForLoad;
 }
 
+const passCount = 5;
+
+// One container and browser are one sample, however many updates they carry, so a round repeats
+// the whole group. Each pass starts with a different app, so none always runs first.
+export async function runPasses(group, out, runPass = runLiveAdapters) {
+  const apps = selectedApps(group), passes = Array.from({ length: passCount }, (_, i) => `pass-${i + 1}`);
+  await mkdir(dirname(out), { recursive: true });
+  await mkdir(out, { recursive: false });
+  const complete = [];
+  let readyForLoad = false;
+  try {
+    for (const [i, pass] of passes.entries()) {
+      complete.push(await runPass({ group, out: join(out, pass), requested: [...apps.slice(i), ...apps.slice(0, i)].join(",") }));
+    }
+    readyForLoad = complete.every(Boolean);
+  } finally {
+    // Name every planned pass, so one that failed or never ran is reported and not dropped.
+    await writeFile(join(out, "coverage.json"), JSON.stringify({ group, readyForLoad, passes }, null, 2));
+  }
+  return readyForLoad;
+}
+
 export async function runRound(group, args) {
   const delivery = group === "live-delivery";
   assert.ok(delivery || group === "recoverable-live");
   assert.deepEqual(args, ["remote", ...(delivery ? ["--group", group] : []), "--build", "--profile", "native-feed", "--measure"],
     "use node bench/remote.mjs --group " + group);
-  return runLiveAdapters({ group, out: resolve(here, delivery ? "results/parity/remote" : "../recoverable-live/results/remote") });
+  return runPasses(group, resolve(here, delivery ? "results/parity/remote" : "../recoverable-live/results/remote"));
 }

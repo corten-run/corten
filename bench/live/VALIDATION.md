@@ -17,10 +17,11 @@ writing coverage, the driver checks that each gzip and manifest still matches
 the bytes it produced. Publish the original output directory without editing
 or rearranging files. Publication does not repeat these integrity checks.
 
-`coverage.json` lists parity and measurement separately for every selected app.
-Only a complete group can set `readyForLoad`. This is not a throughput ranking.
-[Publication](../results/publish.mjs) reads `coverage.json` and the completed
-fan-out measurements. Missing files named by the manifest are errors;
+Each pass's `coverage.json` lists parity and measurement separately for every
+selected app. The round's own `coverage.json` names the planned passes, and only
+a round whose every pass is complete can set `readyForLoad`. This is not a
+throughput ranking. [Publication](../results/publish.mjs) reads those files and
+the completed fan-out measurements, and counts a pass that failed or never ran. Missing files named by the manifest are errors;
 unattempted levels have no measurements.
 
 The Live tests generate native traces and corrupt individual observations to

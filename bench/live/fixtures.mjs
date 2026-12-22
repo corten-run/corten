@@ -69,7 +69,7 @@ export function artifact(app = "express", scenario = "normal", group = "live-del
         ? { op: "remove", id: value.key } : { op: "upsert", id: value.key, value: value.row }] });
       else send("update", value);
       if (disposition === "applied") effects.push(value.effectId);
-      add("event", { event: value, disposition, state: liveSnapshot(workload, disposition === "gap" ? 1 : seq).rows,
+      add("event", { event: value, disposition, receivedAt: at, state: liveSnapshot(workload, disposition === "gap" ? 1 : seq).rows,
         effects: [...effects], effectCount: effects.length });
       if (clients && disposition === "applied") frames.push({ through: seq, firstFrameAt: at + 1, secondFrameAt: at + 2 });
     };
@@ -142,11 +142,11 @@ export function artifact(app = "express", scenario = "normal", group = "live-del
     requests.push({ phase, startedAt, finishedAt: startedAt + 1, status: 200, body: JSON.stringify(counters),
       request: { method: "GET", url: base + "/parity/resources" } });
   }
-  return { schema: "native-live-fanout/v3", app, group, clients, provenance, configuration, workload, settings,
-    profile: fanoutProfile, comparative: false, repeats: 1, resources: { attached, delivered, released },
+  return { schema: "native-live-fanout/v4", app, group, clients, provenance, configuration, workload, settings,
+    profile: fanoutProfile, comparative: false, resources: { attached, delivered, released },
     host: { base, timeOrigin, requests }, kernel, interval, browsers, schedule, resourceObservations: { attached: 1, delivered: 2, released: 3 },
     qualification: scenarios(group).map(s => ({ file: app + "-" + s + ".json.gz", sha256: "a".repeat(64) })),
-    summary: { deliveredEffects: 60 * clients, clients, visibleLatencyP50Ms: 4, visibleLatencyP95Ms: 4, visibleLatencyMaxMs: 4,
+    summary: { deliveredEffects: 60 * clients, clients, arrivalP50Ms: 1, arrivalP95Ms: 1, arrivalMaxMs: 1,
       serverCpuUs: 3049, serverMemoryCurrentBytes: 1048576, serverMemoryPeakSinceContainerStartBytes: 2097152 } };
 }
 
