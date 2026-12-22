@@ -9,7 +9,7 @@ import { selectedApps } from "../workloads/registry.mjs";
 import { inventory, nativePorts, scenarios, settingsFor, workloadFor } from "./native.mjs";
 import { wireEvents, wireSnapshots, wireResources, wireResumes } from "./wire.mjs";
 import { fanoutJourney, fanoutProfile, verifyFanout } from "./fanout.mjs";
-import { select, runRound, runLiveAdapters, verifyArtifact, browserJourney } from "./parity.mjs";
+import { select, runPasses, runRound, runLiveAdapters, verifyArtifact, browserJourney } from "./parity.mjs";
 import { artifact, measured } from "./fixtures.mjs";
 
 const verify = (a) => verifyArtifact(a, { app: a.app, group: a.group, scenario: a.scenario });
@@ -162,6 +162,27 @@ test("launchers refuse alternative experiments before starting any work", async 
   }
 });
 
+for (const outcome of ["complete", "one refused", "stopped"]) test(`five rotated passes: ${outcome}`, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "live-passes-")), out = join(root, "nested", "remote");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const group = "live-delivery", apps = selectedApps(group), calls = [];
+  const run = runPasses(group, out, async (options) => {
+    calls.push(options);
+    if (calls.length === 3 && outcome === "stopped") throw new Error("stopped");
+    return calls.length !== 3 || outcome === "complete";
+  });
+  if (outcome === "stopped") await assert.rejects(run, /stopped/);
+  else assert.equal(await run, outcome === "complete");
+  const passes = [1, 2, 3, 4, 5].map((n) => "pass-" + n);
+  assert.deepEqual(JSON.parse(await readFile(join(out, "coverage.json"))), { group, readyForLoad: outcome === "complete", passes });
+  assert.deepEqual(calls.map((c) => c.out), passes.slice(0, outcome === "stopped" ? 3 : 5).map((name) => join(out, name)));
+  for (const [i, { requested }] of calls.entries()) {
+    assert.equal(requested.split(",")[0], apps[i], "each pass starts with a different app");
+    assert.deepEqual(select(group, requested).toSorted(), apps.toSorted());
+  }
+  await assert.rejects(runPasses(group, out, () => assert.fail("overwrote a round")), { code: "EEXIST" });
+});
+
 test("Leptos registration preserves native build and wire identity", async () => {
   for (const group of ["live-delivery", "recoverable-live"]) {
     const port = nativePorts.leptos;
@@ -301,10 +322,10 @@ for (const [group, apps] of [["live-delivery", ["express", "aspnet", "gin", "cor
   });
 }
 
-for (const clients of fanoutProfile.clients) test(`fan-out records CPU, memory and visible latency for ${clients} readers`, () => {
+for (const clients of fanoutProfile.clients) test(`fan-out records CPU, memory and arrival latency for ${clients} readers`, () => {
   const { a, expected } = measured(clients);
   assert.equal(verifyFanout(a, expected).deliveredEffects, 60 * clients);
-  assert.ok(a.summary.serverCpuUs > 0 && a.summary.serverMemoryCurrentBytes > 0 && a.summary.visibleLatencyP95Ms > 0);
+  assert.ok(a.summary.serverCpuUs > 0 && a.summary.serverMemoryCurrentBytes > 0 && a.summary.arrivalP95Ms > 0);
   assert.deepEqual(a.profile, fanoutProfile);
 });
 

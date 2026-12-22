@@ -1,22 +1,24 @@
 # live-delivery
 
-Measured commit: `bc3997308abcc15c3f71d0b6d03ec332fd167975`
+Measured commit: `8d0802448f58d2934a09f6a17482f6b4a23cc89b`
 
 Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz`, architecture: `x86_64`
 
-Started (UTC): 2026-12-22T05:02:26Z
+Started (UTC): 2026-12-22T14:33:56Z
 
 Runner exit: 0
 
-One repeat per fan-out level. p95 is the latency from publication start to the browser's paint opportunity. CPU is whole-container time during the highest fan-out level; current memory is the recorded container sample, not peak. These are not saturation measurements. The selected group completed its recorded parity and measurement gates.
+5 passes, each with a fresh container and browser per app and a different app first. Figures are median [min–max] over the passes that measured that level. One app is ahead of another only when their ranges do not overlap. A range covers one run on one host, so compare runs only on the same CPU model.
 
-| Adapter | Parity (journeys) | Measurements | p95 ms (1 client) | p95 ms (2 clients) | p95 ms (4 clients) | Effects (4 clients) | CPU ms | Current MiB |
+CPU is whole-container time divided by the updates delivered. Arrival is from the start of a publication until its update reaches the subscriber's page, before the page draws it. Phoenix's is taken after LiveView has patched the page, so it reads high. Current memory is a container sample, not a peak. `summary.json` has every pass and level. These are not saturation measurements. The selected group completed its recorded parity and measurement gates in every pass.
+
+| Adapter | Parity (journeys) | Measured passes | CPU µs per update (4 clients) | Arrival p50 ms (1 client) | Arrival p50 ms (2 clients) | Arrival p50 ms (4 clients) | Arrival p95 ms (4 clients) | Current MiB (4 clients) |
 |---|---|---|---|---|---|---|---|---|
-| corten | passed (2/2) | complete | 35.9 | 22.5 | 35.5 | 240/240 | 50.7 | 9.3 |
-| aspnet | passed (2/2) | complete | 31.2 | 25.9 | 37.2 | 240/240 | 218.2 | 39.2 |
-| express | passed (2/2) | complete | 23.7 | 23.6 | 36.2 | 240/240 | 87.9 | 32.0 |
-| phoenix | passed (2/2) | complete | 26.5 | 39.0 | 35.3 | 240/240 | 221.1 | 123.4 |
-| rails | passed (2/2) | complete | 43.0 | 49.6 | 51.2 | 240/240 | 346.4 | 98.7 |
-| gin | passed (2/2) | complete | 21.9 | 23.7 | 35.8 | 240/240 | 63.0 | 7.4 |
-| drogon | passed (2/2) | complete | 34.9 | 33.9 | 35.0 | 240/240 | 66.1 | 13.6 |
-| leptos | passed (2/2) | complete | 24.7 | 33.9 | 22.2 | 240/240 | 49.8 | 10.2 |
+| corten | passed (2/2) | 5/5 | 196 [185–200] | 2.3 [2.2–2.3] | 2.3 [2.2–2.4] | 2.4 [2.2–2.4] | 3.0 [2.8–3.1] | 9.2 [9.0–9.3] |
+| aspnet | passed (2/2) | 5/5 | 904 [857–1011] | 3.4 [2.9–3.4] | 3.2 [3.2–3.5] | 3.3 [3.2–3.4] | 3.9 [3.8–4.4] | 40.4 [38.9–41.4] |
+| express | passed (2/2) | 5/5 | 358 [354–367] | 2.7 [2.6–2.7] | 2.6 [2.5–2.7] | 2.8 [2.7–2.8] | 3.3 [3.3–3.6] | 32.4 [31.0–33.6] |
+| phoenix | passed (2/2) | 5/5 | 907 [855–955] | 5.5 [5.4–5.7] | 5.2 [5.0–5.3] | 4.7 [4.6–4.9] | 7.7 [7.3–7.9] | 123.0 [122.0–130.4] |
+| rails | passed (2/2) | 5/5 | 1246 [1152–1436] | 2.7 [2.6–2.9] | 3.1 [2.9–3.2] | 3.7 [3.5–3.8] | 5.5 [4.9–7.9] | 97.2 [97.0–100.3] |
+| gin | passed (2/2) | 5/5 | 265 [261–269] | 2.3 [2.2–2.4] | 2.2 [2.1–2.4] | 2.3 [2.2–2.5] | 2.9 [2.9–3.0] | 7.2 [6.8–7.7] |
+| drogon | passed (2/2) | 5/5 | 265 [257–273] | 1.5 [1.4–1.6] | 1.5 [1.4–1.7] | 1.6 [1.6–1.8] | 2.3 [2.2–2.6] | 13.8 [13.4–15.7] |
+| leptos | passed (2/2) | 5/5 | 204 [199–208] | 2.2 [2.1–2.3] | 2.1 [2.1–2.2] | 2.3 [2.2–2.4] | 3.0 [2.8–3.1] | 7.9 [6.2–9.9] |
