@@ -1988,8 +1988,8 @@ An app without the default
 `Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled for its scopes, so
 all its staged answers keep the ordinary path. A page's own document takes
 the same deferral when served directly: the page
-`Req::page` makes, with nothing added to it (a cookie or a notice adds a header), to a plain `GET` for the document that names no
-`If-None-Match`, outside `corten dev`. Its security lines are what the
+`Req::page` makes, with nothing added to it but cookies (a notice adds a header of its own), to a plain `GET` for the document that names no
+`If-None-Match`, outside `corten dev`. A page that sets a cookie is still `private`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
 a redirect and the error page keep the ordinary path for the document. Any other answer of a

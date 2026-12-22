@@ -3356,7 +3356,7 @@ rules something out.
     scope's own document takes the same deferral on the same native server
     ([#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094)):
     the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
-    `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
+    `Vary`, `Content-Language`, the shell key and `Set-Cookie`, with no mark of any kind on it (a style block,
     a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
     action, not data) that names no tag, from a route whose scope is fixed,
     outside `corten dev`, under the same status, nonce, caller and submit-key checks
@@ -3367,13 +3367,22 @@ rules something out.
     a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, which
     takes no block in any scope. `Cache-Control` is still settled in the map, so what a cookie,
     anything else read from who asks (below) or the runtime's request says of it is read as before.
-    A page that sets a header of its own, a `Set-Cookie` or a notice's among them, is left to the stages. A public or kept page is not
+    A page that sets any other header of its own, a notice's `corten-notice` among them, is left to
+    the stages: a CSP or a `Cache-Control` of its own is a line they settle with the scope's. A
+    `Set-Cookie` is not one: no stage changes it, the block holds none, and it stays in the map, so
+    it goes out before the block, where it was, and the cache stage still finds it and makes the page
+    `private`. Until 2026-12-22 it was left to the stages too.
+    `a_page_that_sets_a_cookie_is_private_whoever_writes_its_scopes_lines`
+    (`crates/corten/tests/scope_lines.rs`) sends pages that set one cookie or two, by the handler, a
+    middleware or both, with each caching line a page or a CDN's header can say, a `Vary` and a
+    `Content-Language`, to visitors signed in and not, with the default `Cache-Control` and without,
+    and holds each `private`, with its lines in the stages' order. A public or kept page is not
     deferred: a kept copy holds its map, and what deferral would save there against cache hits
     and invalidation is not measured.
     `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
     bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
-    each answer it takes (a coding offered and a caller's page among them) and each it leaves (a
-    `HEAD`, a `304` and a stale tag, each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    each answer it takes (a coding offered, a caller's page and one that sets cookies among them) and each it leaves (a
+    `HEAD`, a `304` and a stale tag, a notice's page, each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
     a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
     page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
     compiled lines to the two stages' and each refusal to an untouched answer.
