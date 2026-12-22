@@ -13011,13 +13011,14 @@ rules something out.
     Revisit when: a measurement made for a desktop app (architecture, open decision 4) shows a web
     view losing to a native screen, by the margin set for it on cold start, input to paint or
     memory, for a screen most apps have; a system web view stops shipping with, or being
-    installable on, one of Windows, macOS or Linux; or an engine an app can embed draws Corten's pages faster than the
-    system web view in such a measurement. A native screen winning by that margin for one kind of
-    screen (a camera scanner, a canvas of thousands of items) can justify the app writing a native
+    installable on, one of Windows, macOS or Linux; or an engine an app can embed draws Corten's
+    pages faster than the system web view in such a measurement. A native screen winning by that
+    margin for one kind of screen (a camera scanner, a canvas of thousands of items) can justify the app writing a native
     desktop screen for it from its screen JSON; it does not reopen this Choice.
 
-    Last checked: 2026-12-22, that no desktop measurement exists or is planned, read at
-    `40728ff1e7`; 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-22, that no general benchmark of the four clients exists or is planned,
+    read at `40728ff1e7`;
+    2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the builds named in [Limit 10](#limit-tested-browsers), read from `playwright-core`'s
     `browsers.json` and launched, not system web views;
     2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`

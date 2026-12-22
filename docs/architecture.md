@@ -372,10 +372,11 @@ production marketplace app:
    bring itself, as hyper-util's connector does), but leave OkHttp's cap for the app to raise.
 4. Desktop numbers: cold start, input to paint and resident memory for one screen in a browser
    tab, an installed PWA, a web view shell and a native screen. The estimates in
-   [Desktop apps](#desktop-apps) stay estimates until an app has one of these to decide. Then 5, 6
-   or a native desktop screen is judged by measuring the one number it turns on, for that app's
-   screen, with the margin the winner must win by set before the measurement runs. A general
-   benchmark of the four clients is closed as not planned
+   [Desktop apps](#desktop-apps) stay estimates until an app has a choice that turns on one of
+   them. That app then measures the one number, for its own screen, with the margin the winner
+   must win by set before the measurement runs. A choice that turns on what the app must do (reach
+   a device, work offline) needs no such number: 5 and 6 name theirs. A general benchmark of the
+   four clients is closed as not planned
    ([#1934 No benchmark measures a desktop client: cold start, input to paint and memory for a browser tab, an installed PWA, a web view shell and a native screen are all estimates](https://github.com/corten-run/corten/issues/1934)).
 5. The desktop shell: whether it is the system web view (the preferred direction) or a bundled
    engine; what the framework owns in it (how client navigation maps to windows and to back and
