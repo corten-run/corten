@@ -9,7 +9,7 @@ The host line includes the guest CPU model and architecture. The same size and r
 land on different CPUs. The remote job records these fields when it logs the Node version
 and returns them with its exit status. Marketplace and Client Heavy also record a CPU
 model in their results, and the Live groups record the architecture in their plans.
-A Live plan must match the group and commit and start within the guest run. The publisher
+The first pass's plan must match the group and commit and start within the guest run. The publisher
 uses those observations, never its own machine. Node's `x64` and `arm64` appear as `x86_64`
 and `aarch64`. Missing, conflicting or unrecognized values appear as `unknown`, including
 when regenerating older reports.
@@ -63,7 +63,7 @@ in its result, or `TRAILING` where another app now does better than Corten.
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
 | client-heavy | Mounting and updating interactive browser screens | `bc3997308abc` | 2026-12-22 | [Report](client-heavy/report.md) |
-| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `bc3997308abc` | 2026-12-22 | [Report](live-delivery/report.md) |
-| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `bc3997308abc` | 2026-12-22 | [Report](recoverable-live/report.md) |
+| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `8d0802448f58` | 2026-12-22 | [Report](live-delivery/report.md) |
+| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `8d0802448f58` | 2026-12-22 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->
