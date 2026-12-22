@@ -1,4 +1,5 @@
 use super::*;
+use bytes::Bytes;
 
 #[test]
 fn mutating_a_marked_json_body_clears_its_mark() {
