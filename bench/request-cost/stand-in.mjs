@@ -467,8 +467,9 @@ function serve() {
           break;
         case "cr":
           process.stdout.write(`${frame}\r`);
-          // Allow the reader's 5 s deadline to fire but bound this fixture if the reader fails.
-          setTimeout(() => process.exit(1), 9000).unref();
+          // The reader's 5 s deadline ends this, however slow the machine; a reader without one
+          // would leave the fixture running.
+          setTimeout(() => process.exit(1), 60_000).unref();
           break;
         case "missing":
           break;

@@ -417,7 +417,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 //            one after a confirmed stop (status 4 and DIFFERS): its status and what it said after the diff
 //   piped    a workload's answers check leaves a FIFO at answers/<at> ({ at, status, text }: the
 //            check's status and what it said), or a part's second placement one at its bodies.txt,
-//            each with a process that opens it to write only after a while (fifo() below)
+//            each with a process that waits to open it to write (fifo() below)
 //   swapped  a workload's answers check, which ends as it would, leaves what it sealed and then
 //            something else: { outcome } sealed in place of the outcome it found, { at, text } a
 //            regular file of that text put at answers/<at> after the handoff was sealed
@@ -1195,25 +1195,27 @@ test("a recorded difference is kept as the bytes the check sealed, a header byte
 });
 
 // A FIFO the kit left where a file is read, on Linux alone. A read that opened it would wait for
-// a writer; each has one, a process that opens it to write after OPEN_AFTER and so lets such a
-// read end, which takes the run past BOUND. A run that opens no FIFO ends well within BOUND.
+// a writer; each has one, a process that waits to open it to write, which succeeds only once
+// something reads. It leaves `<file>.opened` before it closes, so before that read can end. The
+// run ends either way, and how long it took says nothing: a slow machine takes as long as a wait.
 const FIFOS = { skip: process.platform === "linux" && spawnSync("sh", ["-c", "command -v mkfifo"]).status === 0 ? false : "needs Linux with mkfifo" };
-const OPEN_AFTER = 10000, BOUND = 5000, openers = [];
+const openers = [];
 function fifo(file) {
   rmSync(file, { force: true });
   assert.equal(spawnSync("mkfifo", [file]).status, 0, `mkfifo ${file}`);
-  openers.push(spawn(process.execPath, ["-e", `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(file)}, ""), ${OPEN_AFTER});`], { stdio: "ignore" }));
+  const child = spawn(process.execPath, ["-e", "const fs = require('node:fs'), [, file] = process.argv; const fd = fs.openSync(file, 'w'); fs.writeFileSync(file + '.opened', ''); fs.closeSync(fd);", file], { stdio: "ignore" });
+  openers.push({ child, file });
 }
+const opened = () => openers.filter(({ file }) => existsSync(`${file}.opened`)).map(({ file }) => file);
 // Each opener is a child of this process that has not been waited for while it has no exit status here, so the signal reaches it alone.
 async function unopened() {
-  await Promise.all(openers.splice(0).map((p) => p.exitCode !== null || p.signalCode !== null ? null : new Promise((done) => { p.once("exit", done); p.kill("SIGKILL"); })));
+  await Promise.all(openers.splice(0).map(({ child: p }) => p.exitCode !== null || p.signalCode !== null ? null : new Promise((done) => { p.once("exit", done); p.kill("SIGKILL"); })));
 }
-const timed = (f) => { const start = performance.now(), r = f(); return { ...r, took: performance.now() - start }; };
 
 test("a FIFO at diff.txt that turns.sh refused (exit 1) is never opened: that workload is not read, and the run goes on to the next", FIFOS, async (t) => {
   t.after(unopened);
-  const r = timed(() => command({ reports: PASS, differ: [], piped: { plain: { at: "diff.txt", status: 1, text: "turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it\n" } } }));
-  assert.ok(r.took < BOUND, `the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+  const r = command({ reports: PASS, differ: [], piped: { plain: { at: "diff.txt", status: 1, text: "turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it\n" } } });
+  assert.deepEqual(opened(), [], "the run opened the FIFO");
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
   assert.ok(r.line.includes(`\`plain\` not read: the two sides' answers could not be compared: turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it; ${UNSTAGED} |`), r.line);
@@ -1222,8 +1224,8 @@ test("a FIFO at diff.txt that turns.sh refused (exit 1) is never opened: that wo
 test("a FIFO at diff.txt or bodies.txt after answers turns.sh found the same (status 0) or different (status 4) is refused, not opened", FIFOS, async (t) => {
   t.after(unopened);
   for (const at of ["diff.txt", "bodies.txt"]) for (const [status, differ, text] of [[0, [], "answers: same\n"], [4, ["plain"], `${DIFF}${DIFFERS("plain")}`]]) {
-    const name = `${at}, status ${status}`, r = timed(() => command({ reports: PASS, differ, piped: { plain: { at, status, text } } }));
-    assert.ok(r.took < BOUND, `${name}: the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+    const name = `${at}, status ${status}`, r = command({ reports: PASS, differ, piped: { plain: { at, status, text } } });
+    assert.deepEqual(opened(), [], `${name}: the run opened the FIFO`);
     assert.equal(r.exit, 3, name);
     assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")], name);
     assert.ok(r.line.includes(`\`plain\` not read: what the check before any turn left could not be read (${join("check-plain", "compare", "answers", at)} is a FIFO, not a regular file, so it is not read); ${UNSTAGED} |`), `${name}: ${r.line}`);
@@ -1233,8 +1235,8 @@ test("a FIFO at diff.txt or bodies.txt after answers turns.sh found the same (st
 
 test("a FIFO at a placement's bodies.txt is refused, not opened: that workload is not read, and the run goes on to the next", FIFOS, async (t) => {
   t.after(unopened);
-  const r = timed(() => command({ reports: PASS, piped: { "pilot plain": true } }));
-  assert.ok(r.took < BOUND, `the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+  const r = command({ reports: PASS, piped: { "pilot plain": true } });
+  assert.deepEqual(opened(), [], "the run opened the FIFO");
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain").slice(0, 3), ...PARTS("unstaged")]);
   assert.ok(r.line.includes(`\`plain\` not read: the pilot part: pilot-plain p002: ${join("plain-pilot", "results", "pilot-plain", "p002", "answers", "bodies.txt")} is a FIFO, not a regular file, so it is not read; ${UNSTAGED} |`), r.line);
