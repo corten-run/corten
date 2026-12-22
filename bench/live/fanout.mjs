@@ -9,7 +9,7 @@ import { verifyResources, verifyResourceBounds, verifyResourceLifecycle } from "
 
 export const fanoutProfile = Object.freeze({ schema: "native-live-fanout-profile/v1", clients: [1, 2, 4],
   seed: 17, rowCount: 5, eventCount: 60, rate: 20, deadlineMs: 90000, maxScheduleLagMs: 500,
-  limits: "one local repeat; bounded browser fan-out, not saturation, dedicated-host throughput or a ranking" });
+  limits: "bounded browser fan-out, not saturation, dedicated-host throughput or a ranking" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Context close can finish before the native endpoint drops its readers.
@@ -89,12 +89,12 @@ export function checkResources(r, clients, settings, released = false) {
 }
 
 export function verifyFanout(a, { app, group, provenance, qualification, settings, wire }) {
-  assert.equal(a.schema, "native-live-fanout/v3");
+  assert.equal(a.schema, "native-live-fanout/v4");
   assert.equal(a.app, app); assert.equal(a.group, group);
   assert.deepEqual(a.profile, fanoutProfile); assert.ok(fanoutProfile.clients.includes(a.clients));
   assert.deepEqual(a.provenance, provenance); assert.deepEqual(a.qualification, qualification);
   assert.deepEqual(a.settings, settings);
-  assert.equal(a.comparative, false); assert.equal(a.repeats, 1);
+  assert.equal(a.comparative, false);
   const workload = createLiveWorkload(fanoutProfile);
   assert.deepEqual(a.workload, workload); assert.equal(a.browsers.length, a.clients);
   checkResources(a.resources.attached, a.clients, a.settings);
@@ -127,7 +127,7 @@ export function verifyFanout(a, { app, group, provenance, qualification, setting
     }
     assert.ok(entry.startedAt - entry.scheduledAt <= fanoutProfile.maxScheduleLagMs, "publisher did not maintain offered rate");
   }
-  const samples = [];
+  const arrivals = [];
   for (const b of a.browsers) {
     assert.ok(Number.isFinite(b.timeOrigin) && b.timeOrigin > 0, "browser clock origin missing");
     for (const [i, r] of b.records.entries()) assert.ok(Number.isFinite(r.at) && r.at >= 0
@@ -150,8 +150,8 @@ export function verifyFanout(a, { app, group, provenance, qualification, setting
     assert.deepEqual(sort(snapshots[0].state), sort(workload.initial));
     const effects = [];
     for (const r of events) {
-      if (r.receivedAt !== undefined) assert.ok(Number.isFinite(r.receivedAt) && r.receivedAt >= 0 && r.receivedAt <= r.at,
-        "visible frame chronology precedes native arrival");
+      assert.ok(Number.isFinite(r.receivedAt) && r.receivedAt >= 0 && r.receivedAt <= r.at,
+        "native arrival missing or after its application");
       if (r.disposition === "applied") effects.push(r.event.effectId);
       assert.deepEqual(r.effects, effects); assert.equal(r.effectCount, effects.length);
       assert.deepEqual(sort(r.state), liveSnapshot(workload, effects.length).rows);
@@ -189,14 +189,16 @@ export function verifyFanout(a, { app, group, provenance, qualification, setting
     for (const [i, event] of applied.entries()) {
       const frame = b.frames.find((f) => f.through >= event.event.seq);
       assert.ok(frame && frame.secondFrameAt >= frame.firstFrameAt, "missing browser paint opportunity");
-      const latency = b.timeOrigin + frame.secondFrameAt - (publisher.timeOrigin + publications[i].startedAt);
-      assert.ok(Number.isFinite(latency) && latency >= 0, "invalid visible latency clock alignment");
-      samples.push(latency);
+      // The frames prove the update was drawable. Their phase against a publish interval of exactly
+      // three 60 Hz frames is not the server's work, so latency stops at the arrival.
+      const arrival = b.timeOrigin + event.receivedAt - (publisher.timeOrigin + publications[i].startedAt);
+      assert.ok(Number.isFinite(arrival) && arrival >= 0, "invalid arrival clock alignment");
+      arrivals.push(arrival);
     }
   }
   verifyMeasurementBindings(a);
   const summary = { deliveredEffects: a.clients * workload.eventCount, clients: a.clients,
-    visibleLatencyP50Ms: pct(samples, .5), visibleLatencyP95Ms: pct(samples, .95), visibleLatencyMaxMs: Math.max(...samples),
+    arrivalP50Ms: pct(arrivals, .5), arrivalP95Ms: pct(arrivals, .95), arrivalMaxMs: Math.max(...arrivals),
     serverCpuUs: a.kernel.after.cpuUsageUs - a.kernel.before.cpuUsageUs,
     serverMemoryCurrentBytes: a.kernel.after.memoryCurrentBytes, serverMemoryPeakSinceContainerStartBytes: a.kernel.after.memoryPeakBytes };
   if (a.summary) assert.deepEqual(a.summary, summary, "fan-out aggregate differs from actual raw observations");

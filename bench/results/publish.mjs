@@ -159,7 +159,7 @@ function liveArchitecture(dir, run) {
   return start <= planned && planned <= last ? architecture(plan.environment?.arch) : "unknown";
 }
 
-function live(dir, meta) {
+function livePass(dir, meta) {
   const coverage = read(dir, "coverage.json");
   requireThat(coverage.group === meta.group, "Live coverage group mismatch");
   const checked = (app, file) => {
@@ -168,43 +168,75 @@ function live(dir, meta) {
     requireThat(saved.app === app && saved.group === meta.group && saved.provenance.commit === meta.commit, "Live artifact identity mismatch");
     return saved;
   };
-  return { readyForLoad: coverage.readyForLoad, rows: coverage.cells.map(({ app, parity, measurement, reason }) => {
+  return coverage.cells.map(({ app, parity, measurement, reason }) => {
     requireThat(id(app), "invalid Live adapter");
     const index = maybe(dir, app + "-measurements.json");
     const profile = index?.profile;
     const levels = (profile?.clients ?? [1, 2, 4]).map((clients) => {
       const file = app + "-fanout-" + clients + ".json.gz";
       if (!index?.files.some((entry) => entry.file === file)) return { clients, outcome: "not recorded" };
-      const saved = checked(app, file);
-      const { deliveredEffects, visibleLatencyP95Ms, serverCpuUs, serverMemoryCurrentBytes } = saved.summary ?? {};
-      return { clients, outcome: Number.isFinite(visibleLatencyP95Ms) ? "measured" : "failed",
-        deliveredEffects, expectedEffects: profile.eventCount * clients, visibleLatencyP95Ms, serverCpuUs, serverMemoryCurrentBytes };
+      const { deliveredEffects, arrivalP50Ms, arrivalP95Ms, serverCpuUs, serverMemoryCurrentBytes } = checked(app, file).summary ?? {};
+      return { clients, outcome: Number.isFinite(arrivalP50Ms) ? "measured" : "failed",
+        deliveredEffects, expectedEffects: profile.eventCount * clients, arrivalP50Ms, arrivalP95Ms, serverCpuUs, serverMemoryCurrentBytes };
     });
     const journeys = /^(\d+\/\d+) bounded native browser journeys passed/.exec(reason)?.[1];
     return { app, parity, measurement, journeys, levels };
-  }) };
+  });
 }
 
+function live(dir, meta) {
+  const { group, readyForLoad, passes } = read(dir, "coverage.json");
+  requireThat(group === meta.group, "Live coverage group mismatch");
+  requireThat(Array.isArray(passes) && passes.length && passes.every((name, i) => name === "pass-" + (i + 1)), "invalid Live passes");
+  const recorded = passes.map((name) => existsSync(join(dir, name, "coverage.json")) ? livePass(join(dir, name), meta) : []);
+  const apps = [...new Set(recorded.flat().map(({ app }) => app))];
+  return { readyForLoad, rows: apps.map((app) => ({ app, passes: recorded.map((rows) => {
+    const { app: _, ...pass } = rows.find((row) => row.app === app) ?? { parity: "not-run", measurement: "not-run", levels: [] };
+    return pass;
+  }) })) };
+}
+
+// Where a framework gives its page no earlier hook than this, its arrival includes the work before it.
+const lateArrivals = {
+  phoenix: " Phoenix's is taken after LiveView has patched the page, so it reads high.",
+  laravel: " Laravel's is taken after the page's follow-up request has rendered the update, so it reads high.",
+};
+
 function showLive({ readyForLoad, rows }, group) {
-  const clients = [...new Set(rows.flatMap((r) => r.levels.map((l) => l.clients)))].sort((a, b) => a - b);
-  const fanout = (levels, n) => levels.find((l) => l.clients === n) ?? { outcome: "not recorded" };
+  const clients = [...new Set(rows.flatMap(({ passes }) => passes.flatMap(({ levels }) => levels.map((l) => l.clients))))].sort((a, b) => a - b);
   const highest = clients.at(-1);
-  return "One repeat per fan-out level. p95 is the latency from publication start to the browser's"
-    + " paint opportunity. CPU is whole-container time during the highest fan-out level; current memory"
-    + " is the recorded container sample, not peak. These are not saturation measurements."
-    + (readyForLoad ? " The selected group completed its recorded parity and measurement gates."
-      : " The selected group did not complete all parity and measurement gates.")
+  const planned = rows[0]?.passes.length ?? 0;
+  const at = (n) => "(" + n + (n === 1 ? " client)" : " clients)");
+  const journeys = (passes) => {
+    const other = [...new Set(passes.map((p) => p.parity))].filter((state) => state !== "passed")
+      .map((state) => state + " in " + count(passes, (p) => p.parity === state) + "/" + planned + " passes");
+    return other.join(", ") || "passed (" + passes[0].journeys + ")";
+  };
+  const spread = (passes, n, value, digits) => {
+    const levels = passes.map((p) => p.levels.find((l) => l.clients === n) ?? { outcome: "not recorded" });
+    const measured = levels.filter((l) => l.outcome === "measured");
+    if (!measured.length) return levels.some((l) => l.outcome === "failed") ? "failed" : "not recorded";
+    return range(measured.map(value), digits) + (measured.length < planned ? " (" + measured.length + "/" + planned + ")" : "");
+  };
+  return planned + " passes, each with a fresh container and browser per app and a different app first. Figures are"
+    + " median [min–max] over the passes that measured that level. One app is ahead of another only when their"
+    + " ranges do not overlap. A range covers one run on one host, so compare runs only on the same CPU model."
+    + "\n\nCPU is whole-container time divided by the updates delivered. Arrival is from the start of a publication"
+    + " until its update reaches the subscriber's page, before the page draws it."
+    + rows.map(({ app }) => lateArrivals[app] ?? "").join("")
+    + " Current memory is a container sample, not a peak. " + code("summary.json") + " has every pass and level."
+    + " These are not saturation measurements."
+    + (readyForLoad ? " The selected group completed its recorded parity and measurement gates in every pass."
+      : " The selected group did not complete all parity and measurement gates in every pass.")
     + (group === "recoverable-live" ? " The recovery journeys are pass/fail within their 10-second bound; how long each"
       + " app took is not compared, because the apps reconnect by different mechanisms." : "")
-    + "\n\n" + table(["Adapter", "Parity (journeys)", "Measurements", ...clients.map((n) => "p95 ms (" + n + (n === 1 ? " client)" : " clients)")),
-      "Effects (" + highest + " clients)", "CPU ms", "Current MiB"],
-    rows.map(({ app, parity, measurement, journeys, levels }) => {
-      const high = fanout(levels, highest);
-      return [app, parity + (journeys ? " (" + journeys + ")" : ""), measurement,
-        ...clients.map((n) => { const level = fanout(levels, n); return level.outcome === "measured" ? number(level.visibleLatencyP95Ms) : level.outcome; }),
-        high.deliveredEffects === undefined ? "—" : high.deliveredEffects + "/" + high.expectedEffects,
-        number(high.serverCpuUs, 1000), number(high.serverMemoryCurrentBytes, 2 ** 20)];
-    }));
+    + "\n\n" + table(["Adapter", "Parity (journeys)", "Measured passes", "CPU µs per update " + at(highest),
+      ...clients.map((n) => "Arrival p50 ms " + at(n)), "Arrival p95 ms " + at(highest), "Current MiB " + at(highest)],
+    rows.map(({ app, passes }) => [app, journeys(passes), count(passes, (p) => p.measurement === "complete") + "/" + planned,
+      spread(passes, highest, (l) => l.serverCpuUs / l.deliveredEffects, 0),
+      ...clients.map((n) => spread(passes, n, (l) => l.arrivalP50Ms)),
+      spread(passes, highest, (l) => l.arrivalP95Ms),
+      spread(passes, highest, (l) => l.serverMemoryCurrentBytes / 2 ** 20)]));
 }
 
 function hardening(s) {
@@ -462,7 +494,7 @@ async function reportSource(group, path, meta, remote, reporterRoot) {
     return saved.data;
   }
   if (group === "live-delivery" || group === "recoverable-live") {
-    meta.architecture = reconcile(meta.architecture, liveArchitecture(dirname(path), remote));
+    meta.architecture = reconcile(meta.architecture, liveArchitecture(join(dirname(path), "pass-1"), remote));
     return live(dirname(path), meta);
   }
   const saved = read(dirname(path), basename(path));

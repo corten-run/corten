@@ -110,7 +110,7 @@ Missing ports stay visible; no transport-only placeholders count as implemented.
 
 ## Measurement receipts
 
-`native-live-fanout/v3` artifacts retain CDP target/context receipts and native
+`native-live-fanout/v4` artifacts retain CDP target/context receipts and native
 transport request IDs for each independent reader. They bind kernel observations
 to exact container/image/PID/started-at/port inspection receipts and unique measured
 intervals; raw host resource requests/responses to attached/delivered/released
@@ -124,8 +124,8 @@ origin. No browser request/response may borrow another instance's origin.
 Every resource observation/acknowledgement must obey reader, queue/history and
 peak bounds, with monotone peaks and no resurrection after post-detach zero.
 Publication acknowledgements count all attached readers. Every sampled paint
-must follow the observed application state and native arrival (where recorded),
-with distinct ordered frame callbacks. No event, including a duplicate, may be
+must follow the observed application state, which must follow the event's
+recorded native arrival (`receivedAt`, required), with distinct ordered frame callbacks. No event, including a duplicate, may be
 processed after the detach record; equal timestamps do not erase record order.
 Reusing another build, container, reader or measured interval is rejected.
 The runner supplies these receipts; app ports must not manufacture them.
