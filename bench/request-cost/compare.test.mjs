@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 126 slots \(104 distinct configurations\)/);
+  assert.match(found.markdown, /all 128 slots \(106 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -963,32 +963,34 @@ test("release comparisons normalize only build markers proved by each side's pag
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser"]) {
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser"]) {
         const file = join(paths[side], "answers", `${name}.http`);
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
         const head = raw.latin1Slice(0, end);
-        const coded = name === "page-browser";
+        const coded = name === "page-browser" || name === "page-caller-browser";
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
         const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
         const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
         const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
         const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${body}`;
+        // A revalidated page has the same two lines and no document.
+        const sent = name === "page-304-browser" ? "" : body;
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
         writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
       }
     }
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.equal(report.importMap, undefined);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
@@ -1090,9 +1092,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 230 is the current larger part: 215 original kept runs plus 15 moved allocations. A larger
+  // 234 is the current larger part: 219 kept runs of its own plus 15 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 230);
+  assert.ok(Math.max(kept.length, turnover.length) <= 234);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);

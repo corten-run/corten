@@ -32,7 +32,7 @@ export function answer(name, native = false) {
     : encoding === "zstd" ? zlib.zstdCompressSync(plain) : Buffer.from(plain);
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
   const opener = "cross-origin-opener-policy: same-origin\r\n";
-  if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
+  if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.startsWith("static-") ? `${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"` : "-"}\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
   if (status === 416) return Buffer.from("HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3520\r\nvary: accept-encoding\r\ncache-control: private, no-cache\r\ndate: -\r\n\r\n");
   const asset = name.startsWith("static-") ? `etag: "0f7aa279888e1555"\r\ncache-control: ${status === 412 ? "private, no-store" : "no-cache"}\r\n${status === 206 ? "content-range: bytes 157-1180/3520\r\n" : ""}vary: accept-encoding\r\n${opener}` : "";
   const fields = asset + (name === "json-compressed-own" ? "vary: accept-encoding\r\n" : "") +
