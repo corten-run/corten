@@ -2817,9 +2817,8 @@ rules something out.
     dearer. The settled block saves 309 on `get` at `ed6b20cebf`, 311 on JSON, 299 on
     text and 298 on close, with the largest rise 0.17%. The coding-offer and caller block saves
     2,874 on `page-browser`, 2,162 on `text-browser`, 1,747 on `get-browser` and
-    3,059 on a signed-in page at `3c31079f59`; its largest rise was 175 instructions, 0.499%,
-    for a signed-in page with `Set-Cookie` and no coding offer, which now takes the block and
-    saves 2,800 at `2c1a858825` (3,156 where a coding is offered). Compression's `Vary` block
+    3,059 on a signed-in page at `3c31079f59`. A page that sets a cookie takes its block too, and
+    a signed-in one saves 2,825 at `d18f1f32ab` (3,156 where a coding is offered). Compression's `Vary` block
     saves 375 on `get`, 385 on text, 373 on JSON and 391 on close at `c20f3f19c5`, with
     a 0.16% maximum rise and no allocation change. These blocks were retained instead of a second
     policy path because their native and staged bytes, order, marks and nonce behavior are checked
@@ -3249,22 +3248,21 @@ rules something out.
     `text-browser` 2,162 fewer (9.8%), `get-browser` 1,747 fewer (9.0%) and `page-caller-browser`,
     a signed-in page, 3,059 fewer. An answer that took its block before pays for `Owing` and the
     last step: `get` 41 more (0.35%), `text` 39, `json` 38 and `page` 52 (0.19%). `page-304-browser`
-    pays 51 (0.07%) and `page-public` 21; planned and unstaged answers none. In 36 cases the kit
-    does not have (tags named, `HEAD`, errors, held event streams, callers' text, pages with a
-    `Set-Cookie`) the largest rise is 175 instructions, 0.499%, medians of five windows: a page
-    with a `Set-Cookie` for a signed-in visitor whose client offers no coding, which now tries its
-    scope's block and is refused for that header; the same page for a browser pays 78 (0.04%).
-    Every `GET` and `POST` answer was the same but for the build's shell key. The stage's future is
+    pays 51 (0.07%) and `page-public` 21; planned and unstaged answers none. In cases the kit
+    does not have (tags named, `HEAD`, errors, held event streams, callers' text) none rises by
+    more than 0.5%, medians of five windows. Every `GET` and `POST` answer was the same but for the build's shell key. The stage's future is
     1,992 bytes and the handler's 664, as before);
     measured (a page with a `Set-Cookie` given its document's block, `bench/request-cost`, a local
-    count, medians of five windows of 1,000, `2c1a858825` against `36c0077d73`, Callgrind 3.26.0,
-    rustc 1.100.1, native HTTP/1.1: with no coding offered 31,670 to 28,870 instructions a request
-    for a visitor not signed in and 34,472 to 31,672 for one who is (`page-caller-cookie`), 2,800
-    fewer each (8.8% and 8.1%); for a browser 3,114 and 3,156 fewer (1.5%). `page`, `page-browser`,
-    `page-public`, `text` and `get` move by 6 at most and `page-caller-browser` by 36 fewer. A page
-    still refused for another header of its own pays 6 at most, and one with a cookie beside that
-    header 20 at most (the largest share 0.056%, 18 of 32,378). No allocation total changed, and
-    every answer was the same but for the build's shell key);
+    count, medians of five windows of 1,000, `d18f1f32ab` against `f47deb8bff`, Callgrind 3.26.0,
+    rustc 1.100.1, native HTTP/1.1: with one cookie and no coding offered 31,655 to 28,831
+    instructions a request for a visitor not signed in (8.9%) and 34,520 to 31,695 for one who is
+    (8.2%), with five or twenty cookies 2,719 fewer, and for a browser 3,050 to 3,197 fewer. `page`,
+    `page-browser` and `page-caller-browser` take 16, 71 and 30 fewer, and `page-public`,
+    `page-304-browser`, `text` and `get` move by 1 at most. A page still refused for another header
+    of its own takes 2 to 74 fewer with none, one, five or twenty cookies, as the check reads each
+    name once: one that read every line, at `ddb7b27cbc`, cost such a page about 26 a cookie, 518
+    at twenty (0.94%, over the +0.5% counted budget). No allocation total changed, and every answer
+    was the same but for the build's shell key and, where coded, the length it compresses to);
     measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
     `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` fails on a held event stream sent
     with gzip, whose head has none of its scope's lines);
@@ -3507,9 +3505,11 @@ rules something out.
     `HEAD`, a `CONNECT` or a switched answer comes to take one, or if `page-browser` saves fewer than
     about 1,000 instructions a request by it (2,874 at `3c31079f59`, Stands on).
     Revisit leaving a page that sets a cookie its block if the cache stage comes to look for the
-    cookie anywhere but the header map or not to run for a page that took its block, if a stage or
-    the block comes to write, move or read a `Set-Cookie`, or if `page-caller-cookie` saves fewer
-    than about 1,000 instructions a request by it (2,800 at `2c1a858825`, Stands on).
+    cookie anywhere but the header map or not to run for a page that took its block, if a stage
+    other than the cache stage comes to read a `Set-Cookie`, if any stage or the block comes to
+    write or move one, if a refused page comes to pay for each cookie it sets, or if
+    `page-caller-cookie` saves fewer than about 1,000 instructions a request by it (2,824 at
+    `d18f1f32ab`, Stands on).
     Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
     `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
     to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
@@ -3532,7 +3532,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
-    its counts at `2c1a858825` against `36c0077d73`;
+    its counts at `d18f1f32ab` against `f47deb8bff`;
     2026-12-22, a coding offer's answer and one read from who asks given their scope's
     block, and what is sent with and without the blocks, at `3c31079f59` against `bc3997308a`;
     2026-12-22, a write that offers a coding, by its wire tests at `c1a4a3c0c6` and its counts at
