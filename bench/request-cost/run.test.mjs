@@ -336,21 +336,43 @@ test("a kept count prints no figure if the server sends extra bytes after the cl
   assert.match(extra.stderr, /bytes after the last answer/);
 });
 
+/**
+ * A module that ends a capture's 10 s deadline early: half a second after the stand-in adds a line
+ * to `file`, by which it says it stalled. A capture that does not stall keeps its 10 s, so one that
+ * must succeed has them however slowly the stand-in starts.
+ * @param {string} file
+ */
+function stalledClock(file) {
+  return `data:text/javascript,${encodeURIComponent(`
+    import { existsSync, readFileSync } from "node:fs";
+    const stalls = () => existsSync(${JSON.stringify(file)}) ? readFileSync(${JSON.stringify(file)}, "utf8").length : 0;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 10000) return timeout(ms);
+      const before = stalls();
+      const early = new AbortController();
+      const watch = setInterval(() => {
+        if (stalls() === before) return;
+        clearInterval(watch);
+        setTimeout(() => early.abort(), 500).unref();
+      }, 20).unref();
+      return AbortSignal.any([early.signal, timeout(ms)]);
+    };
+  `)}`;
+}
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, "options-star.http");
   const fin = join(directory, "options.fin");
   writeFileSync(file, "stale");
-  const clock = `data:text/javascript,${encodeURIComponent(`
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = (ms) => timeout(ms === 10000 ? 1000 : ms);
-  `)}`;
   const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
-    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [clock], timeout: 8_000 });
+    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [stalledClock(fin)], timeout: 60_000 });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
+  // The capture's own deadline ended it, not the stand-in, which would have said so.
   assert.equal(readFileSync(fin, "utf8"), "3 replies before FIN\n");
   assert.equal(existsSync(file), false);
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
@@ -378,20 +400,20 @@ test("the answer batch captures kept cases first and bounds all four stalled tur
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const answers = join(directory, "answers");
   const log = join(directory, "starts");
+  const stalls = join(directory, "stalls");
   const turnover = ["switch", "close", "switch-own", "close-own"];
-  // Speed up just the case deadline and the old per-request wait. The text must still name 10 s,
-  // and the fixture's own outer timeout is a backstop if the startup or stop paths are unbounded.
-  const clock = `data:text/javascript,${encodeURIComponent(`
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = (ms) => timeout(ms === 10000 || ms === 30000 ? 800 : ms);
-  `)}`;
+  // The text must still name 10 s, and the outer timeout is a backstop if the startup or stop
+  // paths are unbounded: two captures left to the kit's next bound, 30 s or more, reach it.
+  const clock = stalledClock(stalls);
   for (const stall of ["eof", "startup", "stop"]) {
     writeFileSync(log, "");
+    writeFileSync(stalls, "");
     const run = await running("count.mjs", ["--answers", answers, "--cases", "switch,close,get,switch-own,close-own,get-handed-own"],
-      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 8_000 });
+      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_STALLS: stalls, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 60_000 });
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api off", "api on", "switch off", "switch off", "switch on", "switch on"], stall);
+    assert.equal(readFileSync(stalls, "utf8"), `${stall}\n`.repeat(turnover.length));
     for (const name of turnover) assert.ok(run.stderr.includes(`${name}: capture did not finish within 10 s`), `${stall}: ${run.stderr}`);
     assert.deepEqual(readdirSync(answers).sort(), ["get-handed-own.http", "get-handed-own.http.connection", "get.http", "get.http.connection"], stall);
     for (const name of ["get", "get-handed-own"]) assert.equal(unexpected(name, readFileSync(join(answers, `${name}.http`))), null);
@@ -674,12 +696,17 @@ test("separate byte windows read the probe's counter file; their failure leaves 
   assert.ok(seconds > 0);
 });
 
+// The longest a run with a stalled window may take: its 15 s deadline, then every other case's own
+// reading, which took 5 to 9 s more on the machines it was seen on.
+const STALLED = 60_000;
+
 /** @param {import("node:test").TestContext} t */
 function stalledByteWindow(t) {
   const stand = standIns();
   t.after(stand.remove);
   writeFileSync(`${stand.probe}.own-http1`, "with\n");
-  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails.
+  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails,
+  // past STALLED: a helper that ended by itself would read as one the deadline killed.
   writeFileSync(join(stand.directory, "taskset"), `#!/bin/sh
 if [ ! -e "$STAND_IN/first" ]; then
   : > "$STAND_IN/first"
@@ -691,7 +718,7 @@ exec "$@"
   writeFileSync(join(stand.directory, "term-resistant.mjs"), `
 import { writeFileSync } from "node:fs";
 process.on("SIGTERM", () => {});
-setTimeout(() => process.exit(0), 30_000);
+setTimeout(() => process.exit(0), ${STALLED + 30_000});
 writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
 `);
   return { ...stand, env: { ...stand.env, FIXTURE_NODE: process.execPath }, helperPid: join(stand.directory, "helper-pid") };
@@ -720,7 +747,7 @@ function assertHelperStopped(file) {
 test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
   const stand = stalledByteWindow(t);
   const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
-    env: stand.env, encoding: "utf8", timeout: 25_000,
+    env: stand.env, encoding: "utf8", timeout: STALLED,
   });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stderr);
@@ -795,7 +822,7 @@ function liveState(pid) {
 
 // Supervisor death must stop its window promptly. The grace runs from the
 // supervisor's recorded exit and ends long before the stalled helper's own
-// 30-second exit. Termination counts only when it is seen before the grace ends,
+// exit. Termination counts only when it is seen before the grace ends,
 // so a late poll cannot accept a window that merely outlived the supervisor.
 /** @param {string[]} pids @param {number} died wall-clock exit time @param {number} grace */
 async function assertTerminatedWithin(pids, died, grace) {
@@ -1073,7 +1100,7 @@ test("interrupting the byte report kills the active group without starting anoth
   assert.equal(python.status, 0, python.stderr);
   symlinkSync(python.stdout.trim(), join(stand.directory, "python3"));
   const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
-    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: 25_000,
+    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: STALLED,
   });
   const ended = once(run, "close");
   let stdout = "";

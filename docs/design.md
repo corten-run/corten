@@ -5973,14 +5973,16 @@ rules something out.
     sent follows from its type: `ToJson::__well_formed` (hidden) is true for Corten's own impls, for
     `Raw` (parsed when it is made) and for what serde writes, the AND of its fields' for the derive
     (each type expanded once in a question, so a tree, a cycle or a type many others hold answers at
-    once), and false for an impl written by hand (`JsonKey` likewise, for a map's keys). serde_json
-    writes well-formed JSON for a `Serialize` that follows serde's protocol, as every derived one
-    does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
+    once), and false for an impl written by hand (`JsonKey` likewise, for a map's keys, and
+    for a `#[serde(flatten)]` field whose `ToJsonMembers` the derive did not write, of which its
+    type's own `ToJson` or `Serialize` says nothing). serde_json writes well-formed JSON for a `Serialize` that follows serde's
+    protocol, as every derived one does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
     debug build's parse catches and a release build sends as written, as before this Choice. An
     output derived over well-formed types, the common case, goes out unparsed; one that is or holds
-    a hand-written `ToJson` is parsed in every build, and one that is not one JSON object is the
-    tool's internal error, logged with the tool's name, the output's size and the fault, not its
-    data. A debug build parses every output and answers a bad one with a 500, so a test stops at it.
+    a hand-written `ToJson`, `ToJsonMembers` or `JsonKey`, or a flattened field whose type is a type
+    parameter or a `dyn ToJsonMembers` (neither says who wrote its members), is parsed in every
+    build, and one that is not one JSON object is the tool's internal error, logged with the tool's
+    name, the output's size and the fault, not its data. A debug build parses every output and answers a bad one with a 500, so a test stops at it.
     Not chosen: parsing every output in a release build, about 92,700 more instructions a call
     (303,500 against 210,762, 44% of `tool_cost`, and 14% over the serde path this replaced) for
     outputs Corten's and the derives' impls cannot break; and checking only an output's ends, which
@@ -6055,15 +6057,20 @@ rules something out.
     instruction-cache misses was not measured);
     platform (the std types' `ToJson` and `FromJson` write and read what serde and
     serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
-    measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
+    measured (an agent's `items.get` call in card-market's `tool_cost`, a closure tool then, runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
     14,464 bytes an answer on average over the calls counted; parsing each output in a release build
     would add about 92,700 a call, a median of 303,500 (302,705 to 303,650) against 210,762 (210,433
     to 211,420), three runs each, on `19fd761c` with its debug parse made unconditional
-    (`debug_assert!` to `assert!`); card-market's output is derived, so it is not parsed; tests
-    compare a tool answer's bytes with serde's for the item, and each std type's with serde's, and
-    check which outputs are parsed); reasoned (serde_json writes well-formed JSON for a `Serialize`
+    (`debug_assert!` to `assert!`); after card-market's `items.get` became a route tool at
+    `a2898ad280`, its three alternating callgrind pairs on `smoke.json` measured 405,875
+    instructions and 108 allocations per call, against 271,694 and 90 before, an increase of
+    134,180 instructions (49.39%) and 18 allocations (20.00%), with jemalloc preloaded; the
+    route tool then parsed the JSON answer before writing it again, while the closure wrote the
+    cached item directly ([Choice 95](#choice-route-tools) has what it costs since); tests compare a
+    tool answer's bytes with serde's for the item, and each std type's with serde's, and check
+    which outputs are parsed); reasoned (serde_json writes well-formed JSON for a `Serialize`
     that follows serde's protocol, not checked for one that does not, where a debug build's parse is
     the net; the separate `ToJson::__well_formed` check recognizes a type asked again in one
     question by its derive's static and its `type_name`, which can coincide for one generic type
@@ -6100,7 +6107,10 @@ rules something out.
     `6d8947857a`; 2026-11-22, integer counts on `52b25c556` and `6b1442504`; 2026-12-16, string
     counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
     (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
-    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0).
+    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0);
+    2026-12-21, the `tool_cost` count of `items.get` as a route tool, at `a2898ad280`; 2026-12-22,
+    which outputs are parsed, with the flattened fields that are (written by hand, a type parameter,
+    a `dyn ToJsonMembers`) and are not, at `446be34a89`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -18994,9 +19004,17 @@ rules something out.
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
-    success is read whole, as a closure tool's output is, and parsed, so what a middleware did to
-    the route's bytes cannot reach the JSON-RPC answer unparsed. Of the route's headers only
-    `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
+    success is read whole, as a closure tool's output is, and parsed before it is sent, since a
+    middleware may have put its own bytes in it. A release build skips that parse for one body:
+    JSON Corten's own writer wrote, for a type whose `ToJson` promises a well-formed value
+    (`__well_formed`, [Choice 38](#choice-json-derives), whose trust in a hand-written `Serialize`
+    this shares). While the call polls its route the thread says so (`client::for_tool`), and
+    `Json` then asks the type and has the body say yes (`Body::json`), until anything takes its
+    bytes to change them; a body a middleware made, replaced or wrapped says no, and so does one
+    made on another thread or kept (`Public`). The answer to any other request is the body it was
+    before, its type not asked. A screen's document is always parsed, to take out its `data`. Of
+    the route's headers only `Content-Type`, `WWW-Authenticate` and a 429's or 503's
+    `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
     in) is no tool. A call's result, and a tool failure its route answered, is personal
@@ -19048,11 +19066,13 @@ rules something out.
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
-    limit on the route's successful answer, which no closure tool's output has; and splicing a
-    route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
-    need not be; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
-    without `error="invalid_token"`, which sends a client to authorize again, then to the same
-    refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
+    limit on the route's successful answer, which no closure tool's output has; splicing a
+    route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
+    bytes need not be (what the body says is of its own bytes); asking the type for every answer,
+    whose walk of its fields every `Json<T>` route paid, or keeping the function that answers in
+    every JSON body, 8 bytes more in each (both below); a route's 401 as the
+    endpoint's 401 on an endpoint that found the caller, even without `error="invalid_token"`,
+    which sends a client to authorize again, then to the same refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;
     passing a route's `Set-Cookie` on in the endpoint's answer (above); and a write tool's
     handler answering `Json<T>` or `Screen<T>` instead of `Mixed<T>`: `Json<T>` answers the
@@ -19123,6 +19143,23 @@ rules something out.
     instructions needs no cycle reading, applied here on 2026-12-21, a call's at most 0.504% more,
     with no allocation more, and those `POST`s' about 211 are accepted on the counts, so what
     they cost in cycles is not known.
+    Without the parse of JSON Corten wrote (above), card-market's `items.get` (`tool_cost`) was
+    counted at `717941ed2a` against main at `bc3997308a` on 2026-12-22, release with jemalloc, 1,200
+    calls less 200, the middle of three runs, which are within 1.3 instructions of each other. The
+    closure tool it was is 271,704.4 instructions and 90 allocations a call; the same read as a
+    route tool is 405,928.3 and 108 with the parse, and 283,418.0 and 107 without: 122,510.3 fewer,
+    91.3% of what the route cost over the closure. The other 11,713.6 (4.3%) and 17 allocations are
+    the route's own stages, the app's middleware and the answer's head. An ordinary `GET` of a
+    `Json<T>` route in the same builds (`what_a_json_route_call_costs`) is 10,067.7 instructions
+    against 10,074.6 for a type of one field and 10,673.9 against 10,681.9 for one that holds three
+    others, with 19 allocations for the first and a body's box of 40 bytes in both builds: what it
+    pays, in a build with `agent`, is one read of a flag of its thread. The two forms not chosen:
+    asking the type for every answer was 39 instructions more for one field and 426 more for a type
+    that holds others (a review's count, with types of its own, at `6f6d58fbeb`), and keeping the
+    function that answers made each JSON body's box 48 bytes (at `4a6fd6c891`). No case of the Request Cost kit
+    sends a tool's call or builds with `agent`; the call is far fewer instructions and the flag's
+    read a tiny change, so by the same rule both are accepted on the counts, and their cycles are
+    not known.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
@@ -19148,8 +19185,12 @@ rules something out.
     or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `84c461232f`, the route-tool tests in
+    Last checked: 2026-12-22, at `446be34a89`, which types' answers a release build parses, flattened
+    fields included ([Choice 38](#choice-json-derives)); 2026-12-22, at `717941ed2a`, the counts of
+    `items.get` and of a `Json<T>` route above, `Body::json` in `crates/corten/src/body.rs` with
+    `only_json_corten_wrote_whole_is_known_well_formed`, and the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
+    `a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed`,
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,
     `a_limit_that_skips_a_tool_call_counts_each_call_once`,
