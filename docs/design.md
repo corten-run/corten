@@ -9528,6 +9528,33 @@ rules something out.
     read the method and the layout does not start its reads). The miss never inserts an entry,
     trains the full store's URL marks, or advances a body route's run of misses.
 
+    Past its lifetime an answer is given for as long as its `stale-while-revalidate` and
+    `stale-if-error` let a shared cache give it (RFC 5861), never with `s-maxage` (RFC 9111
+    section 5.2.2.10), and its `Age` goes on
+    ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
+    Within the first it is given at once, and a `GET` starts one run of the handler for that
+    copy, on a task shutdown waits for, with a signal of its own that knows the locale a
+    middleware chose, whether it was read from `Accept-Language`, and nothing else of who asked.
+    The run ends at the route's deadline, the
+    window's end, shutdown or when the copy leaves the store, whichever is first, and what it
+    makes is kept only while its copy is, with no write to the path since the run began. A run that
+    fails leaves the copy, and its task keeps the copy's claim for a second more, so a handler
+    that keeps failing is not run by every request; nothing else reads the claim, and shutdown ends
+    that wait. Past the first window and
+    within the other, a `GET` runs the handler as a miss does, and the copy is given where that
+    answers `500`, `502`, `503` or `504`, makes a body that cannot be read to be kept, panics or
+    passes its deadline. The deadline is the stages' own, which began at the request's first wait,
+    a middleware's too: a poll that waits for such a handler is marked, and when the timer fires on
+    a marked poll the request is polled once more, which gives the copy. Any other answer replaces
+    the copy or ends it. An answer that took its lifetime or longer to make is kept while a window
+    is left to give it in. A failure that read who
+    asks or drew a key is sent as it is. All of this is at the handler's place too: the copy given
+    for a failure goes back through the middleware, and a middleware's own panic or passed
+    deadline is sent as the failure, since the copy would leave without what that middleware does
+    to an answer. The handler's panic and deadline are not the answer's own word, so the
+    copy given for one is for that request alone (`private, no-store`, with no CDN's header).
+    Neither a run nor a waiting request holds the copy, so its bytes are freed when room is made.
+
     While the store has room every such answer is kept, the first time it is made. Once it is
     full (the bytes kept within an eighth of the bound, which is the largest answer that is
     kept), keeping an answer may drop another page, and an answer is kept then only when its
@@ -9621,7 +9648,7 @@ rules something out.
     (reasoned from the run of 64 and the one in 256, not measured) leaves more often than not
     and gives up what those would have saved. While a route leaves the store out, a body it
     kept earlier stays, and may be given after a newer one its handler made, within the
-    lifetime the route wrote, as two instances may answer. An app whose only `Public` routes
+    lifetime and windows the route wrote, as two instances may answer. An app whose only `Public` routes
     answer JSON, text or files has a store,
     also when every body turns out too small, which is
     known only as each is made: an app whose one `Public` route is a short `robots.txt`, or a
@@ -10150,7 +10177,8 @@ rules something out.
     itself. A write that went through also drops the place on
     the site its `Location` or `Content-Location` names. A write is counted when it is answered or dropped, so one whose
     effect lands later (a task the handler did not wait for, a store whose readers lag) can
-    leave a page as it was for its lifetime, which the lifetime allows and the guide says.
+    leave a page as it was for its lifetime and its windows past it, which the route wrote and the
+    guide says.
     Writes are counted by a hash of the path with its escapes decoded, and a kept page stands
     only while the count is the one its request found before its handler ran: a write takes no
     lock and searches nothing, and a page whose handler was reading while the write went
@@ -10176,7 +10204,8 @@ rules something out.
     including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
     A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
     do not drop a kept answer here.
-    The lifetime still bounds what this process can give again if it is not told of a change.
+    The lifetime and the windows past it still bound what this process can give again if it is not
+    told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
     stages too; holding a page's whole render buffer, which is an eighth larger than the page
@@ -10211,9 +10240,10 @@ rules something out.
     worth keeping (a second way to say what `Public` says, until an app shows the handler it
     would be for), a count over all of a route's answers in place of a run (a route whose
     bodies grew would wait on its past), one copy
-    of a body for both ways of asking where its handler does not take `Req`, a page served stale
-    while it is made again, one render for requests that miss together, and one copy for each
-    locale rather than for each `Accept-Language` sent.
+    of a body for both ways of asking where its handler does not take `Req`, a bound on the runs
+    that make answers again beside the one for each copy kept, a run of the middleware for them
+    (it would meet a request no client sent), one render for requests that miss together, and one
+    copy for each locale rather than for each `Accept-Language` sent.
 
     Counted for [#3200 Answer an implicit HEAD from the kept GET response](https://github.com/corten-run/corten/pull/3200)
     with the same `router_cost` probe at base `f97c73753` and `e4e33be97`, release, all features,
@@ -10300,7 +10330,9 @@ rules something out.
     an answer for `s-maxage` and else `max-age`, sends its `Age`, and invalidates the target and the
     `Location` of a write that did not fail: RFC 9111 sections 4.2.1, 5.1 and 4.4; a recipient
     counts an answer's lifetime less its `Age`, section 4.2.3; for HTTP/1.1 an absolute-form target
-    supplies its own authority, RFC 9112 section 3.2.2); reasoned (the connection to the app
+    supplies its own authority, RFC 9112 section 3.2.2; a stale answer may be given while it is made
+    again or in place of a `500`, `502`, `503` or `504` for the seconds it names, RFC 5861
+    sections 3 and 4, and never with `s-maxage`, RFC 9111 section 5.2.2.10); reasoned (the connection to the app
     speaks HTTP/1.1 ([Limit 14](#limit-http1)); the store answers only origin-form requests,
     whose target is a path and query and whose host comes from `Host`, and invalidates using the
     authority the write requested; the inputs a kept page's handler may take read, of a whole
@@ -10328,7 +10360,10 @@ rules something out.
     setting for the bound, README Values).
 
     Revisit when: apps report pages shown past what they meant, so the default should be off
-    or the lifetime the app's to set apart from `s-maxage`; an app's handler for bodies under
+    or the lifetime the app's to set apart from `s-maxage`; the runs that make answers again are
+    found taking an app's database or CPUs from its requests (many copies past their lifetime
+    asked for together), so they should have a bound; an app's `Public` handler is found needing
+    what its middleware sets outside the request (a task-local), which such a run does not have; an app's handler for bodies under
     1,024 bytes waits on a
     database or another service, so keeping them would save more than asking costs and the
     rule should be the route's to widen; an app's kept pictures or downloads turn its pages
@@ -10382,7 +10417,18 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
+    Last checked: 2026-12-22 for an answer past its lifetime, `e28a3e780` against main `b18c6eaa4c`,
+    rustc 1.100.1, release, all features: with `tests/router_cost.rs` under callgrind (valgrind
+    3.26.0, 1,200 requests less 200), a kept page given again took 14,219 instructions (14,212
+    before), one made and kept 27,208 (27,197), one made and not kept 20,303 (20,297), an
+    unknown URL 17,608 (17,603) and a route with no `Public` answer 11,025 (11,019). A kept
+    answer's entry is 368 bytes (360), which with its `Arc`'s
+    counts is in the same 384-byte class of jemalloc, and the future that makes and keeps a page
+    1,192 (1,200). A placement run at `37f617f4d4` against `0561029779` on a dedicated Xeon Platinum
+    8280 read a kept page at +0.17% cycles a request (bound +0.52%) and a page not kept at -0.03%
+    (bound +0.15%), so both meet +2%, with each A/A resolved (tag `evidence/stale-windows-run`,
+    `stale-windows-plans/run/`). Giving an answer past its lifetime was not counted or timed;
+    2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
     `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
     `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
     refusal and miss bookkeeping. At that head, `a_kept_validator_follows_the_response_out_of_middleware`

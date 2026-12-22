@@ -1919,6 +1919,9 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
+    /// apart from the stages, so it finds its route's deadline here and in `scopes`.
+    pub untimed: Box<[String]>,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2191,6 +2194,7 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            untimed: Box::default(),
         }
     }
 }
@@ -5314,7 +5318,8 @@ fn deadline_failure(
             }
             .into_response()
         }
-        Waited::Nothing => {
+        // Still held after its last poll: its kept answer could not be given.
+        Waited::Nothing | Waited::Held => {
             let limit = deadline.expect("timed out");
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
@@ -5330,7 +5335,9 @@ fn deadline_failure(
 /// about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where the
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
-/// is polled as it is.
+/// is polled as it is. A dispatch that waited for a handler with a kept answer behind it when the
+/// timer fired is polled once more, which gives that answer ([`crate::extract::LastPoll`]): the time
+/// a middleware waited before the handler counts, as it does for every other request.
 macro_rules! until_deadline {
     ($dispatch:expr, $deadline:expr) => {{
         use std::{pin::pin, task::Poll};
@@ -5343,10 +5350,27 @@ macro_rules! until_deadline {
             if let Poll::Ready(out) = fut.as_mut().poll(cx) {
                 return Poll::Ready(Ok(out));
             }
-            waited_until(timer.as_mut(), limit, cx)
+            match waited_until(timer.as_mut(), limit, cx) {
+                Poll::Ready(Err(Late(Waited::Held))) => Poll::Ready(last_poll(fut.as_mut(), cx)),
+                waited => waited,
+            }
         })
         .await
     }};
+}
+
+/// Polls a dispatch whose deadline passed while it waited for a handler with a kept answer behind
+/// it, once more, for that answer. Out of line, so [`until_deadline`] is as it was for every other
+/// request.
+#[cold]
+#[inline(never)]
+fn last_poll<F: Future>(fut: std::pin::Pin<&mut F>, cx: &mut std::task::Context<'_>) -> Result<F::Output, Late> {
+    let _last = crate::extract::LastPoll::begin();
+    crate::extract::forget_wait();
+    match fut.poll(cx) {
+        std::task::Poll::Ready(out) => Ok(out),
+        std::task::Poll::Pending => Err(Late(crate::extract::waited())),
+    }
 }
 
 async fn within_deadline<S: crate::app::Steps, const PLANNED: bool>(
@@ -5379,7 +5403,13 @@ async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
     let mut fut = pin!(Some(next.run(pending.take())));
     let mut timer = pin!(crate::deadline::Timer::Unset);
     let mut fill: Option<std::pin::Pin<Box<dyn Future<Output = Response> + Send>>> = None;
-    std::future::poll_fn(|cx| {
+    // One more turn for a kept answer once the deadline has passed, as `until_deadline` makes: a
+    // middleware may have made a page's `GET` of the write.
+    let mut last = false;
+    std::future::poll_fn(|cx| loop {
+        // For this turn alone: the timer may not be ready again in the turn after it fired (a
+        // middleware that used up the task's budget), and then other requests run on the thread.
+        let _last = last.then(crate::extract::LastPoll::begin);
         if limit.is_some() {
             crate::extract::forget_wait();
         }
@@ -5402,7 +5432,10 @@ async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
             }
         }
         let Some(limit) = limit else { return Poll::Pending };
-        waited_until(timer.as_mut(), limit, cx)
+        match waited_until(timer.as_mut(), limit, cx) {
+            Poll::Ready(Err(Late(Waited::Held))) if !last => last = true,
+            waited => return waited,
+        }
     })
     .await
 }

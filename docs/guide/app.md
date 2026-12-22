@@ -2685,7 +2685,8 @@ Public::new(Duration::from_secs(60), page)
 ```
 
 Both stale directives stay on an answer sent privately, for any private cache that implements
-them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`).
+them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`). The app
+follows both for [the answers it keeps](#past-its-lifetime), so they work with no CDN in front.
 
 `App` still checks what it can see before it lets a shared cache keep the answer (on every route
 but an unstaged one):
@@ -2947,12 +2948,40 @@ mistake, the runtime loads the URL as a whole page instead of swapping it in.
 The app is the first shared cache of its own `Public` pages, and of its `Public` JSON,
 text and files of 1,024 bytes or more (below). The whole document a `Public` page's handler made for a `GET` that shows nothing about who asks is kept, and given to the next
 such request in the handler's place until the answer's shared lifetime ends: `s-maxage` where
-the answer has `.shared(..)`, else `max_age`. So a `Public` page's handler does not run for
+the answer has `.shared(..)`, else `max_age`, and past that within
+[its stale directives](#past-its-lifetime). So a `Public` page's handler does not run for
 every request, and what it read may be that old when a visitor sees it, as it already may be
 behind a CDN. Count views in a middleware rather than in the handler, and give a page whose data
-must show at once a short lifetime, or leave it private. An answer given again carries `Age`,
+must show at once a short lifetime with no stale directive, or leave it private. An answer given again carries `Age`,
 counted from when the request it was made for reached the handler, so a browser and a CDN count
 the lifetime from when the page was made.
+
+<a id="past-its-lifetime"></a>Past that lifetime the app gives a kept answer for as long as the
+answer's stale directives say, counted from the lifetime's end
+([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html)), and its `Age` keeps counting from when
+it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to a shared cache.
+
+- Within `.stale_while_revalidate(..)` a request is given the kept answer at once, and the handler
+  makes it again in the background, once at a time for each copy. That run has the request as your
+  middleware left it, on a `Signal` of its own, and your middleware does not run for it, so a
+  handler that reads a task-local your middleware sets should not use this directive. It ends at
+  the route's deadline, at the window's end, at shutdown or when the copy leaves the store,
+  whichever is first. When it fails, the kept answer stays, and the next run for that copy starts a
+  second later at the earliest.
+- After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
+  answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
+  that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
+  with none of the caching headers a CDN reads first. A failure in your own middleware is sent as
+  the failure it is. A handler's failure is also sent as it is once another request has made the
+  page again and ended the old answer; if the new page was kept, the next request is given it. Where
+  a middleware polls the rest of the request in a `FuturesUnordered`, a passed deadline is answered
+  `503` even within the window, since the deadline cannot reach the handler through it.
+
+Anything else the handler answers takes the old answer's place, or ends it when it may not be
+kept: a redirect, a `404`, a page that reads who asks. A failure that read who asks, or drew a
+form's submit key, is sent as it is. A write to the path ends both windows as it ends a fresh
+answer, also for a run already begun. A `HEAD` can be given an answer within
+`.stale_while_revalidate(..)`, and has nothing made again.
 
 A kept page stands where the handler does, after [your own middleware](#your-own-middleware). Every
 stage runs for every request: a middleware that refuses, counts or stamps a header still does, and
@@ -3070,7 +3099,7 @@ client leaves) drops its own path alone.
 A write is counted when it is answered, so what it saves must be there for a reader by then, or
 be saved under `signal.finish`. One that lands later (a task the handler started and did not
 wait for, a database whose readers lag its writer) can leave the page as it was until its
-lifetime ends.
+lifetime and [its stale directives](#past-its-lifetime) end.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
 the list, build the app with `App::with_kept_invalidation`, which hands its closure the handle
@@ -3098,7 +3127,8 @@ for a write: two paths can share a count, and a change before the app has made i
 count can affect other paths. Purging a CDN in front does not purge the app, which can still
 give it the kept page with its `Age`.
 A request's own `Cache-Control: no-cache` (a hard reload) gets the kept page too: how long a
-page stands is the app's to say. Give a page whose changes must show at once a short lifetime.
+page stands is the app's to say. Give a page whose changes must show at once a short lifetime and
+no stale directive.
 
 `App::kept_answers(bytes)` sets how much is kept: 32 MiB unless set, and `0` keeps none. What is
 counted is each page's key (its URL once, its `Host`, and its `Accept-Language` where the page
@@ -3132,7 +3162,8 @@ some ends. An app's tests keep pages as a deploy does (`App::test`, `App::router
 To test that `KeptAnswers::changed` drops a copy, leave caching on and check that the copy was
 kept before the change. A test not about caching can use `.kept_answers(0)` when it changes the
 underlying data without a write or an explicit invalidation. Each process keeps its own: two
-instances behind a load balancer can show versions of a page up to a lifetime apart, as two
+instances behind a load balancer can show versions of a page up to a lifetime apart (and
+[its stale directives](#past-its-lifetime) past that), as two
 edges of a CDN do. A write drops the page only in the instance that answered it, and a restart
 starts empty.
 
@@ -3156,14 +3187,14 @@ bodies kept make it leave as well), but for about one request in 256, so it
 costs a load and a draw more than it did before bodies were kept and is found out if its bodies grow; a route
 where fewer than about one request in twelve is for a body large enough leaves the store out more
 often than not. While it does, a body it kept earlier is made again for each request, and the kept
-one may be given after a newer one, within its lifetime. Such a route has one answer at its URL, where a page route has the
+one may be given after a newer one, for as long as it is kept. Such a route has one answer at its URL, where a page route has the
 document, its swap and its data, so a data client's request (`Accept: application/json` first) is
 kept too, as a copy apart from a request that does not ask for JSON first: a handler that takes
 `Req` can read which of the two asked. What an API adds for the site that asks
 (`Access-Control-Allow-Origin`) is written for each request and is no part of what is kept, so no
 site is sent another's. A write drops it as it drops a page: `PUT /api/items/7` drops what is
 kept for `GET /api/items/7`, and not the list at `/api/items`, which shows the change when its
-lifetime ends.
+lifetime and [its stale directives](#past-its-lifetime) end.
 
 A file (`Media`), a sitemap and `robots.txt` (`seo::File`) are kept as text is: from 1,024
 bytes, whatever the type, so a CSV, an SVG, a sitemap, a PNG or a PDF of that size is kept, with the headers

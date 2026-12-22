@@ -8,6 +8,15 @@
 //! A HEAD dispatched to the GET handler may read that entry, but on a miss it neither keeps
 //! the answer nor records demand for the URL.
 //!
+//! Past its lifetime an answer is given for as long as it said it may be, which is never with
+//! `s-maxage` (`crate::cache::Cache::typed`), and its `Age` goes on from when it was made. Within
+//! `stale-while-revalidate` it is given at once, and a GET has its handler make it again, apart from
+//! any request and once at a time for a copy, and not for a second after that failed
+//! ([`Again::refresh`]). After that, within
+//! `stale-if-error`, a GET runs the handler as a miss does, and the answer is given only where that
+//! fails ([`Again::hold`]). Whatever else the handler answers takes the old answer's place, or ends
+//! it when it may not be kept. A write to the path ends all of it, as it ends a fresh answer.
+//!
 //! While the store has room every such answer is kept. Once it is full, keeping an answer may
 //! drop another page, so an answer is kept then only when its URL was asked for before, as far
 //! back as the marks that say so go ([`Store::asked`]): a crawler's first walk over more URLs
@@ -103,7 +112,7 @@
 //! A write is counted when it is answered or dropped, so what it changes must be there for a
 //! reader by then, or be made under `Signal::finish`. One that lands later (a task the handler
 //! started and did not wait for, a store whose readers lag its writers) can leave the page as
-//! it was until its lifetime ends.
+//! it was until its lifetime ends, and its windows past it.
 //!
 //! Writes are counted by path once the app has made an answer it may keep, and not before: an
 //! app can have a store and keep nothing in it (its `Public` text is all too small, which is
@@ -115,9 +124,11 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
+use std::task::Poll;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -128,6 +139,17 @@ use crate::body::Body;
 use crate::handler::Request;
 use crate::page::Mode;
 use crate::response::Response;
+
+/// The time ages are counted from: a test's is its runtime's clock, which it can move.
+#[cfg(test)]
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+#[cfg(not(test))]
+#[inline(always)]
+fn now() -> Instant {
+    Instant::now()
+}
 
 /// [`crate::App::kept_answers`] unless set: 32 MiB.
 pub(crate) const BOUND: usize = 32 << 20;
@@ -149,6 +171,10 @@ const HEADER: usize = 112;
 
 /// An entry's size once it is no longer kept: nothing made for it counts from then on.
 const GONE: usize = usize::MAX;
+
+/// How long after a run apart from any request failed to make an answer again the next may start: a
+/// page whose handler keeps failing is given all the while, and is not run by every request for it.
+const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Room for the names the stages after the handler add to a kept answer's head, so it does not
 /// grow as they are written: `Age`, the tag, the security headers, the reporting endpoints and
@@ -209,6 +235,7 @@ static DIGITS: &str = {
 /// number is two allocations for every answer given again: about 900 instructions of the 39,000
 /// a kept file's request took (docs/design.md#choice-kept-pages). An older answer's is made
 /// from the number.
+#[inline(always)]
 fn age_value(seconds: u64) -> HeaderValue {
     // Where the numbers of this many digits begin in `DIGITS`, and the first of them.
     let (digits, from, first) = match seconds {
@@ -240,6 +267,7 @@ fn head_of(headers: &HeaderMap) -> Head {
 /// where it was, with room for [`ADDED`] more names: a map made just large enough grows on the
 /// first name a stage adds, and moves its lines. The room is for names and not lines, since a
 /// name's second and later values are held beside the map's table.
+#[inline(always)]
 fn with_room(head: &[(header::HeaderName, HeaderValue)], names: usize) -> HeaderMap {
     let mut copy = HeaderMap::with_capacity(names + ADDED);
     for (name, value) in head {
@@ -284,6 +312,8 @@ pub enum Shape {
 pub enum Verdict {
     Kept {
         lifetime: u64,
+        /// How long past its lifetime it may still be given for (`crate::cache::Typed::lasts`).
+        past: u64,
         /// Its body was read under `corten dev` as it was sent, after its route answered, not
         /// held whole: a release build keeps it if it reads it whole within the route's deadline.
         read: bool,
@@ -318,7 +348,8 @@ pub enum Verdict {
     Nonce,
     Slow {
         took: u64,
-        lifetime: u64,
+        /// How long it may be given for at all (`crate::cache::Typed::lasts`).
+        lasts: u64,
     },
     Unsized,
     Small(u64),
@@ -395,11 +426,13 @@ impl Verdict {
         // before the answer leaves, under the route's deadline and before the request's signal
         // ends, where it may be slower or read otherwise.
         match self {
-            Verdict::Kept { lifetime, read: false } => tracing::info!(
-                "corten: {path} is Public, and a release build would keep its answer for {lifetime} s while its store has room, given in its handler's place to each GET that shows nothing about who asks (under corten dev its handler makes every answer)"
+            Verdict::Kept { lifetime, past, read: false } => tracing::info!(
+                "corten: {path} is Public, and a release build would keep its answer for {lifetime} s{} while its store has room, given in its handler's place to each GET that shows nothing about who asks (under corten dev its handler makes every answer)",
+                past_it(past)
             ),
-            Verdict::Kept { lifetime, read: true } => tracing::info!(
-                "corten: {path} is Public, and a release build would keep its answer for {lifetime} s while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock, given in its handler's place to each GET that shows nothing about who asks (a release build reads the body before the answer leaves; corten dev read it whole only as it was sent, after the route answered, and its handler makes every answer)"
+            Verdict::Kept { lifetime, past, read: true } => tracing::info!(
+                "corten: {path} is Public, and a release build would keep its answer for {lifetime} s{} while its store has room if it reads the body whole within the route's deadline and it still passes the write check under the store lock, given in its handler's place to each GET that shows nothing about who asks (a release build reads the body before the answer leaves; corten dev read it whole only as it was sent, after the route answered, and its handler makes every answer)",
+                past_it(past)
             ),
             Verdict::Unread => tracing::warn!(
                 "corten: {path} is Public, and its body, of a known size, failed as corten dev read it, after the route answered: a release build reads it before the answer leaves, within the route's deadline, and keeps the answer only if the body reads whole there"
@@ -430,13 +463,21 @@ impl Verdict {
             Verdict::Tagged => "it has an ETag of its own; the app tags the answers it keeps itself".into(),
             Verdict::Names => format!("it has more than {NAMES} header names"),
             Verdict::Nonce => "its HTML has this request's CSP nonce (req.nonce() in the layout, or a handler that takes Nonce); move the inline script or style into a component's file".into(),
-            Verdict::Slow { took, lifetime } => format!("it took {took} s to make, as long as its lifetime of {lifetime} s or longer; give it a longer one"),
+            Verdict::Slow { took, lasts } => format!("it took {took} s to make, as long as the {lasts} s it may be given for or longer (its lifetime and the stale window past it); give it a longer lifetime"),
             Verdict::Unsized => "its body's size is not known before it is sent (a stream, Media::stream)".into(),
             Verdict::Small(length) => format!("its body is {length} bytes, and a whole body is kept from {BODY_FROM} (a smaller one costs less to make again than to look up)"),
             Verdict::Empty => "its body is empty".into(),
             Verdict::Large { size, bound } => format!("it takes {size} bytes, more than an eighth of the {bound} the app keeps (App::kept_answers); raise the bound to have it kept"),
             Verdict::Written => "a write to its path went through while its handler read, so it may show what was there before; the next answer may be kept".into(),
         }
+    }
+}
+
+/// What [`Verdict::Kept`] says of an answer that may be given for `past` seconds past its lifetime.
+fn past_it(past: u64) -> String {
+    match past {
+        0 => String::new(),
+        _ => format!(" and up to {past} s past that, as its stale windows say,"),
     }
 }
 
@@ -470,7 +511,7 @@ thread_local! {
 /// small. Without one (64 failures in a row from a route with bodies kept, too) it leaves,
 /// until the request that asks is one for a body kept or worth keeping. While a route leaves the store out, a body it kept
 /// earlier is not given, but to the request that asks: it is made again, as it would be had it
-/// not been kept, and the kept one may be given after it, while its lifetime lasts.
+/// not been kept, and the kept one may be given after it, while its lifetime or a stale window lasts.
 ///
 /// The count has a cache line to itself: every request to the route reads it, and a request
 /// that finds nothing kept writes the counts of the `Arc` that holds it.
@@ -838,6 +879,27 @@ struct Inner {
     hand: usize,
 }
 
+/// The entries, locked to be changed ([`Store::change`]), and the runs whose answers were dropped
+/// under the lock.
+struct Changing<'a> {
+    inner: std::sync::RwLockWriteGuard<'a, Inner>,
+    ended: Vec<crate::Signal>,
+}
+
+impl std::ops::Deref for Changing<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Changing<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+}
+
 /// What a copy is kept for, in one allocation: its URL (the path and query), the `Host` it was
 /// asked with and, when its `Vary` names the header, the `Accept-Language`, as they were sent. A
 /// copy of its own, made once the answer is to be kept: a request's URL and header values are
@@ -900,8 +962,6 @@ pub(crate) struct Entry {
     /// Asked for as data (`Accept: application/json` first): what [`Mode`] its handler saw.
     data: bool,
     made: Instant,
-    /// Its lifetime, in seconds.
-    lifetime: u64,
     head: Head,
     /// How many names `head` has, each counted once: what its map is made with room for
     /// ([`with_room`]). At most [`NAMES`].
@@ -917,6 +977,17 @@ pub(crate) struct Entry {
     used: AtomicBool,
     /// What it counts for in the store's bytes, or [`GONE`].
     size: AtomicUsize,
+    /// The signal of the run that makes it again, while there is one ([`Store::claim`]).
+    again: Mutex<Option<crate::Signal>>,
+}
+
+/// What an answer past its lifetime may still be given for ([`Entry::window`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Window {
+    /// Any request, while it is made again (`stale-while-revalidate`).
+    Revalidate,
+    /// A request whose handler failed (`stale-if-error`).
+    Error,
 }
 
 /// On a response whose body is a kept answer's: the stages after the handler find the body's
@@ -1032,8 +1103,7 @@ impl Entry {
             }
         }
         if store.bytes.load(Ordering::Acquire) > store.bound {
-            let mut inner = store.inner.write().unwrap_or_else(PoisonError::into_inner);
-            store.make_room(&mut inner, self);
+            store.change(|inner| store.make_room(inner, self));
         }
     }
 
@@ -1044,7 +1114,34 @@ impl Entry {
 
     /// Within its lifetime, with no write to its path since its handler read.
     fn stands(&self, store: &Store, now: Instant) -> bool {
-        self.age(now) < self.lifetime && self.written.stands(store)
+        self.age(now) < self.cache.lifetime() && self.written.stands(store)
+    }
+
+    /// What it may be given for at `age`: none within its lifetime, and none once it is over.
+    #[inline]
+    fn window(&self, age: u64) -> Option<Window> {
+        let past = age.checked_sub(self.cache.lifetime())?;
+        if past < self.cache.stale() {
+            Some(Window::Revalidate)
+        } else {
+            (past < self.cache.if_error()).then_some(Window::Error)
+        }
+    }
+
+    /// Within its lifetime or a window past it, with no write to its path since its handler read.
+    fn lasts(&self, store: &Store, now: Instant) -> bool {
+        let age = self.age(now);
+        (age < self.cache.lifetime() || self.window(age).is_some()) && self.written.stands(store)
+    }
+
+    /// No longer kept: its place was taken, or it went for room.
+    fn gone(&self) -> bool {
+        self.size.load(Ordering::Acquire) == GONE
+    }
+
+    /// Its path, for the log.
+    fn path(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(self.key.at().split(|byte| *byte == b'?').next().unwrap_or_default())
     }
 
     /// The `Accept-Language` it was asked with, when its `Vary` names the header.
@@ -1099,8 +1196,23 @@ impl Store {
         false
     }
 
-    /// Takes `entry` out of its slot and its URL's copies, and its size out of the bytes kept.
-    fn drop_entry(&self, inner: &mut Inner, entry: &Arc<Entry>) {
+    /// What `change` does to the entries, under the store's lock. The runs that were making an entry
+    /// it dropped again are aborted once the lock is released: what an abort wakes may ask the store
+    /// for something, or drop a run, which looks for its entry's.
+    fn change<T>(&self, change: impl FnOnce(&mut Changing) -> T) -> T {
+        let mut inner = Changing { inner: self.inner.write().unwrap_or_else(PoisonError::into_inner), ended: Vec::new() };
+        let changed = change(&mut inner);
+        let Changing { inner, ended } = inner;
+        drop(inner);
+        for run in ended {
+            run.abort(crate::Abort::Responded);
+        }
+        changed
+    }
+
+    /// Takes `entry` out of its slot and its URL's copies, and its size out of the bytes kept. Within
+    /// [`Store::change`], which ends the run that makes it again.
+    fn drop_entry(&self, inner: &mut Changing, entry: &Arc<Entry>) {
         let slot = entry.place.slot;
         if inner.slots.get(slot).and_then(Option::as_ref).is_some_and(|held| Arc::ptr_eq(held, entry)) {
             inner.slots[slot] = None;
@@ -1116,13 +1228,30 @@ impl Store {
         if size != GONE {
             self.bytes.fetch_sub(size, Ordering::AcqRel);
         }
+        // A run that makes it again has nothing left to replace. Only an answer with the window
+        // ever has one.
+        if entry.cache.stale() > 0 {
+            inner.ended.extend(entry.again.lock().unwrap_or_else(PoisonError::into_inner).take());
+        }
+    }
+
+    /// Takes `entry` to be made again, by a run with the signal `make` gives: none while another
+    /// run has it, and none once it is no longer kept or its path was written to. Under the store's
+    /// lock, so an entry that goes after this finds the signal to abort ([`Store::drop_entry`]).
+    fn claim(&self, entry: &Entry, make: impl FnOnce() -> crate::Signal) -> Option<crate::Signal> {
+        let _inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        if entry.gone() || !entry.written.stands(self) {
+            return None;
+        }
+        let mut again = entry.again.lock().unwrap_or_else(PoisonError::into_inner);
+        again.is_none().then(|| again.insert(make()).clone())
     }
 
     /// Drops entries until the bound holds: one that no longer stands (past its lifetime, or
     /// written to since), or not used since the hand last passed it, as the hand comes to it.
     /// Never `kept`, the one room is made for.
-    fn make_room(&self, inner: &mut Inner, kept: &Entry) {
-        let now = Instant::now();
+    fn make_room(&self, inner: &mut Changing, kept: &Entry) {
+        let now = now();
         // Twice around: the first pass clears every mark, so the second finds one to drop.
         let mut steps = inner.slots.len() * 2;
         while self.bytes.load(Ordering::Acquire) > self.bound && steps > 0 {
@@ -1175,8 +1304,9 @@ impl Answers {
         self.found(self.0.keys.hash_one(at), at, host, language, data)
     }
 
-    /// The answer kept for a request for `at`, whose hash by the store's keys is `hash`, while it
-    /// stands, with its age in seconds.
+    /// The answer kept for a request for `at`, whose hash by the store's keys is `hash`, with its
+    /// age in seconds: the copy that stands, else the newest one that lasts past its lifetime,
+    /// which only its age tells apart ([`Entry::window`]).
     fn found(
         &self,
         hash: u64,
@@ -1186,12 +1316,16 @@ impl Answers {
         data: bool,
     ) -> Option<(Arc<Entry>, u64)> {
         let inner = self.0.inner.read().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
+        let now = now();
+        let copies = inner.at.get(&hash)?;
         // The copy that stands: one that no longer does is in no other's way until it goes.
-        let entry =
-            inner.at.get(&hash)?.iter().find(|entry| {
-                entry.key.at() == at.as_bytes() && entry.is_for(host, language, data) && entry.stands(&self.0, now)
-            })?;
+        let stands = copies
+            .iter()
+            .find(|entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data) && entry.stands(&self.0, now));
+        let entry = match stands {
+            Some(entry) => entry,
+            None => self.lasting(copies, now, |entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data))?,
+        };
         let age = entry.age(now);
         // Stored only when it changes: a page read often is marked once for each pass of the hand.
         if !entry.used.load(Ordering::Relaxed) {
@@ -1200,14 +1334,41 @@ impl Answers {
         Some((entry.clone(), age))
     }
 
+    /// The newest of `copies` that lasts past its lifetime, of those `asked` for.
+    #[cold]
+    #[inline(never)]
+    fn lasting<'a>(&self, copies: &'a [Arc<Entry>], now: Instant, asked: impl Fn(&Entry) -> bool) -> Option<&'a Arc<Entry>> {
+        copies.iter().rev().find(|entry| asked(entry) && entry.lasts(&self.0, now))
+    }
+
+    #[cfg(test)]
+    fn keep(&self, entry: (Written, impl FnOnce(Place, Written) -> Entry)) -> Option<Arc<Entry>> {
+        self.keep_if(entry, |_, _| true)
+    }
+
     /// Keeps `entry` in the place of the copy it stands for, unless its request's write count
-    /// no longer stands.
-    fn keep(&self, (written, make): (Written, impl FnOnce(Place, Written) -> Entry)) -> Option<Arc<Entry>> {
+    /// no longer stands or `way`, asked under the same lock, says it may not be kept.
+    fn keep_if(
+        &self,
+        (written, make): (Written, impl FnOnce(Place, Written) -> Entry),
+        way: impl FnOnce(&Store, &mut Changing) -> bool,
+    ) -> Option<Arc<Entry>> {
+        self.0.change(|inner| self.keep_in(inner, written, make, way))
+    }
+
+    /// [`Answers::keep_if`], under the store's lock.
+    #[inline(always)]
+    fn keep_in(
+        &self,
+        inner: &mut Changing,
+        written: Written,
+        make: impl FnOnce(Place, Written) -> Entry,
+        way: impl FnOnce(&Store, &mut Changing) -> bool,
+    ) -> Option<Arc<Entry>> {
         let store = &*self.0;
-        let mut inner = store.inner.write().unwrap_or_else(PoisonError::into_inner);
         // Check under the same lock as replacement: a newer fill may have been kept while
         // this one's body was read. A write after this check still invalidates this entry at lookup.
-        if !written.stands(store) {
+        if !written.stands(store) || !way(store, inner) {
             return None;
         }
         let slot = inner.free.pop().unwrap_or(inner.slots.len());
@@ -1219,27 +1380,27 @@ impl Answers {
             },
             written,
         ));
-        let now = Instant::now();
+        let now = now();
         let copies = inner.at.get(&entry.hash).map(Vec::as_slice).unwrap_or_default();
-        // The copies this one takes the place of: the one asked the same way, and those that no
-        // longer stand. With none of either in a full set, the oldest not read since it was kept
-        // (or since the hand passed it), so a way of asking seen once does not take the place of
-        // one seen often; else the oldest.
+        // The copies this one takes the place of: the one asked the same way, and those that can
+        // no longer be given. With none of either in a full set, the oldest that is past its
+        // lifetime or was not read since it was kept (or since the hand passed it), so a way of
+        // asking seen once does not take the place of one seen often; else the oldest.
         let mut copies = copies.iter().filter(|copy| copy.key.at() == entry.key.at());
         let mut replaced: Vec<_> = copies
             .clone()
             .filter(|copy| {
                 (copy.key.host() == entry.key.host() && copy.language() == entry.language() && copy.data == entry.data)
-                    || !copy.stands(store, now)
+                    || !copy.lasts(store, now)
             })
             .cloned()
             .collect();
         if replaced.is_empty() && copies.clone().count() >= COPIES {
-            let unread = copies.clone().find(|copy| !copy.used.load(Ordering::Relaxed));
+            let unread = copies.clone().find(|copy| !copy.used.load(Ordering::Relaxed) || !copy.stands(store, now));
             replaced.extend(unread.or_else(|| copies.next()).cloned());
         }
         for replaced in &replaced {
-            store.drop_entry(&mut inner, replaced);
+            store.drop_entry(inner, replaced);
         }
         if slot == inner.slots.len() {
             inner.slots.push(None);
@@ -1249,7 +1410,7 @@ impl Answers {
         // a list made by `push` has room for four, 32 bytes of jemalloc's where this takes 8.
         inner.at.entry(entry.hash).or_insert_with(|| Vec::with_capacity(1)).push(entry.clone());
         store.bytes.fetch_add(entry.size.load(Ordering::Acquire), Ordering::AcqRel);
-        store.make_room(&mut inner, &entry);
+        store.make_room(inner, &entry);
         Some(entry)
     }
 
@@ -1438,27 +1599,14 @@ impl<'a> Asked<'a> {
         Ok(Asked { answers, signal, at, hash, host, language, data })
     }
 
-    /// The kept answer for this request, as its handler gave it, with its age.
-    pub(crate) fn find(&self) -> Option<Response> {
-        let (entry, age) = self.answers.found(self.hash, self.at.as_str(), self.host, self.language, self.data)?;
-        // Kept for the language it was asked in: the answer names `Accept-Language` as it leaves
-        // the app, whatever `Vary` a middleware puts on it after this (`crate::page::vary_on_language`).
-        if entry.by_language {
-            self.signal.ask_language();
+    /// The kept answer for this request, as its handler gave it, with its age; or the one that is
+    /// past its lifetime and may be given for some requests still.
+    pub(crate) fn find(&self) -> Result<Response, Option<Expired>> {
+        let (entry, age) = self.answers.found(self.hash, self.at.as_str(), self.host, self.language, self.data).ok_or(None)?;
+        match entry.window(age) {
+            None => Ok(given(entry, age, self.signal)),
+            Some(window) => Err(Some(Expired { entry, age, window, signal: self.signal.clone() })),
         }
-        let mut res = Response::new(Body::from(entry.body.clone()));
-        let mut head = with_room(&entry.head, entry.names.into());
-        // So a cache after this one, the browser's too, does not start the lifetime over.
-        head.insert(header::AGE, age_value(age));
-        *res.headers_mut() = head;
-        // The cache's mark is the entry's ([`Kept::typed`]): an extension is an allocation and
-        // a place in the map, and this answer has one for the entry already.
-        let extensions = res.extensions_mut();
-        if let Some(style) = &entry.style {
-            extensions.insert(style.clone());
-        }
-        extensions.insert(Kept(entry));
-        Some(res)
     }
 
     /// What keeping the handler's answer needs of the request, once no kept one stood for it:
@@ -1471,8 +1619,14 @@ impl<'a> Asked<'a> {
         if store.full() && !store.asked(self.host, self.at.as_str()) {
             return None;
         }
-        Some(Missed {
-            asked: Instant::now(),
+        Some(self.missing(req, route))
+    }
+
+    /// [`Asked::missed`] of a request whose answer has its old copy's place waiting for it.
+    #[inline(always)]
+    pub(crate) fn missing(&self, req: &Request, route: Option<Arc<Unkept>>) -> Missed {
+        Missed {
+            asked: now(),
             written: Written::of(&self.answers.0, self.at.as_str()),
             signal: req.extensions().get::<crate::Signal>().cloned(),
             nonce: req.extensions().get::<crate::security::NonceSlot>().cloned(),
@@ -1482,7 +1636,310 @@ impl<'a> Asked<'a> {
             hash: self.hash,
             data: self.data,
             told: Told(route, false),
+        }
+    }
+}
+
+/// `entry` as its handler gave it, with its age, for the request `signal` is of.
+#[inline(always)]
+fn given(entry: Arc<Entry>, age: u64, signal: &crate::Signal) -> Response {
+    // Kept for the language it was asked in: the answer names `Accept-Language` as it leaves
+    // the app, whatever `Vary` a middleware puts on it after this (`crate::page::vary_on_language`).
+    if entry.by_language {
+        signal.ask_language();
+    }
+    let mut res = Response::new(Body::from(entry.body.clone()));
+    let mut head = with_room(&entry.head, entry.names.into());
+    // So a cache after this one, the browser's too, does not start the lifetime over.
+    head.insert(header::AGE, age_value(age));
+    *res.headers_mut() = head;
+    // The cache's mark is the entry's ([`Kept::typed`]): an extension is an allocation and
+    // a place in the map, and this answer has one for the entry already.
+    let extensions = res.extensions_mut();
+    if let Some(style) = &entry.style {
+        extensions.insert(style.clone());
+    }
+    extensions.insert(Kept(entry));
+    res
+}
+
+/// A kept answer past its lifetime, found for the request `signal` is of ([`Asked::find`]).
+pub(crate) struct Expired {
+    entry: Arc<Entry>,
+    age: u64,
+    window: Window,
+    signal: crate::Signal,
+}
+
+impl Expired {
+    /// It is given at once, while it is made again; else only where the handler fails.
+    pub(crate) fn revalidates(&self) -> bool {
+        self.window == Window::Revalidate
+    }
+
+    pub(crate) fn given(self) -> Response {
+        given(self.entry, self.age, &self.signal)
+    }
+
+    /// The run that makes it again, for `req`, which is made a request of its own: with a signal
+    /// that knows the locale a middleware chose and nothing else of who asked, no body, and a nonce
+    /// and layout state no answer has used. None when a run has it already, it is no longer kept or
+    /// the app is shutting down.
+    pub(crate) fn again(&self, req: &mut Request, missed: &mut Missed) -> Option<Again> {
+        let shared = self.signal.shared()?;
+        let stop = shared.finishing.signal();
+        if stop.is_aborted() {
+            return None;
+        }
+        let signal = shared.kept.as_ref()?.0.claim(&self.entry, || {
+            let signal = crate::Signal::for_app(shared.clone(), self.signal.body_limit());
+            if let Some(index) = self.signal.locale() {
+                signal.set_locale(index);
+            }
+            if self.signal.asked_language() {
+                signal.ask_language();
+            }
+            signal
+        })?;
+        let mut again = Again {
+            copy: Arc::downgrade(&self.entry),
+            signal,
+            until: deadline(shared, req),
+            stop: Some(stop.clone()),
+            route: None,
+        };
+        // It ends with the window as well: what it made after that would replace nothing.
+        let lasts = std::time::Duration::from_secs(self.entry.cache.lifetime() + self.entry.cache.stale());
+        let over = self.entry.made.checked_add(lasts).map(tokio::time::Instant::from_std);
+        again.until = [again.until, over].into_iter().flatten().min();
+        missed.signal = Some(again.signal.clone());
+        *req.body_mut() = Body::empty();
+        let extensions = req.extensions_mut();
+        if let Some(signal) = extensions.get_mut::<crate::Signal>() {
+            *signal = again.signal.clone();
+        }
+        if let Some(slot) = extensions.get_mut::<crate::security::NonceSlot>() {
+            *slot = crate::security::NonceSlot::new(slot.1, slot.2);
+            missed.nonce = Some(slot.clone());
+        }
+        if let Some(here) = extensions.get_mut::<crate::layout::StartHere>() {
+            *here = crate::layout::StartHere::new(shared.clone(), again.until);
+        }
+        Some(again)
+    }
+
+    /// `req`'s own run, with the answer behind it should the handler fail.
+    pub(crate) fn held(self, missed: &Missed) -> Again {
+        Again { copy: Arc::downgrade(&self.entry), signal: self.signal, until: None, stop: None, route: missed.told.0.clone() }
+    }
+}
+
+/// When the stages around `req`'s route would end a request that came now.
+fn deadline(shared: &crate::page::Shared, req: &Request) -> Option<tokio::time::Instant> {
+    let route = req.extensions().get::<crate::router::MatchedPath>()?;
+    if shared.untimed.iter().any(|untimed| untimed == route.as_str()) {
+        return None;
+    }
+    let limit = shared.scopes.as_ref()?.at(req.uri().path()).deadline()?;
+    tokio::time::Instant::now().checked_add(limit)
+}
+
+/// Ready at `until`; never without one.
+async fn passed(until: Option<tokio::time::Instant>) {
+    match until {
+        Some(until) => tokio::time::sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A failure an old answer may stand in for (RFC 5861 section 4).
+fn failed(res: &Response) -> bool {
+    matches!(res.status().as_u16(), 500 | 502 | 503 | 504)
+}
+
+/// One run of the handler of an answer past its lifetime: apart from any request ([`Again::refresh`]),
+/// or a request's own ([`Again::hold`]). It holds the old answer weakly, so one that goes for room
+/// while the handler runs gives its bytes back then.
+pub(crate) struct Again {
+    copy: Weak<Entry>,
+    /// The run's: what its handler marks says whether the old answer may stand in for it.
+    signal: crate::Signal,
+    /// When a run apart from any request ends; a request's own ends with its stages' deadline.
+    until: Option<tokio::time::Instant>,
+    /// Shutdown's, of a run apart from any request.
+    stop: Option<crate::Signal>,
+    /// Of a request's own run on a route of whole bodies, told when the old answer is given.
+    route: Option<Arc<Unkept>>,
+}
+
+impl Drop for Again {
+    /// A run apart from any request has ended, however it did: another may take the answer, and
+    /// what the handler left running stops.
+    fn drop(&mut self) {
+        if self.stop.is_none() {
+            return;
+        }
+        if let Some(copy) = self.copy.upgrade() {
+            let mut again = copy.again.lock().unwrap_or_else(PoisonError::into_inner);
+            if again.as_ref().is_some_and(|signal| signal.is(&self.signal)) {
+                *again = None;
+            }
+        }
+        self.signal.abort(crate::Abort::Responded);
+    }
+}
+
+impl Again {
+    /// The answer `made` gives, kept if it may be, with the old one gone; or the failure it is,
+    /// with the old one where it was.
+    async fn settle(&self, missed: Missed, made: impl Future<Output = Response>) -> Result<Response, Response> {
+        // In custody, so what the handler marked on a signal of its own is on the run's by here.
+        let res = crate::signal::InCustody::new(made, Some(self.signal.clone())).await;
+        if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
+            self.signal.mark_key_drawn();
+        }
+        if failed(&res) {
+            return Err(res);
+        }
+        let res = missed.keep_if::<false, _>(res, |store, inner| self.replaces(store, inner)).await;
+        // Its body, read to be kept, could not be.
+        if failed(&res) {
+            return Err(res);
+        }
+        // One that is not kept ends the old answer all the same.
+        if let Some(Answers(store)) = self.answers() {
+            store.change(|inner| self.replaces(store, inner));
+        }
+        Ok(res)
+    }
+
+    fn answers(&self) -> Option<&Answers> {
+        self.signal.shared()?.kept.as_ref()
+    }
+
+    /// Drops the old answer for the one just made, and whether that may be kept. A request's own
+    /// always may, as a miss's. A run apart from any may only take the place of the answer it was
+    /// started for, while that is kept and unwritten to, before its time is up and the app stops.
+    fn replaces(&self, store: &Store, inner: &mut Changing) -> bool {
+        let copy = self.copy.upgrade().filter(|copy| !copy.gone());
+        if let Some(stop) = &self.stop {
+            let over = stop.is_aborted() || self.until.is_some_and(|until| tokio::time::Instant::now() >= until);
+            if over || !copy.as_ref().is_some_and(|copy| copy.written.stands(store)) {
+                return false;
+            }
+        }
+        if let Some(copy) = copy {
+            store.drop_entry(inner, &copy);
+        }
+        true
+    }
+
+    /// The old answer in the place of a failure, which `why` says for the log: none once it is
+    /// gone, written to or past its window, and none for a run that read who asks or drew a key.
+    fn given(&self, why: &dyn std::fmt::Display) -> Option<Response> {
+        let copy = self.copy.upgrade().filter(|copy| !copy.gone())?;
+        let age = copy.age(now());
+        if self.signal.is_personal()
+            || self.signal.key_drawn()
+            || copy.window(age).is_none()
+            || !copy.written.stands(&self.answers()?.0)
+        {
+            return None;
+        }
+        tracing::warn!("corten: GET {} failed ({why}), so the answer kept {age} s ago is given (stale-if-error)", copy.path());
+        if let Some(route) = &self.route {
+            route.found();
+        }
+        Some(given(copy, age, &self.signal))
+    }
+
+    /// [`Again::given`] for a handler that gave no answer at all, a panic or a passed deadline:
+    /// for this request alone, since the failure is the app's and not one it answered with.
+    fn alone(&self, why: &dyn std::fmt::Display) -> Option<Response> {
+        let mut res = self.given(why)?;
+        res.headers_mut().insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+        crate::cache::drop_cdn_caching(res.headers_mut());
+        Some(res)
+    }
+
+    /// Runs the handler on a task of its own, which shutdown stops, and keeps what it answers. One
+    /// that fails has the answer for a [`PAUSE`] more, with its work ended and not counted among
+    /// what shutdown waits for: until then no other run apart from a request starts for it. The
+    /// answer is given meanwhile, and neither a write nor a request's own run looks at who has it.
+    pub(crate) fn refresh(self, missed: Missed, made: impl Future<Output = Response> + Send + 'static) {
+        use tracing::Instrument as _;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let (Some(shared), Some(stop)) = (self.signal.shared(), self.stop.clone()) else { return };
+        let counted = shared.finishing.enter();
+        let run = async move {
+            let again = self;
+            {
+                let _counted = counted;
+                let mut work = std::pin::pin!(again.settle(missed, made));
+                let work = std::future::poll_fn(|cx| caught(|| work.as_mut().poll(cx)));
+                // The work last: what ends the run is seen before an answer that comes with it.
+                let why = tokio::select! {
+                    biased;
+                    _ = stop.aborted() => return again.signal.abort(crate::Abort::Shutdown),
+                    _ = again.signal.aborted() => return,
+                    _ = passed(again.until) => {
+                        again.signal.abort(crate::Abort::Deadline);
+                        "its time was up".to_owned()
+                    }
+                    made = work => match made {
+                        Ok(Ok(_)) => return,
+                        Ok(Err(res)) => res.status().to_string(),
+                        Err(panic) => format!("panicked: {}", crate::task::panic_message(&*panic)),
+                    },
+                };
+                again.signal.abort(crate::Abort::Responded);
+                let copy = again.copy.upgrade();
+                let path = copy.as_ref().map(|copy| copy.path()).unwrap_or_default();
+                tracing::warn!("corten: GET {path} was not made again past its lifetime ({why})");
+            }
+            tokio::select! {
+                _ = stop.aborted() => {}
+                _ = tokio::time::sleep(PAUSE) => {}
+            }
+        };
+        runtime.spawn(run.in_current_span());
+    }
+
+    /// Runs the handler for its request, and gives the old answer where it fails. Its time is up when
+    /// the stages' deadline says so, which began with the first wait of the request (a middleware's,
+    /// before this) and not here: a wait is marked, and the poll the deadline makes for it as it passes
+    /// gives the old answer (`crate::page`'s `until_deadline`). With none to give, the request ends as
+    /// any other that is out of time.
+    pub(crate) async fn hold(self, missed: Missed, made: impl Future<Output = Response>) -> Response {
+        let mut work = std::pin::pin!(self.settle(missed, made));
+        std::future::poll_fn(|cx| {
+            match caught(|| work.as_mut().poll(cx)) {
+                Poll::Ready(Ok(Ok(res))) => return Poll::Ready(res),
+                Poll::Ready(Ok(Err(res))) => return Poll::Ready(self.given(&res.status()).unwrap_or(res)),
+                Poll::Ready(Err(panic)) => {
+                    let why = format!("panicked: {}", crate::task::panic_message(&*panic));
+                    return Poll::Ready(self.alone(&why).unwrap_or_else(|| std::panic::resume_unwind(panic)));
+                }
+                Poll::Pending => {}
+            }
+            if crate::extract::LastPoll::under_way() {
+                if let Some(res) = self.alone(&"passed its deadline") {
+                    self.signal.abort(crate::Abort::Deadline);
+                    return Poll::Ready(res);
+                }
+            }
+            crate::extract::wait_held();
+            Poll::Pending
         })
+        .await
+    }
+}
+
+/// One poll of a handler's work, with its panic if it panics.
+fn caught<T>(poll: impl FnOnce() -> Poll<T>) -> Poll<std::thread::Result<T>> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)) {
+        Ok(polled) => polled.map(Ok),
+        Err(panic) => Poll::Ready(Err(panic)),
     }
 }
 
@@ -1521,7 +1978,17 @@ impl Missed {
     /// left as it is; one a release build would keep is left where that build reads its body,
     /// for [`tell_read`]. A release build's copy, with `TELL` false, is the code it was, but
     /// for the head's count ([`head_bytes`]).
-    pub(crate) async fn keep<const TELL: bool>(mut self, mut res: Response) -> Response {
+    #[inline(always)]
+    pub(crate) fn keep<const TELL: bool>(self, res: Response) -> impl Future<Output = Response> {
+        self.keep_if::<TELL, _>(res, |_: &Store, _: &mut Changing| true)
+    }
+
+    /// [`Missed::keep`], where `way` may still refuse the answer its place ([`Answers::keep_if`]).
+    async fn keep_if<const TELL: bool, W: FnOnce(&Store, &mut Changing) -> bool>(
+        mut self,
+        mut res: Response,
+        way: W,
+    ) -> Response {
         let Some(signal) = &self.signal else { return res };
         let Some(answers) = signal.shared().and_then(|shared| shared.kept.as_ref()) else { return res };
         // Not kept: under `corten dev` the reason is made for the route to say.
@@ -1589,9 +2056,12 @@ impl Missed {
         if self.signal.as_ref().is_none_or(crate::Signal::is_personal) {
             unkept!(Verdict::Caller);
         }
-        // Made over a time longer than it lasts: it would never be given.
-        if self.asked.elapsed().as_secs() >= lifetime {
-            unkept!(Verdict::Slow { took: self.asked.elapsed().as_secs(), lifetime });
+        // Made over a time as long as it may be given for, its stale window counted: it would never
+        // be given. One made over more than its lifetime alone is past it when it is kept, and the
+        // first request for it finds it so.
+        let took = now().saturating_duration_since(self.asked).as_secs();
+        if took >= lifetime && took >= cache.lasts() {
+            unkept!(Verdict::Slow { took, lasts: cache.lasts() });
         }
         let Some(length) = http_body::Body::size_hint(res.body()).exact() else { unkept!(Verdict::Unsized) };
         // A whole body is kept from a size, whatever its type.
@@ -1624,7 +2094,7 @@ impl Missed {
         // bodies, is told so, so it goes on asking.
         if TELL {
             self.told.1 = true;
-            let _ = signal.found::<ToRead>().set(ToRead(lifetime));
+            let _ = signal.found::<ToRead>().set(ToRead(lifetime, cache.lasts() - lifetime));
             return res;
         }
         let (mut parts, body) = res.into_parts();
@@ -1650,7 +2120,7 @@ impl Missed {
         let body = Bytes::copy_from_slice(&body);
         let key = Key::new(self.at.as_str(), self.host.as_ref(), sent);
         let Missed { hash, data, asked: made, written, mut told, .. } = self;
-        let entry = answers.keep((written, |place, written| Entry {
+        let make = |place, written| Entry {
             key,
             hash,
             place,
@@ -1658,7 +2128,6 @@ impl Missed {
             by_language: language,
             data,
             made,
-            lifetime,
             head: head_of(&parts.headers),
             // At most `NAMES`, as checked above.
             names: parts.headers.keys_len() as u16,
@@ -1670,8 +2139,9 @@ impl Missed {
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(size),
-        }));
-        if let Some(entry) = entry {
+            again: Mutex::default(),
+        };
+        if let Some(entry) = answers.keep_if((written, make), way) {
             told.1 = true;
             // This answer's tag and compression are the kept one's first.
             parts.extensions.insert(Kept(entry));
@@ -1710,9 +2180,9 @@ fn head_bytes(headers: http::header::Iter<'_, HeaderValue>) -> usize {
 }
 
 /// Under `corten dev`, in the request's signal: its answer is one a release build would keep from
-/// here, for its lifetime, as `corten dev`'s copy of [`Missed::keep`] left it, for
-/// [`tell_read`] to say so once its body is read.
-struct ToRead(u64);
+/// here, for its lifetime and this long past it, as `corten dev`'s copy of [`Missed::keep`] left
+/// it, for [`tell_read`] to say so once its body is read.
+struct ToRead(u64, u64);
 
 /// Under `corten dev`, in the request's signal: the names and bytes of the head a release build
 /// counts for an answer whose locale was negotiated after the page set its headers, which that
@@ -1747,12 +2217,12 @@ pub(crate) fn tell_read<F>(res: Response, signal: &crate::Signal, tell: F) -> Re
 where
     F: FnOnce(Verdict) + Send + Unpin + 'static,
 {
-    let Some(&ToRead(lifetime)) = signal.found::<ToRead>().get() else { return res };
+    let Some(&ToRead(lifetime, past)) = signal.found::<ToRead>().get() else { return res };
     if res.body().held().is_some() {
-        tell(Verdict::Kept { lifetime, read: false });
+        tell(Verdict::Kept { lifetime, past, read: false });
         return res;
     }
-    let kept = Verdict::Kept { lifetime, read: true };
+    let kept = Verdict::Kept { lifetime, past, read: true };
     res.map(|body| Body::piece(Reading { body, kept, tell: Some(tell) }))
 }
 
@@ -2139,7 +2609,18 @@ mod tests {
         answers: &Answers,
         at: &str,
         host: Option<&'static str>,
-        lifetime: u64,
+        lifetime: u32,
+        body: usize,
+    ) -> (Written, impl FnOnce(Place, Written) -> Entry) {
+        windowed(answers, at, host, (lifetime, 0, 0), body)
+    }
+
+    /// [`entry`] with windows past its lifetime: `stale-while-revalidate`, then `stale-if-error`.
+    fn windowed(
+        answers: &Answers,
+        at: &str,
+        host: Option<&'static str>,
+        (lifetime, stale, if_error): (u32, u32, u32),
         body: usize,
     ) -> (Written, impl FnOnce(Place, Written) -> Entry) {
         answers.counts();
@@ -2152,11 +2633,10 @@ mod tests {
             written,
             by_language: false,
             data: false,
-            made: Instant::now(),
-            lifetime,
+            made: now(),
             head: Head::default(),
             names: 0,
-            cache: crate::cache::Typed::for_test(),
+            cache: crate::cache::Typed::windowed(lifetime, stale, if_error),
             style: None,
             body: Bytes::from(vec![b'x'; body]),
             tags: OnceLock::new(),
@@ -2164,7 +2644,164 @@ mod tests {
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(body + OVERHEAD),
+            again: Mutex::default(),
         })
+    }
+
+    /// An answer for `at` made `age` seconds ago, with a lifetime of 10 and these windows past it.
+    fn aged(
+        answers: &Answers,
+        at: &str,
+        age: u64,
+        (stale, if_error): (u32, u32),
+    ) -> (Written, impl FnOnce(Place, Written) -> Entry) {
+        let (written, entry) = windowed(answers, at, None, (10, stale, if_error), 1000);
+        let made = now().checked_sub(std::time::Duration::from_secs(age)).expect("a clock that has run that long");
+        (written, move |place, written| Entry { made, ..entry(place, written) })
+    }
+
+    /// A run that makes `entry` again apart from any request, unless one may not start.
+    fn again(answers: &Answers, entry: &Arc<Entry>) -> Option<Again> {
+        let signal = answers.0.claim(entry, crate::Signal::default)?;
+        Some(Again { copy: Arc::downgrade(entry), signal, until: None, stop: Some(crate::Signal::default()), route: None })
+    }
+
+    /// An answer past its lifetime is found for as long as its windows last, each counted from the
+    /// end of the lifetime, and never after a write to its path.
+    #[test]
+    fn a_copy_past_its_lifetime_lasts_for_its_windows() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let window = |at: &str| answers.find(at, None, None, false).map(|(entry, age)| entry.window(age));
+        for (at, age, windows, expected) in [
+            ("/fresh", 9, (5, 20), Some(None)),
+            ("/stale", 10, (5, 20), Some(Some(Window::Revalidate))),
+            ("/stale-end", 14, (5, 20), Some(Some(Window::Revalidate))),
+            ("/held", 15, (5, 20), Some(Some(Window::Error))),
+            ("/held-only", 10, (0, 20), Some(Some(Window::Error))),
+            ("/held-end", 29, (5, 20), Some(Some(Window::Error))),
+            ("/past-both", 30, (5, 20), None),
+            ("/past-stale", 15, (5, 0), None),
+            ("/neither", 10, (0, 0), None),
+        ] {
+            answers.keep(aged(&answers, at, age, windows)).expect("kept");
+            assert_eq!(window(at), expected, "{at}");
+        }
+        for at in ["/fresh", "/stale", "/held"] {
+            write(&answers, at).answered(&Response::default());
+            assert_eq!(window(at), None, "{at} after a write");
+        }
+    }
+
+    /// One run at a time makes an answer again, another once that one ended however it did, and
+    /// none one that is no longer kept or was written to. An answer that goes ends its own run.
+    #[test]
+    fn one_run_at_a_time_makes_a_kept_answer_again() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let (old, other) = (
+            answers.keep(aged(&answers, "/a", 11, (60, 0))).expect("kept"),
+            answers.keep(aged(&answers, "/b", 11, (60, 0))).expect("kept"),
+        );
+        let first = again(&answers, &old).expect("the first");
+        assert!(again(&answers, &old).is_none(), "one at a time");
+        drop(first);
+        let (second, beside) = (again(&answers, &old).expect("once it ended"), again(&answers, &other).expect("another's"));
+        let new = answers.keep(aged(&answers, "/a", 11, (60, 0))).expect("in its place");
+        assert_eq!(second.signal.reason(), Some(crate::Abort::Responded), "its answer went");
+        assert_eq!(beside.signal.reason(), None, "another's did not");
+        assert!(again(&answers, &old).is_none(), "no longer kept");
+        let third = again(&answers, &new).expect("the one kept now");
+        drop(second);
+        assert!(again(&answers, &new).is_none(), "the end of a run for the old answer frees no other");
+        drop(third);
+        write(&answers, "/a").answered(&Response::default());
+        assert!(again(&answers, &new).is_none(), "written to");
+    }
+
+    /// A run whose answer goes, for another in its place or for room, is aborted once neither the
+    /// store nor the answer is locked: what the abort wakes may ask the store for a page, or drop
+    /// the run, before the abort returns.
+    #[test]
+    fn a_run_whose_answer_goes_is_aborted_with_nothing_locked() {
+        struct Looks {
+            store: Arc<Store>,
+            copy: Arc<Entry>,
+            free: Mutex<Vec<(bool, bool)>>,
+        }
+        impl std::task::Wake for Looks {
+            fn wake(self: Arc<Self>) {
+                let free = (self.store.inner.try_write().is_ok(), self.copy.again.try_lock().is_ok());
+                self.free.lock().unwrap().push(free);
+            }
+        }
+
+        let answers = Answers::new((1000 + OVERHEAD) * 2).expect("a bound");
+        // Enough other answers that the hand comes to every slot.
+        let ends: [(&str, &[&str]); 2] = [("in its place", &["/a"]), ("for room", &["/b", "/c", "/d", "/e", "/f"])];
+        for (why, then) in ends {
+            let old = answers.keep(aged(&answers, "/a", 11, (60, 0))).expect("kept");
+            let run = again(&answers, &old).expect("a run");
+            let looks = Arc::new(Looks { store: answers.0.clone(), copy: old, free: Mutex::default() });
+            let mut aborted = std::pin::pin!(run.signal.aborted());
+            let waker = std::task::Waker::from(looks.clone());
+            assert!(aborted.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending(), "{why}");
+            for at in then {
+                answers.keep(entry(&answers, at, None, 60, 1000));
+            }
+            assert_eq!(run.signal.reason(), Some(crate::Abort::Responded), "{why}");
+            assert_eq!(*looks.free.lock().unwrap(), [(true, true)], "{why}: the store and the answer are free");
+        }
+    }
+
+    /// A run that makes an answer again, or a request that has one behind it, holds nothing of it:
+    /// its bytes go as room is made, within the bound.
+    #[test]
+    fn an_answer_made_again_or_held_goes_whole_when_room_is_made() {
+        let size = 1000 + OVERHEAD;
+        let answers = Answers::new(size * 2).expect("a bound");
+        let kept = ["/again", "/held"].map(|at| answers.keep(aged(&answers, at, 11, (60, 60))).expect("kept"));
+        let run = again(&answers, &kept[0]).expect("the first");
+        let held = Again { stop: None, copy: Arc::downgrade(&kept[1]), signal: Default::default(), until: None, route: None };
+        let gone = kept.each_ref().map(Arc::downgrade);
+        drop(kept);
+        for at in ["/b", "/c", "/d", "/e"] {
+            answers.keep(entry(&answers, at, None, 60, 1000));
+        }
+        assert_eq!(answers.bytes(), size * 2);
+        assert_eq!(gone.map(|copy| copy.strong_count()), [0, 0], "nothing holds them");
+        drop((run, held));
+    }
+
+    /// A write after a run took an answer and before its handler read keeps the run from taking the
+    /// answer's place and from ending it, though what the handler read is what the write left.
+    #[test]
+    fn a_write_after_a_run_began_keeps_it_from_replacing_or_ending_the_answer() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let old = answers.keep(aged(&answers, "/s", 11, (60, 0))).expect("kept");
+        let run = again(&answers, &old).expect("before the write");
+        write(&answers, "/s").answered(&Response::default());
+        let read = entry(&answers, "/s", None, 60, 1000);
+        assert!(read.0.stands(&answers.0), "read after the write");
+        assert!(answers.keep_if(read, |store, inner| run.replaces(store, inner)).is_none());
+        assert!(!old.gone(), "nor is it dropped");
+        assert!(answers.find("/s", None, None, false).is_none(), "though it is not given");
+    }
+
+    /// An answer past its lifetime that may still be given goes, when room is needed, as one past
+    /// its windows does: before one that stands and was read. Another way of asking for its URL
+    /// does not end it.
+    #[test]
+    fn an_answer_past_its_lifetime_goes_for_room_and_not_for_another_way_of_asking() {
+        let size = 1000 + OVERHEAD;
+        let answers = Answers::new(size * 2).expect("a bound");
+        answers.keep(aged(&answers, "/old", 11, (60, 60))).expect("kept");
+        answers.keep(entry(&answers, "/old", Some("b.example"), 60, 1000));
+        assert!(answers.find("/old", None, None, false).is_some(), "beside another host's");
+        let host = HeaderValue::from_static("b.example");
+        assert!(answers.find("/old", Some(&host), None, false).is_some());
+        answers.keep(entry(&answers, "/c", None, 60, 1000));
+        assert!(answers.find("/old", None, None, false).is_none(), "the one past its lifetime went, though read");
+        assert!(answers.find("/old", Some(&host), None, false).is_some() && answers.find("/c", None, None, false).is_some());
+        assert_eq!(answers.bytes(), size * 2);
     }
 
     /// A store with room is not full and has no marks. Full, it knows a URL asked for before,
@@ -2613,7 +3250,7 @@ mod tests {
         assert!(answers.found(7, "/c", None, None, false).is_none());
         keep("/b", 30);
         assert_eq!(answers.bytes(), 40 + OVERHEAD * 2, "the second /b took the first /b's place alone");
-        answers.0.drop_entry(&mut answers.0.inner.write().unwrap_or_else(PoisonError::into_inner), &a);
+        answers.0.change(|inner| answers.0.drop_entry(inner, &a));
         assert!(answers.found(7, "/a", None, None, false).is_none());
         assert_eq!(answers.found(7, "/b", None, None, false).expect("still kept").0.body.len(), 30);
         assert_eq!(answers.bytes(), 30 + OVERHEAD);
