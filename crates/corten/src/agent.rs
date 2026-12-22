@@ -1341,6 +1341,7 @@ async fn route_output(answering: crate::router::Answering, screen: bool) -> Resu
         let media = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
         return Err(Ran::Corten(ToolError::internal(format!("its route answered {media:?}, not JSON"))));
     }
+    let json_well_formed = body.json_well_formed();
     let body = crate::body::to_bytes(body, usize::MAX).await.map_err(|error| Ran::Corten(ToolError::internal(error)))?;
     if screen {
         #[derive(serde::Deserialize)]
@@ -1353,8 +1354,11 @@ async fn route_output(answering: crate::router::Answering, screen: bool) -> Resu
             .map_err(|error| Ran::Corten(ToolError::internal(format!("its route's screen has no data: {error}"))))?;
         Ok(screen.data.get().to_owned())
     } else {
-        serde_json::from_slice::<serde::de::IgnoredAny>(&body)
-            .map_err(|error| Ran::Corten(ToolError::internal(format!("its route answered JSON that does not parse: {error}"))))?;
+        if cfg!(debug_assertions) || !json_well_formed {
+            serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|error| {
+                Ran::Corten(ToolError::internal(format!("its route answered JSON that does not parse: {error}")))
+            })?;
+        }
         String::from_utf8(body.into()).map_err(|error| Ran::Corten(ToolError::internal(error)))
     }
 }
@@ -3320,7 +3324,8 @@ mod tests {
     /// that says `x-elsewhere` as unknown with a `Bearer` challenge that names another resource's
     /// metadata (`x-elsewhere: only`, that alone), refuses one that says `x-scoped` as unknown with
     /// a `Bearer` challenge that names the scope it needs, and spoils the answer to one that says
-    /// `x-garble` (JSON that does not parse) or `x-text` (not JSON). The 403 for a scope, and each
+    /// `x-garble` (JSON that does not parse), `x-array` (a non-object JSON value), `x-wrap` (the
+    /// same body through a stream wrapper) or `x-text` (not JSON). The 403 for a scope, and each
     /// challenge for another resource, names that resource's metadata.
     struct Seen(SeenPaths, bool);
 
@@ -3331,8 +3336,9 @@ mod tests {
             if !self.1 {
                 return next.run(req).await;
             }
-            let [deny, scope, unknown, garble, text] =
-                ["x-deny", "x-scope", "x-unknown", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
+            let [deny, scope, unknown, garble, array, wrap, text] =
+                ["x-deny", "x-scope", "x-unknown", "x-garble", "x-array", "x-wrap", "x-text"]
+                    .map(|name| req.headers().contains_key(name));
             if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
             }
@@ -3373,6 +3379,15 @@ mod tests {
             if garble {
                 res.headers_mut().remove(header::CONTENT_LENGTH);
                 *res.body_mut() = Body::from(r#"{"value":"#);
+            }
+            if array {
+                res.headers_mut().remove(header::CONTENT_LENGTH);
+                *res.body_mut() = Body::from("[]");
+            }
+            if wrap {
+                res.headers_mut().remove(header::CONTENT_LENGTH);
+                let body = std::mem::take(res.body_mut());
+                *res.body_mut() = Body::from_stream(body.into_data_stream());
             }
             if text {
                 res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
@@ -3761,13 +3776,39 @@ mod tests {
         assert!(text(&unreadable).starts_with("invalid arguments:"), "{unreadable}");
         assert_eq!(area_seen.lock().unwrap().len(), 3, "the refused arguments sent no request");
         // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse,
-        // or a success that is not JSON, is the tool's internal error, logged, not sent.
+        // a non-object JSON value, the same bytes through a wrapper, or a success that is not JSON,
+        // is the tool's internal error, logged, not sent.
         for spoiled in ["x-garble", "x-text"] {
             let (res, log) =
                 logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], (spoiled, "1")])).await;
             assert_eq!(text(&res), "internal error", "{spoiled}: {res}");
             assert!(log.contains("its route answered"), "{spoiled}: {log}");
         }
+        let wrapped = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], ("x-wrap", "1")]).await;
+        assert_eq!(wrapped["result"]["isError"], false, "x-wrap: {wrapped}");
+        assert_eq!(wrapped["result"]["structuredContent"]["value"], "ada kept 1 ", "x-wrap: {wrapped}");
+        #[cfg(not(debug_assertions))]
+        {
+            let (res, log) =
+                logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], ("x-array", "1")])).await;
+            assert_eq!(text(&res), "internal error", "x-array: {res}");
+            assert!(log.contains("must write one JSON object"), "x-array: {log}");
+        }
+    }
+
+    /// Range and content-coding headers belong to the MCP request's body and answer, not the
+    /// route tool's request. They therefore cannot make the route splice a range or coded body.
+    #[tokio::test]
+    async fn a_route_tool_does_not_forward_range_or_content_encoding() {
+        let (router, _, _) = derived_app(true);
+        let got = derived_rpc(
+            &router,
+            call("derived.get", json!({ "id": "1" })),
+            &[("authorization", "Bearer ada"), ("range", "bytes=0-3"), ("accept-encoding", "gzip")],
+        )
+        .await;
+        assert_eq!(got["result"]["isError"], false, "{got}");
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada kept 1 ", "{got}");
     }
 
     /// Which events a test's subscriber takes.
@@ -4293,6 +4334,8 @@ mod tests {
             ("digest", "SHA-256=AAAA"),
             ("content-md5", "AAAA"),
             ("content-range", "bytes 0-1/2"),
+            ("range", "bytes=0-1"),
+            ("accept-encoding", "gzip"),
             ("content-language", "fr"),
             ("content-type", "application/json"),
             ("content-length", "2"),

@@ -9905,6 +9905,38 @@ fn what_a_route_call_costs() {
     });
 }
 
+/// What an ordinary `Json<T>` route costs a request: `JSON_ROUTE_REQUESTS` (200) `GET`s in
+/// process, one at a time. Counted like [`what_a_route_call_costs`].
+#[cfg(feature = "json")]
+#[test]
+#[ignore]
+fn what_a_json_route_call_costs() {
+    #[derive(crate::json::ToJson)]
+    struct CostJson {
+        id: &'static str,
+    }
+
+    let requests: usize = std::env::var("JSON_ROUTE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let router = App::new(Routes::from(Table::new().route("/", get(|| async { crate::Json(CostJson { id: "7" }) }))))
+        .kept_answers(0)
+        .router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for index in 0..requests {
+            let response = router
+                .clone()
+                .oneshot(Request::get("/").header(header::ACCEPT, "application/json").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            if index == 0 {
+                eprintln!("JSON_BODY_BOX_SIZE={}", response.body().boxed_size());
+            }
+            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), br#"{"id":"7"}"#.as_slice());
+        }
+    });
+}
+
 /// What a request costs on Corten's own connection after a step that gives a value
 /// (`serve_wrapped_with`, whose every request carries a `ConnectionInfo`): `WRAPPED_REQUESTS` (200)
 /// `GET`s of a route that answers text, one at a time on one kept-alive connection, its client in

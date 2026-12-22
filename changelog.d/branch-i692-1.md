@@ -1,0 +1,1 @@
+- Release route-tool calls no longer repeat the framework's validity parse for JSON bodies Corten wrote directly from a well-formed `ToJson`. [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692)

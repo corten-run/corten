@@ -60,6 +60,13 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
+    /// Whether this whole body was written by Corten's JSON writer for a type that promises a
+    /// complete JSON value. Body wrappers and replacements keep the default, so route tools still
+    /// validate bytes they did not receive directly from that writer.
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
@@ -208,6 +215,49 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
         Framing::Ordinary(known, self.1)
+    }
+}
+
+/// A whole JSON body Corten wrote from a type whose `ToJson` promised well-formed output. The
+/// policy slot stays the same size as an ordinary whole body; only this marked body carries the
+/// provenance bit, so ordinary responses pay no box-size cost.
+struct JsonOutput {
+    policy: Option<PolicyIndex>,
+    json_well_formed: bool,
+}
+
+impl Piece for Whole<false, JsonOutput> {
+    fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
+        let slot = &mut self.get_mut().1.policy;
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(policy);
+        true
+    }
+
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::empty()
+    }
+
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        let this = self.get_mut();
+        this.1.json_well_formed = false;
+        Some(&mut this.0)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
+        Framing::Ordinary(known, self.1.policy)
+    }
+
+    fn json_well_formed(&self) -> bool {
+        self.1.json_well_formed
     }
 }
 
@@ -429,6 +479,19 @@ impl Body {
 
     pub(crate) fn piece(piece: impl Piece) -> Self {
         Body(Some(Box::pin(piece)))
+    }
+
+    pub(crate) fn json(bytes: impl Into<Bytes>) -> Self {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
+            Body::empty()
+        } else {
+            Body::piece(Whole::<false, JsonOutput>(bytes, JsonOutput { policy: None, json_well_formed: true }))
+        }
+    }
+
+    pub(crate) fn json_well_formed(&self) -> bool {
+        self.0.as_ref().is_some_and(|piece| piece.json_well_formed())
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received

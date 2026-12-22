@@ -18823,8 +18823,12 @@ rules something out.
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
-    success is read whole, as a closure tool's output is, and parsed, so what a middleware did to
-    the route's bytes cannot reach the JSON-RPC answer unparsed. Of the route's headers only
+    success is read whole, as a closure tool's output is. A release build skips the validity parse
+    only when the body is the distinct whole-body mark Corten puts on its own JSON writer's output
+    for a `ToJson` whose `__well_formed()` is true; debug builds parse it too. A middleware that
+    replaces, wraps or maps the body receives an unmarked body, so its bytes are parsed before they
+    can reach the JSON-RPC answer, and a screen's whole document is always parsed to take out its
+    `data`. Of the route's headers only
     `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
@@ -18878,8 +18882,10 @@ rules something out.
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; and splicing a
-    route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
-    need not be; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
+    route's JSON in unparsed solely because its type writes well-formed JSON, which a middleware's
+    bytes need not; the chosen mark is narrower: only the direct body Corten's JSON writer made for
+    a `ToJson` whose `__well_formed()` is true skips the release validity parse, and every body
+    wrapper or replacement loses it; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
     without `error="invalid_token"`, which sends a client to authorize again, then to the same
     refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;
@@ -18945,6 +18951,21 @@ rules something out.
     instructions needs no cycle reading, applied here on 2026-12-21, a call's at most 0.504% more,
     with no allocation more, and those `POST`s' about 211 are accepted on the counts, so what
     they cost in cycles is not known.
+    The framework optimization that removes the route answer's release validity parse was then
+    measured in card-market's `tool_cost`, at the merged optimization head: three alternating
+    Callgrind runs with jemalloc, each 1,200 calls less 200. The closure was 271,700 instructions
+    and 90 allocations per call; the route before the optimization was 405,875 and 108; and the
+    optimized route was 283,403 and 107. The old route's inclusive `IgnoredAny::ignore_value`
+    validity parse was 147,445,200 instructions over 1,200 calls (122,871 per call); it was absent
+    from the optimized profile. `String::from_utf8` stayed at about 6,137,300 instructions per
+    1,200 calls, and the route stages, middleware, JSON writer and `reply_raw` remained. The
+    `Bytes` from a whole body is taken into a `Vec` without a copy, and `String::from_utf8` takes
+    that allocation without another copy. This saves about 122,475 instructions, or 91.3% of the
+    former route overhead, but leaves the route 4.31% dearer and 17 allocations dearer than the
+    closure. The measured card-market route is a derived output whose `well_formed` flag already
+    skips `not_one_object`'s parse; the profile's `Value` parse is the MCP request parser, not a
+    second route-output parse. A replacement or wrapper remains unmarked and is still parsed.
+    `Raw` carries the same mark because `Raw::new` validates its JSON before accepting it.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
@@ -18968,7 +18989,7 @@ rules something out.
     a middleware needs more than the mark to tell a tool's call from its MCP request; or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `84c461232f`, the route-tool tests in
+    Last checked: 2026-12-22, at `9419d17454`, the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,

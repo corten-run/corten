@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn mutating_a_marked_json_body_clears_its_mark() {
+    let mut body = Body::json(Bytes::from_static(br#"{"ok":true}"#));
+    assert!(body.json_well_formed());
+    *body.held_mut().unwrap() = Bytes::from_static(br#"{"ok":false}"#);
+    assert!(!body.json_well_formed());
+}
+
 /// Each `with_cookie` adds one `Set-Cookie`, in order, with the safe flags.
 #[tokio::test]
 async fn with_cookie_sets_each_cookie_in_order() {
