@@ -4148,6 +4148,19 @@ rules something out.
     reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
     and tag stages do not run for it, a scope that names origins has no block, compression is given
     `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
+    measured (compression's `Vary` in the block, a local count of one window of 1,000,
+    `a1706e0758` against `143d508b24`, Callgrind 3.26.0, native HTTP/1.1: `get` 12,154 to 11,778
+    instructions a request, 376 fewer, `text` 385, `json` 373 and `close`, median of seven, 267;
+    `screen-json`, whose own `Vary` keeps the line in its map, 10 more; every answer of the kit's
+    126 cases the same but for the build's shell key);
+    measured (the same count of the answers the kit has no case for: the largest rise 25
+    instructions, 0.22%, a short text from an app without security headers or a default
+    `Cache-Control`, which has no block to take the line; 10 for an answer with a `Vary` of its
+    own and 2 for a request that offers a coding, whether or not its answer is compressed);
+    reasoned (nothing after `compress::finish` reads such an answer's `Vary`: the router's last
+    step adds only a `HEAD`'s length, the connection reads its `Connection`, length and framing,
+    `route_output` its status, type, challenges and `Retry-After`, and an outer layer, access
+    logging or `corten dev` turns every block off);
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
@@ -4347,6 +4360,10 @@ rules something out.
     scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
     that says `no-transform` would have to stay in the map for compression), or if `get` saves
     fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
+    Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
+    `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
+    to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
+    `get` saves fewer than about 80 instructions a request by it (376 at `a1706e0758`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4364,7 +4381,12 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
+    Last checked: 2026-12-21, compression's `Vary` in that block, at `a1706e0758` against
+    `143d508b24`: the local counts above, every answer of the kit's cases compared, and
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map`,
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` and
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`;
+    2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
     against `c597889dd2`: the hosted and local counts above, and
     `a_native_api_s_policy_is_identical_with_and_without_deferral`,
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
