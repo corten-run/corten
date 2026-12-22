@@ -65,7 +65,7 @@ test("real non-root Gin and Rails users read published fixtures through read-onl
     assert.equal(result.status, 0, `${args.slice(0, 3).join(" ")}: ${result.error?.message ?? ""}\n${result.stdout}\n${result.stderr}`);
     return result.stdout.trim();
   };
-  const nodeImage = process.env.FIXTURE_PUBLICATION_NODE_IMAGE ?? "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
+  const nodeImage = process.env.FIXTURE_PUBLICATION_NODE_IMAGE ?? "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
   const images = ["cb-marketplace-gin", "cb-marketplace-rails"].map((tag) => JSON.parse(docker(["image", "inspect", tag]))[0]);
   assert.equal(images[0].Config.User, "nobody"); assert.equal(images[1].Config.User, "1000:1000");
   const tool = JSON.parse(docker(["image", "inspect", nodeImage]))[0].Id;

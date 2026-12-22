@@ -8,7 +8,7 @@ import { acceptEncoding, appUpstreamSysctls } from "./run-contract.mjs";
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
 export const ownerLabel = "run.corten.marketplace";
-export const nodeImage = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
+export const nodeImage = "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 export { k6Image } from "../load-tool.mjs";
 const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "ACCEPT_ENCODING", "DURATION", "MODE", "RATE", "VUS"];
 
