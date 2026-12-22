@@ -2517,19 +2517,22 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert_eq!(first.policy(), Some(original));
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
-    // A body marked as Corten's own JSON takes a policy as any other does, and none read from it
-    // has the mark. Its bytes handed out to change, the mark goes and the policy stays.
-    let mut marked = Body::json("{}");
-    assert!(marked.json_well_formed() && marked.policy().is_none());
-    #[cfg(feature = "compress-rust")]
-    assert!(marked.vary_policy().is_none());
-    assert!(marked.defer_policy(original) && !marked.defer_policy(other));
-    assert_eq!((marked.policy(), marked.json_well_formed()), (Some(original), true));
-    #[cfg(feature = "compress-rust")]
-    assert_eq!((marked.vary_policy(), marked.json_well_formed()), (Some(original.varied()), true));
-    let owed = marked.policy();
-    *marked.held_mut().unwrap() = "{".into();
-    assert_eq!((marked.policy(), marked.json_well_formed()), (owed, false));
+    // Corten's own JSON takes a policy as any other body does. Its bytes handed out to change, it
+    // is known as JSON no more, and the policy stays.
+    #[cfg(feature = "agent")]
+    {
+        let mut json = Body::json("{}", || true);
+        assert!(json.json_well_formed() && json.policy().is_none());
+        #[cfg(feature = "compress-rust")]
+        assert!(json.vary_policy().is_none());
+        assert!(json.defer_policy(original) && !json.defer_policy(other));
+        assert_eq!((json.policy(), json.json_well_formed()), (Some(original), true));
+        #[cfg(feature = "compress-rust")]
+        assert_eq!((json.vary_policy(), json.json_well_formed()), (Some(original.varied()), true));
+        let owed = json.policy();
+        *json.held_mut().unwrap() = "{".into();
+        assert_eq!((json.policy(), json.json_well_formed()), (owed, false));
+    }
     // An answer with its type alone takes the block its `Cache-Control` ends.
     let block = policies.get(original);
     assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));

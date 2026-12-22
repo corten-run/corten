@@ -9912,7 +9912,8 @@ fn what_a_route_call_costs() {
 }
 
 /// What an ordinary `Json<T>` route costs a request: `JSON_ROUTE_REQUESTS` (200) `GET`s in
-/// process, one at a time. Counted like [`what_a_route_call_costs`].
+/// process, one at a time, of a type with one field or, with `JSON_ROUTE_NESTED` set, one that
+/// holds three others. Counted like [`what_a_route_call_costs`].
 #[cfg(feature = "json")]
 #[test]
 #[ignore]
@@ -9921,24 +9922,46 @@ fn what_a_json_route_call_costs() {
     struct CostJson {
         id: &'static str,
     }
+    #[derive(crate::json::ToJson)]
+    struct Price {
+        cents: u32,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Seller {
+        name: &'static str,
+        asks: Vec<Price>,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Nested {
+        item: CostJson,
+        best: Option<Price>,
+        seller: Seller,
+    }
+    let nested = || async {
+        let seller = Seller { name: "ada", asks: vec![Price { cents: 5 }] };
+        crate::Json(Nested { item: CostJson { id: "7" }, best: Some(Price { cents: 5 }), seller })
+    };
 
     let requests: usize = std::env::var("JSON_ROUTE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
-    let router = App::new(Routes::from(Table::new().route("/", get(|| async { crate::Json(CostJson { id: "7" }) }))))
-        .kept_answers(0)
-        .router();
+    let (path, body) = match std::env::var_os("JSON_ROUTE_NESTED") {
+        Some(_) => ("/nested", r#"{"item":{"id":"7"},"best":{"cents":5},"seller":{"name":"ada","asks":[{"cents":5}]}}"#),
+        None => ("/", r#"{"id":"7"}"#),
+    };
+    let table = Table::new().route("/", get(|| async { crate::Json(CostJson { id: "7" }) })).route("/nested", get(nested));
+    let router = App::new(Routes::from(table)).kept_answers(0).router();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         for index in 0..requests {
             let response = router
                 .clone()
-                .oneshot(Request::get("/").header(header::ACCEPT, "application/json").body(Body::empty()).unwrap())
+                .oneshot(Request::get(path).header(header::ACCEPT, "application/json").body(Body::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             if index == 0 {
                 eprintln!("JSON_BODY_BOX_SIZE={}", response.body().boxed_size());
             }
-            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), br#"{"id":"7"}"#.as_slice());
+            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
         }
     });
 }

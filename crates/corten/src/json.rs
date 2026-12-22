@@ -481,10 +481,8 @@ pub trait ToJson {
     where
         Self: Sized,
     {
-        // `Body::from(Vec)` keeps the vector's allocation: no copy.
-        let body = to_vec(&self);
-        let body = if Self::__well_formed() { Body::json(body) } else { Body::from(body) };
-        crate::answer::sealed::JsonBody(Response::new(body))
+        // The body keeps the vector's allocation: no copy.
+        crate::answer::sealed::JsonBody(Response::new(Body::json(to_vec(&self), Self::__well_formed)))
     }
 }
 
@@ -622,7 +620,7 @@ impl ToJson for Raw {
 
     fn __into_response(self) -> crate::answer::sealed::JsonBody {
         #[cfg_attr(not(feature = "compress-rust"), allow(unused_mut))]
-        let mut res = Response::new(Body::json(self.bytes().clone()));
+        let mut res = Response::new(Body::json(self.bytes().clone(), Self::__well_formed));
         #[cfg(feature = "compress-rust")]
         res.extensions_mut().insert(crate::compress::Stored(self.0));
         crate::answer::sealed::JsonBody(res)

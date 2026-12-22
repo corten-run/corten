@@ -1470,61 +1470,6 @@ impl PolicyIndex {
     }
 }
 
-/// What a whole outgoing body holds beside its bytes, in the room a policy alone would take: the
-/// policy its head is still owed, and whether the bytes are JSON Corten's own writer wrote
-/// ([`crate::body::Body::json`]). The mark is the body's alone: no policy read from here carries it.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BodySlot {
-    /// A [`PolicyIndex`]'s slot, zero for none, with [`Self::JSON`] over it.
-    bits: usize,
-    #[cfg(debug_assertions)]
-    issuer: u32,
-    #[cfg(debug_assertions)]
-    settled: bool,
-}
-
-impl BodySlot {
-    /// Past any slot: a table holds a few blocks for each scope.
-    const JSON: usize = 1 << (usize::BITS - 1);
-
-    #[inline]
-    pub(crate) fn json() -> Self {
-        BodySlot { bits: Self::JSON, ..Self::default() }
-    }
-
-    #[inline]
-    pub(crate) fn is_json(self) -> bool {
-        self.bits & Self::JSON != 0
-    }
-
-    /// The bytes may be anyone's from here on. A policy the body took stays owed.
-    #[inline]
-    pub(crate) fn unmark(&mut self) {
-        self.bits &= !Self::JSON;
-    }
-
-    #[inline]
-    pub(crate) fn policy(self) -> Option<PolicyIndex> {
-        std::num::NonZeroUsize::new(self.bits & !Self::JSON).map(|slot| PolicyIndex {
-            slot,
-            #[cfg(debug_assertions)]
-            issuer: self.issuer,
-            #[cfg(debug_assertions)]
-            settled: self.settled,
-        })
-    }
-
-    #[inline]
-    pub(crate) fn owe(&mut self, policy: PolicyIndex) {
-        self.bits = (self.bits & Self::JSON) | policy.slot.get();
-        #[cfg(debug_assertions)]
-        {
-            self.issuer = policy.issuer;
-            self.settled = policy.settled;
-        }
-    }
-}
-
 #[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,

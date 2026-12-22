@@ -12,7 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
-use crate::security::{BodySlot, PolicyIndex};
+use crate::security::PolicyIndex;
 use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
@@ -60,9 +60,10 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
-    /// Whether this whole body was written by Corten's JSON writer for a type that promises a
-    /// complete JSON value. Body wrappers and replacements keep the default, so route tools still
-    /// validate bytes they did not receive directly from that writer.
+    /// Whether these are the bytes Corten's JSON writer wrote, whole, for a type that promises one
+    /// well-formed value ([`Body::json`]). A body a middleware made or wrapped says no, so a route
+    /// tool's call parses it.
+    #[cfg(feature = "agent")]
     fn json_well_formed(&self) -> bool {
         false
     }
@@ -195,22 +196,51 @@ impl Piece for Whole<true> {
     }
 }
 
-impl Piece for Whole<false, BodySlot> {
+/// What a whole outgoing body says of its bytes: nothing, or that Corten wrote them as JSON
+/// ([`Body::json`]).
+trait Says: Send + Unpin + 'static {
+    /// The bytes may be anyone's from here on.
+    #[inline]
+    fn unsay(&mut self) {}
+
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+}
+
+impl Says for () {}
+
+/// The `ToJson::__well_formed` of the type written. A route tool's call alone asks it: the answer
+/// can take a walk of the type's fields, which no other answer should pay for.
+#[cfg(feature = "agent")]
+impl Says for Option<fn() -> bool> {
+    #[inline]
+    fn unsay(&mut self) {
+        *self = None;
+    }
+
+    fn json_well_formed(&self) -> bool {
+        self.is_some_and(|well_formed| well_formed())
+    }
+}
+
+/// With the policy its head is owed, if it took one.
+impl<S: Says> Piece for Whole<false, (Option<PolicyIndex>, S)> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        let slot = &mut self.get_mut().1;
-        if slot.policy().is_some() {
+        let slot = &mut self.get_mut().1.0;
+        if slot.is_some() {
             return false;
         }
-        slot.owe(policy);
+        *slot = Some(policy);
         true
     }
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let slot = &mut self.get_mut().1;
-        let varied = slot.policy()?.varied();
-        slot.owe(varied);
-        Some(varied)
+        let slot = &mut self.get_mut().1.0;
+        *slot = slot.map(PolicyIndex::varied);
+        *slot
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
@@ -219,7 +249,7 @@ impl Piece for Whole<false, BodySlot> {
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         let this = self.get_mut();
-        this.1.unmark();
+        this.1.1.unsay();
         Some(&mut this.0)
     }
 
@@ -230,12 +260,13 @@ impl Piece for Whole<false, BodySlot> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1.policy())
+        Framing::Ordinary(known, self.1.0)
     }
 
     /// Not once its bytes were read from it: what is left is no value.
+    #[cfg(feature = "agent")]
     fn json_well_formed(&self) -> bool {
-        self.1.is_json() && !self.0.is_empty()
+        !self.0.is_empty() && self.1.1.json_well_formed()
     }
 }
 
@@ -459,18 +490,29 @@ impl Body {
         Body(Some(Box::pin(piece)))
     }
 
-    /// JSON Corten's writer wrote whole, for a type whose `ToJson` promises it (`__well_formed`),
-    /// or that was parsed before (`crate::json::Raw`): marked, so a route tool's call splices it in
-    /// without parsing it. Every other way to make or change a body leaves it unmarked.
-    pub(crate) fn json(bytes: impl Into<Bytes>) -> Self {
-        let bytes = bytes.into();
-        if bytes.is_empty() {
-            Body::empty()
-        } else {
-            Body::piece(Whole::<false, _>(bytes, BodySlot::json()))
-        }
+    /// JSON Corten's writer wrote whole, with the `__well_formed` of its type's `ToJson`, kept and
+    /// not asked here: where it says yes, a route tool's call splices the bytes in without parsing
+    /// them. A body made any other way, or whose bytes were handed out to change, is parsed.
+    #[cfg(feature = "json")]
+    pub(crate) fn json(
+        bytes: impl Into<Bytes>,
+        #[cfg_attr(not(feature = "agent"), allow(unused_variables))] well_formed: fn() -> bool,
+    ) -> Self {
+        Body::whole(
+            bytes.into(),
+            #[cfg(feature = "agent")]
+            Some(well_formed),
+            #[cfg(not(feature = "agent"))]
+            (),
+        )
     }
 
+    #[inline]
+    fn whole(bytes: Bytes, says: impl Says) -> Self {
+        if bytes.is_empty() { Body::empty() } else { Body::piece(Whole::<false, _>(bytes, (None::<PolicyIndex>, says))) }
+    }
+
+    #[cfg(feature = "agent")]
     pub(crate) fn json_well_formed(&self) -> bool {
         self.0.as_ref().is_some_and(|piece| piece.json_well_formed())
     }
@@ -668,8 +710,7 @@ macro_rules! whole {
     ($($ty:ty),*) => {$(
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
-                let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, BodySlot::default())))) }
+                Body::whole(Bytes::from(bytes), ())
             }
         }
     )*};

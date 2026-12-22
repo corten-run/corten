@@ -1,13 +1,12 @@
 use super::*;
-use bytes::Bytes;
 
 /// Which answers' bodies say their bytes are JSON Corten wrote whole, which a route tool's call
 /// then sends without parsing it: a derived type's, a std type's and `Raw`'s, and neither one an
-/// app's own `ToJson` wrote any of nor bytes a handler made. The mark goes when the bytes may be
-/// changed, when they are read from the body, and with the body itself when a middleware wraps it.
-#[cfg(feature = "json")]
+/// app's own `ToJson` wrote any of nor bytes a handler made. None does once the bytes may be
+/// changed or are read from it, and a middleware's body around one does not.
+#[cfg(feature = "agent")]
 #[tokio::test]
-async fn only_json_corten_wrote_whole_is_marked_well_formed() {
+async fn only_json_corten_wrote_whole_is_known_well_formed() {
     use crate::json::{Raw, ToJson};
     #[derive(ToJson)]
     struct Derived {
@@ -24,19 +23,30 @@ async fn only_json_corten_wrote_whole_is_marked_well_formed() {
         hand: Hand,
     }
     let derived = || crate::Json(Derived { n: 1 }).into_response().into_body();
-    for (name, body, marked) in [
+    for (name, body, known) in [
         ("derived", derived(), true),
         ("a list of them", crate::Json(vec![Derived { n: 1 }]).into_response().into_body(), true),
         ("Raw", crate::Json(Raw::new("[1]").unwrap()).into_response().into_body(), true),
         ("Ok of one", Ok::<_, crate::JsonError>(crate::Json(Derived { n: 1 })).into_response().into_body(), true),
         ("written by hand", crate::Json(Hand).into_response().into_body(), false),
         ("holds one written by hand", crate::Json(Holds { hand: Hand }).into_response().into_body(), false),
-        ("bytes", Body::from(Bytes::from_static(br#"{"n":1}"#)), false),
+        ("bytes", Body::from(r#"{"n":1}"#), false),
         ("nothing", Body::empty(), false),
         ("wrapped", Body::from_stream(derived().into_data_stream()), false),
     ] {
-        assert_eq!(body.json_well_formed(), marked, "{name}");
+        assert_eq!(body.json_well_formed(), known, "{name}");
     }
+    // Only a route tool's call asks: the answer can take a walk of the type's fields.
+    struct Asked;
+    impl ToJson for Asked {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.push(b'1');
+        }
+        fn __well_formed() -> bool {
+            panic!("asked for an answer no tool sends")
+        }
+    }
+    assert_eq!(crate::Json(Asked).into_response().into_body().collect().await.unwrap().to_bytes(), "1");
     let mut changed = derived();
     changed.held_mut().unwrap().truncate(1);
     assert!(!changed.json_well_formed(), "its bytes were handed out to change");

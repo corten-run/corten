@@ -1287,7 +1287,8 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
 /// the media type are read before the body: a success that is not JSON is the tool's internal
 /// error, its body not read. Its output is read whole, as a tool's written by a closure is, and
 /// parsed, so what goes into the JSON-RPC envelope is one JSON value, whatever a middleware did to
-/// the route's bytes. Arguments that give a path another of the app's routes answers (`new`
+/// the route's bytes; a release build does not parse again what Corten's own writer wrote and
+/// nothing took since ([`crate::body::Body::json`]). Arguments that give a path another of the app's routes answers (`new`
 /// beside `{id}`) are the caller's to correct, `Invalid`; a route the app does not serve is the
 /// app's fault, `Internal`, whatever the arguments. The request is sent as this is called, not
 /// when its future is first polled, so a call borrows the routes and the tool's input for that
@@ -2544,7 +2545,7 @@ impl<A: Send + 'static> Tools<A> {
             output_type: R::__output_type,
             read_only: R::__method() == http::Method::GET,
             idempotent,
-            // Parsed by the call ([`route_call`]), so not again.
+            // The call parsed it where it had to ([`route_call`]), so not again.
             well_formed: true,
             handler: ToolHandler::Route(handler),
         };

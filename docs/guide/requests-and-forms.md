@@ -493,7 +493,9 @@ The status and `Content-Type` are read before the body: a failure's body is read
 only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's internal error, its
 body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
 middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
-parse is the tool's internal error. The route's deadline bounds the call; the connection the MCP
+parse is the tool's internal error. A release build does not parse again what `Json` wrote for a
+type with no hand-written `ToJson` in it, where no middleware changed or wrapped the body. The
+route's deadline bounds the call; the connection the MCP
 request came on keeps that request's deadline for shutdown, not the route's. Of the route's
 answer the tool's reads its status, its body and, of its headers, `Content-Type`,
 `WWW-Authenticate` and a `429`'s or `503`'s `Retry-After`; a `Set-Cookie` the route sends is
