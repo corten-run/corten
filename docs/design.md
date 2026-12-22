@@ -13504,8 +13504,15 @@ rules something out.
     each. The slowest new client in two liveness runs took 2.8 seconds with Corten against 1.6
     and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
-    remains the tracker. The current fairness bound is two body pieces per poll, with the body
-    end not counted as a piece.
+    remains the tracker. The current fairness bound is two body pieces per poll (`PIECES`), with the
+    body end not counted as a piece. A piece also takes in the small chunks already read behind it,
+    up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
+
+    **Idle connections.** A connection that has waited for a request past `FREE_AFTER`, 6 seconds,
+    frees its two buffers where nothing is unread or unsent. The clock thread marks it, so a kept
+    request pays only for a look at the mark. Per-thread lists of freed buffers were rejected: they save 320 to about 750 instructions on a connection that comes
+    back and cost a median 55 on a new one, so they come out ahead only above about one return for
+    every 6 to 14 new connections, which no app is known to see.
 
     **Memory and release waiver.** The controlled release comparison retained the six-slot small
     response map and saved 656 live requested bytes per idle socket after one unstaged answer;
@@ -13527,34 +13534,6 @@ rules something out.
     [The earlier Choice 78 text at the immutable measured commit](https://github.com/corten-run/corten/blob/928ec03291fb177c41103ba9617edd229735cccc/docs/design.md#L14946-L16229)
     holds the run history, including superseded experiments, exact seed traces and per-pull
     measurements.
-
-    The current measured decisions are these. The default waiver at `3064be1fda` accepts the
-    own connection without repeating the dedicated-host cycle reading; the hosted Request Cost
-    comparison and the dedicated host at `4614847263` remain separate evidence. The connection
-    keeps batching by default and offers `strict_pipelining(true)` as the explicit ordering mode.
-    A clean FIN does not cancel a complete request. A full-close probe uses the unrequested
-    `100 Continue` and a bounded doubling wait only on plain TCP HTTP/1.1; the feed exception,
-    reset handling, 60-second floor and discard cap remain explicit. Cancelling every FIN and an
-    app option choosing either behavior were rejected because they lose the HTTP/1.1 half-close
-    rule and make policy depend on the caller.
-
-    The answer-head decision keeps Corten's stricter framing and close snapshots, with hyper 1.13.1
-    as the test reference. The differential compares the same stream, follow-up request and close,
-    masks only `Date`, and allows only the listed classes. The gate runs seed 20261124 and
-    nine more 30,000-stream seeds for both feature sets. It does not claim coverage for arbitrary
-    framing, long bodies, failed app responses, body-bearing switches or arbitrary switched traffic.
-    The accepted HttpArena result is 2,706 MiB versus 2,564 for the pipelining flood, with the
-    tiny-chunk wait at 2.8 seconds versus 1.6 and 1.8; the body-pieces bound and `GATHER`/
-    `PIECES` limits remain the current rule. The native writer's current transfer-coding,
-    head-limit, HTTP/1.0 close, 400/431 and complete HTTP/2-preface rules are guarded by the
-    differential and outcome tests, not by the historical stream tables.
-
-    The memory decision keeps six-slot header storage and frees idle buffers after `FREE_AFTER`.
-    Thread lists are not chosen: they save 320 to about 750 instructions on a return and cost a
-    median 55 on a new connection, and the revisit rate is about one return per 6 to 14 new
-    connections. The closing drain, readiness look and Tokio version remain bound by the current
-    tests and the retained 0.5% clock-mark condition. The accepted costs and waiver are not
-    replaced by the historical host and seed narratives linked below.
 
     Stands on: measured (the hosted Request Cost comparison at `3064be1fda`: fewer
     instructions in `get`, `post`, `pipeline` and `close`, fewer allocations in `get`, and
