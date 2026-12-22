@@ -5699,8 +5699,7 @@ where
         // offer in the connection's held lines. A POST reads it too: write plans admit every
         // Accept-Encoding field and apply the stages' winner to their answer.
         let names = crate::h1::names();
-        let uncoded = self.without.has(crate::stage::Words::COMPRESSION)
-            || (names != 0 && names & PlannedRead::CODED == 0);
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
         match route.planned(req, names) {
             Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
