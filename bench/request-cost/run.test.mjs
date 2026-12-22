@@ -337,22 +337,22 @@ test("a kept count prints no figure if the server sends extra bytes after the cl
 });
 
 /**
- * A module that ends a stalled capture's 10 s deadline early: half a second after the stand-in adds
- * another `mark` to `file`, by which it says it got to the stalled case. A capture that adds none
- * keeps its 10 s, so one that must succeed has them however slowly the stand-in starts.
- * @param {string} file @param {string} mark
+ * A module that ends a capture's 10 s deadline early: half a second after the stand-in adds a line
+ * to `file`, by which it says it stalled. A capture that does not stall keeps its 10 s, so one that
+ * must succeed has them however slowly the stand-in starts.
+ * @param {string} file
  */
-function stalledClock(file, mark) {
+function stalledClock(file) {
   return `data:text/javascript,${encodeURIComponent(`
     import { existsSync, readFileSync } from "node:fs";
-    const marks = () => existsSync(${JSON.stringify(file)}) ? readFileSync(${JSON.stringify(file)}, "utf8").split(${JSON.stringify(mark)}).length : 1;
+    const stalls = () => existsSync(${JSON.stringify(file)}) ? readFileSync(${JSON.stringify(file)}, "utf8").length : 0;
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     AbortSignal.timeout = (ms) => {
       if (ms !== 10000) return timeout(ms);
-      const before = marks();
+      const before = stalls();
       const early = new AbortController();
       const watch = setInterval(() => {
-        if (marks() === before) return;
+        if (stalls() === before) return;
         clearInterval(watch);
         setTimeout(() => early.abort(), 500).unref();
       }, 20).unref();
@@ -368,7 +368,7 @@ test("an OPTIONS capture that stalls after the client's FIN expires without skip
   const fin = join(directory, "options.fin");
   writeFileSync(file, "stale");
   const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
-    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [stalledClock(fin, "FIN")], timeout: 60_000 });
+    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [stalledClock(fin)], timeout: 60_000 });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
@@ -399,17 +399,20 @@ test("the answer batch captures kept cases first and bounds all four stalled tur
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const answers = join(directory, "answers");
   const log = join(directory, "starts");
+  const stalls = join(directory, "stalls");
   const turnover = ["switch", "close", "switch-own", "close-own"];
   // The text must still name 10 s, and the outer timeout is a backstop if the startup or stop
-  // paths are unbounded.
-  const clock = stalledClock(log, "switch");
+  // paths are unbounded: two captures left to the kit's next bound, 30 s or more, reach it.
+  const clock = stalledClock(stalls);
   for (const stall of ["eof", "startup", "stop"]) {
     writeFileSync(log, "");
+    writeFileSync(stalls, "");
     const run = await running("count.mjs", ["--answers", answers, "--cases", "switch,close,get,switch-own,close-own,get-handed-own"],
-      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 60_000 });
+      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_STALLS: stalls, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 60_000 });
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api off", "api on", "switch off", "switch off", "switch on", "switch on"], stall);
+    assert.equal(readFileSync(stalls, "utf8"), `${stall}\n`.repeat(turnover.length));
     for (const name of turnover) assert.ok(run.stderr.includes(`${name}: capture did not finish within 10 s`), `${stall}: ${run.stderr}`);
     assert.deepEqual(readdirSync(answers).sort(), ["get-handed-own.http", "get-handed-own.http.connection", "get.http", "get.http.connection"], stall);
     for (const name of ["get", "get-handed-own"]) assert.equal(unexpected(name, readFileSync(join(answers, `${name}.http`))), null);

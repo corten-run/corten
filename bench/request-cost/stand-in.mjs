@@ -47,6 +47,7 @@
 //   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
+//   STAND_IN_STALLS              append a line to this file as a turnover capture stalls there
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 //   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
 //   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
@@ -130,6 +131,9 @@ function serve() {
   const trace = (bodyReset || process.env.STAND_IN_MISSING_RESET) && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const stalled = () => {
+    if (process.env.STAND_IN_STALLS) appendFileSync(process.env.STAND_IN_STALLS, `${hang}\n`);
+  };
   const byteFile = process.env.PROBE_REQUESTED_BYTES;
   const worker = byteFile && configuration === "static" ? 1 : 0;
   const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
@@ -332,6 +336,7 @@ function serve() {
             : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
           if (hang === "eof") {
             socket.write(response, "latin1");
+            stalled();
             return;
           }
           part.closed += 1;
@@ -482,7 +487,7 @@ function serve() {
     });
   }
   process.on("SIGTERM", () => {
-    if (hang === "stop") return;
+    if (hang === "stop") return stalled();
     writeFileSync(join(/** @type {string} */ (state), "connections.json"), JSON.stringify(connections));
     dump(true);
     process.exit(0);
@@ -493,7 +498,8 @@ function serve() {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
       const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
+      if (hang === "startup") stalled();
+      else process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }
