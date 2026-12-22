@@ -1442,49 +1442,12 @@ pub(crate) struct PolicyIndex {
 }
 
 impl PolicyIndex {
-    const JSON_MARK: usize = 1 << (usize::BITS - 1);
-
-    /// A private marker in a body policy slot, before the response has taken a real policy.
-    #[inline]
-    pub(crate) fn json_mark() -> Self {
-        PolicyIndex {
-            slot: std::num::NonZeroUsize::new(Self::JSON_MARK).expect("the JSON marker is nonzero"),
-            #[cfg(debug_assertions)]
-            issuer: 0,
-            #[cfg(debug_assertions)]
-            settled: false,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_json_mark(self) -> bool {
-        self.slot.get() & Self::JSON_MARK != 0
-    }
-
-    #[inline]
-    pub(crate) fn is_json_marker(self) -> bool {
-        self.slot.get() == Self::JSON_MARK
-    }
-
-    #[inline]
-    pub(crate) fn with_json_mark(mut self) -> Self {
-        self.slot = std::num::NonZeroUsize::new(self.slot.get() | Self::JSON_MARK).unwrap();
-        self
-    }
-
-    #[inline]
-    fn slot(self) -> usize {
-        self.slot.get() & !Self::JSON_MARK
-    }
-
     /// The settled block of these lines ([`DeferredPolicy::settled`]), which [`Wire::of`] adds to
     /// the table right after them.
     #[inline]
     fn settled(self) -> Self {
-        let marked = self.is_json_mark();
-        let slot = self.slot().saturating_add(1) | if marked { Self::JSON_MARK } else { 0 };
         PolicyIndex {
-            slot: std::num::NonZeroUsize::new(slot).expect("a policy slot is nonzero"),
+            slot: self.slot.saturating_add(1),
             #[cfg(debug_assertions)]
             settled: true,
             ..self
@@ -1498,13 +1461,66 @@ impl PolicyIndex {
     pub(crate) fn varied(self) -> Self {
         #[cfg(debug_assertions)]
         assert!(self.settled, "only a settled block is followed by the same lines with a Vary");
-        let marked = self.is_json_mark();
-        let slot = self.slot().saturating_add(1) | if marked { Self::JSON_MARK } else { 0 };
         PolicyIndex {
-            slot: std::num::NonZeroUsize::new(slot).expect("a policy slot is nonzero"),
+            slot: self.slot.saturating_add(1),
             #[cfg(debug_assertions)]
             settled: false,
             ..self
+        }
+    }
+}
+
+/// What a whole outgoing body holds beside its bytes, in the room a policy alone would take: the
+/// policy its head is still owed, and whether the bytes are JSON Corten's own writer wrote
+/// ([`crate::body::Body::json`]). The mark is the body's alone: no policy read from here carries it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BodySlot {
+    /// A [`PolicyIndex`]'s slot, zero for none, with [`Self::JSON`] over it.
+    bits: usize,
+    #[cfg(debug_assertions)]
+    issuer: u32,
+    #[cfg(debug_assertions)]
+    settled: bool,
+}
+
+impl BodySlot {
+    /// Past any slot: a table holds a few blocks for each scope.
+    const JSON: usize = 1 << (usize::BITS - 1);
+
+    #[inline]
+    pub(crate) fn json() -> Self {
+        BodySlot { bits: Self::JSON, ..Self::default() }
+    }
+
+    #[inline]
+    pub(crate) fn is_json(self) -> bool {
+        self.bits & Self::JSON != 0
+    }
+
+    /// The bytes may be anyone's from here on. A policy the body took stays owed.
+    #[inline]
+    pub(crate) fn unmark(&mut self) {
+        self.bits &= !Self::JSON;
+    }
+
+    #[inline]
+    pub(crate) fn policy(self) -> Option<PolicyIndex> {
+        std::num::NonZeroUsize::new(self.bits & !Self::JSON).map(|slot| PolicyIndex {
+            slot,
+            #[cfg(debug_assertions)]
+            issuer: self.issuer,
+            #[cfg(debug_assertions)]
+            settled: self.settled,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn owe(&mut self, policy: PolicyIndex) {
+        self.bits = (self.bits & Self::JSON) | policy.slot.get();
+        #[cfg(debug_assertions)]
+        {
+            self.issuer = policy.issuer;
+            self.settled = policy.settled;
         }
     }
 }
@@ -1538,7 +1554,7 @@ impl WirePolicies {
     pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
         #[cfg(debug_assertions)]
         assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
-        &self.entries[index.slot() - 1]
+        &self.entries[index.slot.get() - 1]
     }
 
     /// `lines` as one block the native writer adds to an answer that brings at most its

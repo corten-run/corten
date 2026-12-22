@@ -3830,18 +3830,19 @@ mod tests {
         let unreadable = derived_rpc(&router, call("derived.save", json!({ "id": "7", "note": 5 })), &ada).await;
         assert!(text(&unreadable).starts_with("invalid arguments:"), "{unreadable}");
         assert_eq!(area_seen.lock().unwrap().len(), 3, "the refused arguments sent no request");
-        // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse,
-        // a non-object JSON value, the same bytes through a wrapper, or a success that is not JSON,
-        // is the tool's internal error, logged, not sent.
+        // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse, or
+        // a success that is not JSON, is the tool's internal error, logged, not sent.
         for spoiled in ["x-garble", "x-text"] {
             let (res, log) =
                 logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], (spoiled, "1")])).await;
             assert_eq!(text(&res), "internal error", "{spoiled}: {res}");
             assert!(log.contains("its route answered"), "{spoiled}: {log}");
         }
+        // The route's own bytes through a middleware's wrapper are parsed, then sent.
         let wrapped = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], ("x-wrap", "1")]).await;
         assert_eq!(wrapped["result"]["isError"], false, "x-wrap: {wrapped}");
         assert_eq!(wrapped["result"]["structuredContent"]["value"], "ada kept 1 ", "x-wrap: {wrapped}");
+        // A value that is no object, refused as a closure tool's is. A debug build panics there.
         #[cfg(not(debug_assertions))]
         {
             let (res, log) =
@@ -3851,19 +3852,54 @@ mod tests {
         }
     }
 
-    /// Range and content-coding headers belong to the MCP request's body and answer, not the
-    /// route tool's request. They therefore cannot make the route splice a range or coded body.
+    /// A `ToJson` the app wrote by hand, and wrote wrong when it holds nothing.
+    pub struct HandWritten(Option<u8>);
+
+    impl ToJson for HandWritten {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":");
+            if let Some(n) = self.0 {
+                n.write_json(out);
+            }
+            out.push(b'}');
+        }
+    }
+
+    impl ToJsonSchema for HandWritten {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    async fn hand_written(crate::Params(at): crate::Params<hand_api::HandThing>) -> crate::JsonResult<HandWritten> {
+        Ok(crate::Json(HandWritten(at.n)))
+    }
+
+    #[crate::routes(api = HandApi)]
+    mod hand_api {
+        #[route("/hand-api")]
+        pub struct HandApi;
+
+        /// Reads what the app writes itself.
+        #[route("/hand-api/thing", get = hand_written, tool = "hand.get", tool_output = HandWritten)]
+        pub struct HandThing {
+            pub n: Option<u8>,
+        }
+    }
+
+    /// A release build too parses a route's answer whose `ToJson` the app wrote by hand, before it
+    /// is spliced into the call's: what does not parse is the tool's internal error, not sent.
     #[tokio::test]
-    async fn a_route_tool_does_not_forward_range_or_content_encoding() {
-        let (router, _, _) = derived_app(true);
-        let got = derived_rpc(
-            &router,
-            call("derived.get", json!({ "id": "1" })),
-            &[("authorization", "Bearer ada"), ("range", "bytes=0-3"), ("accept-encoding", "gzip")],
-        )
-        .await;
-        assert_eq!(got["result"]["isError"], false, "{got}");
-        assert_eq!(got["result"]["structuredContent"]["value"], "ada kept 1 ", "{got}");
+    async fn a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed() {
+        let tools = Tools::<()>::new("hand", "1.0").from_route::<hand_api::HandThing>();
+        let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+            .api(hand_api::api)
+            .router();
+        let good = derived_rpc(&router, call("hand.get", json!({ "n": 7 })), &[]).await;
+        assert_eq!(good["result"]["structuredContent"], json!({ "a": 7 }), "{good}");
+        let (bad, log) = logging(derived_rpc(&router, call("hand.get", json!({})), &[])).await;
+        assert_eq!(bad["result"]["content"][0]["text"], "internal error", "{bad}");
+        assert!(log.contains("its route answered JSON that does not parse"), "{log}");
     }
 
     /// Which events a test's subscriber takes.

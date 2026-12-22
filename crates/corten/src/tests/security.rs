@@ -2517,6 +2517,19 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert_eq!(first.policy(), Some(original));
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
+    // A body marked as Corten's own JSON takes a policy as any other does, and none read from it
+    // has the mark. Its bytes handed out to change, the mark goes and the policy stays.
+    let mut marked = Body::json("{}");
+    assert!(marked.json_well_formed() && marked.policy().is_none());
+    #[cfg(feature = "compress-rust")]
+    assert!(marked.vary_policy().is_none());
+    assert!(marked.defer_policy(original) && !marked.defer_policy(other));
+    assert_eq!((marked.policy(), marked.json_well_formed()), (Some(original), true));
+    #[cfg(feature = "compress-rust")]
+    assert_eq!((marked.vary_policy(), marked.json_well_formed()), (Some(original.varied()), true));
+    let owed = marked.policy();
+    *marked.held_mut().unwrap() = "{".into();
+    assert_eq!((marked.policy(), marked.json_well_formed()), (owed, false));
     // An answer with its type alone takes the block its `Cache-Control` ends.
     let block = policies.get(original);
     assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
@@ -2781,6 +2794,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let ok: &[u16] = &[200];
     let hsts_cases = [
         ("HTTP/1.1 close", get("/closed/text"), ok, 1),
+        ("JSON", get("/closed/json"), ok, 1),
         ("POST", post.into(), ok, 1),
         ("buffer without Content-Type", get("/closed/untyped-buffer"), ok, 1),
         ("buffered relay", get("/closed/relayed-bare"), ok, 1),

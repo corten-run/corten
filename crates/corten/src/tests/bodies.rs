@@ -1,12 +1,48 @@
 use super::*;
 use bytes::Bytes;
 
-#[test]
-fn mutating_a_marked_json_body_clears_its_mark() {
-    let mut body = Body::json(Bytes::from_static(br#"{"ok":true}"#));
-    assert!(body.json_well_formed());
-    *body.held_mut().unwrap() = Bytes::from_static(br#"{"ok":false}"#);
-    assert!(!body.json_well_formed());
+/// Which answers' bodies say their bytes are JSON Corten wrote whole, which a route tool's call
+/// then sends without parsing it: a derived type's, a std type's and `Raw`'s, and neither one an
+/// app's own `ToJson` wrote any of nor bytes a handler made. The mark goes when the bytes may be
+/// changed, when they are read from the body, and with the body itself when a middleware wraps it.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn only_json_corten_wrote_whole_is_marked_well_formed() {
+    use crate::json::{Raw, ToJson};
+    #[derive(ToJson)]
+    struct Derived {
+        n: u8,
+    }
+    struct Hand;
+    impl ToJson for Hand {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":}");
+        }
+    }
+    #[derive(ToJson)]
+    struct Holds {
+        hand: Hand,
+    }
+    let derived = || crate::Json(Derived { n: 1 }).into_response().into_body();
+    for (name, body, marked) in [
+        ("derived", derived(), true),
+        ("a list of them", crate::Json(vec![Derived { n: 1 }]).into_response().into_body(), true),
+        ("Raw", crate::Json(Raw::new("[1]").unwrap()).into_response().into_body(), true),
+        ("Ok of one", Ok::<_, crate::JsonError>(crate::Json(Derived { n: 1 })).into_response().into_body(), true),
+        ("written by hand", crate::Json(Hand).into_response().into_body(), false),
+        ("holds one written by hand", crate::Json(Holds { hand: Hand }).into_response().into_body(), false),
+        ("bytes", Body::from(Bytes::from_static(br#"{"n":1}"#)), false),
+        ("nothing", Body::empty(), false),
+        ("wrapped", Body::from_stream(derived().into_data_stream()), false),
+    ] {
+        assert_eq!(body.json_well_formed(), marked, "{name}");
+    }
+    let mut changed = derived();
+    changed.held_mut().unwrap().truncate(1);
+    assert!(!changed.json_well_formed(), "its bytes were handed out to change");
+    let mut read = derived();
+    assert_eq!(read.frame().await.unwrap().unwrap().into_data().unwrap(), r#"{"n":1}"#);
+    assert!(!read.json_well_formed(), "nothing is left of it");
 }
 
 /// Each `with_cookie` adds one `Set-Cookie`, in order, with the safe flags.

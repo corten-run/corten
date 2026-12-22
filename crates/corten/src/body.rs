@@ -12,7 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
-use crate::security::PolicyIndex;
+use crate::security::{BodySlot, PolicyIndex};
 use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
@@ -195,24 +195,22 @@ impl Piece for Whole<true> {
     }
 }
 
-impl Piece for Whole<false, Option<PolicyIndex>> {
+impl Piece for Whole<false, BodySlot> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
         let slot = &mut self.get_mut().1;
-        if slot.is_some_and(|policy| !policy.is_json_marker()) {
+        if slot.policy().is_some() {
             return false;
         }
-        *slot = Some(if slot.is_some_and(PolicyIndex::is_json_mark) { policy.with_json_mark() } else { policy });
+        slot.owe(policy);
         true
     }
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
         let slot = &mut self.get_mut().1;
-        if slot.is_some_and(PolicyIndex::is_json_marker) {
-            return None;
-        }
-        *slot = slot.map(PolicyIndex::varied);
-        *slot
+        let varied = slot.policy()?.varied();
+        slot.owe(varied);
+        Some(varied)
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
@@ -221,7 +219,7 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         let this = self.get_mut();
-        this.1 = None;
+        this.1.unmark();
         Some(&mut this.0)
     }
 
@@ -232,11 +230,12 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1.filter(|policy| !policy.is_json_marker()))
+        Framing::Ordinary(known, self.1.policy())
     }
 
+    /// Not once its bytes were read from it: what is left is no value.
     fn json_well_formed(&self) -> bool {
-        self.1.is_some_and(PolicyIndex::is_json_mark)
+        self.1.is_json() && !self.0.is_empty()
     }
 }
 
@@ -460,12 +459,15 @@ impl Body {
         Body(Some(Box::pin(piece)))
     }
 
+    /// JSON Corten's writer wrote whole, for a type whose `ToJson` promises it (`__well_formed`),
+    /// or that was parsed before (`crate::json::Raw`): marked, so a route tool's call splices it in
+    /// without parsing it. Every other way to make or change a body leaves it unmarked.
     pub(crate) fn json(bytes: impl Into<Bytes>) -> Self {
         let bytes = bytes.into();
         if bytes.is_empty() {
             Body::empty()
         } else {
-            Body::piece(Whole::<false, _>(bytes, Some(PolicyIndex::json_mark())))
+            Body::piece(Whole::<false, _>(bytes, BodySlot::json()))
         }
     }
 
@@ -667,7 +669,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, BodySlot::default())))) }
             }
         }
     )*};
