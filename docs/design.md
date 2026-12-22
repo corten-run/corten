@@ -5973,13 +5973,14 @@ rules something out.
     sent follows from its type: `ToJson::__well_formed` (hidden) is true for Corten's own impls, for
     `Raw` (parsed when it is made) and for what serde writes, the AND of its fields' for the derive
     (each type expanded once in a question, so a tree, a cycle or a type many others hold answers at
-    once), and false for an impl written by hand (`JsonKey` likewise, for a map's keys). serde_json
-    writes well-formed JSON for a `Serialize` that follows serde's protocol, as every derived one
-    does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
+    once), and false for an impl written by hand (`JsonKey` likewise, for a map's keys, and
+    `ToJsonMembers`, for a `#[serde(flatten)]` field's, which its type's own `ToJson` or `Serialize`
+    says nothing of). serde_json writes well-formed JSON for a `Serialize` that follows serde's
+    protocol, as every derived one does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
     debug build's parse catches and a release build sends as written, as before this Choice. An
     output derived over well-formed types, the common case, goes out unparsed; one that is or holds
-    a hand-written `ToJson` is parsed in every build, and one that is not one JSON object is the
-    tool's internal error, logged with the tool's name, the output's size and the fault, not its
+    a hand-written `ToJson`, `ToJsonMembers` or `JsonKey` is parsed in every build, and one that is
+    not one JSON object is the tool's internal error, logged with the tool's name, the output's size and the fault, not its
     data. A debug build parses every output and answers a bad one with a 500, so a test stops at it.
     Not chosen: parsing every output in a release build, about 92,700 more instructions a call
     (303,500 against 210,762, 44% of `tool_cost`, and 14% over the serde path this replaced) for
@@ -19001,7 +19002,8 @@ rules something out.
     success is read whole, as a closure tool's output is, and parsed before it is sent, since a
     middleware may have put its own bytes in it. A release build skips that parse for one body:
     JSON Corten's own writer wrote, for a type whose `ToJson` promises a well-formed value
-    (`__well_formed`). While the call polls its route the thread says so (`client::for_tool`), and
+    (`__well_formed`, [Choice 38](#choice-json-derives), whose trust in a hand-written `Serialize`
+    this shares). While the call polls its route the thread says so (`client::for_tool`), and
     `Json` then asks the type and has the body say yes (`Body::json`), until anything takes its
     bytes to change them; a body a middleware made, replaced or wrapped says no, and so does one
     made on another thread or kept (`Public`). The answer to any other request is the body it was
@@ -19147,9 +19149,9 @@ rules something out.
     against 10,074.6 for a type of one field and 10,673.9 against 10,681.9 for one that holds three
     others, with 19 allocations for the first and a body's box of 40 bytes in both builds: what it
     pays, in a build with `agent`, is one read of a flag of its thread. The two forms not chosen:
-    asking the type for every answer was 39 instructions more for one field and 426 more (3.7%) for
-    a type that holds others (a review's count, at `6f6d58fbeb`), and keeping the function that
-    answers made each JSON body's box 48 bytes (at `4a6fd6c891`). No case of the Request Cost kit
+    asking the type for every answer was 39 instructions more for one field and 426 more for a type
+    that holds others (a review's count, with types of its own, at `6f6d58fbeb`), and keeping the
+    function that answers made each JSON body's box 48 bytes (at `4a6fd6c891`). No case of the Request Cost kit
     sends a tool's call or builds with `agent`; the call is far fewer instructions and the flag's
     read a tiny change, so by the same rule both are accepted on the counts, and their cycles are
     not known.

@@ -3872,6 +3872,56 @@ mod tests {
         }
     }
 
+    /// Members the app writes by hand, wrong, for a type serde alone would write well.
+    #[derive(serde::Serialize)]
+    pub struct HandMembers;
+
+    impl crate::json::ToJsonMembers for HandMembers {
+        fn write_json_members(&self, out: &mut Vec<u8>, _: bool) -> bool {
+            out.extend_from_slice(b",\"kind\":");
+            false
+        }
+    }
+
+    impl ToJsonSchema for HandMembers {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    #[derive(crate::json::ToJson)]
+    pub struct Flattens {
+        id: u8,
+        #[serde(flatten)]
+        kind: HandMembers,
+    }
+
+    async fn flattened(_: crate::Params<hand_api::HandFlat>) -> crate::JsonResult<Flattens> {
+        Ok(crate::Json(Flattens { id: 1, kind: HandMembers }))
+    }
+
+    /// Says its JSON is well formed, and it is not: what shows whether a call parsed it.
+    pub struct Vouched;
+
+    impl ToJson for Vouched {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":}");
+        }
+        fn __well_formed() -> bool {
+            true
+        }
+    }
+
+    impl ToJsonSchema for Vouched {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    async fn vouched(_: crate::Params<hand_api::Vouches>) -> crate::JsonResult<Vouched> {
+        Ok(crate::Json(Vouched))
+    }
+
     async fn hand_written(crate::Params(at): crate::Params<hand_api::HandThing>) -> crate::JsonResult<HandWritten> {
         Ok(crate::Json(HandWritten(at.n)))
     }
@@ -3886,20 +3936,51 @@ mod tests {
         pub struct HandThing {
             pub n: Option<u8>,
         }
+
+        /// Reads what flattens members the app writes itself.
+        #[route("/hand-api/flat", get = flattened, tool = "hand.flat", tool_output = Flattens)]
+        pub struct HandFlat;
+
+        /// Reads what says it is well formed.
+        #[route("/hand-api/vouched", get = vouched, tool = "hand.vouched", tool_output = Vouched)]
+        pub struct Vouches;
     }
 
-    /// A release build too parses a route's answer whose `ToJson` the app wrote by hand, before it
-    /// is spliced into the call's: what does not parse is the tool's internal error, not sent.
+    fn hand_app() -> Router {
+        let tools = Tools::<()>::new("hand", "1.0")
+            .from_route::<hand_api::HandThing>()
+            .from_route::<hand_api::HandFlat>()
+            .from_route::<hand_api::Vouches>();
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))).api(hand_api::api).router()
+    }
+
+    /// A release build does not parse again what a type that writes well-formed JSON wrote, once
+    /// the answer has come through the app's own stages; a debug build does. (A type that is wrong
+    /// about itself shows which.)
+    #[tokio::test]
+    async fn only_a_debug_build_parses_a_route_tool_s_well_formed_answer() {
+        let call = call("hand.vouched", json!({})).to_string();
+        let req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(call)).unwrap();
+        let (res, _) = logging(hand_app().oneshot(req)).await;
+        let body = res.unwrap().into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert_eq!(body.contains(r#""structuredContent":{"a":}"#), !cfg!(debug_assertions), "{body}");
+        assert_eq!(body.contains("internal error"), cfg!(debug_assertions), "{body}");
+    }
+
+    /// A release build too parses a route's answer whose `ToJson` or flattened members the app wrote
+    /// by hand, before it is spliced into the call's: what does not parse is the tool's internal
+    /// error, not sent.
     #[tokio::test]
     async fn a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed() {
-        let tools = Tools::<()>::new("hand", "1.0").from_route::<hand_api::HandThing>();
-        let router =
-            crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))).api(hand_api::api).router();
+        let router = hand_app();
         let good = derived_rpc(&router, call("hand.get", json!({ "n": 7 })), &[]).await;
         assert_eq!(good["result"]["structuredContent"], json!({ "a": 7 }), "{good}");
-        let (bad, log) = logging(derived_rpc(&router, call("hand.get", json!({})), &[])).await;
-        assert_eq!(bad["result"]["content"][0]["text"], "internal error", "{bad}");
-        assert!(log.contains("its route answered JSON that does not parse"), "{log}");
+        for tool in ["hand.get", "hand.flat"] {
+            let (bad, log) = logging(derived_rpc(&router, call(tool, json!({})), &[])).await;
+            assert_eq!(bad["result"]["content"][0]["text"], "internal error", "{tool}: {bad}");
+            assert!(log.contains("its route answered JSON that does not parse"), "{tool}: {log}");
+        }
     }
 
     /// Which events a test's subscriber takes.
@@ -5190,8 +5271,8 @@ mod tests {
     }
 
     /// Which outputs a release build parses: one whose `ToJson` is derived over types that write
-    /// well-formed JSON (Corten's, serde's, `Raw`) is not; one that is, or holds, a `ToJson` or
-    /// map key written by hand is.
+    /// well-formed JSON (Corten's, serde's, `Raw`) is not; one that is, or holds, a `ToJson`,
+    /// flattened members or a map key written by hand is.
     #[test]
     fn an_output_is_parsed_only_where_a_to_json_is_written_by_hand() {
         macro_rules! for_schema {
@@ -5243,6 +5324,46 @@ mod tests {
         }
         #[derive(crate::json::ToJson)]
         struct Keyed(std::collections::BTreeMap<Key, u8>);
+        // Flattened: its members are asked, not the `Serialize` or `ToJson` that writes the type alone.
+        #[derive(serde::Serialize)]
+        struct Members;
+        for_schema!(Members);
+        impl crate::json::ToJsonMembers for Members {
+            fn write_json_members(&self, _: &mut Vec<u8>, first: bool) -> bool {
+                first
+            }
+        }
+        #[derive(crate::json::ToJson)]
+        struct Whole {
+            theirs: Members,
+        }
+        #[derive(crate::json::ToJson)]
+        struct Flat {
+            #[serde(flatten)]
+            whole: Option<Box<Whole>>,
+        }
+        #[derive(crate::json::ToJson)]
+        struct HandFlat {
+            #[serde(flatten)]
+            hand: Members,
+        }
+        #[derive(crate::json::ToJson)]
+        struct HoldsHandFlat {
+            #[serde(flatten)]
+            flat: Option<Box<HandFlat>>,
+        }
+        #[allow(dead_code)]
+        #[derive(crate::json::ToJson)]
+        enum FlatIn {
+            One {
+                #[serde(flatten)]
+                hand: Members,
+            },
+        }
+        assert!(<Flat>::__well_formed());
+        assert!(!<HandFlat>::__well_formed());
+        assert!(!<HoldsHandFlat>::__well_formed());
+        assert!(!<FlatIn>::__well_formed());
         // Trees: asked once per type, so these answer rather than recurse forever.
         #[derive(crate::json::ToJson)]
         struct Node {

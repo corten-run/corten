@@ -413,8 +413,9 @@ pub trait ToJson {
 
     /// Whether every value of the type writes one well-formed JSON value, so an agent tool's
     /// output need not be parsed to know it: true for the std types, `Raw` and what serde writes,
-    /// the AND of the fields' for the derive, and false for an impl written by hand, which an agent
-    /// tool's output is parsed for in a release build. Not a public API.
+    /// the AND of the fields' for the derive (a flattened one's members' own answer,
+    /// [`ToJsonMembers`]), and false for an impl written by hand, which an agent tool's output is
+    /// parsed for in a release build. Not a public API.
     #[doc(hidden)]
     fn __well_formed() -> bool {
         false
@@ -670,6 +671,14 @@ pub trait ToJsonMembers {
     /// Appends the members, `"key":value` each, without braces: a comma before the first one
     /// unless `first` (nothing is in the object yet). Returns whether the object is still empty.
     fn write_json_members(&self, out: &mut Vec<u8>, first: bool) -> bool;
+
+    /// Whether every value's members are well formed, as [`ToJson::__well_formed`] says of a whole
+    /// value: the derive's are where its type's are, and an impl written by hand says no, whatever
+    /// the type's own `ToJson` or `Serialize` writes. Not a public API.
+    #[doc(hidden)]
+    fn __members_well_formed() -> bool {
+        false
+    }
 }
 
 impl<T: ToJsonMembers> ToJsonMembers for Option<T> {
@@ -680,12 +689,20 @@ impl<T: ToJsonMembers> ToJsonMembers for Option<T> {
             None => first,
         }
     }
+
+    fn __members_well_formed() -> bool {
+        T::__members_well_formed()
+    }
 }
 
 impl<T: ToJsonMembers + ?Sized> ToJsonMembers for Box<T> {
     #[inline]
     fn write_json_members(&self, out: &mut Vec<u8>, first: bool) -> bool {
         (**self).write_json_members(out, first)
+    }
+
+    fn __members_well_formed() -> bool {
+        T::__members_well_formed()
     }
 }
 
