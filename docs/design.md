@@ -3408,7 +3408,7 @@ rules something out.
     body's index to that block (`PolicyIndex::varied`, `compress::vary_deferred`). Whether an
     answer has the line, and where it goes, is decided as before: a type compression leaves
     alone and a route without compression keep the settled block, and an answer with a `Vary` of
-    its own has the coding joined to it in the map. An event stream's held answer has the line
+    its own has the coding added to that one in the map. An event stream's held answer has the line
     inserted, which the writer puts after the block. A debug build asserts that the index moved
     is a settled block's. Nothing that runs after compression reads an answer's `Vary` there:
     the router's last step adds a `HEAD`'s length, a `HEAD` has no block, and a route tool's call

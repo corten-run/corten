@@ -2536,7 +2536,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
 
 /// Compression names the coding in the block an answer that brought its type at most left its
 /// scope's lines to, and nowhere in its map. It names it in the map of an answer with a `Vary` of
-/// its own, which it joins, and of an event stream, and nowhere for a type it leaves alone or a
+/// its own, after that one, and of an event stream, and nowhere for a type it leaves alone or a
 /// route without it. The bytes each is sent as are compared below
 /// (`a_native_api_s_policy_is_identical_with_and_without_deferral`,
 /// `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`).
@@ -2553,11 +2553,11 @@ async fn compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map() {
         ("/closed/png", Some(CACHE), 0),
         ("/closed/uncoded", Some(CACHE), 0),
         ("/closed/events-held", Some(CACHE), 1),
-        ("/closed/vary", None, 1),
+        ("/closed/vary", None, 2),
         ("/a/text", Some(VARIED), 0),
         ("/a/json", Some(VARIED), 0),
         ("/a/png", Some(CACHE), 0),
-        ("/a/vary", None, 1),
+        ("/a/vary", None, 2),
     ] {
         let req = Request::get(path).header(header::HOST, "localhost").body(Body::empty()).unwrap();
         let res = router.clone().oneshot(req).await.unwrap();
