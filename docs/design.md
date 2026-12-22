@@ -3306,7 +3306,8 @@ rules something out.
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice, and a page scope's
     answer's too, where no tag stage follows (below); `Cache-Control` is in those bytes as well
-    for an answer that brings its type at most, and stays in the map otherwise (below). Public
+    for an answer that brings its type at most, and stays in the map otherwise (below), and so
+    is the `Vary` compression gives such an answer. Public
     routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
@@ -3399,7 +3400,22 @@ rules something out.
     from the start, where a handler that wraps it, a middleware and compression each read it.
     `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted` has a
     middleware read, replace, remove and add each of the two lines, and an outer layer be given
-    both. The pass leaves to the stages every answer they would treat differently (one with a header that
+    both.
+    Compression then still inserted its `Vary: accept-encoding` into such an answer's map, for
+    the writer to write out again. That line is the same for each of them, and the last one a
+    stage gives. So each settled block is followed in the router's table by the same lines
+    with that one at their end, and compression, where it would insert the line, moves the
+    body's index to that block (`PolicyIndex::varied`, `compress::vary_deferred`). Whether an
+    answer has the line, and where it goes, is decided as before: a type compression leaves
+    alone and a route without compression keep the settled block, and an answer with a `Vary` of
+    its own has the coding joined to it in the map. An event stream's held answer has the line
+    inserted, which the writer puts after the block. A debug build asserts that the index moved
+    is a settled block's. Nothing that runs after compression reads an answer's `Vary` there:
+    the router's last step adds a `HEAD`'s length, a `HEAD` has no block, and a route tool's call
+    reads its route's status, type, challenges and `Retry-After`.
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
+    it in the block.
+    The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:

@@ -1941,7 +1941,8 @@ stages would treat differently (one whose request took a nonce, for example), ha
 inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map, and the scope's
-`Cache-Control` with them unless the answer has a `Vary` of its own. The plain buffered body has
+`Cache-Control` and compression's `Vary: accept-encoding` with them unless the answer has a
+`Vary` of its own. The plain buffered body has
 room for a policy index, so deferring the lines needs no second box. The wire order and bytes
 are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path

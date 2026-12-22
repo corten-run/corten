@@ -1418,10 +1418,11 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control,
-/// or `run` alone with that line (`cache`) in the map, for an answer with a Vary of its own. A
-/// different order or any field that needs special HTTP framing makes the scope ineligible,
-/// rather than skipping a field.
+/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control
+/// (and with [`PolicyIndex::varied`] compression's Vary after them), or `run` alone with that
+/// Cache-Control (`cache`) in the map, for an answer with a Vary of its own. A different order or
+/// any field that needs special HTTP framing makes the scope ineligible, rather than skipping a
+/// field.
 #[derive(Clone)]
 pub(crate) struct Wire {
     run: PolicyIndex,

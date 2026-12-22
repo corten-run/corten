@@ -2563,7 +2563,11 @@ async fn compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map() {
         let res = router.clone().oneshot(req).await.unwrap();
         let block = router.wire_policy(res.body().policy().expect("a deferred answer"));
         assert_eq!(block.settled(), end.is_some(), "{path}");
-        assert!(end.is_none_or(|end| block.as_bytes().ends_with(end)), "{path}: {block}", block = block.as_bytes().escape_ascii());
+        assert!(
+            end.is_none_or(|end| block.as_bytes().ends_with(end)),
+            "{path}: {block}",
+            block = block.as_bytes().escape_ascii()
+        );
         assert_eq!(res.headers().get_all(header::VARY).iter().count(), in_map, "{path}: {:?}", res.headers());
     }
 }
