@@ -2974,10 +2974,10 @@ it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to 
   answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
   that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
   with none of the caching headers a CDN reads first. A failure in your own middleware is sent as
-  the failure it is. So is one that comes after another request has made the page again: the next
-  request is given that new page. A middleware that polls the rest of the request in a
-  `FuturesUnordered` gets the `503` of a passed deadline, since the deadline cannot reach the handler
-  through it.
+  the failure it is. A handler's failure is also sent as it is once another request has made the
+  page again and ended the old answer; if the new page was kept, the next request is given it. Where
+  a middleware polls the rest of the request in a `FuturesUnordered`, a passed deadline is answered
+  `503` even within the window, since the deadline cannot reach the handler through it.
 
 Anything else the handler answers takes the old answer's place, or ends it when it may not be
 kept: a redirect, a `404`, a page that reads who asks. A failure that read who asks, or drew a
