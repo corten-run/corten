@@ -19239,6 +19239,7 @@ rules something out.
     [UMAC's paper](https://web.cs.ucdavis.edu/~rogaway/papers/umac-full.pdf), its Proposition 6.1
     for blocks, zeros and lengths, and its section 8.3 for a hash with no nonce); value (Value 1,
     and Value 6: one function, with no dependency and no `unsafe`).
+
     Revisit when: someone reads Handschuh and Preneel's paper, or analyzes what a client may choose
     and see, so whether the key needs a limit on its life or its tags can be decided; the standard
     library's hasher reads a 12 KB page in under one and a half times
