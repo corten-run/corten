@@ -12,14 +12,15 @@ Pending entries are in [changelog.d/](changelog.d/).
 0.7.0 lets a route be an agent tool: name the tool on the route, and a call runs the route itself,
 through its middleware and its own caller, so an action is written once. A tool can also have a
 view for hosts that show MCP Apps, written with `html!`. Back and forward return to where each page
-was left, as full page loads do. Browser reads, signed-in ones included, and JSON writes take fewer
-instructions; a page route's failure takes a few hundred more, for a `Vary` it did not send before.
-The one breaking note comes first.
+was left, as full page loads do. A read that offers compression, as a browser's does, takes fewer
+instructions in most cases, signed in or not, and so does such a JSON write to an `Api` route; a page
+route's failure takes a few hundred more, for a `Vary` it did not send before. The one breaking note
+comes first.
 
 - **Breaking:** A `GET` or `HEAD` that asks for `application/json` from a page without data now gets
   `406 Not Acceptable` as Problem Details instead of the HTML document, unless its `Accept` admits
   `text/html` too; use `req.screen` to give such clients data.
-  [#3525 A data client on a route without data gets its success as HTML and every failure as JSON](https://github.com/corten-run/corten/issues/3525)
+  [#3525 A data client on a route without data gets its success as HTML and every failure as JSON, so asking for JSON does not get JSON](https://github.com/corten-run/corten/issues/3525)
 
 - A route can be an MCP tool: name it on the route (`tool = "name"`) and add it with `Tools::from_route`; a call is a request to the route, with the headers the client sent, through every middleware and its own `Identify`, marked `agent::ToolCall`. [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692)
 
@@ -40,8 +41,8 @@ The one breaking note comes first.
 
 - `agent::Ui::view` writes a tool's MCP Apps view from an `html!` document: one file with its
   styles, scripts and policy that loads nothing. Its scripts reach the host with `corten/host`, typed
-  by the `Tools` interface `corten::types` writes, and its links open through the host. The app does
-  not start with a view whose origin is wrong or whose own policy would block what it loads.
+  by the `Tools` interface `corten::types` writes. A `#fragment` link scrolls the view, and any other link
+  opens through the host. The app does not start with a view whose origin is wrong or whose own policy would block what it loads.
   [App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#json-only-routes),
   [#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519),
   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520),
@@ -64,23 +65,15 @@ The one breaking note comes first.
 
 - A write to an `Api` route that offers a compression coding, as every browser's `fetch` does, now takes the planned path a write without an offer takes, with the same answer. [#3571 A browser's JSON write takes every stage because it offers a coding: 24,700 instructions and 15 allocations, against 12,600 and 6 without the offer](https://github.com/corten-run/corten/issues/3571)
 
-- On Corten's own connection, a text, JSON or other buffered answer that brings its type at most
-  now has its default `Cache-Control` written with the head, along with its security lines,
-  instead of through the header map. The bytes sent are the same, and middleware and layers see
-  the headers they saw.
-  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
-
-- On Corten's own connection, a page's text, JSON or other answer that brings its type at most
-  has its security lines written with the head from one block made at startup, as an API's
-  answer does. The bytes sent are the same, and a nonce is still new for each request.
+- On Corten's own connection, a page's text, JSON or other buffered answer that sets no header but its
+  type now has its security lines and default `Cache-Control` written with the head, from lines made
+  at startup, and an API's has its `Cache-Control` written so too. So is `Vary: accept-encoding` for a
+  request that accepts no coding. The bytes sent are the same, a nonce is still new for each request,
+  and middleware and layers see the headers they saw.
   [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path),
-  [#3512 Write a page scope's security lines as one block](https://github.com/corten-run/corten/pull/3512)
-
-- On Corten's own connection, a request that accepts no coding now gets the
-  `Vary: accept-encoding` of a buffered answer which brings its type at most with the head, not
-  through the header map. Browsers normally offer a coding, so most of their answers are written
-  as before. The bytes sent and the headers middleware and layers see are the same.
-  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
+  [#3512 Write a page scope's security lines as one block](https://github.com/corten-run/corten/pull/3512),
+  [#3566 Write a staged answer's Cache-Control in its scope's compiled block](https://github.com/corten-run/corten/pull/3566),
+  [#3573 Write compression's Vary with a staged answer's compiled block](https://github.com/corten-run/corten/pull/3573)
 
 - A request that sends only its `Host` line now costs fewer instructions on a staged route. Answers are the same.
   [#3561 Skip a staged Host-only head's offer and credential lookups](https://github.com/corten-run/corten/pull/3561)
