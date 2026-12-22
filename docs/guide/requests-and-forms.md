@@ -497,13 +497,19 @@ The status and `Content-Type` are read before the body: a failure's body is read
 only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's internal error, its
 body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
 middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
-parse is the tool's internal error. The route's deadline bounds the call; the connection the MCP
-request came on keeps that request's deadline for shutdown, not the route's. Of the route's
-answer the tool's reads its status, its body and, of its headers, `Content-Type`,
-`WWW-Authenticate` and a `429`'s or `503`'s `Retry-After`; a `Set-Cookie` the route sends is
-dropped. An MCP client is not the browser the route sets it for, and the endpoint's answer would
-set it for the endpoint's path, not the route's; an action whose result is a cookie, signing in,
-is no tool.
+parse is the tool's internal error. A release build does not parse again what `Json` wrote for a
+type with no hand-written `ToJson`, `ToJsonMembers` or `JsonKey` in it, nor a flattened field whose
+type is a type parameter or a `dyn ToJsonMembers`, unless a middleware changed or wrapped the body,
+the answer was made on another thread or it is a `Public` one large enough to be kept. A
+hand-written `Serialize` in the type is trusted to follow serde's protocol, as a closure
+tool's is: only a debug build catches one that writes two keys in a row.
+
+The route's deadline bounds the call; the connection the MCP request came on keeps that request's
+deadline for shutdown, not the route's. Of the route's answer the tool's reads its status, its body
+and, of its headers, `Content-Type`, `WWW-Authenticate` and a `429`'s or `503`'s
+`Retry-After`; a `Set-Cookie` the route sends is dropped. An MCP client is not the browser the
+route sets it for, and the endpoint's answer would set it for the endpoint's path, not the route's;
+an action whose result is a cookie, signing in, is no tool.
 
 A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
 cannot be a tool: a call to one the app does not serve is the tool's `Internal` failure. Arguments

@@ -60,6 +60,14 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
+    /// Whether these are the bytes Corten's JSON writer wrote, whole, for a type that promises one
+    /// well-formed value ([`Body::json`]). A body a middleware made or wrapped says no, so a route
+    /// tool's call parses it.
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
@@ -200,9 +208,47 @@ impl Piece for Whole<true> {
     }
 }
 
-impl Piece for Whole<false, Option<PolicyIndex>> {
+/// What a whole outgoing body says of its bytes: nothing, or that they are JSON Corten wrote for a
+/// tool's call ([`Body::json`]).
+trait Says: Send + Unpin + 'static {
+    /// The bytes may be anyone's from here on.
+    #[inline]
+    fn unsay(&mut self) {}
+
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+}
+
+impl Says for () {}
+
+/// One well-formed JSON value, until its bytes are handed out to change.
+#[cfg(feature = "agent")]
+struct WellFormed(bool);
+
+#[cfg(feature = "agent")]
+impl Says for WellFormed {
+    #[inline]
+    fn unsay(&mut self) {
+        self.0 = false;
+    }
+
+    fn json_well_formed(&self) -> bool {
+        self.0
+    }
+}
+
+/// What a whole outgoing body holds beside its bytes.
+struct Beside<S> {
+    /// The policy its head is owed, if it took one.
+    policy: Option<PolicyIndex>,
+    says: S,
+}
+
+impl<S: Says> Piece for Whole<false, Beside<S>> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        let slot = &mut self.get_mut().1;
+        let slot = &mut self.get_mut().1.policy;
         if slot.is_some() {
             return false;
         }
@@ -211,13 +257,13 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn keep_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        self.get_mut().1.get_or_insert(policy);
+        self.get_mut().1.policy.get_or_insert(policy);
         true
     }
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let slot = &mut self.get_mut().1;
+        let slot = &mut self.get_mut().1.policy;
         *slot = slot.map(PolicyIndex::varied);
         *slot
     }
@@ -227,7 +273,9 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
+        let this = self.get_mut();
+        this.1.says.unsay();
+        Some(&mut this.0)
     }
 
     fn held(&self) -> Option<&Bytes> {
@@ -237,7 +285,13 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1)
+        Framing::Ordinary(known, self.1.policy)
+    }
+
+    /// Not once its bytes were read from it: what is left is no value.
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        !self.0.is_empty() && self.1.says.json_well_formed()
     }
 }
 
@@ -513,6 +567,35 @@ impl Body {
         Body(Some(Box::pin(piece)))
     }
 
+    /// JSON Corten's writer wrote whole for a `T`. In the answer of a route a tool's call reaches,
+    /// the body of a type whose `ToJson` promises a well-formed value (`__well_formed`) says so, and
+    /// the call splices it in without a parse; one made any other way, or whose bytes were handed
+    /// out to change, is parsed. Every other answer is the body its bytes alone make: the promise
+    /// can take a walk of the type's fields, and only a tool's call reads it.
+    #[cfg(feature = "json")]
+    #[inline]
+    pub(crate) fn json<T: crate::json::ToJson>(bytes: impl Into<Bytes>) -> Self {
+        #[cfg(feature = "agent")]
+        if crate::client::for_tool() && T::__well_formed() {
+            return Body::whole(bytes.into(), WellFormed(true));
+        }
+        Body::whole(bytes.into(), ())
+    }
+
+    #[inline]
+    fn whole(bytes: Bytes, says: impl Says) -> Self {
+        if bytes.is_empty() {
+            Body::empty()
+        } else {
+            Body::piece(Whole::<false, _>(bytes, Beside { policy: None, says }))
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    pub(crate) fn json_well_formed(&self) -> bool {
+        self.0.as_ref().is_some_and(|piece| piece.json_well_formed())
+    }
+
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
     /// stream, not an app-created whole answer for `held` or `held_mut`. The tag stage sends the
     /// bytes it read from a body it did not hold in one too ([`crate::cache::tag`]).
@@ -721,8 +804,7 @@ macro_rules! whole {
     ($($ty:ty),*) => {$(
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
-                let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
+                Body::whole(Bytes::from(bytes), ())
             }
         }
     )*};

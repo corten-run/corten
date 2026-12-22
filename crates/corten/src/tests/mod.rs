@@ -595,6 +595,13 @@ struct KeyedWrite {
     submit: crate::SubmitKey,
 }
 
+/// What `make` gives while a route tool's call polls the route it reaches.
+#[cfg(feature = "agent")]
+fn in_a_tool_s_call<T>(make: impl FnOnce() -> T) -> T {
+    use futures_util::FutureExt;
+    crate::client::Unbound(Box::pin(async move { make() })).now_or_never().unwrap()
+}
+
 /// Log lines written to memory, for a test that reads what was logged.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 #[derive(Clone)]

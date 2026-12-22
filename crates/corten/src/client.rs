@@ -392,6 +392,10 @@ std::thread_local! {
     /// Where the request being polled on this thread tells its connection its deadline, while
     /// [`WithPeer`] polls it, in an app whose routes' deadlines differ.
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
+
+    /// Whether the poll is of a route a tool's call reaches ([`Unbound`]).
+    #[cfg(feature = "agent")]
+    static FOR_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pin_project_lite::pin_project! {
@@ -443,7 +447,7 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
 /// A request Corten makes while it answers another on the same connection (a route-derived MCP
 /// tool's call, `crate::router::Reentry`), polled without the place [`answering`] tells the
 /// connection a deadline: the connection keeps the deadline of the request it read, not that of
-/// the route the request reaches.
+/// the route the request reaches. While it is polled, [`for_tool`] says so.
 #[cfg(feature = "agent")]
 pub(crate) struct Unbound<F>(pub(crate) F);
 
@@ -452,16 +456,25 @@ impl<F: std::future::Future + Unpin> std::future::Future for Unbound<F> {
     type Output = F::Output;
 
     fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
-        /// Puts the connection's place back, also when the poll panics.
-        struct Restore(Option<Arc<Bound>>);
+        /// Puts back what the thread had, also when the poll panics.
+        struct Restore(Option<Arc<Bound>>, bool);
         impl Drop for Restore {
             fn drop(&mut self) {
                 BOUND.set(self.0.take());
+                FOR_TOOL.set(self.1);
             }
         }
-        let _restore = Restore(BOUND.take());
+        let _restore = Restore(BOUND.take(), FOR_TOOL.replace(true));
         std::pin::Pin::new(&mut self.0).poll(cx)
     }
+}
+
+/// Whether what is polled now is a route a tool's call reaches, whose JSON the call reads
+/// ([`crate::body::Body::json`]). An answer made on another thread hears no.
+#[cfg(feature = "agent")]
+#[inline]
+pub(crate) fn for_tool() -> bool {
+    FOR_TOOL.get()
 }
 
 /// Tells the connection of the request being polled the request's deadline, for shutdown
@@ -591,7 +604,8 @@ mod tests {
 
     /// A request Corten makes while it answers another (a route tool's call) does not tell the
     /// connection its own deadline: the connection keeps the one of the request it read, and has
-    /// its place back after each poll, also when the poll panics.
+    /// its place back after each poll, also when the poll panics. The thread says a tool's call
+    /// reads the answer during those polls alone.
     #[cfg(feature = "agent")]
     #[test]
     fn a_request_made_inside_another_keeps_the_connection_s_deadline() {
@@ -602,14 +616,17 @@ mod tests {
         BOUND.set(Some(Arc::clone(&bound)));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut inner = Unbound(std::future::poll_fn(|_| -> Poll<()> {
+            assert!(for_tool());
             answering(Some(Duration::from_secs(90)));
             Poll::Ready(())
         }));
+        assert!(!for_tool());
         assert!(std::pin::Pin::new(&mut inner).poll(&mut cx).is_ready());
+        assert!(!for_tool());
         assert_eq!(format!("{bound:?}"), read, "the inner request's deadline does not reach it");
         let mut panics = Unbound(std::future::poll_fn(|_| -> Poll<()> { panic!("the route's handler panics") }));
         let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::pin::Pin::new(&mut panics).poll(&mut cx)));
-        assert!(polled.is_err());
+        assert!(polled.is_err() && !for_tool());
         // The outer request still tells it its own.
         answering(Some(Duration::from_secs(90)));
         assert_ne!(format!("{bound:?}"), read, "the place is back on the thread");

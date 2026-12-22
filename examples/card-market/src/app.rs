@@ -16,7 +16,7 @@ use std::{
 
 use corten::{
     ClientIp, Error, ForAll, HtmlResponse,
-    agent::{ToolError, Tools, Ui},
+    agent::{Tools, Ui},
     answer::XRobotsTag,
     caller,
     http::{HeaderMap, HeaderValue, IntoResponse, Method, Request, Response, StatusCode, request::Parts},
@@ -100,7 +100,7 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     // The origin visitors reach the app at (`PUBLIC_ORIGIN`): an agent's host opens the item view's
     // links from it.
     let public = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| "http://localhost:8080".into());
-    let tools = tools(source.clone(), &public).route::<Agents>().with_state(Agents(tokens));
+    let tools = tools(&public).route::<Agents>().with_state(Agents(tokens));
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -498,6 +498,9 @@ pub(crate) async fn embed_item(req: Req, State(source): State<Source>, Params(at
     )
 }
 
+/// What [`item_json`] answers, for its route's `tool_output`, which takes a path.
+pub(crate) type ItemJsonOutput = Arc<ItemView>;
+
 /// The cached item, serialized where it is.
 pub(crate) async fn item_json(State(source): State<Source>, Params(at): Params<api::ItemJson<'_>>) -> JsonResult<Arc<ItemView>> {
     item_view(&source, &at.id).await
@@ -505,7 +508,7 @@ pub(crate) async fn item_json(State(source): State<Source>, Params(at): Params<a
 
 /// The item `id` as JSON, or a 404.
 async fn item_view(source: &Source, id: &str) -> JsonResult<Arc<ItemView>> {
-    Ok(Json(source.item(id).await?.ok_or_else(Error::not_found)?))
+    Ok(Json(source.item(id).await?.ok_or_else(|| Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))?))
 }
 
 /// A partner's alert for one of its users: the form's rules, as JSON. A missing item is a 404
@@ -557,13 +560,6 @@ pub(crate) async fn create_alert(
     .await
 }
 
-/// Which item, for `items.get`.
-#[derive(FromJson)]
-struct ItemId {
-    /// Item id, like item_17.
-    id: String,
-}
-
 /// A price alert as an agent or a partner asks for it: the form's fields (same names, same
 /// rules) plus the item.
 #[derive(FromJson)]
@@ -609,25 +605,13 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 
 /// The same read and write the page offers, as MCP tools. Agents authenticate with a bearer
 /// token (`AGENT_TOKENS`, comma separated), never with the browser's cookies: each tool takes the
-/// [`Agent`] that sent it. Input and output schemas come from the structs above. A host that
+/// [`Agent`] that sent it. Input and output schemas come from the route and structs above. A host that
 /// renders MCP Apps shows `items.get`'s result in the item view (`views::ITEM_APP`), which sets an
 /// alert with `alerts.create`; its links open from `origin`, the app's own.
-fn tools(source: Source, origin: &str) -> Tools<Caller<Agent>> {
-    let read_source = source.clone();
+fn tools(origin: &str) -> Tools<Caller<Agent>> {
     Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION"))
-        .read_tool(
-            "items.get",
-            "Item detail: title, market summary, listings sorted by price, and buy offers.",
-            move |_: Caller<Agent>, input: ItemId| {
-                let source = read_source.clone();
-                async move {
-                    let item = source.item(&input.id).await.map_err(ToolError::internal)?;
-                    // The cached item, written where it is: no copy.
-                    item.ok_or_else(|| ToolError::Invalid(format!("no item {}", input.id)))
-                }
-            },
-        )
         .from_route::<items::Item>()
+        .from_route::<api::ItemJson>()
         .ui(Ui::view("item", origin, views::ITEM_APP, views::item_app_document(Msg::default())).title("Item").shows("items.get"))
 }
 
@@ -1025,7 +1009,7 @@ mod tests {
         corten::types::Types::new()
             .components(views::COMPONENTS)
             .components(views::ITEM_APP)
-            .tools(&tools(Source::demo(), "https://cards.example"))
+            .tools(&tools("https://cards.example"))
             .sync(concat!(env!("CARGO_MANIFEST_DIR"), "/types/app.d.ts"));
     }
 
@@ -1641,7 +1625,7 @@ mod tests {
         assert_eq!(get["name"], "items.get");
         assert_eq!(
             get["inputSchema"],
-            json!({ "description": "Which item, for `items.get`.", "properties": { "id": { "description": "Item id, like item_17.", "type": "string" } }, "required": ["id"], "type": "object" })
+            json!({ "additionalProperties": false, "properties": { "id": { "description": "Item id, like item_17.", "type": "string" } }, "required": ["id"], "type": "object" })
         );
         assert_eq!(
             get["outputSchema"],
@@ -1740,6 +1724,15 @@ mod tests {
         let item = fixture().item("item_9").await.unwrap().unwrap();
         assert_eq!(text, serde_json::to_string(&*item).unwrap());
         assert!(body.contains(&format!(r#""structuredContent":{text}"#)), "{body}");
+        let unknown = json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "items.get", "arguments": { "id": "nope" } } });
+        let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), unknown)).await.2).unwrap();
+        assert_eq!(res["result"]["isError"], true, "{res}");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope", "{res}");
+        let missing =
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "items.get", "arguments": {} } });
+        let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), missing)).await.2).unwrap();
+        assert_eq!(res["result"]["isError"], true, "{res}");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: missing argument `id`", "{res}");
     }
 
     #[tokio::test]
@@ -1755,7 +1748,10 @@ mod tests {
         assert_eq!(body, serde_json::to_string(&view).unwrap());
         assert!(body.contains(r#""title":"Pika <Promo> & \"Friends\"""#), "{body}");
         let res = app.get(&api::ItemJson { id: "nope" }).header(header::ACCEPT, "*/*").await;
-        assert_eq!((res.status(), res.text()), (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404}"#));
+        assert_eq!(
+            (res.status(), res.text()),
+            (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404,"detail":"no item nope"}"#)
+        );
     }
 
     #[tokio::test]
