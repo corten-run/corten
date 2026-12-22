@@ -2782,6 +2782,7 @@ rules something out.
     plan may reuse the request header storage, but a larger map is not retained for an idle
     connection. A page never loses its document security headers or deadline. A last-stage pass
     may copy the same compiled scope lines only for its closed eligible answer shapes.
+
     **Accepted costs and limits.** The four `without` words are retained because their placement
     medians were wins: `allowed_origins` -14.34% (upper bound -13.55%), `deadline` -1.77%
     (upper bound -1.35%), `compression` -1.09% (upper bound -0.85%) and `error_pages` -1.25%
@@ -2804,40 +2805,711 @@ rules something out.
     [The earlier Choice 28 text at the immutable measured commit](https://github.com/corten-run/corten/blob/928ec03291fb177c41103ba9617edd229735cccc/docs/design.md#L2719-L5051)
     holds the run history, including superseded experiments and per-pull measurements.
 
-    Stands on: measured (the latest planned read and write comparisons and wire checks at
-    `3c31079f59`, `c1a4a3c0c6` and `c20f3f19c5`, against the named bases, show the current plan's
-    byte equality and its instruction and allocation changes); measured (the route-stack and
-    four-word placement evidence at `9e94ca2fc6` against `e5d11d62f9`, with the maintainer's
-      decision in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)); measured (the latest
-    planned future-size and placement checks at `4fb7969c53` and `37aa37beb0`); platform (the
-    browser header observation in Chromium 160, Firefox 162 and WebKit 27.2 with Playwright
-    1.66.0); reasoned (typed route declarations, compile-time reader bounds and the single stage
-    order prevent an omitted context or a second policy path); value (correctness and security
-    precede the accepted request-path savings).
+    The current measured decisions are these. The private API policy block is deferred only when
+    its lines and bytes match the staged answer, with `get-own` falling from 14,835 to 13,935 and
+    `post-own` from 16,911 to 16,010 at `1ab95860a0`, at the cost of one allocation
+    in each body-box case. Filling the original box at `aaea555e44` lowered `get-own` from
+    13,941 to 13,838 and `post-own` from 16,017 to 15,914, each with one fewer allocation;
+    the plain body box is 40 rather than 32 bytes. The page document block saves 2,485 instructions
+    on `page` at `8953ae2692`, with all 36 answers byte-identical and no allocation
+    increase. A page scope's block for other answers saves 1,740 on `close` at `7e24a4b13c`
+    and about 1,765 on its other buffered answers; the document answer is 14 to 18 instructions
+    dearer. The settled block saves 309 on `get` at `ed6b20cebf`, 311 on JSON, 299 on
+    text and 298 on close, with the largest rise 0.17%. The coding-offer and caller block saves
+    2,874 on `page-browser`, 2,162 on `text-browser`, 1,747 on `get-browser` and
+    3,059 on a signed-in page at `3c31079f59`; the largest rise is 175 instructions, 0.499%,
+    for a signed-in page with `Set-Cookie` and no coding offer. Compression's `Vary` block
+    saves 375 on `get`, 385 on text, 373 on JSON and 391 on close at `c20f3f19c5`, with
+    a 0.16% maximum rise and no allocation change. These blocks were retained instead of a second
+    policy path because their native and staged bytes, order, marks and nonce behavior are checked
+    by the named wire tests; the lifted-exclusions prototype at `f6a9b9fd37` failed on a held
+    event stream and was rejected.
 
-    Revisit when: a planned handler can fail on its own; a write stage other than host and
-    same-origin runs before a planned handler; a stage reads credentials for an answer without a
-    `Cache` mark; another reader or answer enters the fixed response path; scope lines or the
-    admitted fields change; a planned answer differs in bytes or policy from the staged answer;
-    an app needs a step at a stage the tuple cannot reach; or a stage's saving falls inside the
-    spread of alternating rounds. Revisit the four-word list if a route needs another omission,
-    if one of the four no longer wins its declared placement margin, or if a word would remove a
-    document's security headers or deadline. Revisit `unstaged` if it exceeds its instruction
-    bound, its host or prefix analysis is wrong, its API failures are not shaped consistently,
-    its security floor changes, or a route can reach a protected prefix. Revisit scope resolution
-    if matchit 0.9.2 changes, a derived route can put text before a parameter, a catch-all or
-    parameter crosses a prefix incorrectly, or `can_match_under` disagrees with the router.
-    Revisit planned header holding if a non-Corten connection is served by a plan, a held head
-    saves fewer than about 1,000 instructions, or costs an unheld request more than about 50.
-    Revisit a planned future when its size test fails or a plan reads the request after the
-    handler takes it. Revisit policy deferral when the native and staged bytes, order, marks or
-    nonce differ, when a later stage reads a deferred field, or when the saving falls below its
-    named bound. Revisit the tag shortcut if the eligible coding or validator rule changes.
-    Revisit the request-path budgets when a named row exceeds +0.5%, the unstaged route exceeds
-    about 100 instructions over its baseline, an area or catch-all adds more than its recorded
-    bound, or a new measurement cannot separate framework work from the control. Revisit the
-    plan if compression, CORS, credentials, cache policy, body readers, answer classes, browser
-    header spellings, HTTP framing, or a future layout changes any premise above.
+    The held-lines and head-note design keeps a planned head's fields out of the request map only
+    while the guarded synchronous call needs them. It saves 106 on `json-read-host`, 755 to
+    3,809 on planned reads, 211 to 692 on planned writes, 608 on `post` and 838 on
+    `post-chunked`, with at most 49 instructions on an unheld request and no idle-memory rise
+    at `5c931ffa3b`. Holding every head failed the placement margin, so mixed connections hold
+    no head. The note's `SITED` and `CODED` marks are required for same-origin and coding
+    decisions; `Expect`, `Origin`, `Range`, `If-Match`, `Upgrade`, and the WebSocket
+    names return to `http` if classing stops. The one-pass last stage saves 450 text and 312
+    API instructions at `fad2caf29`; it is rejected if bytes or marks differ, or if it saves
+    under about 150. The tag lookup saves 565 on `text-browser` at `10bfc8a21`. The host
+    check's first-line look is retained because HTTP requires the refusal; its measured changes are
+    19 to 60 instructions for later or missing `Host` and 84.5 to 285.6 for any-host apps.
+    The unstaged HSTS block retains the no-store and security floor, and its measured no-store cost
+    is 11 instructions, bringing the about-100 bound to about 109.
+
+    Stands on: reasoned (a reader cannot supply a setting its stage did not install.
+    `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
+    with a signal without scope settings. It checks that readers that need missing context log
+    the reason and return an unshared 500, and that an optional upgrade still accepts a request
+    that offers no switch); reasoned (the native read plan uses the handler's concrete reader and
+    return types, the existing route-to-scope resolution and an uninterrupted path to the native
+    writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
+    instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
+    JSON answer to an HTTP/1.1 GET carrying only `Host: localhost`. Both depths took 9 allocations
+    instead of 14. Callgrind, one kept connection,
+    two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
+    replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured (fixed text at `8b83b996a` against `083efaac0`, [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/48928971502/job/150547401533),
+    Callgrind 3.26.0 and rustc 1.100.1. The run passed as counted: `text-planned` went from 15,133
+    to 10,087 instructions per request (-5,046, -33.344%) and from 12 to 7 allocations and frees.
+    The Cookie fallback went from 15,688 to 15,723 (+35, +0.223%) with 12 allocations and frees
+    in both builds. `get`, `post` and `get-browser` each added one instruction, `get-10` added two,
+    `page` was unchanged and `page-browser` saved one. All other allocation counts were unchanged,
+    and the remaining instruction changes were between -0.127% and +0.055%. Both builds gave the
+    same wire answers in all 91 slots (69 distinct configurations), with `Date` and non-static
+    `ETag` masked. Allocator-live growth over 5,000 idle connections was unchanged in all six
+    readings: 22,621,024 bytes before any byte, 35,338,400 after one request, and 35,978,400 after
+    three browser requests, in both probe modes. The archived probe grew from 6,373,312 to
+    6,455,752 bytes (+82,440, +1.29%). The build steps took 84 and 74 seconds, single timings,
+    not a build speed claim. The request counts do not measure cycles or throughput);
+    measured (the release `staged_page_future_sizes`: 2,464 bytes for the stage, 760 for the
+    handler and 240 for the request on both revisions in the paired local check. The
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
+    confirmed those sizes on the test merge);
+    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind 3.24.0, rustc
+    1.100.1, release, `b48f5aaab3` against `0c7febe72e` after the planned text read merged, three
+    windows of 1,000 requests per build and case, one kept native HTTP/1.1 connection at depth
+    one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 14
+    captured replies were byte-identical between the builds after masking `Date` and `ETag`.
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,299 instead of 15,223
+    instructions (-25.8%), a head constructed from the deploy guide's nginx recipe 12,375 instead
+    of 16,245, and the Firefox `read()` head with its encoding offer replaced by `identity` 18,003
+    instead of 21,335: 7, 8 and 7 allocations instead of 12, 13 and 12. Those allocation counts
+    hold while the decoded head fits a staged answer's twelve header slots, so up to twelve lines
+    with `Host`. The `json-read-wide` head, fifteen admitted names after `Host` on the kept
+    connection, was counted at `1c81645ad2` against the same base, the same way: 21,867 instead
+    of 25,415 instructions (-14.0%) and 13 allocations instead of 18. Each of its planned answers
+    leaves the larger map with its request, so the next request is decoded into a new map, as
+    after a staged answer: both paths take six allocations more than for curl's head. That count
+    reproduced the other rows here within one instruction at the candidate and three at the base.
+    The `Host`-only control, planned in both builds, took 9,625 instead of 9,602, and
+    `text-planned` 9,999 instead of 9,976 (+23 each, +0.24%), for the inlined field scan's wider
+    planned method and the check of the decoded map's room; the scan is inlined into each planned
+    handler's method, so every planned route carries its own copy. Node 24.22.1 `fetch`, Firefox
+    159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed staged, taking
+    15 instructions more each (+0.08%, +0.07%, +0.07%). The planned text route's Cookie fallback
+    took 15,052 instead of 15,003 (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which
+    the scan declines on its last name, 16,189 instead of 16,111 (+78, +0.48%), with 13
+    allocations in both. At the previous head `d1aa0da232`, counted the same way, the scan looked
+    up `Accept`'s value before reaching the declining name: that head took 16,379 (+1.66%) and
+    the Cookie fallback 15,070 (+0.45%).
+    Reading every name before any value took the late decline to 16,232, and inlining the scan
+    into the planned method, which saved a call's registers, to the figure above. An earlier head
+    took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
+    `pipeline` and `page-browser` moved by at most one instruction, and no other allocation count
+    changed. The release `staged_page_future_sizes` reads 2,168 bytes for the stage on both
+    revisions, and 2,832 in a debug build: the planned stages' coding offer is a zero-sized type
+    for the ordinary stages (the previous head recorded 2,176, for an optional offer every stage
+    future held). The handler's future is 760 bytes and the request 240 on both. The probe grew
+    from 6,475,864 to 6,491,560 bytes (+0.24%).
+    These are instruction counts on those heads, not a latency or throughput claim);
+    measured (callgrind, release, five runs each, on a bench binary that is not in the
+    repository, against main `9200aae4`: a request in an area with a pass-through middleware,
+    one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
+    outside that area 19,909 to 19,913 against 19,706, which was then a scan of the areas'
+    prefixes on every request and since
+    [#1213 The stages find a request's area by its path in six prefix tables after the router has already matched its route](https://github.com/corten-run/corten/issues/1213)
+    is paid only where the route can match under one (measured below); an app whose areas and
+    APIs have none runs Corten's own code within 18 instructions of before, while its whole
+    request rose from 19,696
+    to 19,976 to 19,988 in the allocator with the same allocations, so the same layout effect may
+    be in the request outside the area); measured (callgrind, release, the same JSON handler
+    answering `Media`, a request counted as the run of 1,200 less the run of 200 over 1,000, five
+    runs each, this change's request path, the staged variants alternating with main `c65c10ec`,
+    median and range: with jemalloc an unstaged route 8,479 instructions a request in all five
+    runs, 8,537 in an API's module, the same handler through the stages 21,220 (21,218 to 21,228;
+    main 21,307, 21,300 to 21,317), a staged route beside an unstaged one 21,252 (21,245 to
+    21,265), an API request 15,725 against main's 15,813, its 404 14,106 against 14,082 and a
+    page's 404 19,991 against 19,996, and a plain axum router 7,559; with glibc's allocator an
+    unstaged route 9,537 (9,531 to 9,539), 9,589 in an API's module, and a plain axum router
+    8,635. Before the host check (`stages = bare` at `3452790a`) the same route was 7,985 (7,984
+    to 7,986) with jemalloc and 9,040 with glibc, and with the host check and the API's JSON in
+    a `route_layer` 9,230; the 494 the host check adds is mostly its read of `Host` and the
+    match against the app's names (`security::named`, about 400 in the profile)); measured
+    (callgrind, release, five runs each, the same handler on Corten's router at `373a10f9`:
+    unstaged 6,932 with jemalloc and 7,745 with glibc in every run, against 7,099 and 8,117 for a
+    plain axum router in the same build); measured (callgrind, release, jemalloc, five runs each
+    alternating with main `31de4268`, a request counted as the run of 1,200 less the run of 200
+    over 1,000 by `tests::what_a_request_in_an_area_costs`, median and range: each route given
+    its scope at `f7d33ce2` against six prefix lookups a request, in an app with two areas (one
+    inside the other) and an API that each set a deadline, a body limit and a middleware, a page
+    in the inner area 23,733 (23,733 to 23,733) against 24,061 (24,061 to 24,061) and the API's
+    JSON 13,647 (13,647 to 13,648) against 13,870 (13,870 to 13,870), and in an app with none,
+    where both are the app's own routes, the same page 18,261 (18,261 to 18,261) against 18,399
+    (18,397 to 18,399) and the same JSON handler 12,957 (12,957 to 12,957) against 13,095 (13,095
+    to 13,095)); measured (callgrind, release, jemalloc, three runs each, both apps in one build at
+    `6ffc316f`, which shares one set of stages among each scope's routes, the same harness: the
+    page in the inner area 23,732.9 (23,731.5 to 23,732.9) against 18,261.3 (18,259.9 to
+    18,261.3) as an app route, 5,471.6 more (5,470.2 to 5,473.0), and the API's JSON 13,647.3
+    (13,647.1 to 13,647.4) against 12,956.9 (12,956.9 to 12,957.0) for the same handler as an app
+    route, 690.3 more (690.2 to 690.5)); measured (callgrind, release, jemalloc, three runs each,
+    the routes counted by segment at `084db982` against `416882fa`, the same harness with its
+    `slug`, `routed` and `rest` targets: a page at `/{slug}` in the app with no areas 18,406.4
+    (18,406.4 to 18,407.8) against 18,520.7 (18,520.7 to 18,520.8), 114.4 fewer, now 145.4 over
+    the same page at a fixed route, 18,261.0; in the app with areas, where `/{slug}` can match
+    `/shop` and still looks its scope up by path, 18,740.7 against 18,740.8; and there a page an
+    app `/{*rest}` answers outside every area 19,236.7 (19,236.6 to 19,238.3) against 18,569.8
+    (18,569.7 to 18,569.8) at `/elsewhere/item`, 667.0 more in both builds; every other target
+    within 0.1 of before); measured (callgrind, release, five runs each, the same
+    handler through its lane at `bfa20380`: 7,003 with jemalloc in every run and 7,068 in an
+    API's module, against 6,932 and 6,982 with its checks in its handler at `8ddeaea2`, and 7,085
+    for a plain axum router in both builds; 7,812 and 7,879 with glibc, three runs, against 7,745
+    and 7,797, and 8,099 for a plain axum router in both); reasoned (every route the router holds
+    has whole-segment parameters, which is what keeps the segment count independent of matchit's
+    version: `#[derive(Route)]`'s `parse_path` refuses text before a parameter, an area's and an
+    API's routes are held to `route::route_shaped` when the app compiles, and text after a
+    parameter is stripped before the router holds the path (`suffixed`); a `Route` written by hand
+    and given to the hidden `Routes::__route` can put text before one, and the count follows
+    matchit 0.9.2 for that too; such a route can also meet 0.9.2's order-dependent conflict,
+    a known limit [Choice 48](#choice-matchit) records); platform (matchit 0.9.2, exactly pinned by
+    [Choice 48](#choice-matchit), read in `tree.rs`: a parameter takes at least one byte after
+    any text before it and before any suffix, a segment holds one parameter, and a catch-all
+    takes the nonempty rest of the path. Corten still strips suffixes before insertion, so
+    0.9's tightened prefix/suffix conflicts do not change the shapes its macros insert.
+    `Router::new` still reports every insertion error with the rejected path and matchit's
+    conflicting route. The count now refuses empty parameter values, including a hand-written
+    `/corten{x}/{b}` against `/corten/`. It is not exact: a static route beside a route may
+    answer first the paths it counts. `tests::url::can_match_under_never_says_no_where_matchit_matches`
+    checks the count against 0.9.2 and requires every tested route to insert); measured (callgrind,
+    release, three runs each, every run the same, an uncommitted variant of `fa0b1525` whose
+    `laned` adds the headers as it takes the handler's answer: 7,022
+    and 7,083 against 7,003 and 7,068); measured (callgrind, release, three runs each with
+    jemalloc and with glibc, every run the same, step 4 at `5548c97a` against step 3 at
+    `67e7f5f5`, in the harness with the control (the same numbers on the uncommitted tree before
+    review): an unstaged route 7,030 against 7,019 and
+    7,076 in an API's module against 7,065, a `service_fn` with no framework 3,190 in both, a
+    plain axum router 7,059 against 7,092; with glibc 7,834 against 7,823, 7,882 against 7,871,
+    3,568 in both, and 8,073 against 8,106; the harness built before the control, two runs each:
+    7,022 against 7,012 and 7,073 against 7,063); measured (callgrind, release, jemalloc, a
+    request counted as callgrind's collection over 1,000 requests on one connection after 240 it
+    does not count, a bench app the repository does not hold, the host check with HTTP's refusals
+    at `5c7b006dc` against main `c46092aeb`, against main built a second time as the control and
+    against the head before its reader of a `Host` no name holds was changed, `68057e40d`, the
+    four builds counted one after another for each request and that three times, the build that
+    goes first moving on by one each time, median and range; with `Host: localhost:8080` the
+    first line in an app that names its hosts: an unstaged route 12,885 (12,883 to 12,886) against
+    13,011 (13,009 to 13,012), the control 13,011 and the earlier head 12,911; a `GET` through
+    the stages under an API 19,052 (19,049 to 19,057) against 19,176 (19,176 to 19,181), the
+    control 19,176 and the earlier head 19,084; the same with a browser's seven lines after
+    `Host` 24,593 (24,589 to 24,597) against 24,718 (24,714 to 24,724), the control 24,718 and
+    the earlier head 24,624; its `POST` 23,729 (23,727 to 23,758) against 23,851 (23,845 to
+    23,883), the control 23,850 and the earlier head 23,758; and a 12 KB page 43,438 (43,433 to
+    43,441) against 43,528 (43,526 to 43,532), the control 43,526 and the earlier head 43,468;
+    with `Host` after an `Accept` line, the unstaged route 13,616 (13,613 to 13,620) against
+    13,597 (13,595 to 13,600), the control 13,598 and the earlier head 13,634, and the `GET`
+    19,813 against 19,796, the control 19,797 and the earlier head 19,847; with `Host` the last
+    of a browser's eight lines 18,472 (18,469 to 18,476) against 18,423 (18,415 to 18,424) and
+    24,825 against 24,771, the control 18,417 and 24,772 and the earlier head 18,497 and 24,856;
+    in an app that answers to any host (`HOSTS=*`) with `Host` first 12,820 against 12,709 and
+    18,989 against 18,876, the control 12,707 and 18,874 and the earlier head 12,886 and 19,060,
+    and there with `Host` last of eight 18,407 against 18,096 and 24,759 against 24,447, the
+    control 18,095 and 24,447 and the earlier head 18,472 and 24,830; every one of these thirteen
+    answers the same bytes in the four builds, its `Date` and `ETag` masked; in process,
+    `tests/router_cost.rs`, whose requests have no `Host`, a request counted as the run of 1,200
+    less the run of 200 over 1,000, the same four builds in turn three times, every run within 2:
+    an unstaged route 5,391 against 5,331, a parameter route through the stages 12,254 against
+    12,203 and an unknown URL's 404 17,096 against 17,075, the control 5,331, 12,203 and 17,074
+    and the earlier head 5,385, 12,254 and 17,097. Over a socket the run of 1,240 requests less
+    the run of 240, which the counts before these were, differed between two counts of one build
+    by up to 207 on the machine these were taken on, which other work shared, so a request was
+    counted as said; a build counted that way three times over was within 2. A build of
+    `5c7b006dc` whose reader finds the line and reads none of its bytes, counted in turn with it
+    twice, for what the read itself costs: 34 and 36 more than main in an app that answers to any
+    host with `Host` first, and 235 with it last of eight. Readers of a `Host` no name holds,
+    each counted alone (the run of 2,000,000 calls less the run of 1,000,000, a call's
+    instructions for `localhost:8080`, for `shop.example` and for a name of 33 bytes; the
+    earlier head's and the one kept counted twice, the same each time, the others once): the
+    earlier head's, the colon searched for from the end and the name a byte at a look, 144, 175
+    and 427; the port taken off the end and the name four bytes at a look, which is kept, 93, 74
+    and 147; eight at a look 91, 82 and 136; every byte's look joined, with no branch for a byte,
+    104, 85 and 164; one pass from the start to the port's colon 131, 107 and 254; a look at each
+    byte from the end by its kind 126, 99 and 204; and eight bytes at a look as one word with no
+    table, for lower-case letters, digits, `-`, `.` and a port, the table's reader for any other
+    value, 134, 123 and 203. No control that shares no code with Corten was counted. Names
+    an app holds other ways were counted only at `c4c19eee5`, which still scanned the target, each
+    build's runs together and not in turn: a name under `localhost`, a listed name and a subdomain
+    of one cost 4 to 51 fewer than on main with `Host` first. The counts from here to the end of
+    this entry are by the earlier method, a request counted as the run of 1,240 less the run of
+    240: each is set against the main or the head counted beside it, given here where one was
+    recorded, and not against the counts above. Designs of the same change tried before this one,
+    three runs each and the median, the `GET` and the unstaged route, against main `3aee8a5db`: a
+    request the server read known by a thread-local set around the router's call 19,243 and 13,052
+    (uncommitted), and by a mark on the request's body 19,215 and 13,023 at `58d81af93`, which a
+    layer of the app's that replaces the body loses, main beside these two 19,152 (19,136 to
+    19,153) and 12,966 (12,965 to 12,966); by the mark it has now with the headers searched for
+    `Host` on every request 19,207 and 13,015 at `0b82b0dca`, with no count of main recorded
+    beside it; and with the scan of the request-target this change no longer has, 19,107 and
+    12,915 at `c4c19eee5`, main beside it 19,152 (19,151 to 19,152) and 12,953 (12,952 to 12,965),
+    its unstaged route counting 12,952 to 12,954 in some runs and 12,965 to 12,967 in others.
+    Tried at `31212aa1d` for an app that answers to any host, counted in turn with it and with
+    main `430e1ac1f` (`31212aa1d` then 12,843 and 19,034 against main's 12,666 and 18,850 in such
+    an app with `Host` first, and 12,870 and 19,061 against 12,966 and 19,152 in one that names
+    its hosts), and not kept: the value read once from its start for every app, with no search for
+    the colon, which took 28 to 41 from such an app's request with `Host` first (12,802 against
+    12,843 and 19,006 against 19,034) and added 23 to 25 to every request of an app that names its
+    hosts, which reads nothing of a name it holds as written (12,894 against 12,869, 19,083
+    against 19,060, `31212aa1d` in that count); the same read for such an app alone, 13 to 23
+    fewer in one count and none in the next; and the later lines read in turn for `Host` in place of
+    the hashed search, which took 70 to 80 from a request with `Host` second and 18 from one with it
+    last of eight and added 12 to every request with it first, or, held out of line, added about 80
+    to one with it last of eight); measured (callgrind, release, jemalloc, rustc 1.100.0 and
+    valgrind 3.24.0 on Debian 13, a request counted as callgrind's collection over 1,000
+    requests on one keep-alive connection after 240 it does not count, a bench app the
+    repository does not hold, `Host: localhost:8080` first, after an `Accept` line and last of a
+    browser's eight, the any-host reader at `b52f57475` against its base `fca4ccd58`, main
+    `ba6a7fe56` and main built a second time as the control, each built from the same path, the
+    four counted one after another for each request and that three times, median, every build's
+    three runs within 2 of each other and the control within 1 of main: an unstaged route in an
+    app that answers to any host 11,352, 12,081 and 16,989 with `Host` first, second and last of
+    eight, against the base's 11,379, 12,109 and 17,015 and main's 11,267, 11,854 and 16,703;
+    in one that names its hosts 11,434, 12,163 and 17,070 against 11,443, 12,172 and 17,079 and
+    main's 11,567, 12,154 and 17,025; a `GET` through the stages in an app that answers to any
+    host 16,637, 17,507 and 22,795 against 16,655, 17,525 and 22,814 and main's 16,553, 17,281
+    and 22,511; in one that names its hosts 16,718, 17,588 and 22,876 against 16,720, 17,590 and
+    22,878 and main's 16,855, 17,583 and 22,835; allocations the same in the three builds, 13.64
+    a request at the unstaged route and 18.60 through the stages with `Host` first; in process,
+    `tests/router_cost.rs`, the run of 1,200 less the run of 200 over 1,000, the three in turn
+    three times, every run within 1: an unstaged route 5,387 against 5,392 and main's 5,332, and
+    the parameter route through the stages 11,764 against 11,764 and 11,716. No cycles were
+    counted, and no control that shares no code with Corten); measured (callgrind, release, three runs each, the stages written as combinators
+    on Corten's router, an uncommitted variant of `8ddeaea2`: 92 to 367 instructions more a
+    staged request with jemalloc and 16 to 298 with glibc); measured
+    (callgrind, inclusive counts by function, jemalloc, one run each, the bench binary at
+    `3452790a`: of the 13,266 instructions the stages add to a request, the tag's hash and body
+    read 3,494, the security headers 2,371, and the error page's plumbing, the signal and the
+    boxed future most of the rest); measured (callgrind, release, the same request path, on an
+    uncommitted variant of main `c65c10ec` with the stages written as combinators on axum's
+    router, which the repository does not hold: about 200 to 360 instructions a request fewer
+    than main with glibc's allocator, about 200 to 263 more with jemalloc); measured (the lean
+    catalog lane at `229b1e928`, one binary with switches to turn stages off, `perf stat` on the
+    server pinned to one CPU and `wrk` with 64 connections on three others, 500 record IDs
+    requested with `Accept-Encoding: identity`, 12 alternated rounds for the stage switches.
+    In cycles a request, user and kernel together: the tag cost 14,003 by the difference of the low quartiles and 16,561 by the difference of the
+    medians, within that one batch (cycle levels are not compared across batches, which drifted by up to 15%);
+    the cache rule cost nothing the rounds could see; all security headers together cost about
+    3,500; the host check, same-origin check, nonce slot, signal and credentials together cost
+    about 5,000. In a separate 14-round batch at the same commit, with the request-based tag
+    rule and the request held once, Corten sending every security header cost 3% more by the low
+    quartile and 9% more by the median of the per-round differences than axum + Maud sending
+    none, and 3% to 10% less than axum + Maud sending the same headers by one middleware.
+    [The stage decision and figures](https://github.com/corten-run/corten/issues/1651#issuecomment-6985183384)
+    and [the tables and method](https://github.com/corten-run/corten/issues/1644#issuecomment-6985178754)
+    give the rounds);
+    reasoned (one place for the app's steps is
+    one order to read, a tuple resolved at compile time costs no box, and a route that needs none
+    of it says so where it is declared); platform (a PDF sent with a sandbox shows in the viewers of
+    Chrome, Edge and Firefox as one sent without it, probed as Last checked says; Safari's is not
+    run, since the repository's WebKit has no PDF viewer, and WebKit's bug tracker records that it
+    showed nothing for one until a fix in December 2024, which was read, not run); bet (apps have an answer anyone may read whose cost the
+    stages would make about 2.5 times as costly, beside pages that need them all; listings-feed's
+    sequence route, which its failover benchmark reads, is the first use, and no app's in
+    production is yet); measured (callgrind, x86-64 Linux release, `catalog-lean` identity GETs:
+    sharing the staged header reads reduced named request-map lookups from 17 to 14, kept three
+    response-map lookups and three request extension inserts, and reduced median instructions per
+    request from 43,274.3 (43,274.1 to 43,275.6) to 42,763.2 (42,762.1 to 42,770.4).
+    A mounted JSON GET with a session cookie kept six named request-map lookups, none for
+    `Authorization`, and went from 35,796.1 (35,794.0 to 35,797.9) to 35,650.6 (35,647.5 to
+    35,654.7) median instructions per request; since `91e193bce` a request under an API no
+    longer has `corten` and `Accept` looked up by the stages, two of those six by reading the
+    code, and the six were not counted again; an `Accept-Encoding` line that is one of three is
+    compared whole and not parsed, and with a browser's headers a mounted API's `GET`, a short
+    text and a 12 KB page cost 1,791, 1,752 and 2,009 fewer instructions at `66fa66c49` than at
+    its base with the first of the three lines, and 993, 954 and 1,212 fewer with curl's
+    `deflate, gzip, br, zstd`, which is not one of them, callgrind over a socket, three runs a
+    case); platform (the three lines are the ones Playwright 1.66.0's Chromium 160, Firefox 162
+    and WebKit 27.2 sent on Linux, over HTTP and HTTPS: `gzip, deflate, br, zstd`,
+    `gzip, deflate, br` and `gzip, deflate`; Playwright's WebKit on Windows sends
+    `deflate, gzip, br` ([Choice 32](#choice-stream-coding)), which is not in the list and is
+    parsed as before; Safari was not tried); bet (the line reaches the app as the browser sent
+    it; behind a proxy that rewrites `Accept-Encoding` the list matches nothing and a request
+    pays its three comparisons before the parse, which was not checked behind one); bet (most
+    requests reach the app with `Host` their first header line, where RFC 9110 7.2 says a user
+    agent should write it: Playwright 1.66.0's Chromium 160 and Firefox 162 on Linux write it
+    first, a navigation and a `fetch` alike, and so does curl 8.5.0; its WebKit 27.2 there
+    writes it later (sixth or seventh), so its requests, and any behind a
+    proxy that writes its own lines first, pay the search they paid before and a look at each name
+    before `Host`, the 17 to 54 counted when 1.65.1's WebKit wrote it seventh and tenth; Safari and a proxy that writes its own lines were not
+    tried, and nginx as the deploy guide sets it up writes `Host` first);
+    measured
+    (the one pass at the last stage, callgrind, release, jemalloc, `fad2caf29` against main
+    `c9666dc96`. Over one keep-alive connection to a benchmark app the repository does not
+    hold, 1,240 requests less 240 over 1,000, the median of three counts, two rounds of each
+    build, before and then after: a short text from a route under an API 19,171 and 19,170,
+    then 18,855 and 18,861; the same answering a `POST` 24,042 and 24,054, then 23,734 and
+    23,735; a short text from a page scope 18,071 and 18,078, then 17,631 in both; the first
+    and the third with a browser's request headers 24,716 and 24,709, then 24,395 and 24,390,
+    and 26,737 and 26,743, then 26,288 and 26,290; a 12 KB page, which does not take the pass,
+    43,500 and 43,501, then 43,506 and 43,512, and compressed for a browser 221,963 and
+    221,962, then 221,980 and 221,981; allocations a request the same in every case. In
+    process with `crates/corten/tests/router_cost.rs`, three runs each: text from a route with
+    a parameter 10,694 to 10,244, text under an API 8,207 to 7,895, text answering a `POST`
+    11,075 to 10,625, and the 404 page, which does not take it, 15,322 to 15,343; with glibc
+    12,207 to 11,716, 9,518 to 9,155, 12,682 to 12,235 and 17,078 to 17,105); measured
+    (the tag of an answer that took the pass, made without a search of its lines,
+    `bench/request-cost` at `10bfc8a21` against main `e87ad02da`, instructions a request, the
+    median of three counts, valgrind 3.24.0 and rustc 1.100.0: `text-browser`, the kit's one
+    case that takes the pass and is tagged, 25,840 to 25,275, 565 fewer; the staged cases that
+    take the pass and are not tagged one more, which carries that the pass was taken to the
+    stage after it, three of them two more at a median (`get` 18,352 to 18,353, `post` 22,834
+    to 22,835, `text` 17,193 to 17,194, `get-browser` 23,892 to 23,893); `page`, which takes
+    neither, 33,214 to 33,215 and `page-browser`, tagged after a search as before, 211,828 to
+    211,836; the unstaged cases within one; allocations a request the same in all 19 cases
+    and idle memory no higher. A scope is 336 bytes before and after, with each of its other
+    fields at the offset it had and the new byte beside `own` (x86-64 Linux, rustc 1.100.0,
+    all features; without the `types` feature a scope is 328 bytes with the byte, `own` at 320
+    and the byte at 321, read on the change alone; `a_scope_s_layout` in
+    `crates/corten/src/router.rs` holds the size for each and that the byte is in `own`'s
+    word). How the search is compiled decides more than the change does on a tagged
+    page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
+    reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
+    there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
+    `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
+    respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
+    test profile);
+    measured (deferring the native API policy at `1ab95860a0` against `438f3c461b`:
+    [Request Cost](https://github.com/corten-run/corten/actions/runs/49060307598/job/150920122300),
+    median of three counts, fell from 14,835 to 13,935 instructions a request on `get-own`
+    and from 16,911 to 16,010 on `post-own`. Replacing the body box to hold a shared policy
+    reference raised allocations from 12 to 13 and 14 to 15 respectively);
+    measured (filling a slot in the original box at `aaea555e44` against `9c1f109edc`:
+    [Request Cost, kept connections](https://github.com/corten-run/corten/actions/runs/49096529424/job/151026215555),
+    median of three counts. `get-own` fell from 13,941 to 13,838 instructions a request and
+    from 13 to 12 allocations; `post-own` from 16,017 to 15,914 and from 15 to 14. The plain
+    outgoing whole body reserves an optional index even when it never defers: a 40-byte box
+    instead of 32 on x86-64 Linux in release builds. `text` rose 26 instructions (+0.17%),
+    `page` 8, `json` 28 and `text-browser` 26, with no change in allocations on those four.
+    Deferral fills the slot once. The native writer borrows the compiled lines from the same
+    router dispatch that assigned the index at startup, never from a lookup by request path
+    or a table shared between apps);
+    measured (buffered compression reusing scope defaults, `bench/request-cost`,
+    `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
+    15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
+    saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
+    `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
+    all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510));
+    measured (deferring a page document's lines, `bench/request-cost`, `8953ae2692` against
+    `282ab54baa`, Callgrind 3.24.0, rustc 1.100.1, median of three counts: `page` went from
+    31,096 to 28,611 instructions a request, 2,485 fewer, and `prefill-f32` and `prefill-f64`,
+    whose pages are deferred too, saved 2,483 and 2,484. Answers that decline cost a little
+    more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
+    `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
+    rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
+    were byte for byte the same with `Date` masked. Hosted Request Cost on `f88028ae9b` against
+    `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
+    +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
+    `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
+    no allocation rising and all 114 slots the same);
+    measured (a page scope's other answers given its lines as one block, `bench/request-cost`,
+    `7e24a4b13c` against `1f5d4287cd`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50819131940/job/156861897089),
+    Callgrind, rustc 1.100.1, median of three counts: `close`, a page route's short text on a
+    connection that closes, 20,312 to 18,572 instructions a request, 1,740 fewer; the scope's
+    other buffered text, JSON and media answers about 1,765 fewer each; the page's document,
+    which already took its block, 14 to 18 more; no row above +0.112% (`cookie-path`, whose
+    `Set-Cookie` leaves it to the stages), no allocation or idle reading rising, and every
+    answer the same but for the build's shell key); reasoned (a page scope's block holds no
+    per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
+    taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
+    is still drawn and written for each request that takes one);
+    measured (an answer's `Cache-Control` in its scope's block, `bench/request-cost`, `ed6b20cebf`
+    against `c597889dd2`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50914208348/job/157187043700),
+    Callgrind, rustc 1.100.1, median of three counts: `get` 12,442 to 12,133 instructions a
+    request, 309 fewer, `json` 311 fewer, `text` 299 and `close` 298, `get` and `text` sixteen at
+    a time 308 each; the largest rise in 131 rows 0.17% (`pipeline-hsts`, 13 more), `screen-json`,
+    whose own `Vary` keeps `Cache-Control` in its map, 19 more, and no allocation or idle reading
+    rising);
+    measured (the same, a local count of one window of 1,000, `6aae965c9e` against `c597889dd2`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 308 fewer, `json` 311, `text` 299 and `close` 361,
+    63 more than the hosted count saw, `get` and `text` sixteen at a time 304 and 262; `page`,
+    whose document keeps `Cache-Control` in its map, 10 more);
+    reasoned (a scope's `Cache-Control` is Corten's own default: `Applied::lines` settles an
+    answer with no header, to which `cache::settle` adds `private, no-cache` or, under
+    `Policy::without_default_cache_control`, nothing);
+    reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
+    stage does not run for it, the tag stage and compression are given what it says
+    (`cache::BesideATag`, `compress::BesideCoding`), a scope that names origins has no block, and an
+    outer layer, access logging or `corten dev` turns every block off);
+    measured (a coding offer's answer and a caller's given their scope's block, `bench/request-cost`,
+    a local count of one window of 1,000, `3c31079f59` against `bc3997308a`, Callgrind 3.26.0,
+    native HTTP/1.1: `page-browser` 208,618 to 205,744 instructions a request, 2,874 fewer,
+    `text-browser` 2,162 fewer (9.8%), `get-browser` 1,747 fewer (9.0%) and `page-caller-browser`,
+    a signed-in page, 3,059 fewer. An answer that took its block before pays for `Owing` and the
+    last step: `get` 41 more (0.35%), `text` 39, `json` 38 and `page` 52 (0.19%). `page-304-browser`
+    pays 51 (0.07%) and `page-public` 21; planned and unstaged answers none. In 36 cases the kit
+    does not have (tags named, `HEAD`, errors, held event streams, callers' text, pages with a
+    `Set-Cookie`) the largest rise is 175 instructions, 0.499%, medians of five windows: a page
+    with a `Set-Cookie` for a signed-in visitor whose client offers no coding, which now tries its
+    scope's block and is refused for that header; the same page for a browser pays 78 (0.04%).
+    Every `GET` and `POST` answer was the same but for the build's shell key. The stage's future is
+    1,992 bytes and the handler's 664, as before);
+    measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
+    `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` fails on a held event stream sent
+    with gzip, whose head has none of its scope's lines);
+    measured (compression's `Vary` in the block, `bench/request-cost`, `c20f3f19c5` against
+    `9419d17454`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50944770637/job/157289159332),
+    Callgrind, median of three counts: `get` 12,127 to 11,752 instructions a request, 375 fewer,
+    `text` 385, `json` 373 and `close` 391, `get` and `text` sixteen at a time 377 and 375; the
+    largest rise in 131 rows 0.16% (`post-long-method-byte-own`, 68 more on a connection of two
+    requests), `get-browser` 18 more and `screen-json` 11; no allocation total changed in 126
+    rows, and five of six idle readings are equal, the sixth 64 bytes more over 5,000
+    connections);
+    measured (the same, a local count of one window of 1,000, `a1706e0758` against `143d508b24`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 376 fewer, `text` 385, `json` 373 and `close`,
+    median of seven, 267; `screen-json`, whose own `Vary` keeps the line in its map, 10 more; in
+    the kit's 126 cases the allocations a request the same, and every answer but for the build's
+    shell key);
+    measured (the same count of the answers the kit has no case for: the largest rise 25
+    instructions, 0.22%, a short text from an app without security headers or a default
+    `Cache-Control`, which has no block to take the line; 10 for an answer with a `Vary` of its
+    own; and 2 for a page scope's short text with gzip offered and for its long text, which is
+    compressed. The kit's `get-browser`, an API's short text with a coding offered, rises by 19,
+    the same in five counts: an API has no tag stage, so its answer reaches compression as one
+    given its scope's lines and the length of its map is read, 12 instructions in
+    `compress::finish`, where the page scope's stops at the test before; the other 6 are the
+    allocator's own periodic work, 55 calls against 53 in the 1,000 requests);
+    reasoned (nothing after `compress::finish` reads such an answer's `Vary`: the router's last
+    step adds only a `HEAD`'s length, the connection reads its `Connection`, length and framing,
+    `route_output` its status, type, challenges and `Retry-After`, and an outer layer, access
+    logging or `corten dev` turns every block off);
+    measured (the text write's hosted count at `703f451667` and its declined writes' local
+    count at `bac5f499d8`, given with the write plan above, and its wire tests against the
+    stages);
+    measured (a coding offer planned in a build without `compress`, given with the admission rules
+    above);
+    measured (a write that offers a coding planned, given with the write plan's counts above);
+    measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
+    connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
+    `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
+    `406` from a page route and a screen's `404`, counted with two cases outside the kit, which
+    carry `Vary` only after the change, 23,604 to 24,025 and 17,453 to 17,886; `json`, `text`
+    and `get-browser` 10 or 11 more (not profiled), `post` 1, `page` and
+    `page-browser` the same; allocations a request the same in all nine);
+    measured (again, with the names added only where a failure is replaced in JSON and given to
+    the answer another client gets in its place, #3532: `3b5bb1d83d` against `34825cb719`, the
+    same way: `screen-json` 18,597 to 17,780; the `406` and the `404` 23,584 to 23,995 and
+    17,438 to 17,861; `json`, `text`, `get-browser` and `page-browser` 8 or 9 more, `page` 3
+    fewer, `post` the same; a screen's `404` page to a browser and to an `Accept: */*` client,
+    two more cases outside the kit, 1 fewer each; allocations a request the same in all eleven);
+    measured (again, after the second review for
+    [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532):
+    a sign-in redirect's `Vary` written as one line, a redirect the error page gives and its
+    plain fallback named, a page route's plain text told a failure without reading its text and
+    `Vary` looked up once, `fc023bf36f` against
+    `34825cb719`, the same way, both built in one directory, with eight cases outside the kit:
+    `screen-json` 18,612 to 17,796; to a data client, the `406` 23,604 to 23,999, a screen's
+    `404` 19,681 to 20,076 and a `without(error_pages)` route's `404` 17,928 to 18,321; that
+    route's plain-text `404` to a browser 21,748 to 22,187; a typed parameter's plain-text `400`
+    to an `Accept: text/plain` client 21,038 to 21,759 (22,100 at `c8c81bf8c8`, which read the
+    text to tell it); the error page's plain fallback when that page fails 35,011 to 35,388; a
+    sign-in redirect to a browser 23,912 to 23,962 (at `1ab20f42c9`, whose second `Vary` line
+    this replaces, 25,311 and 21 allocations against 23,929 and 19 in another build); a screen's
+    `404` page to a browser and to an `Accept: */*` client 1 and 2 fewer; `json`, `text` and
+    `get-browser` 9 more, `post` 1, `page` 2 fewer, `page-browser` 54 more (its count had 268
+    instructions on other threads); allocations a request the same in all sixteen. The rows of
+    `crates/corten/tests/router_cost.rs` at the same commits, glibc then jemalloc, median of
+    three: a route with a parameter 10,473 to 10,492 and 9,879 to 9,898, under an API 7,835 to
+    7,851 and 7,265 to 7,281, a `POST` 10,704 to 10,726 and 10,121 to 10,140, the 404 page
+    16,646 to 16,644 and 16,002 to 16,000, unstaged 4,514 and 4,530 both sides; the 16 to 22
+    more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
+    `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
+    the 404 page 153 and was taken out);
+    measured (the #3536 follow-up at `6c66240834` against main `1f5d4287cd`, the same native
+    request-cost fixture on CPU 0 with Callgrind and three counts per row: the vacant-`Vary`
+    page failures fell by 9 to 12 instructions a request, `page-data-406` 23,978 to 23,969,
+    `screen-data-404` 17,868 to 17,858, and `without-data-404` 17,869 to 17,857, and the
+    plain-text typed-parameter failure fell 24, `rejected-text-400` 21,214 to 21,190. The
+    browser failures, sign-in redirect and ordinary `json`, `text` and `get-browser` rows were
+    unchanged within the count, `screen-browser-404` 28,625 to 28,624, `screen-other-404`
+    23,559 unchanged, `without-browser-404` 28,625 unchanged, `sign-in-browser` 25,585 to
+    25,585, `json` 14,149 unchanged, `text` 13,897 to 13,896 and `get-browser` 19,244
+    unchanged, `page` was 27,135 unchanged and `page-browser` 208,549 to 208,565. The
+    allocations were unchanged on all measured rows. The in-process `router_cost` rows, with
+    the two request windows subtracted and divided by 1,000, were parameter 10,976.116 to
+    10,976.116, API 8,332.033 to 8,332.130 and POST 11,202.995 to 11,202.992, and that fixture
+    has no global allocator and so has no allocation count. The answer files' `Vary` lines were
+    identical, with no duplicate line added, and only generated shell and connection digests differed.);
+    measured (a head's field lines held outside its map behind a planned answer,
+    `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
+    3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
+    the lines above, every one of the 129 instruction rows between -24.78% (`json-read-wide`) and
+    +0.32% (`pipeline` and `pipeline-own`, 16 at a time), the 124 allocation rows the same but
+    `json-read-wide` (9 to 7), the six idle readings unchanged and the native syscall totals of
+    the three cases it reports the same; the record is the tag `evidence/cpu-headers-count-4`,
+    the count at `6b3b19365c` against `3fcc18ca9f` the tag `evidence/cpu-headers-count-3`, and
+    the counts at `aaa1d76b1a` and `1dc8d812aa` against `5c80bf6485` the tags
+    `evidence/cpu-headers-count-2` and `evidence/cpu-headers-count`); measured (holding
+    behind every planned answer missed the placement margin on a connection that alternates a
+    planned read with a page, the plan-2 reading given with the lines above, which is why a
+    connection that mixes holds no head, and plan 3's readings of that connection and of an
+    unplanned request at `aaa1d76b1a`, both within it); reasoned (a held
+    line's value is made a `HeaderValue` only when the map is filled, and the map holds every
+    value the parser admits: `a_field_value_is_admitted_by_the_parser_as_by_the_header_value`
+    puts each of the 256 byte values in a field value, short and long enough for the parser's
+    vector search, and requires the connection's scan (httparse 1.10.1) to accept the head
+    exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
+    reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
+    rather than drop the line unseen); value
+    (one way to do each thing, Value 5, and good defaults with easy overrides,
+    Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
+    for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
+
+    Revisit when: a planned handler can fail on its own (every non-200 is now treated as
+    Corten's own failure), a write stage other than the host and same-origin checks comes to run
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader or answer enters the fixed response path (last
+    met when `String` and `Bytes` joined the write plan and a planned write came to answer text,
+    2026-12-16), its scope's
+    lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
+    planned writer already applies) starts to affect a stage, or a different answer class wins a
+    byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    layer around the app cannot serve it; or a stage with no word (the middleware, the security
+    headers, the cache rule) saves cycles a request under load beyond the spread of alternated
+    rounds when a route goes without it, after taking out the work the request or the route's
+    declaration already shows the answer cannot use, without taking away a document's security
+    headers, or a word's saving falls inside that spread (`compression` and `error_pages`, whose
+    upper bounds did not clear 1%, are read again with the next change to their stage); or a
+    browser the runtime supports shows a PDF sent with a sandbox differently from one sent without
+    it; or no
+    app but listings-feed uses `unstaged` by the next minor release; or an unstaged route costs more
+    than about 100 instructions over 6,943 in the app's routes and 6,993 in an API's module with
+    jemalloc: what it cost with its checks in its handler at `8ddeaea2` (6,932 and 6,982), and the
+    11 that reading a `NoStore` mark added, measured in the app's routes and taken as the same in
+    an API's module, whose lane runs the same `unstaged_headers` (7,003 and 7,068 through its lane,
+    7,030 and 7,076 since step 4), and over what its host check has cost
+    since it refuses what HTTP does not allow (`5c7b006dc`: 19 to 49 for a request whose first
+    header line is not `Host`, and in an app that answers to any host 84.5 with `Host` first and
+    285.6 with it last of eight since `b52f57475`, measured), when a control that shares no code with
+    Corten counts the same in both builds (a plain axum router, 7,085 in both, until step 4; since
+    step 4 a `service_fn` with no framework, 3,190 in both), or the control itself moves between
+    builds by more than the route does, which says the harness no longer separates them; or, in
+    one build of `tests::patches::what_a_request_in_an_area_costs` with jemalloc, a request in its app
+    with two areas and an API costs more than about 100 instructions over the same request in its
+    app with none, beyond the difference measured once each route was given its scope (at
+    `6ffc316f`: 5,472 for the page in the inner area against the same page as an app route, and
+    690 for the API's JSON route against the same handler as an app route); or, in one build of
+    the same harness in its app with areas, a page an app catch-all answers outside every area,
+    which looks its scope up by path, costs more than about 100 instructions over the same page at
+    an app route there, beyond the 667 measured at `084db982` (19,236.7 through the catch-all
+    against 18,569.8 at the route, a catch-all's match counted in it); or a route whose every
+    path is outside the other prefixes is sent by path for a reason other than a static route
+    beside it answering those paths first, which says the segment count has grown looser
+    than it reads; or one is given a scope while one of its paths is under another prefix, which a
+    request would then answer with the wrong area's settings; or
+    `tests::url::can_match_under_never_says_no_where_matchit_matches` fails, which says the matchit a
+    build resolves matches a path the count says a route cannot reach; or Corten's exact
+    matchit 0.9.2 pin changes, whose matching and conflict rules must be read again;
+    or a derived route, or an area's or API's, may put text before a parameter, which
+    `parse_path` and `route_shaped` refuse today; any of which the count must then follow.
+    Also revisit if `router::tests::staged_page_future_sizes` fails on x86-64 Linux because a
+    boxed future grew. It measures the real stages and typed handler for a small page without
+    app middleware or layout reads, and holds each boxed future within the size of one request
+    of what its build profile measured, so a stage that holds the request again across the
+    stages after it fails the test. A compiler that moves a future's layout by that much fails
+    it too, with no change to the stages, and so does a change that shrinks a future by that
+    much, which only lowers the measurement. Measure both profiles again before moving a
+    measurement.
+    Move the class of each name out of the head when planned reads come to be served by a
+    connection that does not write it, or behind app layers, whose router can run after the
+    connection has cleared the note; when plans come to admit different names, or a name's class
+    to depend on more than the name; when anything between the head's read and the planned stages
+    can change the request's fields, which the note stands on: it is of the fields as the
+    connection read them, and a layered router that runs synchronously inside the service's call
+    runs inside the note's window, so a layer that changed the fields first would be planned on
+    names the request no longer has (a debug build asserts the note against the fields in
+    `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
+    (14 at `495e81b986`). Put every head's lines in its map as it is read again when a plan comes
+    to read a field the head's lines do not hold for it, or something between the head's read and
+    `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to be
+    answered by a plan (today a plan binds only on a router built `direct`, for Corten's own
+    connection with no app layer or access log and not in dev mode, which `App::router()`
+    and the hyper connection the differential tests compare against build without, and both
+    plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's
+    lines fewer than about 1,000 instructions, or costs a request it does not hold more than
+    about 50.
+    The write plan's same-origin answer stands on the note as well: a head
+    without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a
+    field `Origin::permits` comes to read must set that mark as the head is read, and a coding the
+    stages come to choose from a field other than `Accept-Encoding` must set `PlannedRead::CODED`,
+    which leaves the offer unread when it is clear. Give `Expect`, `Origin`, `Range`, `If-Match`,
+    `Upgrade`, `Sec-WebSocket-Key` and `Sec-WebSocket-Version` back to `http` when the head stops
+    classing names. Every plan declines them, so `field_name` can record that decision as it matches
+    their bytes. The last six are here for the cost of reading them on particular requests
+    ([Choice 78](#choice-own-http1)), not for how often a browser sends them.
+    Read the three `Accept-Encoding` lines the compression stage compares whole again when a
+    browser Playwright runs sends another line (the list then takes it, and drops one no
+    browser sends), or when requests are found to reach apps with the line rewritten more often
+    than not.
+    Read the host check's look at the first header line again when requests are found to reach
+    apps with `Host` on a later line more often than not, or when Safari is found to write it
+    later, as Playwright's WebKit does on Linux: a request then pays the look and the search.
+    Take the one pass at the last stage out, so that every answer is given each line by the
+    stages again, when it saves the short answers that take it fewer than about 150
+    instructions (`router_cost.rs` with jemalloc: 450 on its text and 312 under an API at
+    `fad2caf29`); or when the pass and the stages differ in what they send or in the marks an
+    in-process relay receives; or
+    when a stage comes to read something of an answer or its request that the pass's two tests
+    cannot vary, so that nothing would hold the two paths equal. Search every answer's lines
+    again if a tag depends on a header that `cache::BesideATag` does not check at startup:
+    it now carries the compression opt-out as well as checking which lines accompany the tag.
+    Revisit also when leaving the search out saves `text-browser` fewer than about 150
+    instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
+    it kept what its lines say, or to keep that where a request reads nothing else, which
+    `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
+    router and native writer disagree on their order or bytes, a later stage needs to read a
+    deferred field, or the saved work no longer justifies the larger box on plain buffered
+    answers that never defer. Revisit deferring a page's document lines if the native writer and
+    the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
+    read a document line, a public or kept page is to defer (measure cache hits and invalidation
+    first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
+    `8953ae2692`, Stands on).
+    Revisit a page scope's block for its other answers if the native writer and the stages
+    disagree on their lines or their order, a stage after `Layer::secure` comes to read one of
+    those lines or to put a per-request value among them, the pass comes to take an answer whose
+    nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
+    at `7e24a4b13c`, Stands on).
+    Revisit a settled block if a stage after `Applied::ready` comes to read `Cache-Control` from
+    the map of an answer that brings its type at most, or to add a line that belongs before the
+    scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
+    that says `no-transform` would have to stay in the map for compression), or if `get` saves
+    fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
+    Revisit the block of an answer to a coding offer or of one read from who asks if a scope's
+    lines come to say anything of the request or of who asked, if a scope can have a
+    `Cache-Control` other than Corten's default, if the app's code comes to run for a whole answer
+    after `Layer::secure` reads that mark, if an answer gets a second way out of the stages beside
+    `Owing::through`, if a stage comes to run after that step (one that put another body on an
+    answer would lose the whole block), if something in the last stage comes to put another body
+    on an answer after compression has named itself in the block (it would lose that `Vary`), if a
+    `HEAD`, a `CONNECT` or a switched answer comes to take one, if a signed-in visitor's page with a
+    `Set-Cookie` and no coding offered comes to pay more than the 175 instructions it does (0.499%,
+    at the +0.5% counted budget), or if `page-browser` saves fewer than about 1,000 instructions a request by it
+    (2,874 at `3c31079f59`, Stands on).
+    Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
+    `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
+    to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
+    `get` saves fewer than about 80 instructions a request by it (375 at `c20f3f19c5`, Stands on).
+    Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
+    `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
+    comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
+    for it.
+    Revisit a route's stack as a value when the words its stage future reads on every staged
+    request cost a route that names nothing more than the +0.5% counted budget, or when a shape and `Stack::of`
+    come to resolve the same setting of a scope in two places again.
+    Reopen the buffered compression shortcut if any step between `Applied::ready` and
+    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
+    Revisit the one-pass reads of a short request (`Mode::read`, `range_header`) if
+    `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
+    counted range and page cases no longer save instructions with them.
+    Revisit holding a planned answer's request once in the router's box when
+    `planned_answer_future_sizes` or `planned_read_future_sizes` fails, a planned box or the
+    plan's stage having grown by a request's size or more, or when something a plan admits
+    comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-22, planned coding answers, reads and writes, policy bytes and their
     local comparisons at `3c31079f59` against `bc3997308a`, with the wire tests at `c1a4a3c0c6`
@@ -12819,6 +13491,7 @@ rules something out.
     or the change causing it is reverted, and a release requires a passing long run on that
     `main` tip. [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
     tracks the remaining TLS and scheduling coverage.
+
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
     fixed boundary tests, no process-memory rise under the pipelining flood, common kernel socket
@@ -12855,39 +13528,205 @@ rules something out.
     holds the run history, including superseded experiments, exact seed traces and per-pull
     measurements.
 
-    Stands on: measured (the hosted Request Cost comparison and live-byte comparison at
-    `3064be1fda`, plus the deferred `get` placement at `fc9f13cc68`); measured (the pinned
-    differential gate, CONNECT wire controls and strict-order tests at `91a0cb2e9e`,
-    `1fae14c577` and `595d2d4704`); measured (HttpArena memory and liveness at `4614847263`,
-    with the tiny-chunk follow-up at `84157f40c`); measured (the current idle and connection
-    memory readings at `bb6151f79b` and `598f3109b1`, including the open 5-second / 65,536
-    connection follow-up [#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457));
-    platform (RFC 9110, RFC 9112, RFC 9110 section 15.2, RFC 1122 section 4.2.2.13, RFC 9931,
-    hyper 1.13.1, Tokio 1.54.2 and the supported browser transports); reasoned (the native
-    connection has one implementation path, while the differential judge and fixed tests bound
-    its documented differences); value (user performance, correctness and deliberate dependencies).
+    The current measured decisions are these. The default waiver at `3064be1fda` accepts the
+    own connection without repeating the dedicated-host cycle reading; the hosted Request Cost
+    comparison and the dedicated host at `4614847263` remain separate evidence. The connection
+    keeps batching by default and offers `strict_pipelining(true)` as the explicit ordering mode.
+    A clean FIN does not cancel a complete request. A full-close probe uses the unrequested
+    `100 Continue` and a bounded doubling wait only on plain TCP HTTP/1.1; the feed exception,
+    reset handling, 60-second floor and discard cap remain explicit. Cancelling every FIN and an
+    app option choosing either behavior were rejected because they lose the HTTP/1.1 half-close
+    rule and make policy depend on the caller.
 
-    Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a new
-    tunnel boundary; a weekly trend or HttpArena run shows an attributable throughput, latency,
-    memory or liveness regression; a default condition fails; a write, flush, batching, read-ahead,
-    body-piece, quiet-bound, discard-cap, half-close or FIN-probe rule changes; a client or proxy
-    cannot accept the FIN probe or 100; another platform needs the probe; a browser smoke reaches
-    an example without the relay; a reset is hidden often enough to change admission; or TLS and
-    another transport need a different rule. Revisit strict pipelining if it is proposed as the
-    default. Revisit request holding and map reuse if response-map reuse, six or twelve slots, or
-    the 656-byte comparison changes, if an unheld request costs more than about 50 instructions,
-    or if a held read saves fewer than about 1,000. Revisit the answer count if a request-cost or
-    cycles reading loses the batching benefit; the gate if a difference is not on its list, hyper
-    changes head, body, upgrade, persistence, transfer-coding, `Expect` or flush behavior, or
-    `http`, `httparse`, Tokio or `socket2` changes the premise. Revisit the head-limit and
-    HTTP/1.0 classes if their exact verdict or rate changes. Revisit body transfer coding if an
-    app needs Corten to apply a named coding. Revisit the staged writer if a policy, `Vary`, cache,
-    nonce, status, `HEAD`, `CONNECT` or switched answer differs. Revisit memory if a native peak
-    worsens beyond run-to-run variation, the request future grows, the idle mark is crossed too
-    often, the 5-second idle read misses, or a new allocator makes freeing and remaking buffers
-    more expensive. Revisit the direct `socket2` dependency if Tokio gains an equivalent safe read,
-    changes its readiness clearing, or moves to another socket2 major. Revisit the default if the
-    +0.5% native-only Request Cost boundary or a candidate-versus-tag wire comparison fails.
+    The answer-head decision keeps Corten's stricter framing and close snapshots, with hyper 1.13.1
+    as the test reference. The differential compares the same stream, follow-up request and close,
+    masks only `Date`, and allows only the listed classes. The gate runs seed 20261124 and
+    nine more 30,000-stream seeds for both feature sets. It does not claim coverage for arbitrary
+    framing, long bodies, failed app responses, body-bearing switches or arbitrary switched traffic.
+    The accepted HttpArena result is 2,706 MiB versus 2,564 for the pipelining flood, with the
+    tiny-chunk wait at 2.8 seconds versus 1.6 and 1.8; the body-pieces bound and `GATHER`/
+    `PIECES` limits remain the current rule. The native writer's current transfer-coding,
+    head-limit, HTTP/1.0 close, 400/431 and complete HTTP/2-preface rules are guarded by the
+    differential and outcome tests, not by the historical stream tables.
+
+    The memory decision keeps six-slot header storage and frees idle buffers after `FREE_AFTER`.
+    Thread lists are not chosen: they save 320 to about 750 instructions on a return and cost a
+    median 55 on a new connection, and the revisit rate is about one return per 6 to 14 new
+    connections. The closing drain, readiness look and Tokio version remain bound by the current
+    tests and the retained 0.5% clock-mark condition. The accepted costs and waiver are not
+    replaced by the historical host and seed narratives linked below.
+
+    Stands on: measured (the hosted Request Cost comparison at `3064be1fda`: fewer
+    instructions in `get`, `post`, `pipeline` and `close`, fewer allocations in `get`, and
+    fewer live bytes over 5,000 idle connections); measured (the earlier dedicated-host
+    placement run at `4614847263`: `post` and `switch` cost fewer cycles, and that run had no
+    qualifying `get` reading); measured (the deferred `get` gate on `fc9f13cc68`: -8.32% cycles
+    per request, upper bound -8.01%, A/A resolved over 42 placements after a sizing pilot);
+    measured (2026-12-16, Request Cost diagnostic windows at `800bf6458e` and `01c1b5a5b5`,
+    both with lock blob 84ed19d3b6 including `http` 1.6.0, repeat count not recorded:
+    self instructions per request in `HeaderName::from_bytes` fell from 147 on
+    `static-stale-range`, 333 on `switch` and 78 on
+    `json-write-browser` to zero on each. Zero means no separate self count, not necessarily
+    no inlined work); measured (both pinned long differential runs at `3064be1fda`);
+    measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
+    memory in the pipelining flood,
+    higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
+    as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
+    `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
+    `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
+    measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
+    `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
+    bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
+    measured (`perf` of `fcff7788a7` against v0.3.2 under two header floods; the floods' new-client
+    wait, peak memory and `perf` cycles a request of `319eba147d` against main `0eabea992c`, with a
+    same-run A/A of main against itself; and request-cost's idle readings and counts of
+    `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, and the
+    counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
+    `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
+    against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
+    measured (request-cost's kept and turnover counts, allocations and idle readings of
+    `bb6151f79b`, which frees the buffers of connections idle past `FREE_AFTER`, against `main` at
+    `67df237c33`, three runs each, and of the thread lists' version `598f3109b1` against the same
+    base, as reported above); measured (the idle readings past the mark of `bb6151f79b` against
+    `67df237c33`, and the instructions and allocations of a request on a connection that comes
+    back after the mark, as reported above); measured (the time the kit took to open its idle
+    connections in six hosted runs and locally, as reported above); measured (Chromium 160's gaps between an answer
+    and the next request on one connection, on the watchlist example at `83cb5c0896`, as reported
+    above); platform (Chromium keeps a used idle connection 300 seconds,
+    `g_used_idle_socket_timeout_s` in `net/socket/client_socket_pool.cc`, and Firefox 115,
+    `network.http.keep-alive.timeout`); bet (a connection that waits past the mark mostly waits on
+    until the header timeout closes it, or, behind a proxy that pools connections to an app with
+    `header_timeout(None)`, for as long as the proxy keeps it, which no reading of real clients'
+    or proxies' idle times shows);
+    measured (DHAT 3.24 of `f357a37284` on one worker, without jemalloc so that it sees every
+    allocation: the heap at its peak with 1,500 connections held less with 500, per connection,
+    5,560 bytes in 10 blocks, 3,584 of them the two buffers, one run of each count); measured (the
+    placement reading of the look at the mark on two per-core workers and on one at `3c803650a6`,
+    whose look and clock are this version's, as reported above); measured (the peak resident
+    memory of 5,000 connections past the mark and 5,000 active after them, `bb6151f79b`,
+    `598f3109b1` and `67df237c33`, two runs each, as reported above); measured, for the version
+    not chosen (the placement reading of the thread's lists on a connection for each request,
+    `39d967d4cf` against `5c80bf6485`, as reported above);
+    measured (handler dispatch counts show strict pipelining waits for the
+    complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
+    summarized below); reasoned (readiness gates dispatch, not a connection's sending and
+    header watch; the public-server regressions cover both waits);
+    platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
+    `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
+    9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
+    (a handler's own `gzip` transfer coding is kept as labelled: the encoder cannot tell a body
+    the app coded from one it only named, `chunked` stays the final coding so a wrong label
+    fails decoding at the client and not framing, and the deploy guide keeps an app's own
+    transfer coding); reasoned (the release waiver rests
+    on native behavior and differential checks rather than first publishing the default);
+    platform (the look before a
+    handler without a waker, in Tokio 1.54.2, and in 1.53.0 and 1.53.1, the least the crate
+    allows: the I/O driver sets a socket's readiness from each epoll event before it wakes any
+    waker, so it records an edge no waker waits for; `Registration::try_io` returns `WouldBlock`
+    without a call where it holds no read readiness, and clears what it read only when its
+    closure returns `WouldBlock`, by a clear checked against the readiness's tick;
+    `PollEvented::poll_read` clears readiness after a short read, on epoll and kqueue alike
+    unless `mio_unsupported_force_poll_poll` is set); measured (the placement readings of the
+    look, each at its own head: plan 1, `unstaged` and `pipelined`, at `873593888b` against
+    `2f2f139a92`; plan 2, `multiworker` (kind 1), at `7242a556db` against `46ac20be9d`; plan 3,
+    `unstaged` and `pipelined`, at `0f1e80de64` against `5ff590ad49`; its Request Cost counts at
+    `7242a556db` and `0f1e80de64`; and the `epoll_wait` counts of 64 connections writing 16
+    requests at a time with and without the look before the yield, in
+    [#3462 Look before a handler on a plain socket without leaving the
+    waker](https://github.com/corten-run/corten/pull/3462));
+    value (proven user performance, correctness and deliberate dependencies, with the direct
+    `socket2` use already in Tokio's dependency tree); value (memory held by connections that
+    wait for their client, which the app guide budgets, set against the work of a connection
+    that comes back after the mark, and the few instructions a kept request pays to look at it;
+    and work that every new connection pays, set against work that only a connection back after
+    six idle seconds saves, which decided against the thread's lists).
+
+    Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
+    different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
+    or latency regression attributable to the connection, or the long gate fails (fix the native
+    path or revert the change that introduced the failure before release); a change to when the
+    connection writes, or to how much it offers a socket in one write, which takes the flood's
+    reading again; strict pipelining is proposed as the default, which requires both the flood
+    and request-cost readings in that mode;
+    a kernel is found to take a write past the send buffer
+    otherwise than the archived trace at `11c2397fa`; a request-cost or cycles reading shows the answer count changes
+    the existing batching benefit; the gate meets a difference that is not on its list, which
+    is fixed or argued here before the list grows; a client is found that needs a non-decimal
+    or repeated length where no content follows, or that the `500`'s `connection: close`
+    misleads; an app needs Corten to apply a transfer coding it names, which reopens the kept
+    `gzip` label;
+    hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
+    cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
+    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a head with both
+    a `Content-Length` and a `Transfer-Encoding`, which takes the gate's third class off its
+    list; hyper again cuts a refusal behind an upgrade it holds, which the gate now fails on, or
+    the fourth class's judging is taken out; hyper refuses or decodes earlier
+    transfer codings, or Corten implements another one; `httparse` in hyper's
+    tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
+    answers, or offers a constructor for `Upgraded`;
+    HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
+    handler is proposed, the one-read admission probe needs to read past buffered input, or a
+    reset hidden by that buffer holds a connection often enough to change the admission bound;
+    any of these reopens what a connection holds for a body no handler reads; a current
+    native build's peak memory or new-client latency under a repeatable flood worsens beyond
+    run-to-run variation against a checked native baseline; a change to how many pieces of a
+    body that has arrived one poll gives the app (`PIECES`), or to how many bytes a piece
+    gathers or what it gathers (`GATHER`), which takes the tiny-chunk flood's new-client wait and
+    the chunked request-cost rows again; the extra copy of a
+    bodiless request's head returns or starting the body grows the serving future beyond its
+    bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
+    that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
+    timer, or the bound cuts off useful half-closed answers often enough to change policy;
+    a client that half-closes is found that cannot take the FIN probe's unrequested `100`, a
+    common proxy or middlebox is found not to return its reset, another platform is shown to
+    keep the reset in `SO_ERROR` the same way (extend the probe there), or Tokio offers a wait
+    for a socket's error without a second registration (wait for it instead of looking), or the
+    browser smoke tests reach an example server without a relay (hold the probe there);
+    a FIN still hidden by buffered input or an active upload leaves abandoned work often
+    enough, or clients are found holding handlers with a byte sent behind their requests, to
+    reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
+    useful answers to clients that half-close and wait longer; a live client that reaches the
+    discard cap gets the 503 often enough to reopen the cap's bound, or a reset in its place
+    often enough to drain behind it; a 503 from the quiet bound is
+    found to mislead a client or cache more than a bare close; the closing drain drops a
+    complete reply or holds connections too long; a Tokio release reads the socket in
+    `try_read` whatever its cached readiness, or the close read can be made without
+    `socket2`, `unsafe` or a duplicated descriptor, which takes the direct dependency out;
+    Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
+    copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
+    found started and stopped often enough that asking for a clock once a server is not once;
+    an app is found whose connections come back after the mark more than about once for every 6
+    to 14 new connections (where the thread's lists, which save 320 to about 750 instructions a
+    return and cost a median 55 a new connection, come out ahead), or an allocator for
+    which a buffer freed and made again costs more than jemalloc's, either of which reopens the
+    freeing of idle buffers and the lists Not chosen; browsers, or
+    a client that apps serve, are found sending requests on one connection more than half of
+    `FREE_AFTER` (3 seconds) apart while a page is in use, the header timeout's default comes near the
+    mark, or Request Cost's idle reading comes to need more than 5 seconds after the first of its
+    connections opened (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later one), as a
+    reading in 65,536-byte pages would, any of which reopens `FREE_AFTER`; a Request Cost reading of a
+    kept case counts the look at the clock's mark as more than 0.5%;
+    hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
+    which takes the ninth class off its list; a current native-only request-cost or placement
+    run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
+    comparison finds a wire difference the release oracle does not explain;
+    `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
+    list; a browser sends a name on most requests that the ordinary browser list lacks, or
+    no longer sends one it has; `HeaderName::from_bytes` matches any of the six write, range
+    and switch names as cheaply, or the kit stops counting the requests that use it (give
+    that name back to `http`); one of the front ends named in the archived header-name
+    comparison changes the case it writes a name in; hyper is fixed
+    where the gate met it, which lets the gate send bodies over pipes that hold
+    little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
+    `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
+    hyper's connection; a Tokio release changes how `try_io` reads or clears readiness, whether
+    the driver records an event with no waker, how `poll_read` clears readiness after a short
+    read, or the tick its clear is checked against (the look without a waker, which nests a
+    `try_io` and returns `WouldBlock` after a read, is read against it again), or offers a read
+    without a waker that clears readiness after a short read (use it instead); an app is found
+    to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
     Last checked: 2026-12-05, the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
