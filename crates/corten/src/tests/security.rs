@@ -2971,6 +2971,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
     let keep10 = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
     let close10 = "GET /big HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: none\r\n";
+    let notice = format!("Cookie: __Host-corten-notice=p={}&m=Saved\r\n", crate::page::path_key("/"));
     let (mut deferred_total, mut compared) = (0, 0);
     for (name, policy, dev) in lines_policies() {
         // `corten dev` defers nothing. A policy with no default `Cache-Control` leaves the native
@@ -3023,7 +3024,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
                 page,
             ),
             // Its cookie's removal comes with a `corten-notice` line, which the block does not take.
-            ("a notice's page", get("/", "Cookie: __Host-corten-notice=p=%2F&m=Saved\r\n"), Some(ok), 0),
+            ("a notice's page", get("/", &notice), Some(ok), 0),
             ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
