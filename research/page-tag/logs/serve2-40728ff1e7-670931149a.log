@@ -1,0 +1,168 @@
+base page-browser b'HTTP/1.1 200 OK' body 752
+round 0 base page-browser 204071.7 53949.5 14780.5 15697.5
+base page-304 b'HTTP/1.1 304 Not Modified' body 0
+round 0 base page-304 70090.5 22294.3 14015.2 8845.0
+base page-stale b'HTTP/1.1 200 OK' body 752
+round 0 base page-stale 208146.4 55643.6 14725.0 16017.5
+base page-plain b'HTTP/1.1 200 OK' body 12077
+round 0 base page-plain 33249.2 11738.1 17620.0 7360.0
+base page-gzip b'HTTP/1.1 200 OK' body 1111
+round 0 base page-gzip 327958.2 74483.8 15255.0 20242.5
+base text-browser b'HTTP/1.1 200 OK' body 2
+round 0 base text-browser 19062.6 9159.2 13723.0 5962.5
+head page-browser b'HTTP/1.1 200 OK' body 753
+round 0 head page-browser 189068.8 48430.4 14572.5 14437.5
+head page-304 b'HTTP/1.1 304 Not Modified' body 0
+round 0 head page-304 55121.5 18070.0 14200.4 8010.0
+head page-stale b'HTTP/1.1 200 OK' body 753
+round 0 head page-stale 193143.5 50555.4 15045.0 15035.0
+head page-plain b'HTTP/1.1 200 OK' body 12077
+round 0 head page-plain 33249.0 11462.2 17530.8 7365.0
+head page-gzip b'HTTP/1.1 200 OK' body 1108
+round 0 head page-gzip 312416.3 69021.6 14692.2 18872.5
+head text-browser b'HTTP/1.1 200 OK' body 2
+round 0 head text-browser 19100.8 8644.5 13421.3 5872.5
+round 1 head page-browser 189065.7 50115.5 15184.6 14997.5
+round 1 head page-304 55118.4 17991.4 14369.1 8077.5
+round 1 head page-stale 193140.4 51432.1 14795.5 15137.5
+round 1 head page-plain 33246.3 12492.3 17037.3 7452.5
+round 1 head page-gzip 312413.1 69154.0 14913.3 18957.5
+round 1 head text-browser 19097.6 9064.7 14536.6 6172.5
+round 1 base page-browser 204071.6 53491.3 14798.0 15542.5
+round 1 base page-304 70090.7 21452.9 13735.6 8662.5
+round 1 base page-stale 208146.4 65139.8 17604.8 18860.0
+round 1 base page-plain 33249.0 11924.5 18054.1 7537.5
+round 1 base page-gzip 327958.1 75025.0 15054.5 20172.5
+round 1 base text-browser 19062.6 8055.6 14217.7 5852.5
+round 2 base page-browser 204071.6 53445.7 14459.1 15512.5
+round 2 base page-304 70090.4 21908.0 14332.6 8852.5
+round 2 base page-stale 208146.4 55517.4 14581.8 15965.0
+round 2 base page-plain 33249.0 11690.2 17676.6 7402.5
+round 2 base page-gzip 327958.3 74582.1 14903.9 20057.5
+round 2 base text-browser 19062.6 8125.1 13836.7 5857.5
+round 2 head page-browser 189068.6 49462.0 14615.0 14712.5
+round 2 head page-304 55121.4 17876.2 14836.2 8140.0
+round 2 head page-stale 193143.6 50438.0 14687.2 14970.0
+round 2 head page-plain 33249.0 11868.4 18023.0 7507.5
+round 2 head page-gzip 312416.1 69431.5 15186.0 19160.0
+round 2 head text-browser 19100.6 9187.4 13479.2 6037.5
+round 3 head page-browser 189068.8 49559.8 14675.7 14747.5
+round 3 head page-304 55121.4 17904.4 13706.2 7852.5
+round 3 head page-stale 193143.4 50829.8 14762.9 15145.0
+round 3 head page-plain 33249.0 12399.5 17074.7 7452.5
+round 3 head page-gzip 312416.4 68651.5 15140.6 18842.5
+round 3 head text-browser 19100.6 9144.6 12967.4 5840.0
+round 3 base page-browser 204071.7 54018.5 14528.5 15657.5
+round 3 base page-304 70090.4 22319.5 14647.2 9100.0
+round 3 base page-stale 208146.6 55292.2 14945.8 16037.5
+round 3 base page-plain 33249.0 12236.8 18009.1 7592.5
+round 3 base page-gzip 327958.1 74102.4 15439.7 20095.0
+round 3 base text-browser 19062.6 8536.7 13744.5 5890.0
+round 4 base page-browser 204071.9 53598.5 14543.9 15557.5
+round 4 base page-304 70090.4 22277.2 14562.2 8980.0
+round 4 base page-stale 208146.4 54649.4 15051.1 15925.0
+round 4 base page-plain 33249.0 12098.1 16694.0 7340.0
+round 4 base page-gzip 327958.1 74288.5 15151.4 20102.5
+round 4 base text-browser 19062.8 9043.4 14281.0 6152.5
+round 4 head page-browser 189068.6 49490.7 14696.5 14742.5
+round 4 head page-304 55121.4 17911.9 14765.7 8010.0
+round 4 head page-stale 193143.6 51279.1 15177.2 15242.5
+round 4 head page-plain 33249.2 12248.4 16788.7 7362.5
+round 4 head page-gzip 312416.2 69041.2 15619.2 19102.5
+round 4 head text-browser 19100.6 8306.4 14818.3 6082.5
+round 5 head page-browser 189068.8 49117.8 15218.4 14727.5
+round 5 head page-304 55121.5 17261.6 14412.2 7930.0
+round 5 head page-stale 193143.4 51299.8 14935.3 15162.5
+round 5 head page-plain 33249.0 12224.1 18010.6 7577.5
+round 5 head page-gzip 312416.1 69310.3 15362.2 19097.5
+round 5 head text-browser 19100.8 8825.9 14232.2 6087.5
+round 5 base page-browser 204071.6 53728.9 14900.5 15652.5
+round 5 base page-304 70090.4 22233.9 14594.4 8972.5
+round 5 base page-stale 208146.4 55459.8 15143.2 16040.0
+round 5 base page-plain 33249.3 11843.4 16529.4 7207.5
+round 5 base page-gzip 327958.2 73493.5 14641.6 19765.0
+round 5 base text-browser 19062.6 8483.9 13227.6 5782.5
+round 6 base page-browser 204071.7 53751.0 14789.8 15692.5
+round 6 base page-304 70090.6 22279.4 14140.6 8920.0
+round 6 base page-stale 208146.4 54977.3 14907.1 15950.0
+round 6 base page-plain 33249.1 12231.6 17074.2 7387.5
+round 6 base page-gzip 327958.2 74257.4 15230.4 20082.5
+round 6 base text-browser 19062.6 8624.1 13699.5 5895.0
+round 6 head page-browser 189068.6 49192.1 14813.6 14712.5
+round 6 head page-304 55121.4 17993.4 13868.5 7925.0
+round 6 head page-stale 193143.4 51291.1 14985.7 15162.5
+round 6 head page-plain 33249.0 11579.7 16709.0 7170.0
+round 6 head page-gzip 312416.3 69313.5 15076.4 19010.0
+round 6 head text-browser 19100.6 9170.9 14491.4 6280.0
+round 7 head page-browser 189068.6 49755.6 14769.8 14817.5
+round 7 head page-304 55121.6 17999.5 15034.9 8215.0
+round 7 head page-stale 193143.6 51369.3 14727.9 15165.0
+round 7 head page-plain 33249.0 12300.5 16611.0 7337.5
+round 7 head page-gzip 312416.1 68869.2 15389.0 18997.5
+round 7 head text-browser 19100.6 9334.0 14353.3 6120.0
+round 7 base page-browser 204071.8 53780.6 14992.9 15705.0
+round 7 base page-304 70090.4 22072.4 14303.8 8902.5
+round 7 base page-stale 208146.5 55355.4 14924.0 15997.5
+round 7 base page-plain 33249.0 12274.2 16981.7 7410.0
+round 7 base page-gzip 327958.4 74582.4 14731.8 20045.0
+round 7 base text-browser 19062.6 8380.8 13385.7 5785.0
+round 8 base page-browser 204068.7 54072.4 14732.2 15690.0
+round 8 base page-304 70087.4 22232.7 14588.0 9000.0
+round 8 base page-stale 208143.6 55661.1 14826.6 16090.0
+round 8 base page-plain 33246.0 12393.4 18000.8 7640.0
+round 8 base page-gzip 327955.1 74792.5 14882.8 20085.0
+round 8 base text-browser 19059.6 9059.8 14467.5 6140.0
+round 8 head page-browser 189068.9 49733.6 14939.2 14850.0
+round 8 head page-304 55121.4 18036.1 14080.3 8020.0
+round 8 head page-stale 193143.4 51098.3 14974.7 15177.5
+round 8 head page-plain 33249.1 12446.2 17947.6 7645.0
+round 8 head page-gzip 312416.3 69216.4 15565.3 18972.5
+round 8 head text-browser 19100.8 8605.9 14428.8 6082.5
+round 9 head page-browser 189068.7 49628.8 14635.2 14642.5
+round 9 head page-304 55121.4 18049.1 14167.3 8025.0
+round 9 head page-stale 193143.6 51285.9 15079.2 15170.0
+round 9 head page-plain 33249.2 12160.1 17992.6 7570.0
+round 9 head page-gzip 312416.2 69181.3 14846.1 18945.0
+round 9 head text-browser 19100.6 9318.4 13690.7 6052.5
+round 9 base page-browser 204068.8 53811.0 14869.7 15580.0
+round 9 base page-304 70087.6 21883.1 14653.5 8940.0
+round 9 base page-stale 208143.4 55407.7 14721.8 16027.5
+round 9 base page-plain 33246.1 11996.4 17032.2 7347.5
+round 9 base page-gzip 327955.2 74026.4 15455.0 20080.0
+round 9 base text-browser 19059.9 9155.0 13899.4 6062.5
+round 10 base page-browser 204071.6 53984.7 14688.4 15665.0
+round 10 base page-304 70090.4 21822.7 13602.3 8670.0
+round 10 base page-stale 208146.4 55127.1 14493.9 15910.0
+round 10 base page-plain 33249.3 11653.9 17369.9 7352.5
+round 10 base page-gzip 327958.2 73642.1 15171.7 19907.5
+round 10 base text-browser 19062.6 8197.3 14379.5 5882.5
+round 10 head page-browser 189068.6 49632.8 14569.4 14662.5
+round 10 head page-304 55121.4 17667.5 14646.3 8057.5
+round 10 head page-stale 193143.6 50798.2 14447.7 14982.5
+round 10 head page-plain 33249.1 12414.7 16835.8 7425.0
+round 10 head page-gzip 312416.1 69224.3 15500.4 18965.0
+round 10 head text-browser 19100.6 8093.5 14365.4 5972.5
+round 11 head page-browser 189068.8 49553.0 15040.6 14830.0
+round 11 head page-304 55121.4 18018.6 14641.3 8117.5
+round 11 head page-stale 193143.4 50474.9 15167.3 14980.0
+round 11 head page-plain 33249.3 12346.1 18061.6 7587.5
+round 11 head page-gzip 312416.3 69022.6 14967.1 18905.0
+round 11 head text-browser 19100.6 8650.6 13182.9 5812.5
+round 11 base page-browser 204071.6 54745.2 14811.4 15885.0
+round 11 base page-304 70090.7 21717.6 14212.9 8832.5
+round 11 base page-stale 208146.6 56015.4 14899.3 16127.5
+round 11 base page-plain 33249.0 11941.3 17713.4 7570.0
+round 11 base page-gzip 327958.1 75517.8 14905.0 20292.5
+round 11 base text-browser 19062.6 8926.6 13735.0 5985.0
+page-browser base [(204072, 204072, 204072), (53811, 53729, 54019), (14790, 14688, 14870), (15665, 15580, 15698)]
+page-browser head [(189069, 189069, 189069), (49560, 49462, 49734), (14770, 14635, 15041), (14742, 14712, 14830)]
+page-304 base [(70090, 70090, 70091), (22233, 21883, 22279), (14333, 14141, 14594), (8920, 8845, 8980)]
+page-304 head [(55121, 55121, 55122), (17993, 17904, 18036), (14412, 14167, 14766), (8025, 8010, 8118)]
+page-stale base [(208146, 208146, 208146), (55460, 55292, 55661), (14907, 14725, 15051), (16028, 15965, 16090)]
+page-stale head [(193143, 193143, 193144), (51279, 50798, 51300), (14975, 14763, 15079), (15162, 15035, 15170)]
+page-plain base [(33249, 33249, 33249), (11996, 11843, 12237), (17620, 17032, 18001), (7402, 7352, 7570)]
+page-plain head [(33249, 33249, 33249), (12301, 12160, 12415), (17531, 16836, 18011), (7452, 7365, 7578)]
+page-gzip base [(327958, 327958, 327958), (74484, 74102, 74793), (15151, 14904, 15255), (20085, 20058, 20172)]
+page-gzip head [(312416, 312416, 312416), (69181, 69023, 69310), (15186, 14967, 15500), (18972, 18945, 19098)]
+text-browser base [(19063, 19063, 19063), (8624, 8381, 9060), (13837, 13723, 14281), (5895, 5858, 6062)]
+text-browser head [(19101, 19101, 19101), (9065, 8645, 9187), (14353, 13479, 14491), (6082, 5972, 6120)]
