@@ -1,0 +1,58 @@
+== run sealed-v2-a99c8f7d-a573-4b43-83e8-1fc938d2c09e: gated plain, plan 8ec0548893383ac3ac7dc0ee46e9332edf7d8a15263906cf4a73929e66b29676; verify start 16:21:06
+verify: 78 placements answer as their unpadded binary
+== turns start 16:22:57; 52 placements to run
+1 aa-plain p021 ok 16:24:20
+2 change-plain p021 ok 16:25:42
+3 change-plain p017 ok 16:27:04
+4 aa-plain p017 ok 16:28:26
+5 aa-plain p011 ok 16:29:49
+6 change-plain p011 ok 16:31:11
+7 change-plain p004 ok 16:32:33
+8 aa-plain p004 ok 16:33:56
+9 aa-plain p010 ok 16:35:18
+10 change-plain p010 ok 16:36:40
+11 change-plain p008 ok 16:38:03
+12 aa-plain p008 ok 16:39:25
+13 aa-plain p003 ok 16:40:48
+14 change-plain p003 ok 16:42:10
+15 change-plain p007 ok 16:43:32
+16 aa-plain p007 ok 16:44:54
+17 aa-plain p024 ok 16:46:17
+18 change-plain p024 ok 16:47:39
+19 change-plain p015 ok 16:49:01
+20 aa-plain p015 ok 16:50:23
+21 aa-plain p005 ok 16:51:45
+22 change-plain p005 ok 16:53:08
+23 change-plain p025 ok 16:54:30
+24 aa-plain p025 ok 16:55:52
+25 aa-plain p002 ok 16:57:14
+26 change-plain p002 ok 16:58:36
+27 change-plain p014 ok 16:59:58
+28 aa-plain p014 ok 17:01:21
+29 aa-plain p016 ok 17:02:43
+30 change-plain p016 ok 17:04:05
+31 change-plain p018 ok 17:05:27
+32 aa-plain p018 ok 17:06:50
+33 aa-plain p020 ok 17:08:12
+34 change-plain p020 ok 17:09:34
+35 change-plain p019 ok 17:10:57
+36 aa-plain p019 ok 17:12:19
+37 aa-plain p026 ok 17:13:41
+38 change-plain p026 ok 17:15:03
+39 change-plain p001 ok 17:16:26
+40 aa-plain p001 ok 17:17:48
+41 aa-plain p012 ok 17:19:10
+42 change-plain p012 ok 17:20:32
+43 change-plain p013 ok 17:21:55
+44 aa-plain p013 ok 17:23:17
+45 aa-plain p009 ok 17:24:39
+46 change-plain p009 ok 17:26:01
+47 change-plain p022 ok 17:27:23
+48 aa-plain p022 ok 17:28:45
+49 aa-plain p023 ok 17:30:08
+50 change-plain p023 ok 17:31:30
+51 change-plain p006 ok 17:32:52
+52 aa-plain p006 ok 17:34:14
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
