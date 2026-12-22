@@ -502,7 +502,7 @@ impl Fields {
 
     /// How many lines there are, as `HeaderMap::len` counts them once they are in the map.
     #[inline]
-    #[cfg(test)]
+    #[cfg(feature = "compress-rust")]
     pub(crate) fn len(&self) -> usize {
         self.lines.len()
     }
