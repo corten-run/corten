@@ -163,6 +163,15 @@ pub fn __css_syntax(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Internal to corten: the attributes whose value is a URL, as `html!` reads them, so the startup
+/// check of a view's markup (`agent::Ui::view`) reads the same list. Not a public API.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __url_attrs(input: TokenStream) -> TokenStream {
+    assert!(input.is_empty(), "__url_attrs! takes no input");
+    html::url_attrs()
+}
+
 /// Internal whole-patch regression cases for the macro and Corten's browser-vector test.
 #[doc(hidden)]
 #[proc_macro]

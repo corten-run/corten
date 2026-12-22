@@ -460,7 +460,7 @@ pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
     match scanned.method {
         _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
         Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES,
-        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES,
         _ => 0,
     }
 }
@@ -502,6 +502,7 @@ impl Fields {
 
     /// How many lines there are, as `HeaderMap::len` counts them once they are in the map.
     #[inline]
+    #[cfg(any(test, feature = "compress-rust"))]
     pub(crate) fn len(&self) -> usize {
         self.lines.len()
     }
@@ -653,10 +654,10 @@ impl Reading {
             }
             // The names whose values a planned read reads, as its list says.
             header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
+            // Any offer is in a planned read's list (`PlannedRead::names`).
             header::ACCEPT_ENCODING => {
-                self.names |= PlannedRead::names(&header::ACCEPT_ENCODING);
-                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
-                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                // An offer of a coding, which the stages negotiate before either plan (`PlannedRead::CODED`).
+                // The exact bytes first: a case-blind match alone costs a read that sends them more.
                 if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
                     self.names |= PlannedRead::CODED;
                 }
@@ -720,9 +721,8 @@ pub(crate) fn build_held(
 /// With `DEFER`, `fields` and the names a plan declines on ([`declines`]), a head a plan may
 /// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
 /// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
-/// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
-/// (`PlannedRead::CODED`); the write plan reads a line the same-origin check reads where it is
-/// (`Fields::first`). Every
+/// in `declines` (`PlannedRead::names`): none a plan declines; the write plan reads a coding offer
+/// and the line the same-origin check reads where it is (`Fields::first`). Every
 /// line is read into `fields` first, and those of a head that turns out not to be one then go in
 /// the map, in order, as without `fields`. Every check of the lines is made as they are read either
 /// way, so a head is refused for the same line with the same answer. Without `DEFER`, the
@@ -1415,16 +1415,25 @@ pub(crate) fn write(
     }
     // A deferred policy goes where the stages put theirs: after every field the answer brought
     // and before the first one a later stage or this writer added. The stages add
-    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; this writer adds
-    // only a `Connection`. Such an answer's first field is its Content-Type, written here
-    // without the search below. An unstaged route's lines (`crate::route::Lane`) take the
-    // same place.
+    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; a settled block
+    // holds that `Cache-Control` itself, and compression's `Vary` after it where the answer has
+    // one. This writer adds only a `Connection`. Such an answer's first field is its
+    // Content-Type, written here without the search below. An unstaged route's lines
+    // (`crate::route::Lane`) take the same place.
     let mut fields = headers.iter();
-    if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
-        let (_, kind) = fields.next().expect("first field was Content-Type");
-        out.extend_from_slice(b"content-type: ");
-        out.extend_from_slice(kind.as_bytes());
-        out.extend_from_slice(b"\r\n");
+    if let Some(block) = policy {
+        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+            let (_, kind) = fields.next().expect("first field was Content-Type");
+            out.extend_from_slice(b"content-type: ");
+            out.extend_from_slice(kind.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        // A settled block holds the `Cache-Control` as well. Its answer brought its type at
+        // most, so whatever else the map holds came after the block.
+        if block.settled() {
+            out.extend_from_slice(block.as_bytes());
+            policy = None;
+        }
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {
@@ -1832,7 +1841,7 @@ mod tests {
             ("a write's origin", format!("POST /w HTTP/1.1\r\n{ANY}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), Some(true)),
             ("a write's fetch site", format!("POST /w HTTP/1.1\r\n{ANY}Sec-Fetch-Site: none\r\n\r\n"), Some(true)),
             ("a write that waits", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"), Some(false)),
-            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(false)),
+            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(true)),
             ("a write's identity offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: identity\r\n\r\n"), Some(true)),
             ("both framings", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
             ("framing behind a coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n"), None),

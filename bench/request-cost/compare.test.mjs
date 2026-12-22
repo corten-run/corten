@@ -24,6 +24,7 @@ import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from
 import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResets, resetPlan } from "./body-reset.mjs";
+import { RESET_OWN_SEQUENCE, resetOwnPlan } from "./reset-own.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -121,7 +122,7 @@ function printed(file, measured, page = 4_096, native = false) {
     connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
   const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
   const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
-  const reset = turnover === "reset" ? { resetReads: connections } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
+  const reset = turnover === "reset" ? { resetReads: { case: of.case, port, ...resetOwnPlan(port), connections } } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
   const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
     replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
   const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
@@ -545,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 126 slots \(104 distinct configurations\)/);
+  assert.match(found.markdown, /all 128 slots \(106 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -962,32 +963,34 @@ test("release comparisons normalize only build markers proved by each side's pag
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser"]) {
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser"]) {
         const file = join(paths[side], "answers", `${name}.http`);
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
         const head = raw.latin1Slice(0, end);
-        const coded = name === "page-browser";
+        const coded = name === "page-browser" || name === "page-caller-browser";
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
         const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
         const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
         const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
         const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${body}`;
+        // A revalidated page has the same two lines and no document.
+        const sent = name === "page-304-browser" ? "" : body;
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
         writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
       }
     }
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.equal(report.importMap, undefined);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
@@ -1038,10 +1041,11 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
   for (const name of ["page-prose", "media", "media-stream", "json", "json-prose", "json-value", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
-    assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
+    const runs = all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]);
+    assert.deepEqual(runs.toSorted((a, b) => a[0].localeCompare(b[0])), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],
-    ]);
+    ].toSorted((a, b) => a[0].localeCompare(b[0])));
   }
   assert.deepEqual(all[0], { file: "count-get.json", script: "count.mjs", options: ["--json", "--cases", "get"], expect: { kind: "instructions", case: "get", depth: 1, requests: 1000, connection: "historical" } });
   assert.deepEqual(all.filter(({ options }) => options.includes("--depth")).map(({ file, options, expect: of }) => [file, options.join(" "), of.requests]), [
@@ -1053,16 +1057,21 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   ]);
   const kept = names.filter((name) => !cases[name]?.turnover);
   const turnover = names.filter((name) => cases[name]?.turnover);
-  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)), [...kept, ...turnover]);
+  assert.deepEqual(all.filter(({ options }) => options.includes("--allocations")).map(({ options }) => options.at(-1)).sort(), [...kept, ...turnover].sort());
   // An idle reading's three runs are not one after another: the other readings are between them.
   const idle = all.filter(({ script }) => script === "idle.mjs");
   assert.deepEqual(idle.map(({ file, options }) => `${file} ${options.join(" ")}`), [1, 2, 3].flatMap((run) => [`idle-request-${run}.json --json --allocator`, `idle-browser-${run}.json --json --allocator --case get-browser --requests 3`, `idle-silent-${run}.json --json --allocator --silent`, `idle-request-own-${run}.json --json --allocator --case pipeline-own`, `idle-browser-own-${run}.json --json --allocator --case get-browser-own --requests 3`, `idle-silent-own-${run}.json --json --allocator --silent --case pipeline-own`]));
   assert.deepEqual(diagnosticPlan, idle.map(({ file, script, options, expect: of }) => ({
     file: file.replace("idle-", "idle-allocator-"), script, options, expect: { ...of, kind: "idle-allocator" },
   })));
-  assert.deepEqual(all.slice(-(turnover.length * 2)).map(({ file }) => file),
-    ["count", "allocations"].flatMap((kind) => turnover.map((name) => `${kind}-${name}.json`)));
-  assert.equal(all.at(-turnover.length * 2 - 1)?.file, "idle-silent-own-3.json");
+  assert.deepEqual(all.slice(-(turnover.length + Math.floor(turnover.length / 2))).map(({ file }) => file), [
+    ...turnover.map((name) => `count-${name}.json`),
+    ...turnover.filter((_, index) => index % 2 !== 0).map((name) => `allocations-${name}.json`),
+  ]);
+  const moved = Math.ceil(turnover.length / 2);
+  const turnoverPartRuns = turnover.length + Math.floor(turnover.length / 2);
+  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[turnover.length - 2]}.json`);
+  assert.equal(all.at(-(turnoverPartRuns + moved) - 1)?.file, "idle-silent-own-3.json");
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
   assert.ok(all.every(({ options }) => !options.some((option) => option === "--cpu" || option === "--port")));
@@ -1075,11 +1084,17 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   const all = readings();
   const kept = readings({ part: "kept" });
   const turnover = readings({ part: "turnover" });
+  const turnoverNames = names.filter((name) => cases[name]?.turnover);
+  const moved = new Set(turnoverNames.filter((_, index) => index % 2 === 0));
   assert.deepEqual([...kept, ...turnover], all);
   assert.equal(new Set([...kept, ...turnover].map(({ file }) => file)).size, all.length);
   assert.ok(kept.some(({ script }) => script === "idle.mjs"));
-  assert.ok(kept.every(({ expect: { case: name }, script }) => script === "idle.mjs" || !cases[name]?.turnover));
-  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script }) => script === "count.mjs" && cases[name]?.turnover));
+  assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
+  assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
+  assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
+  // 234 is the current larger part: 219 kept runs of its own plus 15 moved allocations. A larger
+  // part would silently undo this rebalance instead of making a future plan change explicit.
+  assert.ok(Math.max(kept.length, turnover.length) <= 234);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -1154,7 +1169,7 @@ test("a reset figure needs a failed read on every warm and counted socket", () =
     [last.resetReads, body.resetReads] = [body.resetReads, last.resetReads];
     assert.equal(figure(JSON.stringify(run), expect[file]), null, "an upload reset cannot witness a head read");
     assert.equal(figure(JSON.stringify(bodyRun), expect[bodyFile]), null, "a head reset cannot witness an upload prefix");
-    last.resetReads = correct - 1;
+    last.resetReads = { ...correct, connections: correct.connections - 1 };
     assert.equal(figure(JSON.stringify(run), expect[file]), null);
     delete last.resetReads;
     assert.equal(figure(JSON.stringify(run), expect[file]), null);
@@ -1284,6 +1299,23 @@ test("every body reset reading binds its warm and counted connections to the req
   }
 });
 
+test("every reset-own reading binds the parked sequence and request", () => {
+  for (const file of ["count-reset-own.json", "allocations-reset-own.json"]) {
+    const run = JSON.parse(printed(file, file.startsWith("count") ? [20_000, 20_000, 20_002] : [16_000, 16_000]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.resetReads;
+      for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" }, { ...receipt, sequence: "parked-reset-own/v1" },
+        { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+        reading.resetReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.resetReads = receipt;
+      assert.equal(receipt.sequence, RESET_OWN_SEQUENCE);
+    }
+  }
+});
+
 test("a body reset spread above the counted budget is inconclusive on either side", (t) => {
   const name = "body-reset-own", file = `count-${name}.json`;
   const { base, head } = builds(t, (before, after) => {
@@ -1315,7 +1347,8 @@ test("a body reset spread above the counted budget is inconclusive on either sid
   writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_300]));
   writeFileSync(join(base, "count-reset-own.json"), printed("count-reset-own.json", [40_500, 40_000, 40_300]));
   writeFileSync(join(head, "count-reset-own.json"), printed("count-reset-own.json", [40_300, 40_300, 40_300]));
-  assert.equal(compare(base, head, { description: counting }).status, 0, "the exact budget still counts; the rule is only for body-reset-own");
+  assert.equal(compare(base, head, { description: counting }).status, 1, "reset-own spread is inconclusive too");
+  assert.match(verdict(compare(base, head, { description: counting }).markdown), /`reset-own` is inconclusive: base's span 500 exceeds the budget of 201/);
 });
 
 test("the stalled-offer figure needs a bound wire receipt and one offer per warm and counted connection", () => {

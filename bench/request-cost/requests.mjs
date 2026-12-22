@@ -232,7 +232,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -270,6 +270,10 @@ const off = {
   "get-browser": { configuration: "api", request: get("/baseline11?a=1&b=2", BROWSER), body: "3" },
   "text-browser": { configuration: "pages", request: get("/text", BROWSER), body: "ok" },
   "page-browser": { configuration: "pages", request: get("/page", BROWSER), body: PAGE, encoding: "zstd" },
+  // The same page to a browser that is signed in, whose handler reads the caller, and to one that
+  // has it: `*` matches whatever tag the page has, which is keyed to the process.
+  "page-caller-browser": { configuration: "caller-page", request: get("/page", [...BROWSER, "Cookie: session=1"]), body: PAGE, encoding: "zstd" },
+  "page-304-browser": { configuration: "pages", request: get("/page", [...BROWSER, "If-None-Match: *"]), status: 304, body: "" },
   // `get` and `unstaged` to an app that answers to any host, which reads a `Host` by itself and
   // not against names: with `Host` first, and last of a browser's eight lines.
   "get-any": { configuration: "api", hosts: "*", request: get("/baseline11?a=1&b=2"), body: "3" },
@@ -354,9 +358,8 @@ const off = {
     ...jsonWritten, request: jsonWrite(() => ["User-Agent: curl/8.23.0", "Accept: */*"], () => ["X-Api-Key: probe"]),
   },
   // A same-origin `fetch` POST with a session cookie, in Firefox's field order, with the
-  // read rows' Firefox 159 fields: its coding offer declines the plan before admission is
-  // read, and the ordinary stages answer it (the two-byte body is below the compression
-  // threshold).
+  // read rows' Firefox 159 fields: its coding offer is negotiated once by the planned writer
+  // (the two-byte body is below the compression threshold).
   "json-write-browser": { ...jsonWritten, request: jsonWrite((port) => [
     "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
     "Accept: */*", "Accept-Language: en-US", `Accept-Encoding: ${browserEncoding}`, `Referer: http://localhost:${port}/`,
@@ -380,8 +383,8 @@ const off = {
     configuration: "api", body: "23",
     request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["User-Agent: curl/8.23.0", "Accept: */*"], ["X-Api-Key: probe"]),
   },
-  // `post` with a client's coding offer: the write declines on it and the stages answer, the
-  // two-byte answer below the compression threshold.
+  // `post` with a client's coding offer: the planned writer applies the negotiated coding, the
+  // two-byte answer remaining below the compression threshold.
   "post-coding": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["Accept-Encoding: gzip, deflate"]), body: "23" },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",

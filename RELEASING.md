@@ -60,7 +60,9 @@ keeping or changing the cadence. No schedule is in effect until approved.
    A later row never clears an earlier row's flag or unread reading. A row with no
    predecessor or the same head as its predecessor needs no previous-head comparison and
    is not a pass for any other row. If a historical row lacks a comparison it would have
-   needed, treat it as unread; do not infer it from release-relative figures.
+   needed, treat it as unread; do not infer it from release-relative figures. A row whose
+   previous head is the release commit, read from the release pair, has that comparison: its
+   release pair is the previous-head pair, read under the previous head's rule.
 
    The candidate's row must name that exact commit and release tag, except for the
    preparation-only allowance below. Keep the row and its receipts with the release record

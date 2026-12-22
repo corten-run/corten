@@ -68,6 +68,7 @@ import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from
 import { discardPlan, DISCARD_SEQUENCE, witnessedTask } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
+import { RESET_OWN_SEQUENCE, resetOwnPlan } from "./reset-own.mjs";
 import { witnessedQuiet } from "./fin-reply.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
@@ -118,9 +119,12 @@ function checksum(directory) {
 
 /**
  * The runs the rule reads, in the order to take them: kept instructions, the five at a depth
- * of 16, kept allocations, each idle reading `RUNS` times, then turnover instructions and
- * allocations. Each is one run of a kit's script for one case, so a run the kit
- * refuses costs that case's figure alone. `expect` is what the run's JSON must say it is of.
+ * of 16, kept allocations, each idle reading `RUNS` times, every other turnover allocation in
+ * turnover-plan order, then turnover instructions and the remaining turnover allocations. The
+ * allocation runs moved into kept do not need answer captures; job.sh captures the turnover
+ * answers just before the first turnover reading in the runner's plan. Each is one run of a kit's
+ * script for one case, so a run the kit refuses costs that case's figure alone. `expect` is what
+ * the run's JSON must say it is of.
  * With `allocator`, only the separate observer-on idle runs, with no request-count work.
  * With `part`, only the corresponding hosted collection; the comparison still uses all readings.
  * @param {{ allocator?: boolean, native?: boolean, part?: "kept" | "turnover" }} [options]
@@ -137,6 +141,10 @@ export function readings({ allocator = false, native = false, part } = {}) {
   const names = Object.keys(cases);
   const kept = names.filter((name) => !cases[name]?.turnover);
   const turnover = names.filter((name) => cases[name]?.turnover);
+  // Keep the two hosted readers near the same size: move the first, third, fifth, ... turnover
+  // allocation in plan order. This is deterministic, leaves every turnover instruction together,
+  // and keeps the full (no-part) plan's run set unchanged.
+  const keptTurnoverAllocations = new Set(turnover.filter((_, index) => index % 2 === 0));
   /** @param {string} name @param {"instructions" | "allocations"} kind @param {number} [depth]
    * @returns {ReturnType<typeof readings>[number]} */
   const count = (name, kind, depth = 1) => ({
@@ -150,10 +158,11 @@ export function readings({ allocator = false, native = false, part } = {}) {
     ...DEEP.map((name) => count(name, "instructions", 16)),
     ...kept.map((name) => count(name, "allocations")),
     ...idle,
+    ...turnover.filter((name) => keptTurnoverAllocations.has(name)).map((name) => count(name, "allocations")),
   ];
   const turnoverRuns = [
     ...turnover.map((name) => count(name, "instructions")),
-    ...turnover.map((name) => count(name, "allocations")),
+    ...turnover.filter((name) => !keptTurnoverAllocations.has(name)).map((name) => count(name, "allocations")),
   ];
   return part === "kept" ? keptRuns : part === "turnover" ? turnoverRuns : [...keptRuns, ...turnoverRuns];
 }
@@ -182,7 +191,12 @@ export function figure(text, expect, refused) {
   const witnessed = (/** @type {any} */ reading) => {
     const refusal = reading.refusalClose;
     const connections = WARM + found.requests;
-    if (turnover === "reset") return refusal === undefined && reading.resetReads === connections;
+    if (turnover === "reset") {
+      const receipt = reading.resetReads;
+      return refusal === undefined && receipt?.case === expect.case && validPort(receipt.port) &&
+        receipt.sequence === RESET_OWN_SEQUENCE && receipt.requestBytes === scenario.request(receipt.port).length &&
+        receipt.connections === connections;
+    }
     if (!scenario?.bodyReset && reading.resetReads !== undefined) return false;
     if (scenario?.parkedFin) {
       return refusal?.case === expect.case && validPort(refusal.port) &&
@@ -598,7 +612,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     };
     if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
-    if (cases[name]?.bodyReset) {
+    if (cases[name]?.bodyReset || cases[name]?.turnover === "reset") {
       const wide = SIDES.flatMap((side) => {
         const counts = (side === "base" ? b : h).counts;
         const span = Math.max(...counts) - Math.min(...counts);

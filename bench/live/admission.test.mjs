@@ -82,7 +82,7 @@ test("attached counters cannot substitute for a delivered raw HTTP resource rece
 
 test("only the current fan-out schema can qualify", () => {
   const { a, expected } = measured();
-  for (const schema of ["native-live-fanout/v1", "native-live-fanout/v2", "unknown"]) {
+  for (const schema of ["native-live-fanout/v2", "native-live-fanout/v3", "unknown"]) {
     a.schema = schema;
     assert.throws(() => verifyFanout(a, expected));
   }
@@ -214,6 +214,32 @@ test("two paint callbacks cannot be collapsed to one timestamp after application
   const { a, expected } = measured(), frame = a.browsers[3].frames.find((f) => f.through > 0);
   frame.secondFrameAt = frame.firstFrameAt; delete a.summary;
   assert.throws(() => verifyFanout(a, expected), /frame chronology/);
+});
+
+for (const [name, receivedAt] of [["missing", () => undefined], ["not finite", () => NaN], ["later than its application", (r) => r.at + .1]]) {
+  test(`an arrival ${name} is refused`, () => {
+    const { a, expected } = measured(), r = a.browsers[3].records.find((r) => r.kind === "event");
+    r.receivedAt = receivedAt(r); delete a.summary;
+    assert.throws(() => verifyFanout(a, expected), /native arrival/);
+  });
+}
+
+test("an arrival before its publication started is refused", () => {
+  const { a, expected } = measured();
+  a.browsers[3].records.find((r) => r.kind === "event").receivedAt = 0; delete a.summary;
+  assert.throws(() => verifyFanout(a, expected), /arrival clock alignment/);
+});
+
+test("arrival latency is each reader's own, and a later frame does not change it", () => {
+  const { a, expected } = measured();
+  delete a.summary;
+  for (const frame of a.browsers.flatMap((b) => b.frames)) frame.secondFrameAt += 16;
+  const { arrivalP50Ms, arrivalP95Ms, arrivalMaxMs } = verifyFanout(a, expected);
+  assert.deepEqual([arrivalP50Ms, arrivalP95Ms, arrivalMaxMs], [1, 1, 1]);
+  // One late reader is a quarter of the updates: it moves p95, not p50.
+  for (const r of a.browsers[3].records) if (r.kind === "event") r.receivedAt = r.at;
+  const late = verifyFanout(a, expected);
+  assert.deepEqual([late.arrivalP50Ms, late.arrivalP95Ms, late.arrivalMaxMs], [1, 2, 2]);
 });
 
 for (const key of ["queuePeak", "historyPeak"]) test(`host resource ${key} cannot decrease at release`, async () => {

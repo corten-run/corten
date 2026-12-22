@@ -28,12 +28,12 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     let mut members_body = None;
     // An externally tagged enum of unit variants writes each as its name, a JSON string: a key.
     let mut key = false;
-    // The types of the fields it writes, whose `ToJson`s decide whether it writes well-formed JSON.
-    let mut types: Vec<TokenStream> = Vec::new();
+    // What is asked of each field it writes, which decides whether it writes well-formed JSON.
+    let mut well: Vec<TokenStream> = Vec::new();
     let schema;
     let body = if item.is_enum {
         let Some(body) = &item.body else { return err(item.name.span(), "ToJson: expected the enum's variants") };
-        let (code, variants) = enumeration(&container, body, &mut types)?;
+        let (code, variants) = enumeration(&container, body, &mut well)?;
         let tagging = match (&container.tag, &container.content, container.untagged) {
             (_, _, true) => crate::schema::Tagging::Untagged,
             (Some(t), Some(c), _) => crate::schema::Tagging::Adjacent(t.clone(), c.clone()),
@@ -47,7 +47,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         code
     } else if let Some(fields) = &item.tuple {
         let fields = parse_fields(fields, false)?;
-        types.extend(fields.iter().filter(|f| !f.skip).map(|f| f.ty.iter().cloned().collect::<TokenStream>()));
+        well.extend(fields.iter().filter(|f| !f.skip).map(|f| well_formed(f, false)));
         let shown: Vec<TokenStream> = fields.iter().filter(|f| !f.skip).map(|f| f.ty.iter().cloned().collect()).collect();
         schema = match (container.transparent || fields.len() == 1, shown.as_slice()) {
             (true, [only]) => Schema::Value(only.clone()),
@@ -62,7 +62,8 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         }
     } else if let Some(fields) = &item.body {
         let fields = parse_fields(fields, true)?;
-        types.extend(fields.iter().filter(|f| !f.skip).map(|f| f.ty.iter().cloned().collect::<TokenStream>()));
+        // A transparent struct writes its one field as itself, whatever `flatten` says of it.
+        well.extend(fields.iter().filter(|f| !f.skip).map(|f| well_formed(f, f.flatten && !container.transparent)));
         schema = if container.transparent {
             match fields.iter().find(|f| !f.skip) {
                 Some(f) => Schema::Value(f.ty.iter().cloned().collect()),
@@ -102,12 +103,12 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         &crate::schema::doc(&item.attrs),
         &schema,
     );
-    // `true && ..` over its fields, each resolved as `value` writes it (ToJson, else serde),
-    // each type expanded once per question even when a field holds it again (a tree, a cycle).
-    // The key is the type's name and this definition's own static, as names are not unique.
+    // `true && ..` over its fields, each type expanded once per question even when a field holds
+    // it again (a tree, a cycle). The key is the type's name and this definition's own static, as
+    // names are not unique.
     let mut fields = q("true", &[]);
-    for ty in types {
-        fields.extend(q("&& (&::corten::json::__private::Type::<__A0>(::core::marker::PhantomData)).__well_formed()", &[ty]));
+    for asks in well {
+        fields.extend(q("&& __A0", &[asks]));
     }
     let well = q(
         "static MARK: ::core::sync::atomic::AtomicU8 = ::core::sync::atomic::AtomicU8::new(0);
@@ -136,7 +137,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             }
             fn __well_formed() -> bool {
                 #[allow(unused_imports)]
-                use ::corten::json::__private::{WellSerialize as _, WellToJson as _};
+                use ::corten::json::__private::{HandMembers as _, WellMembers as _, WellSerialize as _, WellToJson as _};
                 __A1
             }",
             &[body, well],
@@ -169,7 +170,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         out.extend(q("::corten::json::ToJsonMembers for", &[]));
         out.extend([TokenTree::Ident(item.name.clone())]);
         out.extend(item.type_generics.clone());
-        out.extend(where_clause);
+        out.extend(where_clause.clone());
         out.extend([TokenTree::Group(Group::new(
             Delimiter::Brace,
             q(
@@ -181,6 +182,13 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 &[members_body],
             ),
         ))]);
+        out.extend(q("#[automatically_derived] impl", &[]));
+        out.extend(item.impl_generics.clone());
+        out.extend(q("::corten::json::__private::DerivedMembers for", &[]));
+        out.extend([TokenTree::Ident(item.name.clone())]);
+        out.extend(item.type_generics.clone());
+        out.extend(where_clause);
+        out.extend(q("{}", &[]));
     }
     out.extend(schema);
     Ok(out)
@@ -699,6 +707,18 @@ enum Comma {
     Runtime,
 }
 
+/// Whether what is written for the field is well formed, asked of what writes it: its type's
+/// `ToJsonMembers` where its members are written, or else its `ToJson`, or serde where it has none
+/// (as `value` does).
+fn well_formed(field: &Field, members: bool) -> TokenStream {
+    let ty = field.ty.iter().cloned().collect();
+    let asks = match members {
+        true => "(&::corten::json::__private::Type::<__A0>(::core::marker::PhantomData)).__members_well_formed()",
+        false => "(&::corten::json::__private::Type::<__A0>(::core::marker::PhantomData)).__well_formed()",
+    };
+    q(asks, &[ty])
+}
+
 /// `open`, then the fields as `"key":value` pairs, then `}`.
 fn object(
     gen: &mut Gen,
@@ -796,7 +816,7 @@ fn transparent(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
 fn enumeration(
     container: &Container,
     body: &Group,
-    types: &mut Vec<TokenStream>,
+    well: &mut Vec<TokenStream>,
 ) -> Result<(TokenStream, Vec<crate::schema::SchemaVariant>), Error> {
     let mut described = Vec::new();
     if container.content.is_some() && container.tag.is_none() {
@@ -842,7 +862,7 @@ fn enumeration(
             _ => (false, None),
         };
         if let Some(fields) = &fields {
-            types.extend(fields.iter().filter(|f| !f.skip).map(|f| f.ty.iter().cloned().collect::<TokenStream>()));
+            well.extend(fields.iter().filter(|f| !f.skip).map(|f| well_formed(f, f.flatten)));
         }
         described.push(crate::schema::SchemaVariant {
             name: name.clone(),

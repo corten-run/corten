@@ -80,7 +80,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-fields` | `api` | `post` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: a `String` write whose request no planned write admits, so it counts the stages' body read whatever plan `post` takes | `23` |
 | `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on `X-Api-Key`, a name off its list, from the connection's note of the names, before the plan is asked | `23` |
-| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, noted as the head is read, answered by the stages below the compression threshold | `23` |
+| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write whose planned writer applies the stages' negotiated coding (the short answer remains below the compression threshold) | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
@@ -129,7 +129,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cross-site` | `json-read` API | The same POST with another site's `Origin`, which the same-origin check refuses before any handler; the write plan answers it with the stages' refusal | 403 problem JSON |
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
-| `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the planned stages negotiate the offer once, and the write plan answers (the body is below the compression threshold) | Same |
 | `json-value` | `json-value` API | `POST /value/count` with `Content-Type: application/json` and a fixed length: a 7,295-byte document, an array of 17 records eight levels deep, read whole as `Json<serde_json::Value>` by a handler that reads nothing else: the write plan, behind the host and same-origin checks | `application/json`, exactly `17` |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
@@ -140,6 +140,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `static-304-identity`, `static-304-zstd`, and each with `-pass` | `static` and `static-pass` | If-None-Match for the identity file or its dynamically coded representation with a zstd-only offer | Before capture, require the whole 200 with and without a stale validator, including decoded bytes and selected encoding; then require a bodyless 304 with a strong or weak file tag, respectively, an IMF-fixdate Date, and Vary: accept-encoding |
 | `screen-json` | `screen` | `GET /listing` with `Accept: application/json`, to a typed route using `Req::screen` | 200, one `Content-Type: application/json`, exactly `{"title":"Listing","data":{"name":"Ashen"}}` |
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
+| `page-caller-browser` | `caller-page` | As `page-browser` with `Cookie: session=1`, to a page whose handler reads its `Caller` | The page compressed with zstd |
+| `page-304-browser` | `pages` | As `page-browser` with `If-None-Match: *`, which matches whatever tag the page has | An empty 304 |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
 | `get-any-last`, `unstaged-any-last` | `api`, `HOSTS=*` | As `get` and `unstaged` with the browser's seven lines before `Host`, which is the last of eight | `3` |
 | `unstaged-any-name` | `api`, `HOSTS=*` | As `unstaged` to `Host: shop-2.example-cdn.region-9.example.test` and the port, a name of 40 bytes | `3` |
@@ -303,11 +305,12 @@ is fixed, so every request reads the same bytes. The case adds one capture, thre
 instruction windows and one allocation window per build to the hosted job, with no added idle or
 hosted depth-16 runs.
 
-`post-fields`, `post-api-key` and `post-coding` are `post` as the write plan declines it: on a
-name off its list sent first, on one sent last, and on a coding offer. Each takes the ordinary
-stages on `post`'s route, so the three count what a declined `String` write pays beside `post`'s
-planned one. Each adds one capture, three depth-one instruction windows and one allocation window
-per build to the hosted job, with no added idle or hosted depth-16 runs.
+`post-fields` and `post-api-key` are `post` as the write plan declines it: on a name off its list
+sent first and on one sent last. Each takes the ordinary stages on `post`'s route. `post-coding`
+is different: the native connection notes the offer, the stages negotiate it once, and the
+planned writer applies that result without rereading the field. Each adds one capture, three
+depth-one instruction windows and one allocation window per build to the hosted job, with no
+added idle or hosted depth-16 runs.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
@@ -385,6 +388,19 @@ In a counted run the driver waits for the serving thread's syscall trace to show
 accepted socket read the complete request, received `ECONNRESET` instead of EOF, and closed
 before opening the next socket. The reset is inside the window, not a way to clean up after
 it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
+The driver parks each client until the serving thread has entered its second blocked
+`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v2`)
+requires the same listener accept, two ready reactor turns, complete request read, answer,
+`ECONNRESET`, failed write-side shutdown, epoll removal and close on every warm and counted
+socket. Clock samples and unrelated maintenance-thread calls are not part of this socket
+sequence; a different serving-thread sequence refuses the window, and an instruction spread
+over the +0.5% budget is inconclusive rather than averaged.
+Like `body-reset-own`, the counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). With them on, the serving thread could wait on a
+private futex during warmup while the clock thread purged pages, which the witness refuses
+([#3554 Request Cost's reset-own warmup refuses an off-thread futex, failing unrelated counted changes again](https://github.com/corten-run/corten/issues/3554)).
+A serving-thread futex is still refused in either window. v1 receipts were taken with purges on;
+do not compare their figures to v2 as a change in server cost.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without
@@ -808,7 +824,7 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-Only this counted case disables jemalloc's timed page purges
+This counted case and `reset-own` disable jemalloc's timed page purges
 (`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
 `madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
 futex after TCP socket setup. The clock thread woke that same futex before the next accept.
@@ -1215,8 +1231,9 @@ A draft pull request is not counted: the job skips its preparation and readings,
 ready for review, which starts a run of its own.
 
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
-`request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
-stay together on one runner; all turnover readings use the other.
+`request-cost` verdict. Base and head still share a CPU for each row. Kept and idle readings,
+plus every other turnover allocation in turnover-plan order, stay together on one runner; all
+turnover instructions and the remaining turnover allocations use the other.
 
 1. Preparation uses [`job.sh`](job.sh) to build the probe against the merge base and then against the head, in one directory, with
    the kit of the pull request's merge, so the probe's source is the same for both. The head
@@ -1230,9 +1247,12 @@ stay together on one runner; all turnover readings use the other.
    `job.sh read --reuse-identical --part` to take its answers and the readings
    [`compare.mjs`](compare.mjs) names, pairing base then head for distinct probes, or reading
    just one set for matching binaries and capabilities. Kept takes kept instructions (three windows
-   each), five depth-16 rows, kept allocations and the six idle readings. Turnover takes turnover
-   instructions and allocations. A failed answer capture leaves later cases eligible for capture.
-   A kept answer is saved only after the socket closes with no bytes left over.
+   each), five depth-16 rows, kept allocations, the six idle readings and the allocations of the
+   first, third, fifth and so on turnover cases in plan order. Turnover takes all turnover
+   instructions and the remaining turnover allocations. The moved allocation runs need no answer
+   capture; turnover answers are still captured just before the turnover part's first instruction.
+   A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
+   after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
    past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent
@@ -1415,10 +1435,10 @@ not merge until such a run has read the line and passed. Under `measured`, the f
 set the hosted job's status; an ordinary head build failure still fails the job. A green job
 is not a pass in review: the original counted miss remains in the description, and a cycle
 pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
-unaffected-case exception is not available until this kit prints a reach map. Until the fix for
-[#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-lands, measured cycles decide a `body-reset-own` instruction row made inconclusive by the
-window span rule. This is not a waiver for a decided counted miss.
+unaffected-case exception is not available until this kit prints a reach map. For
+`body-reset-own` or `reset-own`, measured cycles decide an instruction row made inconclusive
+by the window span rule. This is not a waiver for a decided counted miss; [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)
+keeps the reset-own client and serving-thread work aligned before this rule is reached.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

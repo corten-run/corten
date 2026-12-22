@@ -33,7 +33,7 @@ not remove that requirement.
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
 | Logs | errors, warnings and other `tracing` events at `INFO` and above to stdout, one line each, as `tracing-subscriber`'s `fmt()` writes them without targets (`2026-11-06T21:20:29.018154Z  WARN corten: ...`), in its colors when stdout is a terminal and `NO_COLOR` is unset; control characters other than a tab are escaped in every field, so request text cannot start a line of its own or send the terminal a command; spans are not printed (feature `log`, a subscriber of Corten's own with no dependency) | set your own `tracing` subscriber first (`tracing_subscriber::fmt().init()` for spans, filters such as `RUST_LOG` or JSON lines); `serve` then leaves it alone |
-| Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, at a measured cost ([below](#access-logs)) |
+| Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, and one per route an agent calls through a route tool, target `corten::access::tool`, at a measured cost ([below](#access-logs)) |
 | Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
 | Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
 | A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a read that goes without some ([below](#a-route-without-some-stages)) |
@@ -611,6 +611,30 @@ logged as `101`.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
+
+A route an agent calls through a route tool
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)) is reached inside the
+access log, which saw only the `POST` to the MCP endpoint. So the request that call sends its
+route writes an event of its own, before that `POST`'s line: `INFO`, target
+`corten::access::tool`, with `tool` (the tool's name), `method`, `path`, `route`, `status` and
+`duration`, each the route's as above.
+
+```text
+INFO corten: tool call tool="alerts.delete" method=DELETE path="/alerts/7" route="/alerts/{id}" status=200 duration=310µs
+INFO corten: request method=POST path="/mcp" route="/mcp" status=200 bytes=112 duration=402µs
+```
+
+It is no client request, so a count of requests by target `corten::access` leaves it out; a filter
+such as `corten::access=info` takes both, and `corten::access::tool=off` leaves this one out.
+
+An event with no `status` is a call that ended before its route answered: the endpoint's own
+deadline passed, or the client left. The route may have done its work by then. An event with no
+`route` is a path the API that holds it answered instead, as above. A call whose request is never
+sent writes no event: a missing argument or one the tool does not have, or a path that is another
+route's or no route's. Nor does a tool written as a closure, so log what it does in the closure.
+
+An argument that fills a path parameter is in `path`, as it is in a client's line for that URL. One
+that goes in the query or the body is in neither event.
 
 An app with its own subscriber can filter or route `corten::access` as it does other tracing
 targets, including on the line's fields (`corten::access[{status}]=info`). Filtering the target out
@@ -1788,12 +1812,12 @@ read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neit
 request or an upgrade uses the ordinary stages, as do requests with `Origin`, conditional
 fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. In a build
-with `compress` the plan also takes any
-`Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
-it too: the offer is negotiated once for the request, and the planned answer is compressed with
-the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
-accepts `Accept-Encoding: identity` only. Both paths give the same answer.
+`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. The plan also
+takes any `Accept-Encoding`, so browser and Node `fetch` reads with their default compression
+offers use it too. In a build with `compress` the offer is negotiated once for the request, and
+the planned answer is compressed with the coding, size threshold and `Vary` the ordinary stages
+would use. Without `compress` it goes out uncoded, as the stages would send it. Both paths give
+the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
@@ -1811,7 +1835,9 @@ runs. The body is read with the scope's limit and deadline, so a body over the l
 that is not UTF-8 a 400 for `String`, answered as on the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. None of the three
 readers can read the credentials, and a cross-site write that carries them is refused before the
-handler like any other. `Expect` and coding offers take the stages.
+handler like any other. A write that offers a compression coding, as a browser's `fetch` does, is
+planned too, and answered with the coding, threshold and `Vary` the stages would use. `Expect`
+takes the stages.
 An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.
@@ -1933,26 +1959,45 @@ on the wire and the reservation for staged answers do not change.
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
 answer that brings none of them, made once when the router is built. The scope stores them in
-order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
-be given those lines in one pass without looking up their names in the scope; any other answer
-(a page, an answer with a header of its own), and any answer the stages would treat
-differently (one whose request took a nonce, for example), has each inserted as before. When
+order, including repeated fields. An answer with no header, its `Content-Type` alone, or its
+`Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details from
+a page route) can be given those lines in one pass without looking up their names in the
+scope; any other answer (a page, an answer with a header of its own), and any answer the
+stages would treat differently (one whose request took a nonce, for example), has each
+inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
-response head rather than first copying them into the header map. The plain buffered body has
+response head rather than first copying them into the header map, and the scope's
+`Cache-Control` and compression's `Vary: accept-encoding` with them unless the answer has a
+`Vary` of its own. The plain buffered body has
 room for a policy index, so deferring the lines needs no second box. The wire order and bytes
 are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path
 and never uses this deferral; one it declines takes the ordinary stages and can still defer.
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
-excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
-request marked personal, and an answer with any header but one `Content-Type` before the policy
-is added. A page's own document takes the same deferral when served directly: the page
-`Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
-`If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
+excludes: among others, a status other than `200`, a request that drew a form's submit key, and
+an answer with any header but one `Content-Type`, or one
+`Content-Type` and then one `Vary`, before the policy is added. The lines are made when the app
+starts and say nothing of who asked, so an answer read from who asks can leave them to the head as
+well, and so can one the request lets Corten compress. Such an answer looked up a `Caller` (even
+where there is none), a `ClientIp` or a `ConnectionInfo`, took `ClientZone` or called
+`req.provided()` (whether or not there is a value), called `req.zone()` or drew a date under
+`App::zoned_dates` where the visitor's zone is known, called `req.notice()` where there is one, or
+drew a layout read that looked up who asks. It stays private, as the lines say `private, no-cache`.
+An app without the default
+`Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled for its scopes, so
+all its staged answers keep the ordinary path. A page's own document takes
+the same deferral when served directly: the page
+`Req::page` makes, with nothing added to it (a cookie or a notice adds a header), to a plain `GET` for the document that names no
+`If-None-Match`, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
-a redirect and the error page keep the ordinary path.
+a redirect and the error page keep the ordinary path for the document. Any other answer of a
+page scope that is given its lines in one pass (a handler's text or JSON with its type alone,
+for example, or its HTML where the policy gives a document no line of its own) takes the
+scope's lines as one block the same way, to a `GET` that names no `If-None-Match`,
+under the same gate; an answer whose request took a nonce keeps the
+ordinary path, so its nonce is new each time.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
@@ -1971,8 +2016,9 @@ tells it apart, 21 to 27 instructions here. The first three rows are also what s
 pass is taken. What is sent is the same either way, so no test of answers fails when it is not:
 a change to the last stage counts these rows again.
 
-An answer given its scope's lines this way brought its `Content-Type` at most, and none of the
-scope's lines is part of an `ETag` or leaves an answer without one, so its
+An answer given its scope's lines this way brought its `Content-Type` and a `Vary` at most, and
+neither `Vary` nor any of the scope's lines is part of an `ETag` or leaves an answer without
+one, so its
 [`ETag`](#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
 its body and its type, as it did. Any other answer's lines are searched as before, and the tag
 is the same bytes either way. Counted over a socket with
@@ -2172,7 +2218,11 @@ beside an area at `/shop`, but not beside `/shop/desk` or in an app with no area
 A tower layer still goes around the whole app (`.layer(l)`), outside the router and every stage, for
 what must see the raw request first: a cap on body size. It sees the request before its route is
 matched, so with no `MatchedPath`, and is made once for the whole app, so a limit it keeps counts
-every route's requests together.
+every route's requests together. It sees each request a client sends, not one Corten makes inside
+the app: a call to an MCP tool that is a route reaches that route through the router and its
+middleware, past the layers, which saw only the MCP request, a `POST` to the endpoint's path
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)). A check that decides by
+path or method belongs in middleware, which sees the call as its route's request.
 There is no layer for one route: what a route needs is in its handler's arguments (an
 extractor) and its return type.
 
@@ -3324,6 +3374,11 @@ let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
 let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agents>().with_state(agents)));
 ```
 
+A tool can also be a route the app already has, so the action is written once:
+`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+to that route, which finds its own caller from the credentials the client sent with the MCP request
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
+
 When the endpoint's tokens come from an OAuth authorization server, `Tools::authorization` says
 which one, as the MCP authorization spec asks of a server that checks tokens:
 
@@ -3388,6 +3443,142 @@ to `initialize`.
 For a JSON-RPC request with an `id`, send `"jsonrpc": "2.0"`. A missing, numeric,
 or different version is an invalid request (`-32600`, with the request's `id`).
 This is the message version, not the separate `MCP-Protocol-Version` header.
+
+A tool can have a view, which a host that renders
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+shows for its result in a sandboxed frame: an `agent::Ui` (named for the spec's `_meta.ui`), a
+name and a whole HTML document, given
+to `Tools::ui` and served at `ui://{endpoint}/{name}`
+([design Choice 94](../design.md#choice-mcp-apps)):
+
+```rust,ignore
+let card = Ui::new("item", ITEM_CARD)
+    .title("Item card")
+    .description("An item and its price, as a card")
+    .shows("items.get")
+    .owns("items.refresh")
+    .border(true)
+    .loads("https://cdn.cards.example")
+    // Its API allows the host's sandbox origin by CORS: each host chooses it.
+    .connects("https://api.cards.example")
+    .allow(Permission::ClipboardWrite);
+let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
+    .read_tool("items.get", "An item and its price", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .read_tool("items.refresh", "The item's price now", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .ui(card);
+```
+
+`tools/list` names the view in each tool's `_meta.ui.resourceUri`. `shows` links a tool the agent
+and the view both call; `owns` one only the view calls (a refresh, a page of results), marked
+`visibility: ["app"]`, which hosts keep out of the agent's list. It is still listed to every
+client and answered to any caller that calls it, so it is no more private than the others: its
+handler checks what any tool's does. Several tools may show one view, a tool shows one, and a
+view shows one at least.
+
+The host builds the frame's policy from what the view declares, in the spec's lists, and the
+frame loads nothing from another origin that is not named. `loads` names an origin for static
+resources (`resourceDomains`), which hosts allow for scripts, stylesheets, images, fonts and media
+alike: the spec has one list for all of them, so an origin named for its images may also run
+scripts in the view, and only an origin the app trusts with its scripts goes there. `connects`
+names one the view's `fetch` and `WebSocket` reach (`connectDomains`). The view runs on the
+host's sandbox origin, which each host chooses (and may vary by conversation), not the app's, so
+an API it calls with `fetch` must allow that origin by CORS. `frames` names one it shows in an
+`<iframe>` (`frameDomains`), and `base` one its `<base href>` may name (`baseUriDomains`). An
+origin is `https` and a host, perhaps with a port, or `http` on `localhost` or a loopback address,
+and for `connects` `wss` too, or `ws` on loopback. A host whose last label is a number is an IPv4
+address, written as the browser writes it (`127.1` is `127.0.0.1`), and panics if it is not one
+(`999.0.0.1`, `cards.123`), as `new URL` throws on it; a path, a wildcard (`https://*.example.com`,
+which would let every subdomain run scripts in the view), a keyword (`'self'`) or a scheme alone
+(`data:`) panics when it is given, naming the method. `allow` asks for an `agent::Permission`
+(`Camera`, `Microphone`, `Geolocation` or `ClipboardWrite`, the spec's `permissions`), which a
+host may refuse, so the view checks before it uses one. `border` asks the host to draw a border,
+or not; left out, the host decides. `title` is a name for people, beside the view's `name`. The
+spec's `domain`, the view's own sandbox origin, is not written: its format is each host's.
+
+`Ui::new` takes a document written by hand. `Ui::view` writes one from an `html!` document, the
+components whose stylesheets and scripts it holds, and the app's own origin, as the app starts:
+
+```rust,ignore
+let item = Ui::view("item", "https://cards.example", views::ITEM_APP, views::item_app_document(Msg::default()))
+    .title("Item")
+    .shows("items.get");
+```
+
+The document is a page's (`<!DOCTYPE html>`, `<html lang>`, a `<title>`, `<Corten />` in the `<head>`, one `<main>`).
+At `<Corten />` Corten writes the view's policy, one `<style>` with the listed components'
+stylesheets (their `tokens!` files among them) and the values the render wrote, and one
+`<script type="module">` with the view runtime, `corten/host` and the scripts the render used,
+each a function rather than a module ([Scripts](scripts.md#in-an-agents-host)). The policy is a
+`<meta http-equiv="Content-Security-Policy">` that allows those two elements by their hashes,
+images and fonts only as `data:` URLs, no `<base>`, no form posts, and Trusted Types, so the view
+loads nothing in the host's frame: `loads`, `connects`, `frames` and `base` panic on a view
+`Ui::view` wrote, since its own policy would refuse what they allow (they stay for a document
+given to `Ui::new`). The app's static
+stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
+app's origin, through the host: `http://localhost:8080` in development, the public origin in
+production. The origin is read as `loads` reads one (`https`, `http` only on `localhost` or a
+loopback address, a port from 1 to 65535) and written lowercase without its default port, so a
+public origin over plain HTTP panics as the app starts rather than send the view's links there.
+
+The host reads the document once, before any call and without the call's arguments, so the server
+draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
+the tool's result. What a document cannot hold panics as the app starts, naming the view and what it
+found: a document that does not start with `<!DOCTYPE html>`, which a browser would draw in quirks
+mode (where the root is as tall as the frame, so the view could grow but not shrink), or has no
+`<Corten />`; a live part (`<corten-live>`), a part to read again (`ReadAgain`) or a `data-patch`
+form, which need the app's server; a script module the render used that none of the listed
+components has; a handler that takes a format, a field or an upload's progress, whose modules a view
+does not hold; a script that imports another module than `corten`, `corten/host` and `corten/views`,
+imports from them other than by name, or exports other than `export function` and
+`export async function`; a `<link>`, an `<iframe>` or another element that loads, or a `style`
+attribute; a `<meta http-equiv="refresh">`, which would navigate the host's frame where the
+policy does not reach (a view's links open through the host); a mark only the whole runtime reads,
+however it was written; a component's stylesheet with an `@import`, named by its component;
+anything in its markup or stylesheets that would make a
+request the view's policy blocks, but a form's address (`action`, `formaction`), the one exception,
+whose post the policy refuses as it is sent; a link's `ping` and an `attributionsrc`, whatever they
+hold; a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in what
+is checked (write the character, or a numeric reference such as `&#40;`); and a stylesheet or
+script with `</script`, `</style`, `<!--` or a NUL in it. The policy allows `data:` URLs only for
+images and fonts, so a `data:` URL is held only as one: the `src` of an `<img>`, an
+`<input type="image">` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the old
+`background` attribute on any element, the `href` of SVG's `<image>` and `<feImage>`, an image in
+CSS (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+`#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is held
+only where it names an element: an `href` on anything but a link (`<a>` and `<area>`, which are not
+checked) and `<image>` and `<feImage>` (which fetch it as an image), such as `<use href="#icon">` or
+a gradient's, and the `url(..)` of `fill`, `stroke`, `filter`, `clip-path`, a marker or a mask, in a
+stylesheet or a presentation attribute. Anything else is refused: the `src` of a `<video>`, an
+`<audio>`, a `<source>` or a `<track>`, even a `data:` one; a `data:` URL as a paint server or in a
+`<use>`; a `url(..)` in a custom property, whose value could go anywhere; an image a `var()` gives;
+and an SVG `<set>` or `<animate>` that sets an `href`, or sets `fill` and the rest to a URL they
+refuse. CSS is read as the browser reads it (`\75 rl(` is a `url(`, a comment or a string is not,
+and `src(..)` and `image(..)` name URLs as `url(..)` does). Markup is read as the browser's HTML
+parser reads it; what it reads as text in HTML but as elements in an `<svg>` or a `<math>` (the
+content of a `<title>`, a `<textarea>` or a `<noscript>`) is read both ways, so markup written into
+such text is refused if it would load. A quoted value in such text that holds `<` or `>` can hide
+tags another reading reads, so each reading reads them again; markup that would take the check more
+than 16 reads of its length is refused (write those characters as `&lt;` and `&gt;`). Line ends are
+written as `\n`, as the HTML parser reads them before it checks the hashes, so a component saved
+with Windows line ends runs. A script with a top-level `await` is not refused (Corten does not parse
+scripts) but stops the document's other scripts, so keep `await` inside its functions. Card-market's
+item view (`views::ITEM_APP`) is 26,351 bytes, 10,021 gzipped, as `resources/read` returned it at
+`13b361d295`.
+
+With a view, `initialize` names the `resources` capability and the
+`io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
+and `resources/read` (the document as `text/html;profile=mcp-app`, with what it declares), written
+once when the route is made. They go through the same path as `tools/list`: an endpoint whose
+tools take a `Caller` finds it first and answers that caller alone. A read of a URI the endpoint
+does not serve is `-32002` with the URI in `data`. An endpoint without a view answers as before,
+and `resources/*` there are methods it does not have (`-32601`). A host that does not render
+views, or a client that never names the extension, calls the tool as any other and reads its
+text and `structuredContent`, so a view adds to a tool and never replaces its result. The route
+panics when it is made, naming them, for a view that shows no tool, one the endpoint lacks or
+one twice, two views with one name, a tool two views show, a view name that is not one segment of
+a URI's path (lowercase letters, digits and `-._~!$&'()*+,;=:@`, no `%`), or an endpoint name
+that cannot be the URI's authority (lowercase letters, digits and `-._~` are safe), since a read
+matches the URI exactly and a host may lowercase the authority.
 
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are
@@ -3527,8 +3718,8 @@ Under the prefix:
    `JsonKey` (`BTreeMap<theirs::Key, u32>`). An app's own key type is a `JsonKey` when it is an
    externally tagged enum of unit variants that derives `ToJson`, or by `impl
    corten::json::JsonKey`, whose `write_key` writes the one JSON string serde writes for it, quotes
-   included (an agent tool's output that holds a hand-written `ToJson` or `JsonKey` is parsed before
-   it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s) starts at
+   included (an agent tool's output that holds a hand-written `ToJson`, `ToJsonMembers` or `JsonKey`
+   is parsed before it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s) starts at
    a size the same way a derived type's does, but never past 64 KiB, even after large answers in a
    row: every route that answers a `Value` shares its size.
 7. Numbers are written as serde_json writes them, a whole float as `2.0`

@@ -74,7 +74,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         // What `#[corten::routes]` passes for a route that says `patches`, for one
                         // with actions (`post(sku) = ..`), and for one that says `data = SetListing`.
                         [TokenTree::Ident(i)]
-                            if i.to_string() == "__patches" || i.to_string() == "__actions" || i.to_string() == "__data" => {}
+                            if ["__patches", "__actions", "__data", "__tool"].contains(&i.to_string().as_str()) => {}
                         [key, ..] if is_ident(Some(key), "prefetch") => {
                             if prefetched {
                                 return err(key.span(), "prefetch is named twice");
@@ -120,7 +120,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             ),
         );
     }
-    let (attrs, prefetch, patches, actions, data) = route_prefetch(&item.attrs, item.name.span())?;
+    let (attrs, prefetch, patches, actions, data, tool) = route_prefetch(&item.attrs, item.name.span())?;
     let item = Item { attrs, ..item };
     let Some((path, span)) = item.attr_string("route")? else {
         return err(
@@ -268,7 +268,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         ),
     ));
     out.extend(keys_check);
-    out.extend(from_url(&item, &fields, &segments, &suffixes)?);
+    out.extend(from_url(&item, &fields, &segments, &suffixes, tool)?);
     out.extend(item.impl_block(
         "::std::fmt::Display",
         q(
@@ -284,7 +284,13 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 /// `FromUrl`, for `corten::Params`: the struct's fields, owned (`__ItemParams`), read back from a
 /// request. Only for a struct with fields and no type parameters whose fields are each owned or a
 /// reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
-fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(String, String)]) -> Result<TokenStream, Error> {
+fn from_url(
+    item: &Item,
+    fields: &[Field],
+    segments: &[Segment],
+    suffixes: &[(String, String)],
+    tool: bool,
+) -> Result<TokenStream, Error> {
     if fields.is_empty() || !only_lifetimes(&item.impl_generics) {
         return Ok(TokenStream::new());
     }
@@ -395,7 +401,10 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         q("let _ = __query; __A0", &[make])
     };
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
-    let describe = describe_body(&typed, &in_path)?;
+    let mut describe = describe_body(&typed, &in_path)?;
+    if tool {
+        describe.extend(tool_keys(fields, &in_path));
+    }
     let generics = with_lifetime(&item.impl_generics);
     let where_clause = with_bounds(&item.where_clause, bounds);
     out.extend(q(
@@ -423,6 +432,34 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         ],
     ));
     Ok(out)
+}
+
+/// For a route that names an MCP tool (`#[route(.., tool = "..")]`, marked `__tool` by
+/// `#[corten::routes]`): the names its path and query read, which the tool's body may not also
+/// name, and each field's doc comment by the name the tool's input gives it.
+fn tool_keys(fields: &[Field], in_path: &dyn Fn(&Field) -> bool) -> TokenStream {
+    let mut keys = TokenStream::new();
+    let mut docs = TokenStream::new();
+    let mut query = Vec::new();
+    for field in fields {
+        let name = if in_path(field) {
+            keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.name).into()]));
+            &field.name
+        } else {
+            query.push(field);
+            &field.key
+        };
+        let doc = crate::schema::doc(&field.attrs);
+        if !doc.is_empty() {
+            docs.extend(q("(__A0, __A1),", &[string(name).into(), string(&doc).into()]));
+        }
+    }
+    keys.extend(query_keys(&query, false));
+    q(
+        "const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];
+        const __URL_DOCS: &'static [(&'static str, &'static str)] = &[__A1];",
+        &[keys, docs],
+    )
 }
 
 /// Each query field read back from `__pairs` the way [`query_writes`] writes it (`name: value,`
@@ -840,18 +877,23 @@ fn is_route_query(attr: &proc_macro::Group) -> bool {
         if name.to_string() == "route" && args.stream().to_string().trim() == "query")
 }
 
+/// What [`route_prefetch`] reads: the attributes, `may_prefetch`'s body, and the four markers.
+type RoutePrefetch = (Vec<Group>, TokenStream, bool, bool, bool, bool);
+
 /// `#[route("/..", prefetch = false)]` or `prefetch = costly` (a function of the route): the
 /// attributes with the route's cut to its path, the body of `Route::may_prefetch` (`true`
 /// unless it says otherwise), whether `#[corten::routes]` said the route says `patches`
 /// (`"/..", __patches`, right after the path), for `Route::PATCHES`, whether it said the route
 /// has actions (`__actions`, after it), whose `do` its query parameters may not be, and whether
 /// it said the route's screen answers data (`__data`, after those), for `Route::Data`, which
-/// reads the type from the `RouteData` impl the routes module writes where the type is in scope.
-fn route_prefetch(attrs: &[Group], span: Span) -> Result<(Vec<Group>, TokenStream, bool, bool, bool), Error> {
+/// reads the type from the `RouteData` impl the routes module writes where the type is in scope,
+/// and whether it names an MCP tool (`__tool`, after those), for the names `FromUrl` gives it.
+fn route_prefetch(attrs: &[Group], span: Span) -> Result<RoutePrefetch, Error> {
     let mut prefetch: TokenStream = TokenTree::Ident(Ident::new("true", span)).into();
     let mut patches = false;
     let mut actions = false;
     let mut data = false;
+    let mut tool = false;
     let mut out = Vec::with_capacity(attrs.len());
     for attr in attrs {
         let tokens: Vec<TokenTree> = attr.stream().into_iter().collect();
@@ -872,6 +914,7 @@ fn route_prefetch(attrs: &[Group], span: Span) -> Result<(Vec<Group>, TokenStrea
                 "__patches" => patches = true,
                 "__actions" => actions = true,
                 "__data" => data = true,
+                "__tool" => tool = true,
                 _ => break,
             }
             inner.drain(1..3);
@@ -936,7 +979,7 @@ fn route_prefetch(attrs: &[Group], span: Span) -> Result<(Vec<Group>, TokenStrea
         cut.set_span(attr.span());
         out.push(cut);
     }
-    Ok((out, prefetch, patches, actions, data))
+    Ok((out, prefetch, patches, actions, data, tool))
 }
 
 /// Where a `prefetch` value that is whole (`false`, `true` or a function's path) is followed by

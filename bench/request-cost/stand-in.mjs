@@ -47,11 +47,13 @@
 //   STAND_IN_REQUIRE_PACE=<n>    withhold the counted dump without a pause after each n connections
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
+//   STAND_IN_STALLS              append a line to this file as a turnover capture stalls there
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 //   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
-//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN, and a client still there 20 s later
 //   STAND_IN_CONNECT            old or current response for the release turnover control
 //   STAND_IN_BODY_RESET=1       serve the incomplete upload and synthesize its syscall trace
+//   STAND_IN_MISSING_RESET=<n>  drop connection n's reset read from the synthesized reset-own trace
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -129,6 +131,9 @@ function serve() {
   const trace = (bodyReset || process.env.STAND_IN_MISSING_RESET) && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const stalled = () => {
+    if (process.env.STAND_IN_STALLS) appendFileSync(process.env.STAND_IN_STALLS, `${hang}\n`);
+  };
   const byteFile = process.env.PROBE_REQUESTED_BYTES;
   const worker = byteFile && configuration === "static" ? 1 : 0;
   const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
@@ -265,7 +270,14 @@ function serve() {
       });
       return;
     }
-    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
+    if (trace) {
+      // reset-own's driver holds each request until the serving thread's second blocked
+      // epoll_wait after a would-block read, so the trace parks the way the probe does.
+      const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 6, 0x10, 1024, -1 ) --> [async] ...";
+      appendFileSync(trace, ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)",
+        "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, 2560, 0, 0x0, 0x0 ) [sync] --> Failure(0xb)",
+        poll, "SYSCALL[7,1](232) ... [async] --> Success(0x1)", poll, ""].join("\n"));
+    }
     let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {
@@ -324,6 +336,7 @@ function serve() {
             : `HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n${date}\r\nok`;
           if (hang === "eof") {
             socket.write(response, "latin1");
+            stalled();
             return;
           }
           part.closed += 1;
@@ -398,7 +411,10 @@ function serve() {
       release();
       if (options && process.env.STAND_IN_OPTIONS === "stall") {
         if (process.env.STAND_IN_OPTIONS_FIN) writeFileSync(process.env.STAND_IN_OPTIONS_FIN, `${options} replies before FIN\n`);
-        setTimeout(() => socket.end(), 3000).unref();
+        setTimeout(() => {
+          if (process.env.STAND_IN_OPTIONS_FIN && !socket.destroyed) appendFileSync(process.env.STAND_IN_OPTIONS_FIN, "still there after 20 s\n");
+          socket.end();
+        }, 20_000).unref();
         return;
       }
       socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
@@ -459,8 +475,9 @@ function serve() {
           break;
         case "cr":
           process.stdout.write(`${frame}\r`);
-          // Allow the reader's 5 s deadline to fire but bound this fixture if the reader fails.
-          setTimeout(() => process.exit(1), 9000).unref();
+          // The reader's 5 s deadline ends this, however slow the machine; a reader without one
+          // would leave the fixture running.
+          setTimeout(() => process.exit(1), 60_000).unref();
           break;
         case "missing":
           break;
@@ -473,7 +490,7 @@ function serve() {
     });
   }
   process.on("SIGTERM", () => {
-    if (hang === "stop") return;
+    if (hang === "stop") return stalled();
     writeFileSync(join(/** @type {string} */ (state), "connections.json"), JSON.stringify(connections));
     dump(true);
     process.exit(0);
@@ -484,7 +501,8 @@ function serve() {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
       const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
+      if (hang === "startup") stalled();
+      else process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }

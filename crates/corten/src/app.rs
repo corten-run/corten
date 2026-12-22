@@ -1033,6 +1033,14 @@ pub(crate) trait TransportService: HttpService {
         0
     }
 
+    /// Whether it may have an MCP endpoint with a route tool, whose calls forward the connection's
+    /// value (`crate::h1::Readiness::route_tools`): a service of the app's own may hold a
+    /// [`Router`] that does.
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        true
+    }
+
     /// The service one per-core worker serves its connections with.
     fn for_worker(&self) -> Self {
         self.clone()
@@ -1049,6 +1057,11 @@ impl TransportService for Router {
 
     fn defers(&self) -> u8 {
         self.plans()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(&self) -> bool {
+        Router::route_tools(self)
     }
 
     fn for_worker(&self) -> Self {
@@ -1258,6 +1271,12 @@ impl<M: Middleware> App<M> {
     /// (the final body's known size, or `"stream"`), and `duration` (time to the finished
     /// response, not time to send its body). Uses the app's tracing subscriber, including
     /// Corten's default one under `serve`; no subscriber is installed by `router` or `test`.
+    ///
+    /// The request a route tool's call sends its route (`agent::Tools::from_route`) is no client
+    /// request, so it writes an `INFO` event with target `corten::access::tool` instead, with
+    /// fields `tool`, `method`, `path`, `route`, `status` and `duration`, before the line of the
+    /// MCP request that asked for it. A call the endpoint's own deadline or a client that left ends
+    /// before the route answers has no `status`: the route may have done its work.
     pub fn access_log(mut self, enabled: bool) -> Self {
         self.access_log = enabled;
         self
@@ -2004,6 +2023,13 @@ impl<M: Middleware> App<M> {
     /// or runs on a task of its own, has not told its connection its deadline when shutdown
     /// begins: the connection has the grace, then the longest deadline
     /// ([`App::shutdown_grace`]).
+    ///
+    /// A layer sees each request a client sends once, and no request Corten makes inside the app:
+    /// a call to an MCP tool that is a route (`agent::Tools::from_route`, feature `agent`) reaches
+    /// its route through the router and its middleware, not through the layers, which saw only the
+    /// MCP request, a `POST` to the endpoint's path. A check that decides by path or method (one
+    /// that guards `DELETE`, or an admin prefix) belongs in [`App::middleware`], which sees the call
+    /// as its route's request.
     pub fn layer<L>(mut self, layer: L) -> Self
     where
         L: tower_layer::Layer<Router> + Send + 'static,
@@ -2452,6 +2478,10 @@ impl<M: Middleware> App<M> {
         if dev {
             table = table.telling();
         }
+        #[cfg(feature = "agent")]
+        if self.access_log {
+            table = table.logging_calls(scopes.clone());
+        }
         // An app whose areas and APIs have no middleware of their own runs the app's alone.
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
@@ -2867,21 +2897,6 @@ pub(crate) fn shared_backlog(workers: usize) -> u32 {
 /// runtime reports one, including when an app calls [`serve`] from a custom runtime.
 pub(crate) fn runtime_workers() -> usize {
     tokio::runtime::Handle::current().metrics().num_workers()
-}
-
-/// The depth [`serve`] needs after it knows whether its app will share the listener. `listeners`
-/// cannot make this choice because it takes only a port; Linux can raise an already-listening
-/// socket with another `listen(2)` call without disturbing its address or accepted connections.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
-    if cfg!(target_os = "linux")
-        && workers >= OWN_SOCKETS_FROM
-        && (!connections.per_core || !own_sockets(connections.sockets, workers, connections.max.is_some()))
-    {
-        shared_backlog(workers)
-    } else {
-        backlog(workers)
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -4514,6 +4529,11 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     fn defers(service: &Self) -> u8 {
         C::defers(&service.connection)
     }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        C::route_tools(&service.connection)
+    }
 }
 
 impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
@@ -4527,6 +4547,12 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
+        // Read only for a message to an MCP endpoint, a `POST` (`crate::agent::sent`), so no
+        // other request carries it, and none to an app that has no route tool and no layer of its own.
+        #[cfg(feature = "agent")]
+        if *req.method() == http::Method::POST && C::route_tools(&self.connection) {
+            req.extensions_mut().insert(crate::client::ForwardInfo::of::<T>());
+        }
         self.connection.call(req)
     }
 }
@@ -4549,6 +4575,11 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn defers(service: &Self) -> u8 {
         service.service.defers()
+    }
+
+    #[cfg(feature = "agent")]
+    fn route_tools(service: &Self) -> bool {
+        service.service.route_tools()
     }
 }
 
@@ -5077,11 +5108,9 @@ impl PlannedRead {
 
     /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
     pub(crate) const DECLINES: u8 = 1;
-    /// One whose values it reads: `Accept`, `Connection` and, without compression,
-    /// `Accept-Encoding`.
+    /// One whose values it reads: `Accept` and `Connection`.
     const ACCEPT: u8 = 2;
     const CONNECTION: u8 = 4;
-    const ENCODING: u8 = 8;
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
     pub(crate) const READ: u8 = 16;
@@ -5090,9 +5119,8 @@ impl PlannedRead {
     /// write's type, framing or `Origin`, which only the read declines.
     pub(crate) const WRITE_DECLINES: u8 = 32;
     /// Set by Corten's connection beside the names' classes for an `Accept-Encoding` line other
-    /// than `identity`, as it reads the line: an offer of a coding, which the write declines, as
-    /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
-    /// neither plan reads the offer again to decline it.
+    /// than `identity`, as it reads the line: an offer the stages negotiate once before the plan.
+    /// A value's mark, not a name's class, so [`Self::names`] never gives it.
     pub(crate) const CODED: u8 = 64;
     /// Set by Corten's connection beside the names' classes for an `Origin` or `Sec-Fetch-Site`
     /// line, as it reads the name: what the write's same-origin check reads. A mark, as
@@ -5122,7 +5150,7 @@ impl PlannedRead {
             && self.host.here_with_line(req)
     }
 
-    const VALUED: u8 = Self::ACCEPT | Self::CONNECTION | Self::ENCODING;
+    const VALUED: u8 = Self::ACCEPT | Self::CONNECTION;
 
     /// Inlined into the planned method, as is `names`: a call of its own saved more
     /// registers than a declined read's scan of a few names costs.
@@ -5149,9 +5177,9 @@ impl PlannedRead {
     /// handler cannot read them, and no stage answers a buffered answer with no `Cache` mark
     /// differently for them, so the plan's fields, which hold no decision about who asks, are the
     /// stages' for every caller and for none.
-    /// HeaderName classifies standard names already and lowercases the rest. With compression
-    /// the stages have already negotiated the offer and the writer applies its winner, so any
-    /// offer is admitted unread. Without it, only identity is.
+    /// HeaderName classifies standard names already and lowercases the rest. Any coding offer is
+    /// admitted unread: with compression the stages have already negotiated it and the writer
+    /// applies its winner, and without it the stages answer every offer as identity too.
     #[inline(always)]
     pub(crate) fn names(name: &http::HeaderName) -> u8 {
         match *name {
@@ -5162,11 +5190,8 @@ impl PlannedRead {
             | header::PRAGMA
             | header::REFERER
             | header::COOKIE
-            | header::AUTHORIZATION => 0,
-            #[cfg(feature = "compress-rust")]
-            header::ACCEPT_ENCODING => 0,
-            #[cfg(not(feature = "compress-rust"))]
-            header::ACCEPT_ENCODING => Self::ENCODING,
+            | header::AUTHORIZATION
+            | header::ACCEPT_ENCODING => 0,
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
             // A write's own fields, which only a read declines.
@@ -5196,8 +5221,7 @@ impl PlannedRead {
         valued: u8,
         lines: impl Fn(&'static http::HeaderName) -> L,
     ) -> bool {
-        (valued & Self::ENCODING == 0 || Self::accepts_values(&header::ACCEPT_ENCODING, lines(&header::ACCEPT_ENCODING)))
-            && (valued & Self::ACCEPT == 0 || Self::accepts_values(&header::ACCEPT, lines(&header::ACCEPT)))
+        (valued & Self::ACCEPT == 0 || Self::accepts_values(&header::ACCEPT, lines(&header::ACCEPT)))
             && (valued & Self::CONNECTION == 0 || Self::accepts_values(&header::CONNECTION, lines(&header::CONNECTION)))
     }
 
@@ -5205,7 +5229,6 @@ impl PlannedRead {
     #[inline(never)]
     fn accepts_values<'v, I: Iterator<Item = &'v [u8]>>(name: &http::HeaderName, lines: impl Fn() -> I) -> bool {
         match *name {
-            header::ACCEPT_ENCODING => lines().all(|value| value == b"identity" || value.eq_ignore_ascii_case(b"identity")),
             header::ACCEPT => lines().all(|value| value == b"*/*" || value.eq_ignore_ascii_case(b"application/json")),
             // A lone close token, not a list spread over more than one line.
             _ => lines().all(|value| {
@@ -5387,7 +5410,7 @@ impl PlannedWrite {
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
     /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
     /// headers and settled private. The request and its unread body are dropped there too.
-    pub(crate) fn refuse(&self, req: Request) -> crate::router::Answering {
+    pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
         PLANNED_REFUSALS.set(PLANNED_REFUSALS.get() + 1);
@@ -5395,9 +5418,7 @@ impl PlannedWrite {
         if read.flags & PlannedRead::BOUNDS != 0 {
             crate::client::answering(read.deadline());
         }
-        // The write plan takes only a write that offers no coding, and without a coding offer the
-        // stages answer identity at any size, so its refusal is identity too.
-        (read.failure)(crate::security::cross_site_refusal(), None)
+        (read.failure)(crate::security::cross_site_refusal(), offer)
     }
 
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
@@ -5428,9 +5449,9 @@ impl PlannedWrite {
                 | header::REFERER
                 | header::COOKIE
                 | header::AUTHORIZATION => {}
-                // Read for `identity` alone, with or without compression: the plan writes no
-                // coding, and a write that offers one the stages can choose is already theirs.
-                header::ACCEPT_ENCODING => valued |= PlannedRead::ENCODING,
+                // The stages negotiate every coding offer once before the plan and pass its
+                // winner to the planned writer.
+                header::ACCEPT_ENCODING => {}
                 header::ACCEPT => valued |= PlannedRead::ACCEPT,
                 header::CONNECTION => valued |= PlannedRead::CONNECTION,
                 _ if PlannedRead::accepts_other(name) => {}
@@ -5442,19 +5463,19 @@ impl PlannedWrite {
 
     /// [`Self::accepts_fields`] from what Corten's connection noted as it read the head (`names`,
     /// not 0, [`PlannedRead::names`] and [`PlannedRead::CODED`]), so a declined write takes the
-    /// stages before the plan is asked, without reading a name or the coding offer: only the
-    /// values of `Accept` and `Connection` are read, when the request has them.
+    /// stages before the plan is asked, without reading a name: only the values of `Accept` and
+    /// `Connection` are read, when the request has them.
     #[inline(always)]
     pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
-        const VALUED: u8 = PlannedRead::ACCEPT | PlannedRead::CONNECTION;
-        names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
-            && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
+        names & PlannedRead::WRITE_DECLINES == 0
+            && (names & PlannedRead::VALUED == 0 || PlannedRead::accepts_valued(headers, names & PlannedRead::VALUED))
     }
 
     /// The planned answer to the request `req` holds, borrowed as [`PlannedRead::run`] borrows it.
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Inbound<'_>,
+        offer: ReadOffer,
         handler: impl FnOnce(Request, ReadFields, usize) -> F,
     ) -> Response {
         #[cfg(test)]
@@ -5474,8 +5495,13 @@ impl PlannedWrite {
             page::run(req, |req| page::within(move || handler(req.take(), fields, limit), deadline), deadline, None, &target)
                 .await;
         if res.status() != http::StatusCode::OK {
-            return (read.failure)(res, None).await;
+            return (read.failure)(res, offer).await;
         }
+        #[cfg(feature = "compress-rust")]
+        let res = match offer {
+            Some(winner) if read.flags & PlannedRead::VARIES != 0 => encode_planned(res, winner),
+            _ => res,
+        };
         debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
     }
@@ -5553,8 +5579,6 @@ trait Offered {
     fn none() -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
-    /// Whether the offer names a coding the stages would choose: the write plan then declines.
-    fn coded(held: Self::Held) -> bool;
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
@@ -5575,14 +5599,10 @@ impl Offered for Offer<false> {
     fn planned((): ()) -> ReadOffer {
         ReadOffer::default()
     }
-    #[inline(always)]
-    fn coded((): ()) -> bool {
-        false
-    }
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
-        crate::compress::negotiate(req.headers())
+        staged_offer(req)
     }
     #[inline(always)]
     fn negotiated((): ()) -> crate::router::Negotiated {
@@ -5591,6 +5611,18 @@ impl Offered for Offer<false> {
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn held(_: crate::router::Negotiated) {}
+}
+
+/// The coding offer the stages answer with, where no plan read it: none from a head of its `Host`
+/// alone, which is not looked up ([`cache::host_alone`]).
+#[cfg(feature = "compress-rust")]
+#[inline(always)]
+fn staged_offer(req: &Request) -> crate::compress::Accepts {
+    if cache::host_alone(req.headers()) {
+        crate::compress::Accepts::default()
+    } else {
+        crate::compress::negotiate(req.headers())
+    }
 }
 
 #[cfg(all(test, feature = "compress-rust"))]
@@ -5623,12 +5655,8 @@ impl Offered for Offer<true> {
         held.and_then(crate::compress::Accepts::winner)
     }
     #[inline(always)]
-    fn coded(held: Self::Held) -> bool {
-        held.is_some_and(crate::compress::Accepts::any)
-    }
-    #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
-        held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+        held.unwrap_or_else(|| staged_offer(req))
     }
     #[inline(always)]
     fn negotiated(held: Self::Held) -> crate::router::Negotiated {
@@ -5651,10 +5679,6 @@ impl Offered for Offer<true> {
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         None
-    }
-    #[inline(always)]
-    fn coded((): ()) -> bool {
-        false
     }
     #[inline(always)]
     fn negotiated((): ()) {}
@@ -5688,7 +5712,7 @@ where
         let names = crate::h1::names();
         let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
-        match route.planned(req, names, <Offer<PLANNED> as Offered>::coded(offered)) {
+        match route.planned(req, names) {
             Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
             Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
         }
@@ -5726,7 +5750,7 @@ where
             let accepts_coding =
                 !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
-                res,
+                answer,
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
@@ -5735,20 +5759,21 @@ where
                 .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
-                res
-            } else {
-                crate::compress::finish(res, coding, asset, given)
+            let last = |res| {
+                if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+                    res
+                } else {
+                    crate::compress::finish(res, coding, asset, given)
+                }
             };
             #[cfg(not(feature = "compress-rust"))]
-            let res = {
-                let mut res = res;
+            let last = |mut res| {
                 if let Some(pending) = asset {
                     crate::assets::finish_match(&pending, &mut res, false);
                 }
                 res
             };
-            res
+            answer.through(last)
         })
     }
 }
@@ -5959,17 +5984,20 @@ struct Layer<S> {
 /// What [`Layer::secure`] hands compression: the answer, an asset's pending match, and what the
 /// answer's lines say of buffered coding when they are its scope's alone.
 struct Secured {
-    res: Response,
+    /// Out of reach but through the last stage, which gives it the lines it is owed.
+    answer: crate::security::Owing,
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
 }
 
 impl Secured {
-    /// An answer refused before any stage: compression checks its headers.
+    /// An answer refused before any stage: compression checks its headers. Only for one that has all
+    /// its lines in its map: it says the answer is owed no block, so one that took a block would
+    /// lose its scope's lines with its body, in a release build without a word.
     fn early(res: Response) -> Self {
         Self {
-            res,
+            answer: crate::security::Owed::NOTHING.hold(res),
             asset: None,
             #[cfg(feature = "compress-rust")]
             given: None,
@@ -5995,14 +6023,11 @@ impl<S: Steps> Layer<S> {
         // reads it where it is used, so nothing worked out from it is held as well.
         use crate::stage::Words;
         let req = pending.get();
-        // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
-        let wire = wire.filter(|wire| {
-            !accepts_coding
-                && match *req.method() {
-                    http::Method::GET => true,
-                    http::Method::POST => wire.api().is_some(),
-                    _ => false,
-                }
+        // An API's answer to a GET or a POST; a page's to a GET. No other method's takes a block.
+        let wire = wire.filter(|wire| match *req.method() {
+            http::Method::GET => true,
+            http::Method::POST => wire.api().is_some(),
+            _ => false,
         });
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -6195,30 +6220,46 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
-        // caller or drew a submit key needs `private`: the stages settle it.
-        let ready = (!(caller || drew_key) || self.policy.cache_default())
-            && self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+        // The scope's lines were compiled at startup, so a block holds nothing of who asked. An
+        // answer read from who asks (`caller`: whatever set `Signal::mark_personal` or
+        // `mark_caller`) may take one where the scope's `Cache-Control` is the default,
+        // `private, no-cache`, which is what `settle` gives such an answer too, and only there has
+        // a scope one (`Wire::of`, `Wire::document`). The mark was read after the last of the
+        // app's code that runs for the answer, a layout's reads included.
+        let wire = wire.filter(|_| {
+            !drew_key && (!caller || self.policy.cache_default()) && asset.is_none() && res.status() == http::StatusCode::OK
+        });
+        // A page scope's answer takes a block only where the request names no tag: a `304` in its
+        // place is made from the whole map. One that offers a coding and names none is only
+        // tagged, and its scope's lines are no part of the tag.
+        let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
+        // Without a default `Cache-Control` the scope's lines have none, and an answer read from who
+        // asks (`caller`) or that drew a submit key needs `private`: the stages settle it.
+        let given = if !(caller || drew_key) || self.policy.cache_default() {
+            let block = wire.and_then(|wire| wire.ready(&scope.lines, named));
+            self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, block)
+        } else {
+            None
+        };
+        let ready = given.is_some();
         // A page's document, to a request for one, can leave its scope's document lines to the
-        // native writer when no tag stage follows: a request that names no tag, so its answer is
-        // not replaced by a `304`.
+        // native writer, on the same terms.
         // An answer with a mark of any kind (a public or kept page's) is told apart here, without
         // a call.
-        let deferred = !ready
-            && has.is_none()
-            && mode == Mode::Document
-            && res.extensions().is_empty()
-            && wire
+        let given = match given {
+            None if !named && mode == Mode::Document && res.extensions().is_empty() => wire
                 .and_then(crate::security::Deferral::document)
-                .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
-        if !ready && !deferred {
+                .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
+            given => given,
+        };
+        let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut res, csp, mode.swaps());
             }
-        }
+            crate::security::Owed::NOTHING
+        });
         let nonced = page.nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
         let seen = Seen {
             credentials: personal,
@@ -6243,8 +6284,9 @@ impl<S: Steps> Layer<S> {
         if self.shared.dev {
             crate::LiveShared::note(&res, page.target.uri.path());
         }
-        // An answer given its scope's lines in one pass brought no line but its type, so what
-        // its lines say of buffered coding is its scope's. The tag stage may replace the answer.
+        // An answer given its scope's lines in one pass brought no line but its type and a
+        // `Vary`, neither of which blocks coding, so what its lines say of buffered coding is its
+        // scope's. The tag stage may replace the answer.
         #[cfg(feature = "compress-rust")]
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
@@ -6262,7 +6304,7 @@ impl<S: Steps> Layer<S> {
             mount.cors(cors, &mut res);
         }
         Secured {
-            res,
+            answer: owed.hold(res),
             asset,
             #[cfg(feature = "compress-rust")]
             given,
@@ -6284,7 +6326,7 @@ impl<S: Steps> Layer<S> {
     fn signal(&self, credentials: &cache::Credentials<'_>, body_limit: usize) -> Signal {
         #[cfg(feature = "zones")]
         if self.shared.client_zone {
-            return Signal::for_app_in(self.shared.clone(), crate::client::ZoneName::of(credentials.cookies()), body_limit);
+            return Signal::for_app_in(self.shared.clone(), credentials.zone(), body_limit);
         }
         #[cfg(not(feature = "zones"))]
         let _ = credentials;

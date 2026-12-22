@@ -51,11 +51,11 @@ the framework itself.
 
 ## Tooling
 
-Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.0.2,
-npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with TypeScript
+Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.1.2,
+npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with TypeScript
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
-7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
+7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned
@@ -173,6 +173,8 @@ CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target 
 so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
 fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
 `unused_dependencies` lint does not cover dev-dependencies.
+The stable Rust checks also run `cargo clippy --locked -p corten-run --all-targets -- -D warnings`
+with default features, so the published crate's own default-feature test targets stay clean.
 
 ## Checks
 
@@ -327,8 +329,8 @@ on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo clippy --locked -p corten-run --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo test -p corten-run --no-default-features --features json --tests && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
 docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
@@ -529,13 +531,13 @@ fixture routes and the real response. Playwright bypasses the HTTP cache while t
 installed. The gate waits at most five seconds each for route setup and cleanup, without retrying
 the navigation or extending its timeout. If setup or navigation already failed, cleanup cannot
 replace that error; after a successful navigation, failed cleanup fails the smoke. Remove the gate
-when Playwright's pinned WebKit includes the upstream fix. On 2026-12-14 the
+when Playwright's pinned WebKit includes the upstream fix. On 2026-12-21 the
 [WebKit/WebKit #75569 \[PSON\] Late DidStartProvisionalLoadForFrame cancels COOP process-swapped navigation](https://github.com/WebKit/WebKit/pull/75569)
-was still open, so the gate stays for Playwright 1.66.0's WebKit 27.2 (revision 2405).
+was still open, so the gate stays for Playwright 1.66.1's WebKit 27.2 (revision 2413).
 
 The version alone does not identify [WebKit bug 327212](https://bugs.webkit.org/show_bug.cgi?id=327212).
 With `style-src 'self'` on Linux, one parsed and four script-created `<select>` elements logged
-five violations in revision 2370 and none in 2388 or 2405. All three report 27.2 and all three
+five violations in revision 2370 and none in 2388, 2405 or 2413. All four report 27.2 and all four
 logged a real inline style on the select. The smokes no longer set that error aside.
 
 In Playwright 1.64.1, Firefox sometimes acknowledged a click tens of seconds late on a heavily
@@ -995,13 +997,15 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
-      For `body-reset-own`, if either build's instruction windows span more than the
+      For `body-reset-own` or `reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
       counted even when the medians are close. Keep the figures and take the measured way,
-      not another collection to find a favorable spread. Until the fix for
-      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-      lands, measured cycles decide this inconclusive instruction row as before. This is not a
-      waiver for a decided counted miss.
+      not another collection to find a favorable spread. Measured cycles decide this
+      inconclusive instruction row; this is not a waiver for a decided counted miss. The kit
+      checks each window's serving-thread sequence
+      ([#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097),
+      [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)),
+      so a wide spread should be rare.
       Requested and usable allocator bytes and native syscall counts by name are separate,
       report-only readings after the verdict. None adds a budget or changes a retry, and the
       hosted job decides nothing from them, but the review reads the syscall totals, since the
@@ -1146,7 +1150,9 @@ establish a general ranking.
 
       The release comparison can miss a step after earlier savings and cannot separate one
       merge from another. The same run compares the standing workloads with the newest
-      previous row's exact head when it differs, with a separate pilot and A/A for that pair.
+      previous row's exact head when it differs, with a separate pilot and A/A for that pair;
+      when that head is the release's own commit, the release pair is that comparison, read
+      under both rules.
       A lower bound strictly above +0.5% flags release readiness, not a pull request. Do not
       subtract two release-relative rows or call an unavailable comparison clear.
       The maintainer investigates a flagged step; when its row-over-row lower bound is at
@@ -1795,7 +1801,8 @@ conflict, the order in the README decides. What to look for:
    Choice's evidence again and leaves its "Last checked" date, or moves the date without doing so;
    a new or rewritten Choice without the three, or with a premise its evidence does not meet
    (measured with no number, or with no word on how often it was taken; an untested assumption
-   called reasoned) ([design, Choices](docs/design.md#choices)). The "Revisit when" of
+   called reasoned). Appending a run to a Choice instead of replacing the evidence it supersedes
+   is also a finding ([design, Choices](docs/design.md#choices)). The "Revisit when" of
    [docs/router-layers.md](docs/router-layers.md), a design kept ahead of its code, binds a
    change as a Choice's does; the page is removed when its last step lands or the design is
    abandoned.

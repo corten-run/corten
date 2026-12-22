@@ -1,0 +1,2 @@
+/* For the tests of a view's document (mcp_apps.rs): a custom property no listed stylesheet declares. */
+.gapped { gap: var(--app-missing); }

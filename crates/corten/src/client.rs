@@ -49,9 +49,44 @@ use crate::{app::Bound, Error, Signal};
 /// A handler of a documented API may take either; it adds nothing to the document.
 /// An app's own connection loop or a test may insert `ConnectionInfo(value)` in the request's
 /// extensions. Read it with the extractor or `of`, not directly from extensions, so a read
-/// makes the answer private there too.
+/// makes the answer private there too. A value inserted so does not go with a route-derived MCP
+/// tool's call (`corten::agent::Tools::from_route`), whose route then finds none: only the value
+/// `serve_wrapped_with` gives does.
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo<T>(pub T);
+
+/// How to copy the connection's value from one request's extensions into another's: only the
+/// connection knows the value's type, and a route-derived MCP tool's call
+/// ([`crate::agent::Tools::from_route`]) forwards the value to its route. In the extensions of each
+/// `POST` on a connection of Corten's own with a value ([`crate::serve_wrapped_with`],
+/// [`crate::Server::serve_wrapped_with`]) to a service that may have such a tool. A value an app's
+/// own connection loop inserts comes without one, and does not go with the call.
+#[cfg(feature = "agent")]
+#[derive(Clone, Copy)]
+pub(crate) struct ForwardInfo(fn(&http::Extensions, &mut http::Extensions));
+
+#[cfg(feature = "agent")]
+impl ForwardInfo {
+    pub(crate) fn of<T: Clone + Send + Sync + 'static>() -> Self {
+        fn copy<T: Clone + Send + Sync + 'static>(from: &http::Extensions, to: &mut http::Extensions) {
+            if let Some(info) = from.get::<ConnectionInfo<T>>() {
+                to.insert(info.clone());
+            }
+        }
+        Self(copy::<T>)
+    }
+}
+
+/// The connection's value in `from`, a request's extensions, as a route tool's call takes it into
+/// its route's request, read by the router before any middleware runs (`crate::agent::sent`);
+/// `None` when the request has none, or none a call can copy ([`ForwardInfo`]).
+#[cfg(feature = "agent")]
+pub(crate) fn forwarded_info(from: &http::Extensions) -> Option<http::Extensions> {
+    let ForwardInfo(copy) = from.get::<ForwardInfo>()?;
+    let mut to = http::Extensions::new();
+    copy(from, &mut to);
+    (!to.is_empty()).then_some(to)
+}
 
 impl<T: Send + Sync + 'static> ConnectionInfo<T> {
     /// This connection's value from an [`crate::Identify`]'s request parts, without another
@@ -357,6 +392,10 @@ std::thread_local! {
     /// Where the request being polled on this thread tells its connection its deadline, while
     /// [`WithPeer`] polls it, in an app whose routes' deadlines differ.
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
+
+    /// Whether the poll is of a route a tool's call reaches ([`Unbound`]).
+    #[cfg(feature = "agent")]
+    static FOR_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pin_project_lite::pin_project! {
@@ -403,6 +442,39 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
         };
         this.inner.poll(cx)
     }
+}
+
+/// A request Corten makes while it answers another on the same connection (a route-derived MCP
+/// tool's call, `crate::router::Reentry`), polled without the place [`answering`] tells the
+/// connection a deadline: the connection keeps the deadline of the request it read, not that of
+/// the route the request reaches. While it is polled, [`for_tool`] says so.
+#[cfg(feature = "agent")]
+pub(crate) struct Unbound<F>(pub(crate) F);
+
+#[cfg(feature = "agent")]
+impl<F: std::future::Future + Unpin> std::future::Future for Unbound<F> {
+    type Output = F::Output;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+        /// Puts back what the thread had, also when the poll panics.
+        struct Restore(Option<Arc<Bound>>, bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                BOUND.set(self.0.take());
+                FOR_TOOL.set(self.1);
+            }
+        }
+        let _restore = Restore(BOUND.take(), FOR_TOOL.replace(true));
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+/// Whether what is polled now is a route a tool's call reaches, whose JSON the call reads
+/// ([`crate::body::Body::json`]). An answer made on another thread hears no.
+#[cfg(feature = "agent")]
+#[inline]
+pub(crate) fn for_tool() -> bool {
+    FOR_TOOL.get()
 }
 
 /// Tells the connection of the request being polled the request's deadline, for shutdown
@@ -528,6 +600,37 @@ mod tests {
         assert!(polled.is_err());
         assert!(!lent(), "the thread has it no more");
         assert_eq!(Arc::strong_count(&bound), 2, "the request has it back");
+    }
+
+    /// A request Corten makes while it answers another (a route tool's call) does not tell the
+    /// connection its own deadline: the connection keeps the one of the request it read, and has
+    /// its place back after each poll, also when the poll panics. The thread says a tool's call
+    /// reads the answer during those polls alone.
+    #[cfg(feature = "agent")]
+    #[test]
+    fn a_request_made_inside_another_keeps_the_connection_s_deadline() {
+        use std::{future::Future, task::Poll, time::Duration};
+        let bound = Arc::new(Bound::new());
+        bound.set(Some(Duration::from_secs(5)));
+        let read = format!("{bound:?}");
+        BOUND.set(Some(Arc::clone(&bound)));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut inner = Unbound(std::future::poll_fn(|_| -> Poll<()> {
+            assert!(for_tool());
+            answering(Some(Duration::from_secs(90)));
+            Poll::Ready(())
+        }));
+        assert!(!for_tool());
+        assert!(std::pin::Pin::new(&mut inner).poll(&mut cx).is_ready());
+        assert!(!for_tool());
+        assert_eq!(format!("{bound:?}"), read, "the inner request's deadline does not reach it");
+        let mut panics = Unbound(std::future::poll_fn(|_| -> Poll<()> { panic!("the route's handler panics") }));
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::pin::Pin::new(&mut panics).poll(&mut cx)));
+        assert!(polled.is_err() && !for_tool());
+        // The outer request still tells it its own.
+        answering(Some(Duration::from_secs(90)));
+        assert_ne!(format!("{bound:?}"), read, "the place is back on the thread");
+        assert!(BOUND.take().is_some_and(|had| Arc::ptr_eq(&had, &bound)));
     }
 
     fn nets(list: &[&str]) -> Vec<Network> {

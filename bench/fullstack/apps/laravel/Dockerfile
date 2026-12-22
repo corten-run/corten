@@ -14,7 +14,7 @@ RUN curl -fsSLo /tmp/install-pear.phar https://raw.githubusercontent.com/pear/pe
 COPY --from=composer:2.11.4@sha256:872f2298b722b665f5f3e6d8589d77fdc37f509da946e6835e59d08b86d0f9d6 /usr/bin/composer /usr/bin/composer
 
 # Rebuild only the benchmark's Livewire browser assets from the Composer release.
-FROM node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS livewire-assets
+FROM node:26.15.1-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS livewire-assets
 WORKDIR /livewire
 RUN git init -q \
   && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 95088069cfd8f648769c4b326395a38b893bf5b0 \

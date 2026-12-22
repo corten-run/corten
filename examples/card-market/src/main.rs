@@ -55,10 +55,13 @@ mod items {
     #[route("/items")]
     pub struct Items;
 
-    /// An item's page; `view` says which of its offers it shows.
-    #[route("/items/{id}", get = app::show, post = app::create_alert)]
+    /// An item's page, where `view` says which of its offers it shows, and its price alert.
+    #[route("/items/{id}", get = app::show, post = app::create_alert, tool = "alerts.create",
+        tool_description = "Email the user when an item's lowest price drops below a target.",
+        tool_output = crate::app::AlertSet)]
     #[derive(Default)]
     pub struct Item<'a> {
+        /// Item id, like item_17.
         pub id: &'a str,
         #[route(query)]
         pub view: crate::views::ItemQuery,
@@ -91,8 +94,15 @@ mod api {
     pub struct ApiDoc;
 
     /// An item as JSON (the same data the page shows).
-    #[route("/api/items/{id}", get = app::item_json)]
+    #[route(
+        "/api/items/{id}",
+        get = app::item_json,
+        tool = "items.get",
+        tool_description = "Item detail: title, market summary, listings sorted by price, and buy offers.",
+        tool_output = crate::app::ItemJsonOutput
+    )]
     pub struct ItemJson<'a> {
+        /// Item id, like item_17.
         pub id: &'a str,
     }
 

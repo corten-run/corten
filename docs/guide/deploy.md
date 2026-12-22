@@ -1065,7 +1065,9 @@ Access logging is off, also in the app `corten new` writes. Set `App::access_log
 one `INFO` event with target `corten::access` for each response through the app's tracing
 subscriber, including refused hosts, cross-site writes and conditional `304`s. The path has no
 query; bytes describe the final body after compression (or `"stream"` for an unknown size), and
-duration ends when the response is ready, not when its body finishes sending. The line costs
+duration ends when the response is ready, not when its body finishes sending. A route an agent
+calls through a route tool writes an event too, with target `corten::access::tool`, which a filter
+on `corten::access` also takes: count requests by the exact target. The line costs
 each request: measured, a small parameter route's instructions grow by about half ([Access
 logs](app.md#access-logs) has the numbers). See
 [Access logs](app.md#access-logs). Keep the proxy's logs for requests it answers without calling

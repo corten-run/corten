@@ -1265,7 +1265,8 @@ where
 {
     let mut req = Request::get(path);
     match mode {
-        Some("data") => req = req.header("accept", "application/json"),
+        // A data client that takes HTML too: one that does not gets 406 from a page without data.
+        Some("data") => req = req.header("accept", "application/json, text/html"),
         Some(mode) => req = req.header("corten", mode),
         None => {}
     }
@@ -1424,7 +1425,7 @@ async fn a_full_document_denies_powerful_features_and_an_area_allows_one() {
     assert_eq!(
         features(&router, "/", Some("data")).await.as_deref(),
         Some(DENIED),
-        "a data client asked a page, which answers the document"
+        "a data client that takes HTML asked a page, which answers the document"
     );
     let pay = DENIED.replace("payment=(), ", "");
     assert_eq!(features(&router, "/pay/card", None).await, Some(pay.clone()));
@@ -2020,7 +2021,7 @@ struct WalledAnswer<'a> {
 }
 
 /// Every answer [`lines_answer`] makes.
-const LINES_KINDS: [&str; 49] = [
+const LINES_KINDS: [&str; 51] = [
     "text",
     "created",
     "missing",
@@ -2041,6 +2042,8 @@ const LINES_KINDS: [&str; 49] = [
     "vary",
     "vary-coding",
     "vary-all",
+    "screen",
+    "problem",
     "policy",
     "report-only-policy",
     "no-referrer",
@@ -2122,6 +2125,17 @@ fn lines_answer(kind: &str) -> Response {
         "vary" => own("vary", "origin"),
         "vary-coding" => own("vary", "Accept-Encoding"),
         "vary-all" => own("vary", "*"),
+        // A screen's data, and a data client's Problem Details from a page route: a type and the
+        // page's `Vary` (#3532).
+        "screen" => {
+            ([("content-type", "application/json"), ("vary", "corten, accept")], r#"{"title":"A","data":1}"#).into_response()
+        }
+        "problem" => (
+            StatusCode::NOT_FOUND,
+            [("content-type", "application/problem+json"), ("vary", "corten, accept")],
+            r#"{"type":"about:blank","title":"Not Found","status":404}"#,
+        )
+            .into_response(),
         "policy" => own("content-security-policy", "sandbox"),
         "report-only-policy" => own("content-security-policy-report-only", "default-src 'self'"),
         "no-referrer" => own("referrer-policy", "no-referrer"),
@@ -2142,6 +2156,8 @@ fn lines_answer(kind: &str) -> Response {
         "relayed-bare" => relayed(&[("content-type", "text/plain; charset=utf-8")]),
         "relayed-page" => relayed(&[("content-type", "text/html"), ("permissions-policy", "camera=(self)"), ("vary", "cookie")]),
         "stream" => crate::Media::stream("text/csv", chunks()).into_response(),
+        // An event stream's type on held bytes, which compression reads as a stream.
+        "events-held" => ([("content-type", "text/event-stream")], "data: 1\n\n").into_response(),
         "events" => ([("content-type", "text/event-stream")], Body::from_stream(chunks())).into_response(),
         // What `Req::page` leaves on a page with a style block, and on one that drew a submit key.
         "style" => {
@@ -2199,6 +2215,10 @@ async fn lines_keyed_page(req: Req) -> HtmlResult {
     req.test_page("Keyed", html! { <form method="post">{crate::SubmitKey::field(KeyedWrite::FIELDS.submit)}</form> })
 }
 
+async fn lines_viewer_page(Caller(viewer): Caller<Viewer>, req: Req) -> HtmlResult {
+    req.test_page("Mine", html! { <p>{viewer.0.repeat(400)}</p> })
+}
+
 async fn lines_moved(req: Req) -> HtmlResult {
     req.redirect(&Done)
 }
@@ -2235,6 +2255,7 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .route("/inline", get(inline_page))
         .route("/keyed", get(lines_keyed_page))
         .route("/shared", get(lines_shared_page))
+        .route("/mine", get(lines_viewer_page))
         .route("/moved", get(lines_moved))
         .route("/fails", get(|| async { Err::<Response, _>(Error::new("down")) }))
         // An answer with its type alone whose handler took the request's nonce.
@@ -2253,7 +2274,7 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
             api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named).post(|body: crate::http::Bytes| async { body })))
                 .route::<ClosedCaller>(crate::Methods::reads(get(|Caller(viewer): Caller<Viewer>| async move { viewer.0 })))
                 // The long answer on a route without compression (`__without(4)`, as the macro
-                // writes it): never coded, so an offer leaves it to the deferred block.
+                // writes it): never coded, whatever the request offers.
                 .route::<ClosedUncoded>(crate::Methods::reads(get(|| async { lines_answer("long") })).__without(4))
         })
         .api::<LinesOpen>(|api| {
@@ -2357,7 +2378,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 // Without a default `Cache-Control`, the app leaves an answer that read a caller
                 // to the stages, which make it private.
                 let skipped = !cache_default && seen.caller;
-                if skipped || !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
+                if skipped || applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None).is_none() {
                     assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}: left as it was");
                     left += 1;
                     return false;
@@ -2384,8 +2405,10 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
                 assert_eq!(one.extensions().len(), each.extensions().len(), "{said}: what is left on it");
                 // Room is left for one more line (`Vary`, where the answer is compressed), as the
-                // stages leave it, so the map does not grow again for it.
-                assert!(one.headers().capacity() > one.headers().len(), "{said}: room for one more line");
+                // stages leave it, so the map does not grow again for it: compression adds to a
+                // `Vary` the answer brought.
+                let varied = lines_answer(kind).headers().contains_key(header::VARY);
+                assert!(varied || one.headers().capacity() > one.headers().len(), "{said}: room for one more line");
                 given += 1;
                 true
             };
@@ -2409,6 +2432,11 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 "png",
                 "nothing",
                 "teapot",
+                "vary",
+                "vary-coding",
+                "vary-all",
+                "screen",
+                "problem",
                 "keyed",
                 "unshared-bare",
                 "personal-bare",
@@ -2420,7 +2448,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 // A page's request that took its nonce names it in the policy.
                 assert_eq!(ready(kind, true, false, anyone()), !page && given, "{name}, {scope}: {kind}, its nonce taken");
             }
-            for kind in ["two", "no-store", "vary", "policy", "cookie", "alone", "relayed", "bare-no-store", "bare-public"] {
+            for kind in ["two", "no-store", "policy", "cookie", "alone", "relayed", "bare-no-store", "bare-public"] {
                 assert!(!ready(kind, false, false, anyone()), "{name}, {scope}: {kind}");
             }
             // A document gets lines of its own after the policy's, unless the policy has none for it.
@@ -2456,15 +2484,24 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
     }
 }
 
+/// A page scope's two blocks are indexes alone ([`crate::security::Deferral::Page`]), so the
+/// deferral a scope's stage holds is no larger than an API's wire, as with one block.
+#[test]
+fn a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire() {
+    use crate::security::{Deferral, Wire};
+    let (deferral, wire) = (std::mem::size_of::<Option<Deferral>>(), std::mem::size_of::<Wire>());
+    assert!(deferral <= wire, "a scope's deferral takes {deferral} bytes, an API's wire {wire}");
+}
+
 #[test]
 fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
-    use crate::security::{Applied, Lines, Policy, Wire, WirePolicies};
+    use crate::security::{Applied, Deferral, Lines, Policy, Wire, WirePolicies};
 
     let mut policies = WirePolicies::default();
     let mut answer = |policy| {
         let applied = Applied::new(policy, &[]);
         let lines = Lines::from(&applied.lines(&applied.csp, false));
-        let wire = Wire::of(&lines, &mut policies).unwrap();
+        let wire = Deferral::Api(Wire::of(&lines, &mut policies).unwrap());
         let mut res = "original".into_response();
         let before = std::ptr::from_ref(res.body().held().unwrap());
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2472,7 +2509,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
             assert_eq!(res.body().boxed_size(), if cfg!(debug_assertions) { 48 } else { 40 });
             assert_eq!(std::mem::size_of::<Body>(), 16);
         }
-        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)).is_some());
         assert_eq!(std::ptr::from_ref(res.body().held().unwrap()), before);
         res.into_body()
     };
@@ -2485,6 +2522,209 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert_eq!(first.policy(), Some(original));
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
+    // Corten's own JSON takes a policy as any other body does. Its bytes handed out to change, it
+    // is known as JSON no more, and the policy stays.
+    #[cfg(feature = "agent")]
+    {
+        let mut json = in_a_tool_s_call(|| Body::json::<u8>("1"));
+        assert!(json.json_well_formed() && json.policy().is_none());
+        #[cfg(feature = "compress-rust")]
+        assert!(json.vary_policy().is_none());
+        assert!(json.defer_policy(original) && !json.defer_policy(other));
+        assert_eq!((json.policy(), json.json_well_formed()), (Some(original), true));
+        #[cfg(feature = "compress-rust")]
+        assert_eq!((json.vary_policy(), json.json_well_formed()), (Some(original.varied()), true));
+        let owed = json.policy();
+        *json.held_mut().unwrap() = "{".into();
+        assert_eq!((json.policy(), json.json_well_formed()), (owed, false));
+    }
+    // An answer with its type alone takes the block its `Cache-Control` ends.
+    let block = policies.get(original);
+    assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
+    // Compression's `Vary` turns it into the same lines with that one after them, in the same box.
+    #[cfg(feature = "compress-rust")]
+    {
+        let before = std::ptr::from_ref(first.held().unwrap());
+        let varied = first.vary_policy().unwrap();
+        assert_eq!((first.policy(), std::ptr::from_ref(first.held().unwrap())), (Some(varied), before));
+        assert_eq!(policies.get(varied).as_bytes(), [block.as_bytes(), b"vary: accept-encoding\r\n"].concat());
+        assert!(policies.get(varied).settled());
+        for mut none in [Body::empty(), Body::from("no policy"), Body::received("incoming".into())] {
+            assert!(none.vary_policy().is_none() && none.policy().is_none());
+        }
+    }
+}
+
+/// Compression names the coding in the block an answer that brought its type at most left its
+/// scope's lines to, and nowhere in its map. It names it in the map of an answer with a `Vary` of
+/// its own, after that one, and of an event stream, and nowhere for a type it leaves alone or a
+/// route without it. The bytes each is sent as are compared below
+/// (`a_native_api_s_policy_is_identical_with_and_without_deferral`,
+/// `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`).
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map() {
+    let router = lines_app(crate::security::Policy::new(), false).access_log(false).build_router(true);
+    const CACHE: &[u8] = b"\r\ncache-control: private, no-cache\r\n";
+    const VARIED: &[u8] = b"\r\ncache-control: private, no-cache\r\nvary: accept-encoding\r\n";
+    for (path, end, in_map) in [
+        ("/closed/text", Some(VARIED), 0),
+        ("/closed/long", Some(VARIED), 0),
+        ("/closed/untyped-buffer", Some(CACHE), 0),
+        ("/closed/png", Some(CACHE), 0),
+        ("/closed/uncoded", Some(CACHE), 0),
+        ("/closed/events-held", Some(CACHE), 1),
+        ("/closed/vary", None, 2),
+        ("/a/text", Some(VARIED), 0),
+        ("/a/json", Some(VARIED), 0),
+        ("/a/png", Some(CACHE), 0),
+        ("/a/vary", None, 2),
+    ] {
+        let req = Request::get(path).header(header::HOST, "localhost").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        let block = router.wire_policy(res.body().policy().expect("a deferred answer"));
+        assert_eq!(block.settled(), end.is_some(), "{path}");
+        assert!(
+            end.is_none_or(|end| block.as_bytes().ends_with(end)),
+            "{path}: {block}",
+            block = block.as_bytes().escape_ascii()
+        );
+        assert_eq!(res.headers().get_all(header::VARY).iter().count(), in_map, "{path}: {:?}", res.headers());
+    }
+}
+
+/// Edits an answer's own `Content-Type` or `Cache-Control` as the request asks (`x-edit`), and
+/// says in the body what it read of the two, so a line it could not see shows.
+async fn edit_lines(asked: Option<http::HeaderValue>, mut res: Response) -> Response {
+    let Some(asked) = asked else { return res };
+    let value = http::HeaderValue::from_static;
+    let read = |res: &Response| {
+        let line = |name| res.headers().get(name).map_or("none", |v| v.to_str().unwrap()).to_owned();
+        format!("type {}; cache {}", line(header::CONTENT_TYPE), line(header::CACHE_CONTROL))
+    };
+    let said = read(&res);
+    let headers = res.headers_mut();
+    match asked.to_str().unwrap() {
+        "read" => {}
+        "replace the type" => drop(headers.insert(header::CONTENT_TYPE, value("text/x-own"))),
+        "remove the type" => drop(headers.remove(header::CONTENT_TYPE)),
+        "a second type" => drop(headers.append(header::CONTENT_TYPE, value("text/x-second"))),
+        "replace the cache" => drop(headers.insert(header::CACHE_CONTROL, value("no-store"))),
+        "a cache line, removed" => {
+            headers.insert(header::CACHE_CONTROL, value("no-store"));
+            headers.remove(header::CACHE_CONTROL);
+        }
+        "no-transform" => drop(headers.insert(header::CACHE_CONTROL, value("no-transform"))),
+        "a second cache line" => drop(headers.append(header::CACHE_CONTROL, value("no-transform"))),
+        "remove the cache" => drop(headers.remove(header::CACHE_CONTROL)),
+        "a line of its own" => drop(headers.insert("x-own", value("1"))),
+        "a Vary" => drop(headers.append(header::VARY, value("origin"))),
+        other => panic!("no edit named {other}"),
+    }
+    *res.body_mut() = Body::from(format!("{said}; {}", "long ".repeat(400)));
+    res
+}
+
+const LINE_EDITS: [&str; 11] = [
+    "read",
+    "replace the type",
+    "remove the type",
+    "a second type",
+    "replace the cache",
+    "a cache line, removed",
+    "no-transform",
+    "a second cache line",
+    "remove the cache",
+    "a line of its own",
+    "a Vary",
+];
+
+struct EditLines;
+
+impl crate::Middleware for EditLines {
+    async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+        let asked = req.headers().get("x-edit").cloned();
+        edit_lines(asked, next.run(req).await).await
+    }
+}
+
+/// A middleware that reads, replaces, removes or adds an answer's `Content-Type` or
+/// `Cache-Control` sees the lines it saw, and its answer is sent byte for byte as with every line
+/// inserted, in an API and in a page scope, with and without a coding offered, on a connection
+/// kept, closed and over HTTP/1.0. An outer layer is given the whole map, the scope's
+/// `Cache-Control` in it, and what it leaves is what is sent.
+#[tokio::test]
+async fn an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted() {
+    use super::h1::find;
+    let app = || lines_app(crate::security::Policy::new().hsts(), false).middleware(EditLines);
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let mut taken = Vec::new();
+    for path in ["/closed/text", "/a/text", "/a/json"] {
+        for edit in LINE_EDITS {
+            for (version, lines) in
+                [("1.1", "Connection: close\r\n"), ("1.1", "Accept-Encoding: gzip\r\nConnection: close\r\n"), ("1.0", "")]
+            {
+                let request = format!("GET {path} HTTP/{version}\r\nHost: localhost\r\nX-Edit: {edit}\r\n{lines}\r\n");
+                let (actual, used) = page_wire(direct, &request).await;
+                let (expected, eager_used) = page_wire(eager, &request).await;
+                assert_eq!(eager_used, 0, "{path}: {edit}");
+                assert_eq!(
+                    String::from_utf8_lossy(&actual),
+                    String::from_utf8_lossy(&expected),
+                    "{path}: {edit}, HTTP/{version} {lines:?}"
+                );
+                if used == 1 && !taken.contains(&edit) {
+                    taken.push(edit);
+                }
+                if !lines.contains("gzip") {
+                    let read = find(&actual, b"\r\n\r\ntype ").is_some() && find(&actual, b"; cache none; long ").is_some();
+                    assert!(read, "{path}: {edit}: the middleware reads the handler's answer, before the scope's lines");
+                }
+            }
+        }
+    }
+    // Those that leave the answer its type at most, or its type and a `Vary`, take the block.
+    assert_eq!(
+        taken,
+        ["read", "replace the type", "remove the type", "a cache line, removed", "remove the cache", "a Vary"],
+        "which edits leave an answer the block takes"
+    );
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
+
+    let layered = lines_app(crate::security::Policy::new().hsts(), false).layer(OuterFn(
+        |req: crate::http::Request, next: Router| async move {
+            let asked = req.headers().get("x-edit").cloned();
+            let res = next.oneshot(req).await.unwrap();
+            assert!(res.body().policy().is_none(), "an answer an outer layer is given holds all its lines");
+            edit_lines(asked, res).await
+        },
+    ));
+    let (addr, stop, server) = on_the_wire(layered).await;
+    for path in ["/closed/text", "/a/text"] {
+        for edit in LINE_EDITS {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Edit: {edit}\r\nConnection: close\r\n\r\n");
+            let (wire, used) = page_wire(addr, &request).await;
+            let wire = String::from_utf8_lossy(&wire).into_owned();
+            assert_eq!(used, 0, "{path}: {edit}");
+            assert!(wire.contains("type text/plain; charset=utf-8; cache private, no-cache; long"), "{path}: {edit}: {wire}");
+            let head = wire.split("\r\n\r\n").next().unwrap();
+            let count = |name: &str| head.lines().filter(|line| line.starts_with(name)).count();
+            let (types, caches) = match edit {
+                "remove the type" => (0, 1),
+                "a second type" => (2, 1),
+                "a second cache line" => (1, 2),
+                "remove the cache" | "a cache line, removed" => (1, 0),
+                _ => (1, 1),
+            };
+            assert_eq!((count("content-type: "), count("cache-control: ")), (types, caches), "{path}: {edit}: {wire}");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[cfg(debug_assertions)]
@@ -2552,6 +2792,8 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     let uncoded = "GET /closed/uncoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let events_coded =
+        "GET /closed/events-held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2560,6 +2802,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let ok: &[u16] = &[200];
     let hsts_cases = [
         ("HTTP/1.1 close", get("/closed/text"), ok, 1),
+        ("JSON", get("/closed/json"), ok, 1),
         ("POST", post.into(), ok, 1),
         ("buffer without Content-Type", get("/closed/untyped-buffer"), ok, 1),
         ("buffered relay", get("/closed/relayed-bare"), ok, 1),
@@ -2569,16 +2812,25 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
         ("alternating scopes", format!("{first11}{nested}{}", get("/closed/text")), &[200, 200, 200], 3),
-        ("coding offer", coding.into(), ok, 0),
+        ("coding offer", coding.into(), ok, 1),
         // A route without compression reads no offer: its answer takes the block, as if none came.
         ("coding offer, route without compression", uncoded.into(), ok, 1),
         ("CORS scope", get("/open/text"), ok, 0),
         ("HEAD", head.into(), ok, 0),
         ("header of its own", get("/closed/no-referrer"), ok, 0),
+        // Its type and a `Vary`: the policy goes after the `Vary`, before `Cache-Control`.
+        ("a Vary of its own", get("/closed/vary"), ok, 1),
+        ("a screen's data", get("/closed/screen"), ok, 1),
+        ("held bytes of an event stream's type", get("/closed/events-held"), ok, 1),
+        ("a type compression leaves alone", get("/closed/png"), ok, 1),
+        ("held bytes of an event stream's type, a coding offered", events_coded.into(), ok, 1),
+        ("a long text, no coding offered", get("/closed/long"), ok, 1),
+        ("no content", get("/closed/no-content"), &[204], 0),
+        ("Problem Details", get("/closed/problem"), &[404], 0),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
-        ("Caller read", caller.into(), ok, 0),
+        ("Caller read", caller.into(), ok, 1),
     ];
     for (policy, access_log, cases) in [
         (Policy::new().hsts(), false, &hsts_cases[..]),
@@ -2688,9 +2940,9 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
 /// it, whether the native writer writes the scope's document lines from bytes compiled at
 /// startup ([`crate::security::Wire::document`]) or the stages insert them: under each policy,
 /// to a plain `GET`, one with a language, a cookie or a browser's navigation lines, over HTTP/1.0
-/// and in a pipeline, and in an area with a policy of its own. What it does not take is sent as
-/// it was too, the writer given no lines: a `HEAD`, a conditional `GET` (its `304` too), an
-/// answer the client may have compressed, the runtime's navigation and action and a request for
+/// and in a pipeline, one that offers a coding, from a caller, and in an area with a policy of its
+/// own. What it does not take is sent as it was too, the writer given no lines: a `HEAD`, a
+/// conditional `GET` (its `304` too), the runtime's navigation and action and a request for
 /// data, a public or keyed page, a redirect, the error page, a style block, a relayed page and
 /// HTML of another type. Only `Date` and a request's nonce are masked; `ETag`, `Cache-Control`,
 /// the policy and `Content-Length` are compared as sent.
@@ -2705,13 +2957,10 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
     let browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: none\r\n";
     let (mut deferred_total, mut compared) = (0, 0);
     for (name, policy, dev) in lines_policies() {
-        // `corten dev` defers nothing. A handler's HTML with its type alone is given its lines in
-        // one pass where the policy has no line of a document's own. A policy with no default
-        // `Cache-Control` leaves the native writer nothing, and so does one that sends no security
-        // headers, unless it keeps HSTS; and with none, a handler's document has no line of its own.
+        // `corten dev` defers nothing. A policy with no default `Cache-Control` leaves the native
+        // writer nothing, and so does one that sends no security headers, unless it keeps HSTS.
         let sends = policy.cache_default() && (policy.sends_security_headers() || policy.sends_hsts());
         let page = usize::from(!dev && sends);
-        let alone = usize::from(!dev && sends && policy.sends_security_headers() && name != "every feature allowed");
         let ok: &[u16] = &[200];
         let cases: Vec<(&str, String, Option<&[u16]>, usize)> = vec![
             ("page", get("/", ""), Some(ok), page),
@@ -2719,20 +2968,39 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("a language asked for", get("/", "Accept-Language: fr-FR,fr;q=0.5\r\n"), Some(ok), page),
             ("a browser's navigation, uncompressed", get("/", browser), Some(ok), page),
             ("a cookie", get("/", "Cookie: viewer=ann\r\n"), Some(ok), page),
-            ("a handler's document", get("/a/html", ""), Some(ok), alone),
-            ("an area's document", get("/walled/document", ""), Some(ok), alone),
+            // A document the policy gives a line of its own defers its document lines; one it
+            // gives none takes its scope's lines as one block, as any other answer does.
+            ("a handler's document", get("/a/html", ""), Some(ok), page),
+            ("an area's document", get("/walled/document", ""), Some(ok), page),
             // A route whose requests may be in the API inside the area finds its scope by path.
             ("an area's route by path", get("/walled/html", ""), Some(ok), 0),
             ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), Some(&[200, 200]), 2 * page),
-            ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 2 * page),
+            ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 3 * page),
             ("HEAD", "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), Some(ok), 0),
             ("If-None-Match: *", get("/", "If-None-Match: *\r\n"), Some(&[304]), 0),
             ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
-            ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), 0),
+            ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), page),
+            ("a coding refused", get("/big", "Accept-Encoding: gzip;q=0\r\n"), Some(ok), page),
+            (
+                "a coding offered and a stale If-None-Match",
+                get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: \"a\"\r\n"),
+                Some(ok),
+                0,
+            ),
+            (
+                "a coding offered and If-None-Match: *",
+                get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: *\r\n"),
+                Some(&[304]),
+                0,
+            ),
+            ("a caller's page", get("/mine", "Viewer: Pat\r\n"), Some(ok), page),
+            ("a caller's page, a coding offered", get("/mine", "Viewer: Pat\r\nAccept-Encoding: gzip\r\n"), Some(ok), page),
+            ("a refused caller, a coding offered", get("/mine", "Accept-Encoding: gzip\r\n"), Some(&[303]), 0),
             ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
             ("data", get("/", "Accept: application/json\r\n"), None, 0),
+            ("data that takes HTML", get("/", "Accept: application/json, text/html\r\n"), None, 0),
             ("public page", get("/inline", ""), Some(ok), 0),
             ("shared page", get("/shared", ""), Some(ok), 0),
             ("redirect", get("/moved", ""), None, 0),
@@ -2781,6 +3049,197 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         serve_eager.await.unwrap().unwrap();
     }
     assert!(deferred_total > 100 && compared > 250, "{deferred_total} deferred of {compared} compared");
+}
+
+/// A page scope's answer other than its document that brings its type at most is sent byte for
+/// byte as the stages send it, whether the native writer writes the scope's lines before
+/// `Cache-Control` from one block compiled at startup ([`crate::security::Wire::lines`]) or the
+/// stages insert them: under each policy [`lines_policies`] lists and one with sources of its
+/// own, for each answer of a handler's it takes (text, JSON, a long text, a buffer with no type, a buffered relay, a type with one `Vary` of its own, a screen's data,
+/// HTML and a worker's script where the policy gives
+/// neither a line of its own), on a plain `GET`, one that closes, one with a cookie, one that
+/// offers an upgrade the route does not take, one that offers a coding, over HTTP/1.0 and in a
+/// pipeline. What it leaves is sent as it was, the writer given no lines: a `HEAD`, a `POST`, a
+/// request that names a tag (its `304` too), an answer with a line of its own, another status,
+/// a stream, no body, a `Cache` mark and a request that took its nonce. Only `Date` and a nonce
+/// are masked.
+#[tokio::test]
+async fn a_page_scope_s_answer_is_identical_with_its_lines_as_one_block() {
+    use super::h1::statuses;
+    use crate::security::Policy;
+    let get = |path: &str, lines: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
+    let kept = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let mut policies = lines_policies();
+    policies.push((
+        "sources of its own",
+        Policy::new()
+            .script_src("https://js.example")
+            .style_src("https://css.example")
+            .img_src("https://img.example")
+            .connect_src("https://api.example")
+            .hsts(),
+        false,
+    ));
+    let (mut deferred_total, mut compared) = (0, 0);
+    for (name, policy, dev) in policies {
+        let sends = policy.cache_default() && (policy.sends_security_headers() || policy.sends_hsts());
+        let block = usize::from(!dev && sends);
+        // A document or a worker's script the policy gives a line of its own (a feature to deny,
+        // where reports go) is left to the stages, or, for a page's own document, its own block.
+        let own_lines = policy.sends_security_headers() && name != "every feature allowed";
+        let html = if own_lines { usize::from(!dev && policy.cache_default()) } else { block };
+        let worker = if own_lines { 0 } else { block };
+        let ok: &[u16] = &[200];
+        let cases: Vec<(&str, String, &[u16], usize)> = vec![
+            ("text", get("/a/text", ""), ok, block),
+            ("text, kept open", format!("{}{}", kept("/a/text"), get("/a/text", "")), &[200, 200], 2 * block),
+            ("text with a cookie", get("/a/text", "Cookie: viewer=ann\r\n"), ok, block),
+            ("an upgrade offered, not taken", get("/a/text", "Upgrade: websocket\r\nConnection: Upgrade\r\n"), ok, block),
+            ("HTTP/1.0", "GET /a/text HTTP/1.0\r\nHost: localhost\r\n\r\n".into(), ok, block),
+            ("JSON", get("/a/json", ""), ok, block),
+            ("a long text, no coding offered", get("/a/long", ""), ok, block),
+            ("a buffer with no type", get("/a/untyped-buffer", ""), ok, block),
+            ("a buffered relay", get("/a/relayed-bare", ""), ok, block),
+            // Its type and a `Vary`: the block goes after the `Vary`, before `Cache-Control`.
+            ("a Vary of its own", get("/a/vary", ""), ok, block),
+            ("a screen's data", get("/a/screen", ""), ok, block),
+            ("held bytes of an event stream's type", get("/a/events-held", ""), ok, block),
+            ("a type compression leaves alone", get("/a/png", ""), ok, block),
+            ("no content", get("/a/no-content", ""), &[204], 0),
+            ("Problem Details", get("/a/problem", ""), &[404], 0),
+            ("HTML", get("/a/html", ""), ok, html),
+            ("a worker's script", get("/a/worker", ""), ok, worker),
+            ("pipeline", format!("{}{}{}", kept("/a/text"), kept("/a/json"), get("/a/two", "")), &[200, 200, 200], 2 * block),
+            ("HEAD", "HEAD /a/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), ok, 0),
+            ("POST", "POST /a/text HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), ok, 0),
+            ("If-None-Match: *", get("/a/text", "If-None-Match: *\r\n"), &[304], 0),
+            ("a stale If-None-Match", get("/a/text", "If-None-Match: \"stale\"\r\n"), ok, 0),
+            ("a coding offered", get("/a/long", "Accept-Encoding: gzip\r\n"), ok, block),
+            ("a line of its own", get("/a/no-referrer", ""), ok, 0),
+            ("another status", get("/a/created", ""), &[201], 0),
+            ("a stream", get("/a/stream", ""), ok, 0),
+            ("no body", get("/a/nothing", ""), ok, 0),
+            ("a Cache mark", get("/a/typed", ""), ok, 0),
+            ("a nonce taken", get("/nonced", ""), ok, 0),
+        ];
+        let app = || lines_app(policy.clone(), dev);
+        let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+        let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+        for (case, request, expected_statuses, deferred) in &cases {
+            let said = format!("{name}: {case}");
+            let (actual, used) = page_wire(direct, request).await;
+            let (expected, eager_used) = page_wire(eager, request).await;
+            let wire = String::from_utf8_lossy(&actual);
+            assert_eq!(used, *deferred, "{said}: deferred answers\n{wire}");
+            assert_eq!(eager_used, 0, "{said}: the eager arm must not defer");
+            assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{said}: {wire}");
+            if dev {
+                assert_eq!(statuses(&wire), statuses(&String::from_utf8_lossy(&expected)), "{said}");
+            } else {
+                assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
+            }
+            deferred_total += used;
+            compared += 1;
+        }
+        stop_direct.send(()).unwrap();
+        stop_eager.send(()).unwrap();
+        serve_direct.await.unwrap().unwrap();
+        serve_eager.await.unwrap().unwrap();
+    }
+    assert!(deferred_total > 100 && compared > 300, "{deferred_total} deferred of {compared} compared");
+}
+
+/// Every answer [`lines_answer`] makes, in every scope, to a request that offers a coding or
+/// refuses one is sent byte for byte the same with its scope's lines as a block and with each
+/// inserted, whether compression changes its body in place, puts a coded stream in its place or
+/// leaves it.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn an_answer_to_a_coding_offer_is_identical_with_and_without_a_block() {
+    use super::h1::{find, statuses};
+    let app = || lines_app(crate::security::Policy::new().hsts(), false);
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let (mut blocks, mut coded, mut coded_streams) = (0, 0, 0);
+    for scope in ["/a", "/closed", "/open", "/walled", "/walled/api"] {
+        for kind in LINES_KINDS.into_iter().chain(["events-held", "untyped-buffer"]) {
+            for offer in ["gzip, deflate, br, zstd", "gzip", "br", "gzip;q=0"] {
+                for version in ["1.1", "1.0"] {
+                    let request = format!(
+                        "GET {scope}/{kind} HTTP/{version}\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\nConnection: close\r\n\r\n"
+                    );
+                    let (actual, used) = page_wire(direct, &request).await;
+                    let (expected, eager_used) = page_wire(eager, &request).await;
+                    let said = format!("{scope}/{kind} over HTTP/{version}, {offer}");
+                    assert_eq!(actual, expected, "{said}: {}\n!=\n{}", actual.escape_ascii(), expected.escape_ascii());
+                    assert_eq!(eager_used, 0, "{said}: the eager arm must not defer");
+                    let head = String::from_utf8_lossy(&actual[..find(&actual, b"\r\n\r\n").unwrap()]).into_owned();
+                    if used == 1 {
+                        assert_eq!(statuses(&head), [200], "{said}");
+                        blocks += 1;
+                        if head.contains("\r\ncontent-encoding: ") {
+                            coded += 1;
+                            coded_streams += usize::from(kind == "events-held");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
+    assert!(blocks > 200 && coded > 40, "{blocks} from a block, {coded} of them coded");
+    // Two offers and two versions, in each scope that has a block and finds it by its route.
+    assert!(coded_streams >= 8, "{coded_streams} held event streams coded with their lines as a block");
+}
+
+/// Whatever body goes out in place of one that took its scope's block has that block, and is
+/// framed as it would be without it: a body with room for it, one with none (a stream) and an
+/// empty one.
+#[test]
+fn a_body_put_in_place_of_one_that_took_a_policy_has_that_policy() {
+    use crate::body::Framing;
+    use crate::security::{Applied, Lines, Owed, Policy, Wire, WirePolicies};
+    use http_body::Body as _;
+    let applied = Applied::new(Policy::new(), &[]);
+    let lines = Lines::from(&applied.lines(&applied.csp, false));
+    let mut policies = WirePolicies::default();
+    let run = Wire::lines(&lines, &mut policies).unwrap();
+    let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"piece"))]);
+    let framed = |body: &Body| match body.framing() {
+        Framing::Ordinary(known, _) => known,
+        _ => panic!("an ordinary body"),
+    };
+    type Made = Box<dyn Fn() -> Body>;
+    let bodies: [(&str, Made); 5] = [
+        ("empty", Box::new(Body::empty)),
+        ("held", Box::new(|| Body::from("held"))),
+        ("received", Box::new(|| Body::received("received".into()))),
+        ("a stream", Box::new(move || Body::from_stream(chunks()))),
+        ("an app's own", Box::new(|| Body::new(http_body_util::Full::new(crate::http::Bytes::from_static(b"own"))))),
+    ];
+    for (name, make) in &bodies {
+        let mut res = crate::http::Response::new(Body::from("original"));
+        let owed = applied.ready(&mut res, &lines, None, &applied.csp, false, Some((run, &crate::cache::PRIVATE))).unwrap();
+        let block = res.body().policy();
+        assert!(block.is_some(), "{name}");
+        let mut body = owed.hold(res).through(|res| res.map(|_| make())).into_body();
+        assert_eq!(body.policy(), block, "{name}");
+        let plain = make();
+        assert!(framed(&body) == framed(&plain), "{name}: framed as it was");
+        assert_eq!(body.size_hint().exact(), plain.size_hint().exact(), "{name}");
+        assert_eq!(body.held(), plain.held(), "{name}");
+        assert!(body.stream_state() == plain.stream_state(), "{name}");
+        // It already has one: nothing is put around it again.
+        let size = body.boxed_size();
+        body.keep_policy(run);
+        assert_eq!(body.boxed_size(), size, "{name}");
+        // One that took none leaves none.
+        let none = Owed::NOTHING.hold(crate::http::Response::new(Body::from("original"))).through(|res| res.map(|_| make()));
+        assert!(none.body().policy().is_none(), "{name}");
+    }
 }
 
 /// What `request` gets from the server at `addr` on this test's thread, until it closes the
@@ -2964,7 +3423,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert_eq!(policies.get(run).as_bytes(), added, "{name}");
         let mut res = page();
         res.headers_mut().insert(header::CONTENT_LANGUAGE, http::HeaderValue::from_static("fr"));
-        assert!(applied.defer_document(&mut res, Some(&slot), run), "{name}");
+        assert!(applied.defer_document(&mut res, Some(&slot), run).is_some(), "{name}");
         assert_eq!(res.body().policy(), Some(run), "{name}");
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
         let taken = NonceSlot::new(7, false);
@@ -3000,7 +3459,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         ];
         let mut check = |said: &str, res: &mut Response, nonce: Option<&NonceSlot>| {
             let (lines, marks) = (lines_of(res.headers()), res.extensions().len());
-            assert!(!applied.defer_document(res, nonce, run), "{name}: {said}");
+            assert!(applied.defer_document(res, nonce, run).is_none(), "{name}: {said}");
             assert_eq!(lines_of(res.headers()), lines, "{name}: {said}");
             assert_eq!(res.extensions().len(), marks, "{name}: {said}");
             assert!(res.body().policy().is_none(), "{name}: {said}");
@@ -3070,7 +3529,7 @@ async fn lines_sent(router: &Router, method: &str, path: &str, headers: &[(&str,
 }
 
 /// The requests each path of a [`lines_app`] is asked with: a method and header lines.
-const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
+const LINES_REQUESTS: [(&str, &[(&str, &str)]); 15] = [
     ("GET", &[]),
     (
         "GET",
@@ -3086,6 +3545,8 @@ const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
     ("HEAD", &[]),
     ("GET", &[("corten", "nav"), ("accept-encoding", "br")]),
     ("GET", &[("accept", "application/json")]),
+    // A data client that takes HTML too: a page without data answers it the document.
+    ("GET", &[("accept", "application/json, text/html")]),
     ("GET", &[("cookie", "viewer=ann")]),
     ("GET", &[("authorization", "Bearer t"), ("accept-encoding", "zstd")]),
     ("GET", &[("origin", "https://partner.example"), ("accept-encoding", "br")]),
@@ -3263,7 +3724,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                     let one = || {
                         let mut res = lines_answer(kind);
                         let skipped = caller && !applied.cache_default();
-                        (!skipped && applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None)).then_some(res)
+                        (!skipped && applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None).is_some()).then_some(res)
                     };
                     // The same answer with each line inserted by the stages.
                     let each = || {
@@ -3333,7 +3794,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
         let lines = crate::security::Lines::from(lines);
-        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None), "{kind}: given its lines in one pass");
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None).is_some(), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.

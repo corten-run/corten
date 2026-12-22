@@ -51,7 +51,7 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
 });
 
 test("both Gin recipes and modules use the reviewed Go builder and x/net version", () => {
-  const builder = "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1";
+  const builder = "golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa";
   for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
     const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
     const recipe = readFileSync(new URL("Dockerfile", app), "utf8");

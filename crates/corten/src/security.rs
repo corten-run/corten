@@ -1418,8 +1418,11 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written. Cache-Control stays in the map for compression. A different order or any field
-/// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control
+/// (and with [`PolicyIndex::varied`] compression's Vary after them), or `run` alone with that
+/// Cache-Control (`cache`) in the map, for an answer with a Vary of its own. A different order or
+/// any field that needs special HTTP framing makes the scope ineligible, rather than skipping a
+/// field.
 #[derive(Clone)]
 pub(crate) struct Wire {
     run: PolicyIndex,
@@ -1432,30 +1435,64 @@ pub(crate) struct Wire {
 pub(crate) struct PolicyIndex {
     slot: std::num::NonZeroUsize,
     #[cfg(debug_assertions)]
-    issuer: u64,
+    issuer: u32,
+    /// Whether its block is a settled one that names no `Vary`, the one [`Self::varied`] follows.
+    #[cfg(debug_assertions)]
+    settled: bool,
+}
+
+impl PolicyIndex {
+    /// The settled block of these lines ([`DeferredPolicy::settled`]), which [`Wire::of`] adds to
+    /// the table right after them.
+    #[inline]
+    fn settled(self) -> Self {
+        PolicyIndex {
+            slot: self.slot.saturating_add(1),
+            #[cfg(debug_assertions)]
+            settled: true,
+            ..self
+        }
+    }
+
+    /// The settled block of these lines with compression's `Vary` at its end, which [`Wire::of`]
+    /// adds to the table right after the one without it.
+    #[cfg(feature = "compress-rust")]
+    #[inline]
+    pub(crate) fn varied(self) -> Self {
+        #[cfg(debug_assertions)]
+        assert!(self.settled, "only a settled block is followed by the same lines with a Vary");
+        PolicyIndex {
+            slot: self.slot.saturating_add(1),
+            #[cfg(debug_assertions)]
+            settled: false,
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
     #[cfg(debug_assertions)]
-    issuer: u64,
+    issuer: u32,
 }
 
 impl WirePolicies {
-    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
+    fn push(&mut self, bytes: Vec<u8>, settled: bool) -> PolicyIndex {
         // Tag the table once at startup. A slot can be in bounds in two different apps.
         #[cfg(debug_assertions)]
         if self.entries.is_empty() {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(1);
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(1);
             self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
         }
-        self.entries.push(DeferredPolicy(bytes.into_boxed_slice()));
+        self.entries.push(DeferredPolicy::new(bytes, settled));
         PolicyIndex {
             slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
             #[cfg(debug_assertions)]
             issuer: self.issuer,
+            #[cfg(debug_assertions)]
+            settled: false,
         }
     }
 
@@ -1476,21 +1513,74 @@ impl WirePolicies {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        self.push(wire)
+        self.push(wire, false)
     }
 }
 
+/// A block's lines, then one byte that is never sent: whether they are settled
+/// ([`DeferredPolicy::settled`]). It is kept with the lines, so an entry stays a pointer and a
+/// length, the writer is given one pointer, and an answer with no block pays nothing for it.
 #[derive(Clone)]
 pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
-    pub(crate) fn as_bytes(&self) -> &[u8] {
-        &self.0
+    pub(crate) fn new(mut lines: Vec<u8>, settled: bool) -> Self {
+        lines.push(u8::from(settled));
+        DeferredPolicy(lines.into_boxed_slice())
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(lines: &[u8]) -> Self {
-        DeferredPolicy(lines.into())
+    #[inline]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.split_last().map_or(&[], |(_, lines)| lines)
+    }
+
+    /// Whether the lines hold the scope's `Cache-Control`, which the answer's map then lacks: for
+    /// an answer that brought its type at most. It is their last line, or the one before
+    /// compression's `Vary` ([`PolicyIndex::varied`]). No line of its map says where the block
+    /// goes, so the writer puts it straight after the type.
+    #[inline]
+    pub(crate) fn settled(&self) -> bool {
+        self.0.last() == Some(&1)
+    }
+}
+
+/// The block of its scope's lines an answer leaves to the native writer, where it leaves one
+/// ([`Applied::ready`], [`Applied::defer_document`]). Its body holds it for the writer, but the
+/// stages behind that point may send another body (an event stream's is its coded stream), and an
+/// answer that lost the block would go out without its scope's CSP, `nosniff` and `private`
+/// caching. So the block is kept beside the answer too ([`Owed::hold`]).
+#[must_use = "the answer may lose its scope's lines with its body: `Owed::hold` keeps them with it"]
+pub(crate) struct Owed(Option<PolicyIndex>);
+
+impl Owed {
+    /// An answer whose lines are all in its map.
+    pub(crate) const NOTHING: Owed = Owed(None);
+
+    /// `res` with the block it is owed.
+    #[inline]
+    pub(crate) fn hold(self, res: Response) -> Owing {
+        Owing { res, owed: self }
+    }
+}
+
+/// An answer and the block it is owed. Its fields are private, so the answer is had in one way,
+/// [`Owing::through`] the last stage, which cannot leave the block behind.
+pub(crate) struct Owing {
+    res: Response,
+    owed: Owed,
+}
+
+impl Owing {
+    /// The answer after `stage`, with the block it is owed on the body it then has. A block the
+    /// body still has stays as `stage` left it (compression names itself in it); one put on another
+    /// body is the scope's own, without that name.
+    #[inline]
+    pub(crate) fn through(self, stage: impl FnOnce(Response) -> Response) -> Response {
+        let mut res = stage(self.res);
+        if let Some(block) = self.owed.0 {
+            res.body_mut().keep_policy(block);
+        }
+        res
     }
 }
 
@@ -1500,28 +1590,53 @@ impl DeferredPolicy {
 pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 
 /// What the native writer of one scope's answers may write from bytes compiled at startup: an
-/// API's fixed policy lines ([`Wire::of`]), or the lines a page scope gives a document
-/// ([`Wire::document`]).
+/// API's fixed policy lines ([`Wire::of`]), or a page scope's: the lines it gives a document
+/// ([`Wire::document`]) and the lines before `Cache-Control` it gives any other answer that
+/// brings its type at most ([`Wire::lines`]). A page scope's two are indexes alone, so the type
+/// is as large as it was with one: its `Cache-Control` is the last of the scope's lines, which
+/// [`Applied::ready`] is given.
 #[derive(Clone)]
 pub(crate) enum Deferral {
     Api(Wire),
-    Document(PolicyIndex),
+    Page { document: Option<PolicyIndex>, lines: Option<PolicyIndex> },
 }
 
 impl Deferral {
+    /// A page scope's, where it has a block of either kind.
+    pub(crate) fn page(document: Option<PolicyIndex>, lines: Option<PolicyIndex>) -> Option<Self> {
+        (document.is_some() || lines.is_some()).then_some(Deferral::Page { document, lines })
+    }
+
     #[inline]
     pub(crate) fn api(&self) -> Option<&Wire> {
         match self {
             Deferral::Api(wire) => Some(wire),
-            Deferral::Document(_) => None,
+            Deferral::Page { .. } => None,
         }
     }
 
     #[inline]
     pub(crate) fn document(&self) -> Option<PolicyIndex> {
         match self {
-            Deferral::Document(run) => Some(*run),
+            Deferral::Page { document, .. } => *document,
             Deferral::Api(_) => None,
+        }
+    }
+
+    /// The block [`Applied::ready`] may hand the writer in place of the scope's `lines`: an
+    /// API's, or a page scope's for an answer that no tag stage replaces (`tagged`: the request
+    /// names a tag, so a `304` may stand in for it, made from the whole map). The `Cache-Control`
+    /// that follows the block is the last of `lines`, as [`Wire::lines`] made it.
+    #[inline]
+    pub(crate) fn ready<'a>(&'a self, lines: &'a Lines, tagged: bool) -> Option<(PolicyIndex, &'a HeaderValue)> {
+        match self {
+            Deferral::Api(wire) => Some((wire.run, &wire.cache)),
+            Deferral::Page { lines: Some(run), .. } if !tagged => {
+                // `Wire::lines` compiled a block only from lines that end with `Cache-Control`.
+                debug_assert!(lines.0.last().is_some_and(|(name, _)| name == header::CACHE_CONTROL));
+                lines.0.last().map(|(_, cache)| (*run, cache))
+            }
+            Deferral::Page { .. } => None,
         }
     }
 }
@@ -1544,8 +1659,26 @@ impl Wire {
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: policies.push(wire), cache: value.clone() });
+                if wire.is_empty() || fields.next().is_some() {
+                    return None;
+                }
+                // A scope's line is Corten's own default ([`Applied::lines`] settles an empty
+                // answer). One of an app's own could say `no-transform`, which compression looks
+                // for in the map, where a settled block does not put it.
+                debug_assert_eq!(*value, crate::cache::PRIVATE, "a scope's Cache-Control is Corten's default");
+                let run = policies.push(wire.clone(), false);
+                wire.extend_from_slice(b"cache-control: ");
+                wire.extend_from_slice(value.as_bytes());
+                wire.extend_from_slice(b"\r\n");
+                let settled = policies.push(wire.clone(), true);
+                debug_assert_eq!(run.settled().slot, settled.slot);
+                #[cfg(feature = "compress-rust")]
+                {
+                    wire.extend_from_slice(b"vary: accept-encoding\r\n");
+                    let varied = policies.push(wire, true);
+                    debug_assert_eq!(run.settled().varied(), varied);
+                }
+                return Some(Self { run, cache: value.clone() });
             }
             if !matches!(
                 *name,
@@ -1565,6 +1698,13 @@ impl Wire {
             wire.extend_from_slice(b"\r\n");
         }
         None
+    }
+
+    /// A page scope's `lines` before its `Cache-Control`, compiled as [`Wire::of`] compiles an
+    /// API's, for its answers [`Applied::ready`] takes ([`Deferral::ready`]). `None` where they
+    /// do not compile, as for an API.
+    pub(crate) fn lines(lines: &Lines, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        Self::of(lines, policies).map(|wire| wire.run)
     }
 
     /// The lines [`Applied::headers`] and [`Applied::document`] give a page scope's document
@@ -1604,7 +1744,7 @@ impl Wire {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        (!wire.is_empty()).then(|| policies.push(wire))
+        (!wire.is_empty()).then(|| policies.push(wire, false))
     }
 }
 
@@ -1819,14 +1959,19 @@ impl Applied {
 
     /// Adds each of its scope's `lines` ([`Applied::lines`]) to `res`, in one pass, in place of
     /// [`Applied::headers`], [`Applied::document`] and [`crate::cache::settle`], when those would
-    /// leave the same lines in the same order: an answer with no header, or its `Content-Type`
-    /// alone, that is not a document or a worker's script those give lines of its own, on a
+    /// leave the same lines in the same order: an answer with no header, its `Content-Type` alone,
+    /// or its `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem
+    /// Details from a page route). Those stages add each line after the answer's own, and give an
+    /// unmarked answer's `Vary` no thought (`settle` names the cookie in it on a marked answer
+    /// alone), so such a `Vary` keeps its place and the lines are an empty answer's. It is not a
+    /// document or a worker's script those give lines of its own, on a
     /// request that took no nonce and drew no style block, and without a [`crate::cache::Cache`]
     /// mark (one whose header a middleware took out is settled by its mark). `nonce` and `csp`
-    /// are what [`Applied::headers`] is given, and `caller` whether something read a [`crate::Caller`]: such
-    /// an answer is marked [`crate::cache::Personal`], as `settle` marks it, the one thing `settle`
-    /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
-    /// untouched when not.
+    /// are what [`Applied::headers`] is given, and `caller` whether anything read who asks
+    /// (`Signal::is_personal`): such an answer is marked [`crate::cache::Personal`], as `settle`
+    /// marks it, the one thing `settle` does differently for who asked to an answer this takes; one
+    /// that takes the block, which only the native writer sends, needs no mark. Returns what the
+    /// answer is then owed, or `None`, `res` untouched.
     #[inline]
     pub(crate) fn ready(
         &self,
@@ -1835,13 +1980,17 @@ impl Applied {
         nonce: Option<&NonceSlot>,
         csp: &Csp,
         caller: bool,
-        wire: Option<&Wire>,
-    ) -> bool {
-        // A page brings more than its type: it is told apart here, without a call.
-        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, wire)
+        block: Option<(PolicyIndex, &HeaderValue)>,
+    ) -> Option<Owed> {
+        // A page brings more than its type and `Vary` (its shell key): it is told apart here,
+        // without a call.
+        if res.headers().len() > 2 {
+            return None;
+        }
+        self.give(res, lines, nonce, csp, caller, block)
     }
 
-    /// The ready path, for an answer with one header at most.
+    /// The ready path, for an answer with two header lines at most.
     #[inline(never)]
     fn give(
         &self,
@@ -1850,45 +1999,62 @@ impl Applied {
         nonce: Option<&NonceSlot>,
         csp: &Csp,
         caller: bool,
-        wire: Option<&Wire>,
-    ) -> bool {
-        let kind = match res.headers().iter().next() {
+        block: Option<(PolicyIndex, &HeaderValue)>,
+    ) -> Option<Owed> {
+        let mut fields = res.headers().iter();
+        let kind = match fields.next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
-            Some(_) => return false,
+            Some(_) => return None,
+        };
+        // Beside the type, one `Vary` line at most: the stages give it no thought, and their
+        // lines go after it.
+        let varied = match fields.next() {
+            None => false,
+            Some((name, _)) if name == header::VARY => true,
+            Some(_) => return None,
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
         if crate::cache::Typed::marked(res) {
-            return false;
+            return None;
         }
         // Without a default `Cache-Control` the scope's lines have none, so an answer that is one
-        // visitor's (a caller read, a submit key drawn, marked never shared or personal) goes to
+        // visitor's (read from who asks, a submit key drawn, marked never shared or personal) goes to
         // the stages, which make it private.
         if !self.cache_default && (caller || own_visitor_s(res)) {
-            return false;
+            return None;
         }
         if let Some(slot) = nonce {
             if slot.taken().is_some() || res.extensions().get::<StyleBlock>().is_some() {
-                return false;
+                return None;
             }
             // What `document` adds to: a document, and a worker's script.
             if self.adds_to_documents(csp)
                 && (kind.is_some_and(|kind| html(kind.as_bytes()))
                     || res.extensions().get::<crate::pwa::WorkerScript>().is_some())
             {
-                return false;
+                return None;
             }
         }
-        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(wire.run)) {
-            debug_assert!(nonce.is_none() && !caller);
+        // The scope's lines before its `Cache-Control` as one block ([`Deferral::ready`]): a page
+        // scope's nonce, where it has one, is not taken, so its lines name none (above).
+        // Its `Cache-Control` is in the block too, which no later stage reads from the map, unless
+        // the answer has a `Vary` of its own. That goes before the lines and one compression adds
+        // goes after them, so there the map's `Cache-Control` says where the block goes.
+        let block = block.map(|(run, cache)| if varied { (run, Some(cache)) } else { (run.settled(), None) });
+        if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
+            debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()));
             #[cfg(any(debug_assertions, test))]
-            res.extensions_mut().insert(PolicyOwed(wire.run));
-            res.headers_mut().insert(header::CACHE_CONTROL, wire.cache.clone());
-            return true;
+            res.extensions_mut().insert(PolicyOwed(run));
+            if let Some(cache) = cache {
+                res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
+            }
+            return Some(Owed(Some(run)));
         }
         let headers = res.headers_mut();
-        // Room for them and one more (`Vary`), as `headers` reserves: the map grows at most once.
-        headers.reserve(lines.0.len() + 1);
+        // Room for them and one more (`Vary`) unless it has one, as `headers` reserves: the map
+        // grows at most once.
+        headers.reserve(lines.0.len() + usize::from(!varied));
         for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
@@ -1896,7 +2062,7 @@ impl Applied {
         if caller {
             res.extensions_mut().insert(crate::cache::Personal);
         }
-        true
+        Some(Owed::NOTHING)
     }
 
     /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
@@ -1907,12 +2073,12 @@ impl Applied {
     /// cache mark, a relayed upstream), and a plain whole buffered body
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
-    /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
-    /// not. The caller refuses a marked answer first, as this does.
+    /// [`crate::cache::settle`] adds after them. Returns what the answer is then owed, or `None`,
+    /// `res` untouched. The caller refuses a marked answer first, as this does.
     #[inline(never)]
-    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
+    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> Option<Owed> {
         if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
-            return false;
+            return None;
         }
         let mut fields = res.headers().iter();
         if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
@@ -1920,11 +2086,11 @@ impl Applied {
                 .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
             || !res.body_mut().defer_policy(run)
         {
-            return false;
+            return None;
         }
         #[cfg(any(debug_assertions, test))]
         res.extensions_mut().insert(PolicyOwed(run));
-        true
+        Some(Owed(Some(run)))
     }
 
     /// Whether [`Applied::document`] has a line to add under `csp`: a feature to deny, or where

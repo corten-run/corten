@@ -34,7 +34,7 @@ Rust links `Replica` directly rather than through UniFFI ([Desktop apps](#deskto
 3. The example's `watch` handler serves a browser with and without JavaScript, and a data
    client, from one function. `examples/watchlist/src/home.rs` tests all three.
 4. `corten::agent` (feature `agent`): actions as Model Context Protocol tools over HTTP POST.
-   `examples/card-market` exposes `items.get` (a read tool returning the screen JSON) and
+   `examples/card-market` exposes `items.get` (a read tool derived from its API route, returning the item's JSON) and
    `alerts.create` (the same rule the form uses), behind bearer tokens.
 5. PWA: a manifest and a generated service worker (`corten::pwa`) make the web app installable
    with an offline fallback page; the card-market smoke test checks both in Chromium.
@@ -96,8 +96,8 @@ Fastest at the user's end is four numbers on a desktop, and they do not agree:
    This differs by browser and device: Web Serial and camera capture, where a browser has them,
    reach some devices.
 
-The estimates in 2 and 3 wait on the desktop benchmark (open decision 4, below). Until it reports,
-a desktop app on Corten is one of these, the first by default:
+The estimates in 2 and 3 are not measured, and no benchmark of them is planned (open decision 4,
+below). A desktop app on Corten is one of these, the first by default:
 
 1. The browser and the installed PWA (built). The same pages any browser gets, installable with
    an offline fallback page by `corten::pwa` (What exists now, item 5). Nothing in them is
@@ -114,8 +114,8 @@ a desktop app on Corten is one of these, the first by default:
    follows feeds with `Replica`, through the same planned `corten-native` core as a phone's native
    screen (Native apps, item 2). A UI written in Rust links that core directly, without UniFFI.
    The toolkit is the app's choice; Corten owns the contract, the JSON Schema
-   (`Types::json_schema`) and the design tokens. The app writes one only for a screen where the
-   desktop benchmark shows the web view losing by the margin open decision 4 is to set.
+   (`Types::json_schema`) and the design tokens. The app writes one only for a screen
+   whose own measurement shows a web view losing by the margin set for it (open decision 4).
 
 Corten does not compile `html!` components to a native toolkit
 ([design Choice 73](design.md#choice-no-native-components)). A component is HTML, a scoped
@@ -147,8 +147,19 @@ with a test that drives an example through it (surface rule 6, below).
    `error="insufficient_scope"`, and `Forbidden` and `Invalid` are tool results with `isError`.
    `Tools::authorization` names the authorization server: Corten serves the endpoint's RFC 9728
    metadata next to it and names it in every 401.
-3. Agent UIs: chat clients that render HTML UI from tools can embed Corten's server-rendered
-   fragments as they are, because they are plain HTML; their handlers need only the runtime.
+3. Agent UIs (the endpoint built, no example app yet): a tool can have a view, an `agent::Ui` the
+   endpoint serves as an
+   [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+   `ui://` resource and names in the tool's `_meta.ui`, which a host that renders MCP Apps shows
+   in a sandboxed frame; a host that does not still reads the
+   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)). The
+   endpoint is built and tested in the crate, and the example app serves a view: card-market
+   shows `items.get`'s result in one, checked through the app and in a browser host.
+   `Ui::view` writes the document from an `html!` document and its components as the app starts:
+   one file holding its stylesheet, its scripts and a policy that lets it load nothing, with a
+   runtime of its own (`embed.js`). Its scripts reach the host through `corten/host`: the tool's
+   input and result, the host's context, the app's other tools and links, typed from the
+   endpoint's tools by `corten::types`.
 4. Agents in the browser (WebMCP, not built): a page offering tools to an agent running in the
    browser. When it was reviewed (Corten `e9cb241`) it was a W3C Community Group draft, not on
    the Standards Track; only Chrome shipped it, behind an origin trial; its API had moved during
@@ -187,7 +198,7 @@ with a test that drives an example through it (surface rule 6, below).
       script, calls `document.modelContext.registerTool(tool, { signal })`, so the tool goes
       away with the component. On a plain page the tool was listed after the call, answered a
       call with what its `execute` returned, and was gone once the signal aborted. Nothing in
-      Corten needs to change for that. TypeScript 7.0.2's DOM types have no `modelContext`, so
+      Corten needs to change for that. TypeScript 7.1.2's DOM types have no `modelContext`, so
       the script declares it or casts `document`.
    2. A form as a tool: a `<form>` with `toolname` and `tooldescription`, which are plain
       attributes to `html!`, is listed as a tool with no script. The browser writes the tool's
@@ -317,7 +328,7 @@ production marketplace app:
 | Identity and authentication | Framework: `Identify`, `Caller`, cookie helpers and the request-mode refusal; app: users, credentials, session storage and identity provider; how a handler asks who is asking is in the [app guide](guide/app.md#who-is-asking); recipe tracked in [Define a first-party identity and authentication seam without owning identity storage](https://github.com/corten-run/corten/issues/3478) | Corten guarantees caller requirements are checked before the handler reads the body and that an unauthorized answer uses the request mode (redirect or `corten-location`, HTML error, JSON 401, patch or tool error). The app must not hold a request body or its `Signal` past the answer, or assume a caller can be read after it or that a kept or `Public` answer was drawn for one caller. |
 | Persistence | App: database, driver, pool, migrations and models; no database dependency in `corten`; [data integration recipe](guide/app.md#data); existing database examples are `examples/auction-room` and `examples/listings-feed` | Corten guarantees request cancellation and deadlines through `corten::Signal` and the request deadline, and field errors through `Errors`. A persistence integration must not hold the request body or its `Signal` past the answer, and must not assume a kept or `Public` answer is for one caller. |
 | Background jobs, queues and workers | App, outside the request runtime; no companion crate now; work started by a request that must outlive its handler uses `corten::Signal` | Corten guarantees that `Signal::finish` gives finishing work its own signal, forwards client, deadline and shutdown cancellation, and lets `serve` wait for it within `App::shutdown_grace`. `App::task` gives app tasks a shutdown signal. An integration must not assume durable retries, scheduling or dead letters, or that request work can keep the body or request signal after the answer. See [design Choice 89](design.md#choice-background-work-app). |
-| MCP and agent tools | Framework: the MCP endpoint `corten::agent::Tools` serves, each tool's JSON Schema from its input and output types, the `idempotentHint` for a tool whose input takes a `SubmitKey`, the 401 and, with `Tools::authorization`, the protected-resource metadata; app: each tool's closure, the caller type's `Identify` (reading the request's token, as its API routes' does, not a session cookie), and storing a submit key so a retry is answered once ([Agents](#agents)) | Corten guarantees a tool's arguments are read into its input type before the closure runs and that a tool taking a `Caller<T>` runs only after `T`'s `Identify` found one for the request, refused as a route's caller is. A tool is its own closure: Corten does not run the app's route handler for the same action, so an integration must not assume a check a route's handler makes itself covers its tool, or that the framework drops a repeated submit key. Have each tool call the same domain function the route's handler calls, so there is one business-logic path. |
+| MCP and agent tools | Framework: the MCP endpoint `corten::agent::Tools` serves, each tool's JSON Schema from its input and output types, a route-derived tool's input schema, its call sent through the app's routes and the route's stages with the headers the client sent the endpoint, and its status mapping, the `idempotentHint` for a tool whose input takes a `SubmitKey` or whose route declares `tool(idempotent)`, the 401 and, with `Tools::authorization`, the protected-resource metadata, and with `Tools::ui` the MCP Apps `ui://` resources and each tool's `_meta.ui`; app: each tool's closure or route handler, each view's document and what it loads, the caller type's `Identify` (reading the request's token, as its API routes' does, not a session cookie), and storing a submit key so a retry is answered once ([Agents](#agents)) | Corten guarantees a tool's arguments are read into its input type before a hand-written closure runs and that a tool taking a `Caller<T>` runs only after `T`'s `Identify` found one for the request, refused as a route's caller is. A route may instead be a tool (`#[route(.., tool = "name")]`, or `tool(idempotent) = "name"` for a write a repeated call leaves as one would): its input is the route's path and query parameters and its handler's `Json<T>` or `Form<T>`, or none for a handler that reads no body, an argument it does not have is refused, and a call is a request to the route through the app's own routes, every middleware the route's request meets (marked `agent::ToolCall`, which only Corten constructs, so a limit the MCP request also went through can tell the two apart; a per-route or per-method limit counts the call), deadline and policy, so a middleware that decides by route or method decides for the call and the route's `Identify` finds its caller in every extractor form as over HTTP. An `App::layer` sees only the MCP request, so an integration must put a check by path or method in middleware. A handler that reads its body another way, a parameter that shares a body field's name, or an answer that is not the tool's output does not compile. A screen's whole answer is parsed to take out its `data`; a JSON route answer is validated before it is sent, except that a release build skips that parse for a body Corten's own JSON writer made for the call, of a type with no hand-written `ToJson`, `ToJsonMembers` or `JsonKey` in it and no flattened field whose type is a type parameter or a `dyn ToJsonMembers`, whose bytes nothing took or wrapped since. Its 401 and its 403 for a scope are the endpoint's own HTTP 401 and 403 with their challenges, except that on an endpoint whose `Identify` found a caller for a request that sent a bearer token the route's 401 is the tool's `Forbidden` failure (so that `Identify` must refuse a token it cannot validate), a redirect is refused, and a tested status table maps the route's other failures to tool errors. |
 | Native clients | Framework surface in [Native apps (next, not built)](#native-apps-next-not-built); native client and UI are not built | Corten guarantees the same routes, JSON screens and feeds can serve a native client when that surface is built. An integration must not hold a request body or its `Signal` past the answer, or assume a `corten-native` crate, generated client or native UI exists today. |
 | Mail and notifications | App: recipients, templates, provider, delivery and retry policy; the framework only provides the browser push entry point through `Pwa::import_script` | Corten guarantees the request boundary and cancellation signals, not delivery. An integration must not hold a request body or its `Signal` past the answer, or assume Corten stores recipients, sends mail or notifications, or retries a provider call after the answer. |
 | Return addresses (`?next=`) | Framework: `Local`, `Req::serves` | A check that a path stays on the site has to know how browsers read `//`, `/\` and dot segments, and whether the app has a page there has to match the route the router picks, which only the framework holds. Where to send a user without one is the app's. |
@@ -334,7 +345,7 @@ production marketplace app:
 | Validation rules and messages | App | Domain rules; messages come from the app's catalog. |
 | Push notifications | App: VAPID, encryption, subscription storage and sending; framework: `Pwa::import_script` only | The framework writes the service worker and gives the app a way in. The app must not assume the framework owns notification delivery or subscription data. |
 | Feed diagnostics | Framework: `tracing` events, target `corten::feed` | Resyncs, limiter refusals and drains happen inside the feed; `corten-cluster`'s gaps, reloads, consumer failures and relay failover inside the cluster. |
-| Access logs | Framework: `App::access_log`, `tracing` events, target `corten::access` | Only the outer router sees early refusals and the final response after every middleware stage, error page, conditional GET, compression and app layer. Opt-in for every app, the new-app template's included, since a line costs each request; the subscriber still owns formatting and export ([design Choice 61](design.md#choice-access-logs)). |
+| Access logs | Framework: `App::access_log`, `tracing` events, target `corten::access`; a route tool's call an event of its own, target `corten::access::tool` | Only the outer router sees early refusals and the final response after every middleware stage, error page, conditional GET, compression and app layer. Opt-in for every app, the new-app template's included, since a line costs each request; the subscriber still owns formatting and export ([design Choice 61](design.md#choice-access-logs)). |
 | Metrics export, trace propagation, OpenTelemetry | Platform | A `tracing` subscriber layer chosen per deployment. |
 | Entity and summary streams | Framework: idle unload in `corten-cluster` | One feed per entity is the model; unloading unused feeds keeps memory bounded. |
 | Several topics on one connection | Not built | HTTP/2 or HTTP/3 shares one connection across streams. Corten serves HTTP/1.1 ([design Limit 14](design.md#limit-http1)), so that comes from the proxy or CDN in front of `corten::serve`, which a deploy with live streams needs: over HTTP/1.1 a browser opens about six connections to a host, and a page with a few live elements, open in a few tabs, uses them up. Multiplexing would add a second protocol and break per-stream resume and backpressure for a saving the proxy already gives. Nothing of Corten's own would be built for it: HTTP/2 in Corten itself would give it, and [design Limit 14](design.md#limit-http1) says what would reopen that. |
@@ -359,12 +370,13 @@ production marketplace app:
    (above), which need no `h2`, TLS stack or trust roots on the device and on iOS keep VPN On
    Demand and background sessions, which a client on its own sockets loses (Happy Eyeballs it must
    bring itself, as hyper-util's connector does), but leave OkHttp's cap for the app to raise.
-4. The desktop benchmark: cold start, input to paint and resident memory for one screen in a
-   browser tab, an installed PWA, a web view shell and a native screen, on Windows and macOS, so
-   the estimates in [Desktop apps](#desktop-apps) become numbers. Before it runs it sets the
-   margin, on which number, by which a native screen must win before that win can justify an app
-   writing one for a kind of screen.
-   It comes first, since 5, 6 and native desktop screens are judged by it
+4. Desktop numbers: cold start, input to paint and resident memory for one screen in a browser
+   tab, an installed PWA, a web view shell and a native screen. The estimates in
+   [Desktop apps](#desktop-apps) stay estimates until an app has a choice that turns on one of
+   them. That app then measures the one number, for its own screen, with the margin the winner
+   must win by set before the measurement runs. A choice that turns on what the app must do (reach
+   a device, work offline) needs no such number: 5 and 6 name theirs. A general benchmark of the
+   four clients is closed as not planned
    ([#1934 No benchmark measures a desktop client: cold start, input to paint and memory for a browser tab, an installed PWA, a web view shell and a native screen are all estimates](https://github.com/corten-run/corten/issues/1934)).
 5. The desktop shell: whether it is the system web view (the preferred direction) or a bundled
    engine; what the framework owns in it (how client navigation maps to windows and to back and
@@ -373,10 +385,13 @@ production marketplace app:
    WebUSB, File System Access), and the prototype settles which of them each system web view has,
    who supplies one it lacks, and whether a bridge of Corten's own could meet
    [design Rule 10](design.md#rule-standard-formats); where each web view keeps the session
-   cookie; and whether these are the mobile shell's answers too
+   cookie; and whether these are the mobile shell's answers too. Not planned until an app needs
+   an OS integration or a device its users' browsers cannot reach
    ([#1935 Desktop shell: prototype the system web view (WebView2, WKWebView, WebKitGTK) around server-rendered pages, and settle what the framework owns in it](https://github.com/corten-run/corten/issues/1935)).
 6. The server in the app's process: whether a desktop app may run its Corten app in process, with
    the web view reaching it over loopback or the web view's own scheme handler, live streams with
    no HTTP/2 proxy in front ([design Limit 14](design.md#limit-http1)), and data that stays on the
-   device or syncs. A yes would reopen the README's offline-first limit, which stands until then
+   device or syncs. A yes would reopen the README's offline-first limit, which stands until then.
+   Not planned until a trace of a desktop app's action shows the network round trip is what its
+   user waits on, or an app has to work offline for longer than the PWA's fallback page covers
    ([#1936 A desktop app with the Corten server in its own process is the only design that removes the network round trip: unprototyped, and it would reopen the offline-first limit](https://github.com/corten-run/corten/issues/1936)).

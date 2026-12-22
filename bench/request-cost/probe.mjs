@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, discardTask, DISCARD_SEQUENCE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
+import { checkResetOwnFile, resetOwnPlan } from "./reset-own.mjs";
 import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
@@ -421,6 +422,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       if (cases[name]?.turnover === "reset") {
         const connection = new Connection(socket, port, signal);
         connection.patience = patience;
+        await beforeHead?.(signal);
         const same = await send(connection, name, 1);
         connection.reset();
         await gone;
@@ -547,7 +549,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const byteFile = requestedBytes ? join(directory, "requested-bytes") : undefined;
   /** @type {(number[] | null)[] | undefined} */
   const cuts = byteFile ? [] : undefined;
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset || headReset } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
@@ -580,7 +582,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
       ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), task ? "upload" : headReset ? "reset" : watchClose) : undefined;
     let heads = 0;
-    const beforeHead = task && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
+    const beforeHead = (task || headReset) && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
     const resetRead = headReset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++headResets, request(port).length, signal) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
@@ -636,6 +638,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let offerReads;
   if (bodyReset) {
     resetReads = { case: name, port, ...await checkBodyResetTrace(trace, resetTrace, { ...resetPlan(port), connections: WARM + COUNTED }) };
+  } else if (headReset) {
+    resetReads = { case: name, port, ...await checkResetOwnFile(trace, { ...resetOwnPlan(port), connections: WARM + COUNTED }) };
   } else if (traced && !headReset) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
@@ -680,7 +684,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

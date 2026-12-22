@@ -390,6 +390,47 @@ array's `at()`, so check what it gives), `get(key)`, `of`, `indexOf`, `push`, `r
 `clear` and keyed `replace` (pass the `<template>` holding one `<Row .. />` to make new rows). List the view in
 `App::components`. Details: `docs/guide/scripts.md`, "Views".
 
+## A tool's view in an agent's host
+
+An MCP tool's view (`agent::Ui::view(name, origin, components, document)`, given to
+`Tools::ui` with `.shows("items.get")`) is one document Corten writes from an `html!` document
+(starting `<!DOCTYPE html>`, or the view would draw in quirks mode) as the app starts: its
+components' stylesheets and the scripts its render used inline, and a policy
+that loads nothing. The host reads it before any call, so the server draws a shell (labels, an
+empty `<tbody>`, a `<template>` row of a `#[component(view)]`) and the script fills it from the
+result. Its scripts import `corten/host` (and `corten`, `corten/views`, by name only), export
+only functions, and never `await` at the top level (that stops the document's scripts).
+
+```js
+import { call, context, shown } from "corten/host";
+
+/** @param {HTMLHeadingElement} title @param {HTMLParagraphElement} message @param {AbortSignal} signal */
+export function show(title, message, signal) {
+  shown("items.get", { result(item) { title.textContent = item.title; }, failed(text) { message.textContent = text; } }, { signal });
+  context(({ theme }) => { if (theme) document.documentElement.dataset.theme = theme; }, { signal });
+}
+
+/** @param {HTMLInputElement} email @param {HTMLParagraphElement} message */
+export async function alert(email, message) {
+  try {
+    message.textContent = (await call("alerts.create", { id: "item_9", email: email.value, target_price: "4.50" })).message;
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : String(error); // the tool's isError text
+  }
+}
+```
+
+`shown` and `context` take a `signal` and return nothing; `call` and `openLink(url)` return
+promises. Tool names, arguments and outputs are typed from the server (`Types::tools(&tools)`
+writes `Tools` into `types/app.d.ts`). A link (`<a>`, `<area>`, SVG's `<a>`) opens through the host at the app's origin, a
+same-document `#fragment` scrolls the view (in script, so the frame never navigates), and a form's submit is cancelled unless it is
+`method="dialog"`: a write is a `call`. Not in a view: `<corten-live>`, `ReadAgain`, `data-patch`
+forms, formats (`t.js().money(..)`), form fields, uploads, `corten/keys`, `corten/events`,
+`style` attributes, and any URL that loads (images and fonts are `data:` URLs, in markup and CSS);
+`Ui::loads`, `connects`, `frames` and `base` panic on such a view. Each panics at startup naming
+the view. On a page `corten/host` does nothing (`call` and `openLink` reject), so a shared
+component needs no branch.
+
 ## Widgets
 
 Use `corten-ui` (number field, combobox, tabs, menu button, toaster, copy button, checkbox group, required-when) before writing

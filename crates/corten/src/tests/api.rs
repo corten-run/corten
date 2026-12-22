@@ -63,11 +63,9 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     };
     // The proxy's credentials, origin, conditions and range every plan declines. A request given
     // to the router itself has no note from a connection, so the plan reads its names and
-    // declines each. Without compression a coding offer declines it too; with it, the plan
-    // answers the offer.
+    // declines each.
     let date = "Wed, 11 Dec 2024 00:00:00 GMT";
-    #[cfg_attr(feature = "compress-rust", allow(unused_mut))]
-    let mut declined = vec![
+    let declined = [
         ("proxy-authorization", "Basic YTpi"),
         ("x-api-key", "probe"),
         ("origin", "http://localhost"),
@@ -78,8 +76,6 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         ("if-range", "\"x\""),
         ("range", "bytes=0-0"),
     ];
-    #[cfg(not(feature = "compress-rust"))]
-    declined.push(("accept-encoding", "gzip"));
     for (name, value) in declined {
         let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
@@ -87,8 +83,8 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
-    // With compression the plan answers a coding offer, so a declined read that offers one needs
-    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // The plan answers a coding offer, so a declined read that offers one needs a field the plan
+    // declines. With compression it takes the ordinary stages, which defer the policy of the same
     // read without the offer and must not defer it with one.
     #[cfg(feature = "compress-rust")]
     {
@@ -103,7 +99,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
         let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
         assert!(got.body().read_fields().is_none(), "the key declines the plan");
-        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        assert!(got.body().policy().is_some(), "a declined read that offers a coding defers its policy");
         let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
@@ -1982,6 +1978,16 @@ async fn an_api_answers_the_same_whatever_mode_the_request_names() {
             (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404}"#),
             "{mode:?} {accept:?}"
         );
+        let vary = missing_headers
+            .get_all("vary")
+            .iter()
+            .flat_map(|line| line.to_str().unwrap().split(','))
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        assert!(
+            !vary.iter().any(|name| name.eq_ignore_ascii_case("corten") || name.eq_ignore_ascii_case("accept")),
+            "{mode:?} {accept:?}: {vary:?}"
+        );
         answers.push((said(&headers), said(&missing_headers)));
     }
     assert_eq!(answers[0].1[0].as_deref(), Some("application/problem+json"));
@@ -2093,7 +2099,8 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
-                    id => crate::Json(i64::from(id) + n),
+                    2 => crate::Json(serde_json::Value::String("x".repeat(4096))),
+                    id => crate::Json(serde_json::Value::from(i64::from(id) + n)),
                 }
             },
         ))
@@ -2127,6 +2134,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{body}"),
                 }
             }))
@@ -2135,6 +2143,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{}", body.len()),
                 }
             }))
@@ -2223,6 +2232,7 @@ async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
             .uri(path)
             .header(header::HOST, "localhost")
             .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT_ENCODING, "gzip, deflate")
             .body(Body::from("20"))
             .unwrap()
     };
@@ -2385,7 +2395,7 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
     let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
     // Fields, whether the write plan admits it, and whether the stages it declines to defer the
     // scope's fixed API policy (docs/design.md#choice-fixed-stages): a write the plan declines is
-    // the stages' and keeps their deferral; a coding offer is outside that gate, as for any answer.
+    // the stages' and keeps their deferral; a coding offer is admitted and negotiated once.
     type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
     let cases: &[Case] = &[
         (&[], true, false),
@@ -2393,7 +2403,7 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
         (&[("authorization", "Bearer t")], true, false),
         (&[("x-api-key", "probe")], false, true),
         (&[("cookie", "session=1"), ("x-api-key", "probe")], false, true),
-        (&[("accept-encoding", "gzip")], false, false),
+        (&[("accept-encoding", "gzip")], true, false),
     ];
     for (fields, planned, deferred) in cases {
         let label = format!("{fields:?}");
@@ -2451,7 +2461,8 @@ async fn planned_json_write_failures_match_the_stages() {
                     .method("POST")
                     .uri(path)
                     .header(header::HOST, "localhost")
-                    .header(header::CONTENT_TYPE, "application/json");
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT_ENCODING, "gzip");
                 if let Some(origin) = origin {
                     req = req.header(header::ORIGIN, origin);
                 }

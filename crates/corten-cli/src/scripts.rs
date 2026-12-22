@@ -324,6 +324,7 @@ fn jsconfig(root: &Path, runtime: &Path) -> String {
         path(root.join("types").join("*.d.ts")),
         path(runtime.join("events.d.ts")),
         path(runtime.join("views.d.ts")),
+        path(runtime.join("tools.d.ts")),
     ]
     .join(", ");
     format!(
@@ -343,14 +344,15 @@ fn jsconfig(root: &Path, runtime: &Path) -> String {
     "moduleResolution": "bundler",
     "lib": ["es2022", "dom", "dom.iterable"],
     "types": [],
-    "paths": {{ "corten": [{runtime}], "corten/keys": [{keys}], "corten/read": [{read}] }}
+    "paths": {{ "corten": [{runtime}], "corten/keys": [{keys}], "corten/read": [{read}], "corten/host": [{host}] }}
   }},
   "include": [{include}]
 }}
 "#,
         runtime = path(runtime.join("corten.js")),
         keys = path(runtime.join("keys.js")),
-        read = path(runtime.join("read.js"))
+        read = path(runtime.join("read.js")),
+        host = path(runtime.join("host.js"))
     )
 }
 
@@ -646,13 +648,17 @@ mod tests {
         let config = jsconfig(Path::new("/apps/shop"), Path::new("/reg/corten-0.1.0/js"));
         assert!(
             config.contains(
-                r#""paths": { "corten": ["/reg/corten-0.1.0/js/corten.js"], "corten/keys": ["/reg/corten-0.1.0/js/keys.js"], "corten/read": ["/reg/corten-0.1.0/js/read.js"] }"#
+                r#""paths": { "corten": ["/reg/corten-0.1.0/js/corten.js"], "corten/keys": ["/reg/corten-0.1.0/js/keys.js"], "corten/read": ["/reg/corten-0.1.0/js/read.js"], "corten/host": ["/reg/corten-0.1.0/js/host.js"] }"#
             ),
             "{config}"
         );
-        for part in
-            ["/apps/shop/src/**/*.js", "/apps/shop/static/**/*.js", "/apps/shop/types/*.d.ts", "/reg/corten-0.1.0/js/views.d.ts"]
-        {
+        for part in [
+            "/apps/shop/src/**/*.js",
+            "/apps/shop/static/**/*.js",
+            "/apps/shop/types/*.d.ts",
+            "/reg/corten-0.1.0/js/views.d.ts",
+            "/reg/corten-0.1.0/js/tools.d.ts",
+        ] {
             assert!(config.contains(&format!("\"{part}\"")), "{part} in {config}");
         }
     }

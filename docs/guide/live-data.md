@@ -365,7 +365,8 @@ account a part is for) is read at the new address, its old read stopped and an o
 forgotten. Following the link costs
 one page with the slow read in it: `?picks=true` waits for the read wherever it is opened, with
 JavaScript too, so the link is `rel="nofollow"` and nothing else links there. A page with several
-slow parts reads them all in under one field, and a data client, which gets the page side, asks
+slow parts reads them all in under one field, and a data client, which gets the page side (the
+document only if its `Accept` admits HTML, [Requests and forms](requests-and-forms.md)), asks
 the same address for them. What the pattern costs is one field and the page side's branch on it
 per page ([design Choice 44](../design.md#choice-slow-part-link)). The page is not streamed in
 parts instead ([design Choice 7](../design.md#choice-whole-pages)): its status and headers wait

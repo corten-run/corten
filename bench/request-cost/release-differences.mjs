@@ -223,7 +223,7 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
   ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
@@ -409,6 +409,8 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, rem
     const headers = head.match(/^corten-shell: [^\r\n]*$/gim);
     assert.ok(headers?.length === 1 && headers[0] === `corten-shell: ${shell}`, "document shell differs from page");
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
+    // A revalidated page sends its shell key and no document.
+    if (cases[name].status === 304) return Buffer.from(head + "\r\n\r\n", "latin1");
     const coded = cases[name].encoding === "zstd";
     if (coded) {
       // The retained header proves the encoded length, the same on both sides, except across the

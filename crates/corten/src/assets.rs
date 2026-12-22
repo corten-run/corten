@@ -1777,6 +1777,46 @@ fn with_breakpoints(out: &mut String, component: &str, style: &crate::Style, bre
     Ok(())
 }
 
+/// The stylesheet of a document that holds its styles inline (an MCP App view, `agent::Ui::view`):
+/// the hidden rule, then the stylesheet of each of `components` that has one, in order and each
+/// once, joined as `components.css` joins them, with the breakpoints of the token files among them.
+/// Each `var(--x)` without a fallback must name a custom property one of them declares, as for
+/// `components.css`, since the document has no other stylesheet.
+#[cfg(feature = "agent")]
+pub(crate) fn inline_stylesheet(components: &[Component]) -> io::Result<String> {
+    let mut breakpoints: Vec<Breakpoint> = Vec::new();
+    for style in components.iter().filter_map(|c| c.style) {
+        for &(name, width) in style.breakpoints {
+            if !breakpoints.iter().any(|b| b.0 == name && same_width(b.1, width)) {
+                breakpoints.push((name, width, style.file));
+            }
+        }
+    }
+    let mut css = String::from(HIDDEN_RULE);
+    let mut styles: Vec<(&str, crate::Style)> = Vec::new();
+    for component in components {
+        let Some(style) = component.style else { continue };
+        if styles.iter().any(|(_, s)| s.name == style.name) {
+            continue;
+        }
+        let from = css.len();
+        with_breakpoints(&mut css, component.name, &style, &breakpoints)?;
+        if let Some(what) = crate::agent::view::css_loads(&css[from..]) {
+            return Err(io::Error::other(format!(
+                "the stylesheet of {} ({}) has {what}, which its policy refuses: {}",
+                component.name,
+                style.file,
+                crate::agent::view::CSS_RULE
+            )));
+        }
+        css.push('\n');
+        styles.push((component.name, style));
+    }
+    let names = styles.iter().map(|(name, _)| *name).collect();
+    undeclared_properties(&[(Vec::new(), String::new(), names)], &[], &styles, &[])?;
+    Ok(css)
+}
+
 /// Each `var(--x)` with no fallback in a component's stylesheet (or the token file's) must name
 /// a custom property a stylesheet on the same pages declares: the token file's, a component's in
 /// `components.css`, a `.css` file in the static directory, or, for an area's component, one in
@@ -1865,7 +1905,7 @@ fn undeclared_properties(
 /// corten-macros applies to a listed script's imports, so a dynamic `import()` counts too.
 /// Corten-macros strips a listed script's comments first; a static file is read as written, or
 /// without its comments ([`without_comments`]) where a name in one would refuse the app.
-fn names(body: &[u8], module: &str) -> bool {
+pub(crate) fn names(body: &[u8], module: &str) -> bool {
     let len = module.len() + 2;
     body.windows(len).any(|w| {
         matches!((w[0], w[len - 1]), (b'"', b'"') | (b'\'', b'\'') | (b'`', b'`')) && &w[1..len - 1] == module.as_bytes()

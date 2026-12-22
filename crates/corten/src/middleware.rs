@@ -46,6 +46,18 @@
 //! response, including a host refusal, an error-page replacement and a `304`; an app's own
 //! middleware cannot write that line. It also covers routes that say `unstaged`.
 //!
+//! A call to an MCP tool that is a route (`agent::Tools::from_route`, feature `agent`) is a
+//! request to that route: every middleware the route's request meets sees it, with the route's
+//! method, URL, body, [`MatchedPath`] and the headers the client sent (not those a middleware
+//! added to the MCP request). The MCP request that asked for it met the app's middleware before,
+//! so the call carries `agent::ToolCall` in its extensions, which only Corten constructs. A limit
+//! the MCP request went through too (a rate limit of each client's requests) may skip counting
+//! the call, and a concurrency limit whose place the MCP request holds should not take a second
+//! one for it; a limit of a route's or a method's requests, which never counted the MCP request,
+//! counts and limits the call. One that only adds headers to its answer may pass the call on,
+//! since a tool's result takes nothing of them. The mark is no authorization. An [`crate::App::layer`] does not
+//! see the call, so a check by path or method belongs here, in middleware.
+//!
 //! Whatever a middleware answers (a 429) leaves through 7 and 8 like a handler's answer. A header
 //! it sets on a failure (a request id, `Retry-After`) stays on the error page. A middleware that
 //! turns a request away answers with a [`crate::Refused`] (`Refused::too_many(wait)`,

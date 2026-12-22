@@ -1039,9 +1039,15 @@ fn checks_href(name: &str, attrs: &[Attr]) -> bool {
     name == "a" && label_of(attrs).is_some() && attrs.iter().any(|a| matches!(a, Attr::Bare(n) | Attr::Static(n, _) if named(n)))
 }
 
-/// Attributes whose value is a URL a browser loads or goes to.
+/// Attributes whose value is a URL a browser loads or goes to. Corten reads the same list
+/// (`__url_attrs!`) for what a view's document may not load.
 const URL_ATTRS: &[&str] =
     &["href", "xlink:href", "src", "srcset", "imagesrcset", "poster", "action", "formaction", "data", "ping"];
+
+/// `URL_ATTRS` as a slice expression, for `__url_attrs!`.
+pub(crate) fn url_attrs() -> TokenStream {
+    format!("&{URL_ATTRS:?}").parse().expect("URL attribute list")
+}
 
 /// Whether `attr` takes a URL that is not a form's address, where a page's post's address
 /// (`route::Action`, which only a form sends to) does not compile.

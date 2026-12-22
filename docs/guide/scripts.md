@@ -149,7 +149,7 @@ stays declares its fields with a first value (`status = 0;`, which TypeScript 7 
 the constructor writes only through `Fields`) and writes them only through `Fields`, as the
 runtime's two classes do. For a function called with `new` and a call with more
 arguments than a function reading `arguments` declares, 6.x accepts these in JavaScript and
-7.0.2 refuses them; use a class and a rest parameter (`...rest`) instead. A value whose type
+7.1.2 refuses them; use a class and a rest parameter (`...rest`) instead. A value whose type
 nothing fixes (`new Promise((resolve) => ..)`, a type parameter no argument decides) is `any` in
 JavaScript and `unknown` in TypeScript: give it one (`/** @type {Promise<boolean>} */`). TypeScript
 source would also need a pass that removes TypeScript's syntax before a browser could run the
@@ -1601,3 +1601,58 @@ need, or that a choice the user makes picks, is a read; a change to what the ser
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
 not download it and the runtime is unchanged
 ([why a read and not a data block](../design.md#choice-screen-read)).
+
+## In an agent's host
+
+A tool's view (`agent::Ui::view`, [App](app.md)) runs in a host that renders MCP Apps, in a frame
+on another origin, and talks to the host rather than to the app's server. Its scripts import
+`corten/host` (511 bytes, 333 gzipped), which does nothing on a page, for that:
+
+```js
+import { call, context, shown } from "corten/host";
+
+/** @param {HTMLHeadingElement} title @param {HTMLParagraphElement} message @param {AbortSignal} signal */
+export function show(title, message, signal) {
+  shown("items.get", {
+    result(item) { title.textContent = item.title; },
+    failed(text) { message.textContent = text; },
+  }, { signal });
+  context(({ theme }) => { if (theme) document.documentElement.dataset.theme = theme; }, { signal });
+}
+
+/** @param {HTMLInputElement} email @param {HTMLInputElement} below */
+export async function alert(email, below) {
+  const set = await call("alerts.create", { id: "item_9", email: email.value, target_price: below.value });
+  return set.message;
+}
+```
+
+`shown(tool, { input, result, failed, cancelled }, { signal })` calls back with the arguments the
+host called `tool` with, its output (`structuredContent`, and the whole result after it), the text
+of a result that failed, or why the host cancelled the call; what arrived before the script asked
+is given at once, so `on:connect` is never too late. `context(each, { signal })` calls back with
+the host's context (its theme, locale and display mode) and each change. Both start lasting work,
+so they take a `signal` and return nothing. `call(tool, args, { signal })` calls another of the
+app's tools through the host and resolves to its output, or rejects with the text of a result that
+failed; `openLink(url)` asks the host to open a URL, a path read against the app's origin. A
+link's click (an `<a href>`'s, an image map's `<area href>`'s, or an SVG `<a>`'s by its `href` or
+`xlink:href`)
+does that by itself, but for a `#fragment` of the view, which scrolls it in script
+(a host may load the view with `srcdoc`, where the browser would leave the document for it): to
+the element with that id or `<a name>`, or the top for `#` and `#top`, focusing the target when it
+can take focus (a `tabindex`, a control or a link), without setting `:target`. And a
+form's submit is cancelled, since the view's frame may not leave, but for `method="dialog"`,
+which closes its dialog. Tool names, arguments and outputs are checked against the server's types: `corten::types`
+writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
+
+The view's document holds its scripts inline, each a function rather than a module, after a
+runtime of its own, `embed.js` (14,523 bytes, 5,941 gzipped): the runtime of
+[pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
+after it when a script imports that.
+`corten/host` does the handshake as the document loads (`ui/initialize`, then
+`ui/notifications/initialized`), answers the host's `ping` and `ui/resource-teardown`, and tells
+the host the document's size when it changes (its content's height and width), so the host sizes
+the frame. On a page the module is
+the same functions doing nothing: `shown` and `context` never call back, and `call` and `openLink`
+reject, so a component a page and a view share needs no branch. A view does not send the host
+messages for the agent (`ui/message`, `ui/update-model-context`) or ask for another display mode.

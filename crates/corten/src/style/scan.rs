@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-mod syntax {
+pub(crate) mod syntax {
     corten_macros::__css_syntax!();
 }
 use syntax::{decoded_name, lexer, literal_lookup, name_is, Kind, Token};

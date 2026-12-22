@@ -384,18 +384,80 @@ impl Challenge {
     /// The names of its parameters, read back from the text `param` wrote: after the scheme, each
     /// name, `=`, a quoted value with `\` before an escaped byte, then `, ` before the next.
     fn names(&self) -> impl Iterator<Item = &[u8]> {
+        self.params().map(|(name, _)| name)
+    }
+
+    /// Its parameters as `param` wrote them: each name, and its value as quoted, escapes kept.
+    fn params(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         let text = self.0.as_bytes();
         let mut at = text.iter().position(|&b| b == b' ').map_or(text.len(), |space| space + 1);
         std::iter::from_fn(move || {
             let name = at..at + text.get(at..)?.iter().position(|&b| b == b'=')?;
             // Past the name, `=` and the opening quote, to the closing quote.
-            at = name.end + 2;
+            let start = name.end + 2;
+            at = start;
             while text[at] != b'"' {
                 at += if text[at] == b'\\' { 2 } else { 1 };
             }
+            let value = start..at;
             at += 3;
-            Some(&text[name])
+            Some((&text[name], &text[value]))
         })
+    }
+
+    /// A challenge in the form [`Challenge::param`] writes, read from a response's
+    /// `WWW-Authenticate` (a route's, which the MCP endpoint answers with as its own): a scheme
+    /// that is a token, then each parameter a token, `=` and a quoted value, separated by `, `.
+    /// `None` for text in any other form, which Corten does not add to.
+    #[cfg(feature = "agent")]
+    pub(crate) fn read(value: &HeaderValue) -> Option<Challenge> {
+        let text = value.as_bytes();
+        let (scheme, mut rest) = match text.iter().position(|&b| b == b' ') {
+            Some(space) => (&text[..space], &text[space + 1..]),
+            None => (text, &text[text.len()..]),
+        };
+        if !is_token(scheme) || (scheme.len() < text.len() && rest.is_empty()) {
+            return None;
+        }
+        let mut first = true;
+        while !rest.is_empty() {
+            if !first {
+                rest = rest.strip_prefix(b", ")?;
+            }
+            first = false;
+            let equals = rest.iter().position(|&b| b == b'=')?;
+            if !is_token(&rest[..equals]) {
+                return None;
+            }
+            rest = rest[equals + 1..].strip_prefix(b"\"")?;
+            loop {
+                match rest.first()? {
+                    b'"' => break,
+                    b'\\' if rest.len() > 1 => rest = &rest[2..],
+                    b'\\' => return None,
+                    _ => rest = &rest[1..],
+                }
+            }
+            rest = &rest[1..];
+        }
+        Some(Challenge(value.clone()))
+    }
+
+    /// The value of its parameter `name`, in any case, unescaped.
+    #[cfg(feature = "agent")]
+    pub(crate) fn get(&self, name: &str) -> Option<String> {
+        let (_, value) = self.params().find(|(had, _)| had.eq_ignore_ascii_case(name.as_bytes()))?;
+        let mut out = Vec::with_capacity(value.len());
+        let mut escaped = false;
+        for &b in value {
+            if b == b'\\' && !escaped {
+                escaped = true;
+            } else {
+                out.push(b);
+                escaped = false;
+            }
+        }
+        String::from_utf8(out).ok()
     }
 
     /// `Basic` (RFC 7617), with the `realm` it requires: a browser answers it with its own
@@ -420,6 +482,29 @@ impl Challenge {
         } else {
             self.param(name, value)
         }
+    }
+
+    /// Without its parameter `name`, in any case: what the MCP endpoint takes from a route's
+    /// challenge it answers with (RFC 9728's `resource_metadata`, which must be the endpoint's).
+    /// `None` when no parameter is left, as `Bearer` and `Basic` need one (RFC 6750 3, RFC 7617 2).
+    #[cfg(feature = "agent")]
+    pub(crate) fn without(self, name: &str) -> Option<Self> {
+        if !self.names().any(|had| had.eq_ignore_ascii_case(name.as_bytes())) {
+            return Some(self);
+        }
+        let text = self.0.as_bytes();
+        let scheme = text.iter().position(|&b| b == b' ').map_or(text, |space| &text[..space]);
+        let mut kept = Vec::with_capacity(text.len());
+        kept.extend_from_slice(scheme);
+        for (had, value) in self.params().filter(|(had, _)| !had.eq_ignore_ascii_case(name.as_bytes())) {
+            // As `param` writes them: a space before the first, a comma before the others.
+            kept.extend_from_slice(if kept.len() == scheme.len() { b" " } else { b", " });
+            kept.extend_from_slice(had);
+            kept.extend_from_slice(b"=\"");
+            kept.extend_from_slice(value);
+            kept.push(b'"');
+        }
+        (kept.len() > scheme.len()).then(|| Challenge(HeaderValue::from_bytes(&kept).expect("the bytes of a header value")))
     }
 
     /// Whether its scheme is `Bearer`, in any case (RFC 9110 11.1).

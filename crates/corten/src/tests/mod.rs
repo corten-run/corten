@@ -493,8 +493,10 @@ async fn call_with_headers(
 }
 
 /// Copies the steps the request met and the route the router matched (`MatchedPath`) onto the answer.
+#[cfg(feature = "json")]
 struct Saw;
 
+#[cfg(feature = "json")]
 impl crate::Middleware for Saw {
     async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
         let steps = req.headers().get("x-steps").cloned();
@@ -593,6 +595,13 @@ struct KeyedWrite {
     submit: crate::SubmitKey,
 }
 
+/// What `make` gives while a route tool's call polls the route it reaches.
+#[cfg(feature = "agent")]
+fn in_a_tool_s_call<T>(make: impl FnOnce() -> T) -> T {
+    use futures_util::FutureExt;
+    crate::client::Unbound(Box::pin(async move { make() })).now_or_never().unwrap()
+}
+
 /// Log lines written to memory, for a test that reads what was logged.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 #[derive(Clone)]
@@ -657,6 +666,8 @@ mod layout;
 mod live;
 #[cfg(feature = "log")]
 mod logging;
+#[cfg(feature = "agent")]
+mod mcp_apps;
 mod pages;
 mod patches;
 mod security;

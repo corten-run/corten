@@ -251,6 +251,9 @@ jobs:
         # Fail on Cargo's unused dependency lints too, without adding lint keys the MSRV doesn't know.
         env:
           CARGO_BUILD_WARNINGS: deny
+      # Check the published crate's default feature set on its own, including its test targets.
+      - name: Clippy corten-run with default features
+        run: cargo clippy --locked -p corten-run --all-targets -- -D warnings
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -290,8 +293,12 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_BUILD_JOBS: "2"
       # The JSON features alone, as an app takes them: the workspace turns on serde's `rc`, which an
-      # app need not, and `json` builds without `types` (the schemas and `RawValue`).
-      - run: cargo check -p corten-run --no-default-features --features json --all-targets
+      # app need not, and `json` builds without `types` (the schemas and `RawValue`). The
+      # tests run, not only build, since no other set has JSON without compression.
+      - run: cargo test -p corten-run --no-default-features --features json --tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          CARGO_BUILD_JOBS: "2"
       - run: cargo check -p corten-run --no-default-features --features agent,feed
       - uses: actions/setup-node@v7
         with:

@@ -465,6 +465,9 @@ async fn lane_answer(at: crate::Params<lane_wire_url::Kind<'_>>) -> crate::respo
         "text" => "ok".into_response(),
         "long" => "long ".repeat(400).into_response(),
         "untyped" => crate::response::Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
+        #[cfg(feature = "json")]
+        "json" => crate::Json(std::collections::BTreeMap::from([("a", 1_u8)])).into_response(),
+        #[cfg(not(feature = "json"))]
         "json" => ([("content-type", "application/json")], r#"{"a":1}"#).into_response(),
         "listed" => ([("content-type", "text/plain, text/html")], "<p>listed</p>").into_response(),
         "nothing" => ().into_response(),

@@ -80,6 +80,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 | `POST` with `corten: action` and `Prefer: corten-draws=whole`, answered with a page | runtime, a write that draws its own page (a refused form, a partial result) | `req.page(doc)`: the whole document, its layout reads started, as without JavaScript (`<main>` alone for a runtime that does not prefer it) | swaps the page and draws its layout again |
 | `POST`, no header | a form without JavaScript | `req.page(..)` or `req.redirect(&route)` | renders the page |
 | any method except `CONNECT`, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
+| `GET` or `HEAD`, `Accept: application/json`, on a page without data | a native client or an agent pointed at a page route | `req.page(doc)`: the document only if `Accept` admits `text/html` too (`application/json, text/html`), else `406 Not Acceptable` as Problem Details; a write's own page is the document whatever it accepts | reads the status and content type; asks a route with data (`req.screen`) for JSON |
 | any, under an `App::api` prefix | a webhook, a service, a partner's site | JSON (`corten::Json`), errors as Problem Details (`application/problem+json`) | reads the JSON |
 | SSE | `<corten-live src>` | `corten::live(stream_of_views)` | applies each like a patch |
 | `GET {feed}`, `{feed}/live` | a handler's `subscribe()`, or `Replica` | `feed.snapshot()`, `feed.live(since)` | snapshot, then ordered patches |
@@ -87,6 +88,20 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 For a page request without a recognized `corten` mode, put `application/json` first in
 `Accept` to ask for data. The media type ignores ASCII case: `Application/JSON` asks for the
 same data, but `text/html, application/json` still asks for the document.
+A data client's success and failures share one form: a page without data does not answer its
+`GET` or `HEAD` with HTML it did not ask for, and when `req.page_with_status` answers at a 4xx or 5xx,
+the data client gets that status as Problem Details instead of the page.
+A page route's failure names `corten, accept` in `Vary` wherever those headers chose its answer
+over another client's at the same URL, so a cache tells them apart. That is a data client's
+Problem Details and what anyone else gets in their place: the error page (the page `req.page`
+makes names both; a redirect it gives, and its plain text when it fails, are given them; any
+other answer of its own keeps the `Vary` it made), the failure as the handler made it on a route
+`without(error_pages)`, the plain text sent where a browser gets the page to a client that asks
+for neither HTML nor JSON, and the redirect a sign-in is (a data client is told `401`). A
+redirect's answer says `corten, accept` on one line, as a page's does, with any names the
+failure's own `Vary` adds after it. A failure every client gets alike names neither: a
+relayed answer, one Corten sends as it is (`/favicon.ico`'s `404`), a body of the handler's that
+is not plain text, and any failure of a JSON route.
 A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
@@ -220,7 +235,11 @@ that wait.
 The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
 the visit's abort only until the visit ends.
 
-Back and forward draw the page again and let the browser restore the scroll position. The runtime
+Back and forward draw the page again and scroll it to where it was left. The runtime notes that
+place as the address changes, since Firefox's own restore is off when the page in between was
+shorter, and Chromium's when the user had scrolled it. A page left before a full load (a reload,
+another site) is the browser's to restore, and so is one whose script sets
+`history.scrollRestoration = "manual"`, which then keeps its own scroll. The runtime
 asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
 request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
 [`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
@@ -270,6 +289,16 @@ the runtime leaves focus there. A link counts once its page's address has change
 the server sends it on (`corten-location`), and comes back once: the next return to that page
 leaves focus alone.
 
+With the Navigation API, when the runtime draws the page that Back or forward returns to, the
+navigation ends only once the page is in, its current nav links are in view (after the next frame,
+or at once in a hidden tab, which gets no frames), the browser has restored the entry's scroll
+position and focus is back on the followed link. So `navigation.transition.finished` and
+`navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
+wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
+more is scrolled or focused for the one it replaced. When the runtime loads the page in full
+instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
+browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
+
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
 typed or chose in whose state was not the markup's when the page was left, found again by its id,
@@ -287,6 +316,207 @@ the page's memory only: a Back that loads the whole document (another layout, a 
 answer that is not a page, or after a reload) draws the page as the server does, and so does a
 second Back past an entry a script pushed on the same page. Without the Navigation API every
 navigation is a full load, and the browser fills the page itself.
+
+### Route-derived MCP tools
+
+An MCP tool can be the route that already performs an action, so the action is written once: the
+tool's call is a request to that route, through the app's own routes, every middleware the
+route's request meets, its deadline and policy and its `Identify`, as a client's request to it
+would be, marked as a tool's call. Name the tool on the route:
+
+```rust,ignore
+#[corten::routes(state = Source)]
+mod url {
+    /// Reads one item.
+    #[route("/items/{id}", get = show, data = ItemView, tool = "items.get")]
+    pub struct Item {
+        /// Item id, like item_17.
+        pub id: String,
+    }
+
+    /// Sets a price alert on the item.
+    #[route("/items/{id}/alert", post = create_alert, tool = "alerts.create", tool_output = AlertSet)]
+    pub struct Alert {
+        /// Item id, like item_17.
+        pub id: String,
+    }
+}
+```
+
+`tool = "name"` makes a tool of the route's `GET`, read-only, or of its other method (`POST`,
+`PUT`, `PATCH` or `DELETE`, one per route); a route with a `get` and a write, a form's page and
+its submit, makes its tool of the write. A write's tool is marked `idempotentHint` as one
+`Tools::tool` adds is: when its input requires a `SubmitKey`, which the agent sends again on a
+retry, or when the route says `tool(idempotent) = "name"`, a write that a repeated call leaves as
+one call would (setting a value, not adding one). The route's doc comment is the tool's
+description; where that says what the page is, `tool_description = "Sets a price alert."` says
+what the tool does. The output is what the handler answers a data client: its `Json<T>`, a screen's data
+(`data = T`), or `Mixed<T>` from `req.patch_or_with_data`, the answer of a form that draws a page
+for a browser, a patch for the runtime and data for a tool, each also inside `Public` or
+`NoStore`; `tool_output = T` names it where the route has no `data`, and a handler that answers
+another type does not compile. Only `patch_or_with_data` makes a `Mixed<T>`, its data side a
+`Screen<T>` from `req.screen`: `patch_or` and `Action::patch` answer no data, and `req.screen`
+alone answers the runtime's read a whole page, so a handler that says `Mixed<T>` with them does
+not compile (`req.invalid` does: a refused submit answers a data client its Problem Details).
+A write tool's handler answers `Mixed<T>` rather than `Json<T>`, which would answer a browser
+that posted the form without JavaScript with JSON, or `Screen<T>`, which would answer the
+runtime's submit with a whole page where it applies a patch: each of a form's three clients
+gets its own answer from one handler. A route that says `data = T` takes a `get` that answers a
+`Screen<T>`, not a `Mixed<T>`: its `get` answers a screen, never a patch. Add the route to
+the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
+the route.
+
+The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
+each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
+doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
+sends as that body. On a route with a `get` and a write, a query parameter a request may leave out (an
+`Option`, a list, a `#[serde(default)]`) is the page's, which filter or tab it shows, so the
+write's tool leaves it out and its handler reads it as a request without it; put an option of the
+write's own in its body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
+`Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
+reads its body another way is no tool and does not compile; neither does a path or query parameter that has a body field's name
+(by the names the URL and the body read, serde renames included). A call with an argument the
+input does not have, without a required one, or with an object where the URL takes text is
+refused as invalid before the route runs.
+
+The endpoint's `Tools<A>` decides who may call the endpoint at all
+([JSON-only routes](app.md#json-only-routes)); the route finds its own caller, as it would for any client, from the
+headers the client sent with the MCP request: they go with the call as the client sent them,
+before the app's middleware and the endpoint's area's or API's ran, so a header one of those adds
+or rewrites on the MCP request (a trusted identity header, say) does not reach the route, which a
+client's own request to it would not carry either. A tower layer (`App::layer`) runs before the
+router, so a header it adds goes with the call as one the client sent: one it adds to every
+request reaches the route as on the client's own request, but one it adds on the endpoint's path
+alone (an `x-client: verified` after a check it makes there) reaches the route too, which the
+client's own request to that route would not carry. Add such a header in middleware, or on every
+path. Those that frame, encode, describe (a digest,
+language or range) or negotiate the MCP request's own body and answer stay behind; the client's
+address and the value `serve_wrapped_with` gave the connection go too. So `Caller<T>`, `Option<Caller<T>>` and
+`Caller::find` read the same caller over MCP as over HTTP. A call's result is for its caller alone.
+
+The call runs every middleware the route's request meets, the app's and the route's area's or
+API's, and the route's stages (its deadline, the security policy and its `without(..)`). Each
+middleware sees the route's method, URL, body and `MatchedPath`, so one that decides by route or
+method (one that guards `DELETE`, or an admin area's check) decides for the tool's call as for a
+browser's request. The client's `Origin` and `Sec-Fetch-Site` go with the call too, so a route whose
+area refuses another site's write refuses the call from a browser MCP client on another site, as
+the tool's `Forbidden` failure, as it refuses that client's own request. The MCP request that asked for the call went through the app's middleware,
+and its endpoint's area's or API's, before, so a middleware around both the endpoint and the
+route meets one client request twice. The call's request carries `corten::agent::ToolCall` in its
+extensions, which only Corten constructs (no header makes one, and app code cannot, though a
+middleware can copy one from a request Corten marked), so a middleware can tell it from a
+client's own request. A limit may pass a marked request only for a count the MCP request went
+through too:
+
+1. A rate limit of each client's requests, whatever their route (the app's, or an area's around
+   both the endpoint and the route), may skip counting a marked request: its MCP request was
+   counted. A limit of one route's or one method's requests never counted the MCP request, a
+   `POST` to the endpoint's path, so it must count and limit the call, or an agent gets past it
+   without end.
+2. A concurrency limit should not take a second place for a marked request where the MCP request
+   holds one of the same places: it holds it while its call is answered, and with no place left
+   the call would wait for one until the request's deadline ends it. A limit of one route's
+   places, which the MCP request holds none of, takes one for the call.
+3. An authorization check must not take the mark as authorization. It says what the request is,
+   not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+
+A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
+request on at once, which saves the call that work: a tool's result takes nothing of them. Of its
+route's answer a call uses at most the status, the body, `Content-Type`, a refusal's
+`WWW-Authenticate` and a 429's or 503's `Retry-After`, so a middleware that writes one of these
+must still run for it, as must one that does anything else (a log, a count, a value the handler
+reads).
+
+```rust,ignore
+impl Middleware for Limits {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        if req.extensions().get::<ToolCall>().is_some() {
+            // Counted, and holding its place, as the MCP request that asked for it.
+            return next.run(req).await;
+        }
+        self.counted.fetch_add(1, Ordering::Relaxed);
+        let _place = self.places.acquire().await.expect("never closed");
+        next.run(req).await
+    }
+}
+```
+
+The call runs inside the app's tower layers and access log, which saw the MCP request, not
+through them again; with `App::access_log` on, it writes an event of its own, naming the tool and
+the method, path and status it reached ([Access logs](app.md#access-logs)). A layer
+(`App::layer`) that decides by path or method saw only a `POST` to the endpoint's path and never
+decides for the call: put a check that guards a route or a method (a `DELETE`, an admin prefix) in
+middleware, which does. What those layers or a middleware put in the
+MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
+and the connection's value (`ConnectionInfo`) go with the call, as the router found them before
+any middleware ran, so one a middleware sets on the MCP request does not reach the route. Nor does
+a `ConnectionInfo` an app's own connection loop inserts, which Corten cannot copy: a route that
+needs one refuses the tool's call, so serve such an app with `serve_wrapped_with`.
+
+What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
+bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
+`Authorization`, the token the client got for the endpoint: that `Identify` checks its audience
+as it checks any token, and Corten neither widens it nor issues another, so the route takes a
+token issued for the endpoint's resource or refuses it. An area's `Identify` that accepts the
+endpoint's audience accepts it on every route of that area, over plain HTTP as over MCP: a client
+holding a token for the endpoint can call each of them directly. Put the tools' routes in an area
+of their own, or check the audience in the route, when that reaches further than the tools. A
+route whose `Identify` reads a session cookie finds the caller only when the MCP request carries that cookie; an MCP client usually has
+none, and the route's sign-in refusal comes back as the endpoint's own 401, a `Bearer` challenge
+that a cookie route will not accept. Give such an action a route whose `Identify` reads a token,
+or keep a `Tools::tool` for it.
+
+A route that refuses its caller answers the call with the endpoint's own HTTP status, as the
+endpoint's `Tools<A>` does ([Choice 93](../design.md#choice-tool-caller)), so a client with no
+token learns where to get one: on an endpoint that found no caller (`Tools<()>`), or found one
+with no bearer token (an `Identify` that takes a request without one as an anonymous caller), a
+`401` is the endpoint's `401` with the challenge the route sent (its `Bearer` one when it sent
+several, or the endpoint's own, for a caller sent to sign in), with the endpoint's
+`resource_metadata` in place of any the route named, since a client refuses metadata for a
+resource other than the URL it asked (RFC 9728, section 3.3), the endpoint's scopes added under
+`Tools::authorization` when the route named none (a route's `scope` is what this call needs, the
+endpoint's what it asks in general), and `error="invalid_token"` when the request sent a bearer
+token. On an endpoint whose `Tools<Caller<T>>` found a caller for a request that sent a bearer
+token, the endpoint took the request, and a `401` would send a client to authorize again and
+back to the same refusal: there the route's `401` is the tool's `Forbidden` failure. The rule
+reads that a bearer token was sent, not that the endpoint's `Identify` read it: an `Identify` that
+admits anonymous callers and ignores a token it cannot validate turns an expired token into
+"not allowed", with no sign to get a new one. Give an endpoint with route tools an `Identify` that
+refuses a bearer token it cannot validate, so the endpoint answers it with its own `401`. A `403` whose `Bearer` challenge says `error="insufficient_scope"` is the
+endpoint's `403` naming that scope, with the endpoint's metadata. Any other status becomes the tool's failure, with the Problem Details `detail` the route answered as its message:
+
+| Route status | Tool error |
+| --- | --- |
+| `403` | `Forbidden` |
+| `409`, `410`, `412`, `429` | `Refused` (with `Retry-After` for `429`) |
+| `502`, `503`, `504` | `Upstream` (with `Retry-After` for `503`) |
+| A redirect, or another `4xx` | `Invalid` |
+| Any other status | `Internal` (logged, not sent) |
+
+The status and `Content-Type` are read before the body: a failure's body is read for its `detail`
+only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's internal error, its
+body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
+middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
+parse is the tool's internal error. A release build does not parse again what `Json` wrote for a
+type with no hand-written `ToJson`, `ToJsonMembers` or `JsonKey` in it, nor a flattened field whose
+type is a type parameter or a `dyn ToJsonMembers`, unless a middleware changed or wrapped the body,
+the answer was made on another thread or it is a `Public` one large enough to be kept. A
+hand-written `Serialize` in the type is trusted to follow serde's protocol, as a closure
+tool's is: only a debug build catches one that writes two keys in a row.
+
+The route's deadline bounds the call; the connection the MCP request came on keeps that request's
+deadline for shutdown, not the route's. Of the route's answer the tool's reads its status, its body
+and, of its headers, `Content-Type`, `WWW-Authenticate` and a `429`'s or `503`'s
+`Retry-After`; a `Set-Cookie` the route sends is dropped. An MCP client is not the browser the
+route sets it for, and the endpoint's answer would set it for the endpoint's path, not the route's;
+an action whose result is a cookie, signing in, is no tool.
+
+A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
+cannot be a tool: a call to one the app does not serve is the tool's `Internal` failure. Arguments
+that give a path another of the app's routes answers (`new` for `/items/{id}` beside
+`/items/new`), or no route does, are the tool's `Invalid` failure, which names the path, so the
+caller can give another value. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool`
+remain for a tool that is no route.
 
 ### Where a form posts
 
@@ -2399,7 +2629,9 @@ element the swap left in place (outside `<main>`). The runtime then scrolls to t
 when it is shown, but without the browser's steps that first reveal a target inside a hidden
 ancestor (`hidden="until-found"`), focus it and start the next Tab from it, which a full load at
 that address takes: such a target stays hidden. A section that must show when linked to does not
-rely on `:target` or `hidden="until-found"` alone there. The runtime fetches the page again even
+rely on `:target` or `hidden="until-found"` alone there.
+Chromium before 149 leaves a page whose address has no `#fragment`, or one that names nothing,
+where the last page was scrolled; the runtime scrolls it to the top. The runtime fetches the page again even
 when only the `#id` differs from the address, since the write may have changed it, and asks the
 server for it rather than take a copy the browser kept ([Back and forward](#request-modes)).
 A client navigation the server sends to a place gets `corten-location` instead of a 303,

@@ -16,7 +16,7 @@ import { sha256 } from "./answers.mjs";
 import { dryRun, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { answerProof } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
-import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
+import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, REUSED, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = path(here, "..", "..");
 const TREND = JSON.parse(readFileSync(PLAN, "utf8"));
@@ -385,7 +385,7 @@ test("the bodies a part's placements answered with are the two the check kept, e
 // descends from a commit (under: the commits it does descend from; apart: those the checkout
 // has that it does not), a range's log and the plan's branch's trend page (published: its text,
 // or null for a branch without one).
-const TAGS = "evidence/placement-kit\nv0.1.9\nv0.2.0\n";
+const TAGS = "evidence/placement-kit\nv0.1.9\nv0.2.0\n", TAG_OBJECT = "e".repeat(40);
 function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, promisor = 1, extension = 1, commits = {}, under = [EARLIER], apart = [], log = { status: 0, text: LOGTEXT }, published = BLANK, calls = [] } = {}) {
   const a = args.slice(2), ok = (stdout) => ({ status: 0, stdout, stderr: "" }), failed = (status = 1) => ({ status, stdout: "", stderr: "fatal: it failed\n" });
   if (a[1] === "--show-toplevel") return ok(`${root}\n`);
@@ -395,7 +395,10 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
   if (a[0] === "tag") return tags === null ? failed(128) : ok(tags);
   if (a[0] === "log") { calls.push(`git log ${a.at(-1)}`); return log.status === 0 ? ok(log.text) : failed(log.status); }
   if (a[0] === "show") { assert.equal(a[1], "refs/remotes/origin/main:./trend/README.md"); return published === null ? failed(128) : ok(published); }
-  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[a.at(-1).replace("^{commit}", "")];
+  // A release tag is annotated: the ref names the tag's own object, and only ^{commit} peels it to the commit.
+  const ref = a.at(-1), name = ref.replace("^{commit}", "");
+  if (name.startsWith("refs/tags/") && name === ref) return ok(`${TAG_OBJECT}\n`);
+  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[name];
   return commit ? ok(`${commit}\n`) : failed();
 }
 
@@ -414,7 +417,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 //            one after a confirmed stop (status 4 and DIFFERS): its status and what it said after the diff
 //   piped    a workload's answers check leaves a FIFO at answers/<at> ({ at, status, text }: the
 //            check's status and what it said), or a part's second placement one at its bodies.txt,
-//            each with a process that opens it to write only after a while (fifo() below)
+//            each with a process that waits to open it to write (fifo() below)
 //   swapped  a workload's answers check, which ends as it would, leaves what it sealed and then
 //            something else: { outcome } sealed in place of the outcome it found, { at, text } a
 //            regular file of that text put at answers/<at> after the handoff was sealed
@@ -646,6 +649,62 @@ test("the run compares the newest previous row's exact head with the same plan a
   assert.equal(current.reading, result(PASSES, "release-readiness flag (above +0.50%): `unstaged`"));
   assert.deepEqual([r.exit, r.issue, existsSync(join(r.dir, "issue.md"))], [1, null, false]);
   assert.ok(r.file("row.md").includes(r.line));
+  // A previous head other than the release's commit is its own pair, never the release pair reused.
+  assert.ok(!current.workloads.includes(REUSED) && !r.previous.reused);
+});
+
+test("a previous head that is the release's commit is measured once, and that pair is read under both rules", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: BASE }));
+  const reused = `<br>Previous head (2026-11-25, ${L(BASE)}): ${REUSED}`;
+  const calls = [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")];
+  // +0.60% on plain passes against the release and flags against the previous head; +0.50%
+  // exactly does not flag, since a flag is a lower bound strictly above it.
+  for (const [lower, previousReading, exit] of [[0.006, "release-readiness flag (above +0.50%): `plain`", 1], [0.005, "no rise above +0.50% shown", 0]]) {
+    const r = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", lower, 0.011, { K: K_MIN }) } });
+    assert.equal(r.exit, exit, r.line);
+    assert.deepEqual(r.calls, calls);
+    assert.ok(!existsSync(join(r.dir, "previous-head")));
+    assert.ok(r.said.includes(`previous head ${BASE} (the 2026-11-25 row) is v0.2.0's commit`));
+    assert.deepEqual([r.readings.map((w) => w.state), r.previous.readings.map((w) => w.state)], [["pass", "pass"], [lower > 0.005 ? "past" : "pass", "pass"]]);
+    // The same figures, from the same report, and the release pair's recorded difference.
+    assert.deepEqual(r.previous.readings.map((w) => w.text), r.readings.map((w) => w.text));
+    assert.deepEqual([r.previous.reused, r.previous.differ], [true, ["plain"]]);
+    const [current] = rows(r.page);
+    assert.ok(current.workloads.endsWith(`, A/A resolved${reused}`), current.workloads);
+    assert.match(current.workloads, /^`plain` [^;]+, answers differ as recorded; `unstaged` /);
+    assert.equal(current.reading, result(PASSES, previousReading));
+    assert.equal(r.issue, null);
+  }
+  // Unread in the reused pair, for any reason, is unread in both comparisons.
+  for (const [reports, written, why] of [
+    [{ ...COMPACT_PASS, plain: report("plain", 0, 0.01, { K: K_MIN, resolution: "unresolved" }) }, {}, /`plain` not read: the A\/A did not resolve/],
+    [COMPACT_PASS, { "gated unstaged": "{" }, /`unstaged` not read: the report could not be read/],
+    [{ ...COMPACT_PASS, plain: report("plain", null, null, { K: K_MIN }) }, {}, /`plain` not read: main against the release has no bound/],
+  ]) {
+    const r = compactCommand({ before, reports, written });
+    const unread = r.readings.filter((w) => w.state === "not read").map((w) => `\`${w.workload}\``).join(", ");
+    assert.equal(r.exit, 3, r.line);
+    assert.ok(unread, r.line);
+    assert.deepEqual(r.previous.readings.map((w) => w.state), r.readings.map((w) => w.state));
+    assert.equal(rows(r.page)[0].reading, result(`not read: ${unread}`, `not read: ${unread}`));
+    assert.match(r.line, why);
+    assert.ok(rows(r.page)[0].workloads.endsWith(reused) && !r.calls.some((c) => c.startsWith("previous ")));
+  }
+  // Past +2% against the release is a flag against the previous head as well; the issue is the release's.
+  const past = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", 0.03, 0.04, { K: K_MIN }) } });
+  assert.equal(rows(past.page)[0].reading, result("past +2.00%: `plain`", "release-readiness flag (above +0.50%): `plain`"));
+  assert.deepEqual([past.exit, Boolean(past.issue)], [1, true]);
+  // A dry run reads the one pair for nothing under both rules, and ends 0 when it ran to its end.
+  const dryReports = { plain: report("plain", 0.03, 0.04, { dry: true, K: 6, sized: null }), unstaged: report("unstaged", 0, 0.001, { dry: true, K: 6, sized: null }) };
+  const dry = command({ reports: dryReports, dry: true, before });
+  assert.equal(dry.exit, 0, dry.line);
+  assert.ok(!dry.calls.some((c) => c.startsWith("previous ")) && dry.line.includes(reused));
+  // A head that is the release's commit as well as the previous row's: the same head, and no comparison.
+  const same = compactCommand({ before, commits: { "refs/remotes/origin/main": BASE }, reports: {
+    plain: report("plain", 0.004, 0.011, { K: K_MIN, head: BASE }), unstaged: report("unstaged", -0.002, 0.003, { K: K_MIN + 1, head: BASE }),
+  } });
+  assert.equal(rows(same.page)[0].reading, result(PASSES, "same head as the 2026-11-25 row; no previous-head comparison"));
+  assert.ok(!same.line.includes(REUSED) && same.previous.readings === undefined);
 });
 
 test("at the same head there is no previous-head comparison, and only the release pair determines exit", () => {
@@ -1136,25 +1195,28 @@ test("a recorded difference is kept as the bytes the check sealed, a header byte
 });
 
 // A FIFO the kit left where a file is read, on Linux alone. A read that opened it would wait for
-// a writer; each has one, a process that opens it to write after OPEN_AFTER and so lets such a
-// read end, which takes the run past BOUND. A run that opens no FIFO ends well within BOUND.
+// a writer; each has one, a process that waits to open it to write, which succeeds only once
+// something reads. It leaves `<file>.opened` before it closes, so before that read can end. The
+// run ends either way, and how long it took says nothing: a slow machine takes as long as a wait.
+// An open that does not wait (O_NONBLOCK) may leave no mark, and cannot hold a run.
 const FIFOS = { skip: process.platform === "linux" && spawnSync("sh", ["-c", "command -v mkfifo"]).status === 0 ? false : "needs Linux with mkfifo" };
-const OPEN_AFTER = 10000, BOUND = 5000, openers = [];
+const openers = [];
 function fifo(file) {
   rmSync(file, { force: true });
   assert.equal(spawnSync("mkfifo", [file]).status, 0, `mkfifo ${file}`);
-  openers.push(spawn(process.execPath, ["-e", `setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(file)}, ""), ${OPEN_AFTER});`], { stdio: "ignore" }));
+  const child = spawn(process.execPath, ["-e", "const fs = require('node:fs'), [, file] = process.argv; const fd = fs.openSync(file, 'w'); fs.writeFileSync(file + '.opened', ''); fs.closeSync(fd);", file], { stdio: "ignore" });
+  openers.push({ child, file });
 }
+const opened = () => openers.filter(({ file }) => existsSync(`${file}.opened`)).map(({ file }) => file);
 // Each opener is a child of this process that has not been waited for while it has no exit status here, so the signal reaches it alone.
 async function unopened() {
-  await Promise.all(openers.splice(0).map((p) => p.exitCode !== null || p.signalCode !== null ? null : new Promise((done) => { p.once("exit", done); p.kill("SIGKILL"); })));
+  await Promise.all(openers.splice(0).map(({ child: p }) => p.exitCode !== null || p.signalCode !== null ? null : new Promise((done) => { p.once("exit", done); p.kill("SIGKILL"); })));
 }
-const timed = (f) => { const start = performance.now(), r = f(); return { ...r, took: performance.now() - start }; };
 
 test("a FIFO at diff.txt that turns.sh refused (exit 1) is never opened: that workload is not read, and the run goes on to the next", FIFOS, async (t) => {
   t.after(unopened);
-  const r = timed(() => command({ reports: PASS, differ: [], piped: { plain: { at: "diff.txt", status: 1, text: "turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it\n" } } }));
-  assert.ok(r.took < BOUND, `the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+  const r = command({ reports: PASS, differ: [], piped: { plain: { at: "diff.txt", status: 1, text: "turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it\n" } } });
+  assert.deepEqual(opened(), [], "the run opened the FIFO");
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
   assert.ok(r.line.includes(`\`plain\` not read: the two sides' answers could not be compared: turns: plain: answers/diff.txt cannot be written as a new file: something is there before the check made it; ${UNSTAGED} |`), r.line);
@@ -1163,8 +1225,8 @@ test("a FIFO at diff.txt that turns.sh refused (exit 1) is never opened: that wo
 test("a FIFO at diff.txt or bodies.txt after answers turns.sh found the same (status 0) or different (status 4) is refused, not opened", FIFOS, async (t) => {
   t.after(unopened);
   for (const at of ["diff.txt", "bodies.txt"]) for (const [status, differ, text] of [[0, [], "answers: same\n"], [4, ["plain"], `${DIFF}${DIFFERS("plain")}`]]) {
-    const name = `${at}, status ${status}`, r = timed(() => command({ reports: PASS, differ, piped: { plain: { at, status, text } } }));
-    assert.ok(r.took < BOUND, `${name}: the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+    const name = `${at}, status ${status}`, r = command({ reports: PASS, differ, piped: { plain: { at, status, text } } });
+    assert.deepEqual(opened(), [], `${name}: the run opened the FIFO`);
     assert.equal(r.exit, 3, name);
     assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")], name);
     assert.ok(r.line.includes(`\`plain\` not read: what the check before any turn left could not be read (${join("check-plain", "compare", "answers", at)} is a FIFO, not a regular file, so it is not read); ${UNSTAGED} |`), `${name}: ${r.line}`);
@@ -1174,8 +1236,8 @@ test("a FIFO at diff.txt or bodies.txt after answers turns.sh found the same (st
 
 test("a FIFO at a placement's bodies.txt is refused, not opened: that workload is not read, and the run goes on to the next", FIFOS, async (t) => {
   t.after(unopened);
-  const r = timed(() => command({ reports: PASS, piped: { "pilot plain": true } }));
-  assert.ok(r.took < BOUND, `the run took ${Math.round(r.took)} ms: it waited on the FIFO`);
+  const r = command({ reports: PASS, piped: { "pilot plain": true } });
+  assert.deepEqual(opened(), [], "the run opened the FIFO");
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain").slice(0, 3), ...PARTS("unstaged")]);
   assert.ok(r.line.includes(`\`plain\` not read: the pilot part: pilot-plain p002: ${join("plain-pilot", "results", "pilot-plain", "p002", "answers", "bodies.txt")} is a FIFO, not a regular file, so it is not read; ${UNSTAGED} |`), r.line);

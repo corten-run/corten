@@ -94,6 +94,56 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
     }
 }
 
+/// A page route's failure whose answer the mode header and `Accept` chose: Problem Details for a
+/// request for data, where a browser gets the error page (or, on a route without it, the failure
+/// as made), and what another client gets in its place. Each names them in `Vary`, as the page's
+/// own answer does (RFC 9110, 12.5.5; #3532), the 406 [`Req::page`] gives a data client
+/// included; a failure every client gets alike (a relayed one, one sent as it is, a body of the
+/// handler's that is not plain text) names neither. A `Vary` the failure brought (a screen's own,
+/// a handler's) keeps its lines, with the names they lack beside. A redirect's lone `corten`
+/// ([`Req::redirect`]'s, as the error page may answer) is replaced by `corten, accept`, the one
+/// line a page's own answer has, rather than given a second line.
+#[cold]
+pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
+    match headers.entry(header::VARY) {
+        header::Entry::Vacant(none) => {
+            none.insert(const { HeaderValue::from_static(VARY) });
+        }
+        header::Entry::Occupied(lines) => merge_existing_vary(lines),
+    }
+}
+
+#[cold]
+fn merge_existing_vary(mut lines: http::header::OccupiedEntry<'_, HeaderValue>) {
+    let mut each = lines.iter();
+    let alone = matches!((each.next(), each.next()), (Some(only), None) if only.as_bytes() == MODE_VARY.as_bytes());
+    if alone {
+        lines.insert(const { HeaderValue::from_static(VARY) });
+        return;
+    }
+    let mut named = 0;
+    for line in lines.iter() {
+        for name in line.as_bytes().split(|&b| b == b',').map(<[u8]>::trim_ascii) {
+            if name == b"*" {
+                return;
+            }
+            if name.eq_ignore_ascii_case(b"corten") {
+                named |= 1;
+            } else if name.eq_ignore_ascii_case(b"accept") {
+                named |= 2;
+            }
+        }
+    }
+    let missing = match named {
+        3 => return,
+        0 => const { HeaderValue::from_static(VARY) },
+        2 => const { HeaderValue::from_static(MODE_VARY) },
+        1 => const { HeaderValue::from_static("accept") },
+        _ => unreachable!(),
+    };
+    lines.append(missing);
+}
+
 /// The rest of [`vary_on_language`]: `accept-language` added unless a line names it or `*`.
 #[inline(never)]
 fn name_language(headers: &mut HeaderMap) {
@@ -135,8 +185,10 @@ pub enum Mode {
     /// prefers it (`Prefer: corten-draws=whole`); otherwise it draws a fragment, as for `GET` and `HEAD`.
     Action,
     /// A client that renders by itself (a native screen, an agent) asked for
-    /// `Accept: application/json`. [`Req::screen`] answers with the page's data; [`Req::page`]
-    /// still answers with the HTML document.
+    /// `Accept: application/json`. [`Req::screen`] answers with the page's data. A page without
+    /// data ([`Req::page`]) answers a `GET` or `HEAD` with the HTML document only when `Accept`
+    /// admits `text/html` too, and with `406 Not Acceptable` otherwise; a write still gets its
+    /// page, as the write has happened by then.
     Data,
 }
 
@@ -179,7 +231,7 @@ impl Mode {
     /// `page`), in one lookup: a redirect to a place or another site is then named in
     /// `corten-location`, as `fetch` cannot follow one, and the answer is not shared (#1034).
     pub(crate) fn asked(headers: &HeaderMap) -> (Mode, bool) {
-        Self::read(headers, false).0
+        Self::read(headers, false).0 .0
     }
 
     /// The mode, and whether the runtime sent the request, from the two headers that say so:
@@ -231,7 +283,7 @@ impl Mode {
         }
         // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
         let Some(headers) = headers else { return ((Mode::Data, false), false) };
-        let asked = Self::read(headers, check_html);
+        let asked = Self::read(headers, check_html).0;
         if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             DOCUMENT
         } else {
@@ -239,29 +291,186 @@ impl Mode {
         }
     }
 
+    /// [`Mode::for_request`] for a handler's [`Req`], without the HTML check, with the first
+    /// `Accept` line it read and whether more follow, so [`Req::new`] need not look `Accept` up
+    /// again to decide whether a data client takes the HTML document.
+    #[inline(always)]
+    fn for_handler<'a>(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: &'a HeaderMap,
+    ) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
+        if *method == http::Method::CONNECT {
+            return (DOCUMENT, None, false);
+        }
+        let mut read = Self::read(headers, false);
+        if read.0 != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            read.0 = DOCUMENT;
+        }
+        read
+    }
+
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
-    /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
+    /// `Accept` that names HTML; with the first `Accept` line it read and whether another follows
+    /// ([`Mode::for_handler`]). A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
-    fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
+    fn read(headers: &HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
         // case, and leave the first-line rule to the usual lookups otherwise.
-        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        // `Accept` is looked up only when `corten` names no mode, as `Mode::said` asks for it.
+        let (mut accept, mut more) = (None, false);
+        let (asked, accept_text) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
             Mode::said(None, || None)
         } else {
-            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
+            Mode::said(headers.get(MODE_HEADER), || {
+                let mut accepts = headers.get_all(header::ACCEPT).iter();
+                accept = accepts.next();
+                more = accepts.next().is_some();
+                accept
+            })
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || accept.starts_with("text/html") || accept.contains("text/html");
-        (asked, check_html && asked.0 == Mode::Document && html())
+        let html = || accept_text.starts_with("text/html") || accept_text.contains("text/html");
+        ((asked, check_html && !asked.1 && asked.0 == Mode::Document && html()), accept, more)
     }
 }
 
 #[inline]
 fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+/// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
+/// 12.5.1): the most specific range that matches it decides, `text/html` over `text/*` over
+/// `*/*`, each with a matching `charset=utf-8` over without, and of equally specific ones the
+/// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
+/// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
+/// with `application/json`, so there is a field to read.
+#[inline(always)]
+fn admits_html<'a>(first: Option<&'a HeaderValue>, rest: impl Iterator<Item = &'a HeaderValue>) -> bool {
+    use crate::http::{list_items, weight};
+    // (specificity, weight) of the best match so far.
+    let mut best = (0u8, 0u16);
+    for value in first.into_iter().chain(rest) {
+        let bytes = value.as_bytes();
+        // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
+        // (a data client's usual `application/json`) names nothing here and is not parsed.
+        if !may_name_html(bytes) {
+            continue;
+        }
+        for range in list_items(bytes) {
+            let item = &bytes[range];
+            let (name, params) = match item.iter().position(|&b| b == b';') {
+                Some(at) => (&item[..at], Some(&item[at + 1..])),
+                None => (item, None),
+            };
+            let name = name.trim_ascii();
+            let range = if name.eq_ignore_ascii_case(b"text/html") {
+                3
+            } else if name.eq_ignore_ascii_case(b"text/*") {
+                2
+            } else if name == b"*/*" {
+                1
+            } else {
+                continue;
+            };
+            let Some(matched) = params.map_or(Some(0), html_parameters) else { continue };
+            let specific = range * 2 + matched;
+            let Some(weight) = params.map_or(Some(1000), weight) else { continue };
+            if specific > best.0 || (specific == best.0 && weight > best.1) {
+                best = (specific, weight);
+            }
+        }
+    }
+    best.1 > 0
+}
+
+/// Whether an `Accept` line holds a `*` or `text/` (in any case), which every range that can
+/// match the page has: a cheap look before [`admits_html`] parses the line.
+fn may_name_html(mut bytes: &[u8]) -> bool {
+    while let Some(at) = memchr::memchr3(b'*', b't', b'T', bytes) {
+        if bytes[at] == b'*' || bytes.get(at..at + 5).is_some_and(|text| text.eq_ignore_ascii_case(b"text/")) {
+            return true;
+        }
+        bytes = &bytes[at + 1..];
+    }
+    false
+}
+
+/// Whether a media range's parameters (those before its weight) all hold for the page's
+/// `text/html; charset=utf-8`: `Some(1)` when they name `charset=utf-8`, `Some(0)` when there
+/// are none, `None` when one names anything else or does not parse (RFC 9110 5.6.6: no whitespace
+/// around `=`; an empty parameter, as in `text/html;`, is allowed and names nothing).
+fn html_parameters(params: &[u8]) -> Option<u8> {
+    fn ows(bytes: &[u8]) -> &[u8] {
+        let at = bytes.iter().position(|&b| !matches!(b, b' ' | b'\t')).unwrap_or(bytes.len());
+        &bytes[at..]
+    }
+    let mut matched = 0;
+    let mut rest = ows(params);
+    loop {
+        // An empty parameter (`;;`, a trailing `;`) names nothing.
+        if let [b';', tail @ ..] = rest {
+            rest = ows(tail);
+            continue;
+        }
+        if rest.is_empty() {
+            return Some(matched);
+        }
+        let eq = rest.iter().position(|&b| matches!(b, b'=' | b';' | b' ' | b'\t'))?;
+        let name = &rest[..eq];
+        if rest[eq] != b'=' || name.is_empty() {
+            return None;
+        }
+        if name.eq_ignore_ascii_case(b"q") {
+            return Some(matched);
+        }
+        rest = &rest[eq + 1..];
+        let mut value = Vec::new();
+        if let [b'"', tail @ ..] = rest {
+            let mut bytes = tail.iter().enumerate();
+            let end = loop {
+                match bytes.next()? {
+                    (at, b'"') => break at + 1,
+                    (_, b'\\') => value.push(*bytes.next()?.1),
+                    (_, &byte) => value.push(byte),
+                }
+            };
+            rest = &tail[end..];
+        } else {
+            let end = rest.iter().position(|&b| matches!(b, b';' | b' ' | b'\t')).unwrap_or(rest.len());
+            value.extend_from_slice(&rest[..end]);
+            rest = &rest[end..];
+        }
+        if !name.eq_ignore_ascii_case(b"charset") || !value.eq_ignore_ascii_case(b"utf-8") {
+            return None;
+        }
+        matched = 1;
+        // A parameter ends at `;` or the range's end, with only whitespace before either.
+        rest = ows(rest);
+        match rest {
+            [] => return Some(matched),
+            [b';', ..] => {}
+            _ => return None,
+        }
+    }
+}
+
+/// A page without data, asked for by a data client that does not accept HTML ([`Req::page`]):
+/// its failure in the client's form, at its status, or `406 Not Acceptable` in place of any other.
+#[cold]
+#[inline(never)]
+fn no_document(status: StatusCode) -> Error {
+    if status.is_client_error() || status.is_server_error() {
+        Error::status(status)
+    } else {
+        Error::corten("this page has no data: its address answers with HTML only, so ask with an Accept that admits text/html")
+            .with_status(StatusCode::NOT_ACCEPTABLE)
+    }
 }
 
 /// A write the runtime sent (`mode`, `method`) that answers its own page whole: one whose runtime
@@ -1460,8 +1669,14 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     let (mut res, drew_key) =
         std::future::poll_fn(move |cx| watch.poll(Pin::new(&mut render), cx).map(|res| (res, watch.drew()))).await;
     if res.status().is_success() {
+        // The page `Req::page` makes names the mode header and `Accept` already: the page is not
+        // looked through for them, and one the app changed goes out as it made it.
         *res.status_mut() = status;
-    } else if !res.status().is_redirection() {
+    } else if res.status().is_redirection() {
+        // A redirect it gives (`Req::redirect`, `Req::moved`) names `corten` alone, where a
+        // request for data gets Problem Details ([`vary_as_the_page`]).
+        vary_as_the_page(res.headers_mut());
+    } else {
         // The error page itself failed (in a debug build, a component the app does not list):
         // plain text, so a broken error page cannot fail again, kept from a CDN as the failed page
         // was (an extractor's rejection is).
@@ -1471,6 +1686,8 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
             None => (status, "The page could not be shown.").into_response(),
         };
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
+        // A request for data gets the failure as Problem Details instead ([`vary_as_the_page`]).
+        vary_as_the_page(res.headers_mut());
     }
     // Keep the observation even on the plain fallback when the render refused or failed.
     if drew_key {
@@ -2109,6 +2326,17 @@ impl Action<'_> {
         status: StatusCode,
         view: impl crate::view::Patch,
     ) -> crate::Result<HtmlResponse<For, Kind>> {
+        self.refusing(status, view)
+    }
+
+    /// [`Action::patch_with_status`] for a refused submit ([`Req::invalid`]), whose answer may
+    /// also be a [`Mixed`](crate::answer::Mixed): its data client is answered the refusal, not
+    /// this patch.
+    pub(crate) fn refusing<For, Kind: crate::answer::RefusingKind>(
+        self,
+        status: StatusCode,
+        view: impl crate::view::Patch,
+    ) -> crate::Result<HtmlResponse<For, Kind>> {
         view.__check_whole_patch();
         let mut body = String::new();
         let drawing = crate::form::Drawing::start();
@@ -2193,6 +2421,10 @@ pub struct Req {
     plain_write: bool,
     /// The request is a write (not `GET` or `HEAD`), which [`Req::resend_to`] needs.
     write: bool,
+    /// [`Req::page`] may answer with the HTML document: false only for a data client's `GET` or
+    /// `HEAD` whose `Accept` does not admit `text/html` ([`admits_html`]). Set from what the
+    /// client sent, so a handler that changes `mode` chooses the answer itself.
+    takes_html: bool,
     /// This action write asks for a whole page, as read from the request this `Req` was taken with.
     pub(crate) whole_action: bool,
     /// The runtime sent it ([`Mode::asked`]): a redirect to a place or another site is then
@@ -2421,8 +2653,20 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
+        let (((mode, fetched), _), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
+        let takes_html = if write || mode != Mode::Data {
+            true
+        } else if more_accept {
+            let mut values = headers.get_all(header::ACCEPT).iter();
+            admits_html(values.next(), values)
+        } else {
+            // A data client's one `Accept` line as long as `application/json` is that type
+            // alone (`Mode::said`), which admits no HTML: the usual request skips the read.
+            first_accept.is_some_and(|value| {
+                value.as_bytes().len() != crate::api::JSON.len() && admits_html(Some(value), std::iter::empty())
+            })
+        };
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
             mode,
@@ -2436,6 +2680,7 @@ impl Req {
             },
             plain_write: write && !shared.https_only && plain_origin(uri, headers),
             write,
+            takes_html,
             whole_action,
             fetched,
             fills: !shared.layout_reads.is_empty()
@@ -2666,12 +2911,23 @@ impl Req {
     /// in document mode or an action with `Prefer: corten-draws=whole`; navigation mode and a legacy
     /// action still get a fragment. For a whole action answer the runtime draws what differs around
     /// `<main>`, including its [`crate::LayoutRead`]s, as for the page a write redirects to.
+    ///
+    /// A data client ([`Mode::Data`]) that sends a `GET` or `HEAD` gets the document only if its
+    /// `Accept` admits `text/html` (`application/json, text/html`). Otherwise the page is not
+    /// drawn: it gets `406 Not Acceptable` as Problem Details, the form its failures take, or the
+    /// failure at the page's own status when [`Req::page_with_status`] gives a 4xx or 5xx. A page
+    /// with data for such clients is [`Req::screen`]. A write's own page is sent whatever the
+    /// client accepts: the write has happened, and a failure would tell it otherwise. This follows
+    /// what the client sent: a handler that sets `req.mode` itself gets the document.
     pub fn page<For>(&self, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
         self.page_with_status(StatusCode::OK, doc)
     }
 
     /// [`Req::page`] with another status.
     pub fn page_with_status<For>(&self, status: StatusCode, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
+        if !self.takes_html && self.mode == Mode::Data {
+            return Err(no_document(status));
+        }
         self.page_as(status, doc)
     }
 
@@ -3649,7 +3905,8 @@ impl Req {
     /// Answers a `data-patch` form (a write, Load more) both ways: with JavaScript
     /// ([`Mode::Action`]) `view` as a patch; otherwise `page()`, the whole page or a redirect, so
     /// the form works without JavaScript too. `page` only runs then, so an action never loads
-    /// data for a page it does not send. A data client ([`Mode::Data`]) gets `page()` as well. A
+    /// data for a page it does not send. A data client ([`Mode::Data`]) gets `page()` as well, which
+    /// for its `GET` or `HEAD` is the document only if its `Accept` admits HTML ([`Req::page`]). A
     /// submit refused for its input is [`Req::invalid`] (or [`Req::invalid_with`] when the form needs
     /// a read); a patch that needs a read, a status or headers of its own is
     /// [`Req::patch_or_with`], whose part side builds it only for the runtime's request.
@@ -3848,6 +4105,73 @@ impl Req {
         }
     }
 
+    /// [`Req::patch_or_with`] with a third side, `data`, for a client that asks for JSON (a
+    /// route-derived MCP tool's call, `corten::agent::Tools::from_route`): the runtime's read gets
+    /// the part, a browser without JavaScript the page, and a data client the [`crate::Screen`]
+    /// `data` makes with [`Req::screen`], whose data it reads. Only the side the request asks for
+    /// runs. The answer is a [`crate::Mixed`], which a route's `tool_output` can name; a
+    /// `patch_or` answer stays a patch, never a screen, and `req.screen` alone, a page for the
+    /// runtime's read, makes no `Mixed`.
+    ///
+    /// ```
+    /// use corten::prelude::*;
+    ///
+    /// #[derive(Fields)]
+    /// struct Note {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(ToJson)]
+    /// struct Saved {
+    ///     text: String,
+    /// }
+    ///
+    /// #[derive(Id)]
+    /// struct SavedId;
+    ///
+    /// #[component]
+    /// fn Shown<'a>(text: &'a str) -> impl Patch {
+    ///     html! { <p id={SavedId}>{text}</p> }
+    /// }
+    ///
+    /// async fn save(req: Req, Form(note): Form<Note>) -> HtmlResult<Mixed<Saved>> {
+    ///     let saved = Saved { text: note.text };
+    ///     let text = saved.text.as_str();
+    ///     let doc = || html! {
+    ///         <html><head><title>"Notes"</title><Corten /></head><body><main><Shown text={text} /></main></body></html>
+    ///     };
+    ///     req.patch_or_with_data(
+    ///         |action| async move { action.patch(Shown { text }) },
+    ///         || async { req.page(doc()) },
+    ///         || async { req.screen(&saved, doc()) },
+    ///     )
+    ///     .await
+    /// }
+    /// ```
+    #[cfg(feature = "json")]
+    pub async fn patch_or_with_data<'r, For, T: crate::json::ToJson + ?Sized, P, PartFut, G, PageFut, D, DataFut>(
+        &'r self,
+        part: P,
+        page: G,
+        data: D,
+    ) -> crate::Result<HtmlResponse<For, crate::answer::Mixed<T>>>
+    where
+        P: FnOnce(Action<'r>) -> PartFut,
+        PartFut: Future<Output = crate::Result<HtmlResponse<For, crate::Patches>>>,
+        G: FnOnce() -> PageFut,
+        PageFut: Future<Output = crate::Result<HtmlResponse<For>>>,
+        D: FnOnce() -> DataFut,
+        DataFut: Future<Output = crate::Result<HtmlResponse<For, crate::Screen<T>>>>,
+    {
+        if let Some(action) = self.action() {
+            part(action).await.map(HtmlResponse::of)
+        } else if self.mode == Mode::Data {
+            data().await.map(HtmlResponse::of)
+        } else {
+            page().await.map(HtmlResponse::of)
+        }
+    }
+
     /// Answers a refused submit: its input failed validation (422 Unprocessable Content), it was
     /// made against a state that has moved on or while other work on it is under way
     /// ([`Errors::refuse`](crate::Errors::refuse), 409 for a stale revision or a busy lock, 410 for
@@ -3866,8 +4190,10 @@ impl Req {
     /// The runtime moves focus to the first invalid field only for a 422; a refusal's message is a
     /// `role="alert"` that is announced where it lands.
     ///
-    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]).
-    pub async fn invalid<For, Kind: crate::answer::PatchingKind, F, Fut>(
+    /// As [`Req::patch_or`], its answer may be an `HtmlResult<Patches>` ([`crate::Patches`]), and,
+    /// for a handler whose success is [`Req::patch_or_with_data`], an `HtmlResult<Mixed<T>>`
+    /// ([`crate::answer::RefusingKind`]).
+    pub async fn invalid<For, Kind: crate::answer::RefusingKind, F, Fut>(
         &self,
         errors: &crate::Errors,
         form: impl crate::view::Patch,
@@ -3879,7 +4205,7 @@ impl Req {
     {
         let status = errors.refusal().status();
         match self.mode {
-            Mode::Action => Action(self).patch_with_status(status, form),
+            Mode::Action => Action(self).refusing(status, form),
             #[cfg(feature = "json")]
             Mode::Data => Ok(HtmlResponse::new(errors.response())),
             _ => {
@@ -3947,7 +4273,7 @@ impl Req {
     ///     req.invalid_with(&errors, |_form| async { req.redirect(&corten::Local::parse("/").unwrap()) }, || async { req.redirect(&corten::Local::parse("/").unwrap()) }).await
     /// }
     /// ```
-    pub async fn invalid_with<'r, For, Kind: crate::answer::PatchingKind, F, FormFut, P, PageFut>(
+    pub async fn invalid_with<'r, For, Kind: crate::answer::RefusingKind, F, FormFut, P, PageFut>(
         &'r self,
         errors: &crate::Errors,
         form: F,
@@ -3984,7 +4310,7 @@ impl Req {
     /// JavaScript.
     pub fn redirect<For>(&self, to: &(impl crate::route::Href + ?Sized)) -> crate::Result<HtmlResponse<For>> {
         let value = crate::route::header_value(to).map_err(Error::corten)?;
-        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value)))
+        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, const { HeaderValue::from_static(MODE_VARY) })))
     }
 
     /// Send the same form to `to`, whose handler answers it: `307 Temporary Redirect`, which the
@@ -4142,7 +4468,8 @@ impl Req {
             crate::security::cookie::SetCookie::new(NOTICE_COOKIE, &cookie)
         };
         let cookie = cookie.max_age(60);
-        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value)).with_cookie(cookie))
+        let vary = const { HeaderValue::from_static(MODE_VARY) };
+        Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, vary)).with_cookie(cookie))
     }
 
     /// The notice the write that redirected here left for this page ([`Req::redirect_with_notice`]),
@@ -4207,7 +4534,8 @@ impl Req {
     pub fn moved<For>(&self, to: &(impl crate::route::Href + ?Sized)) -> crate::Result<HtmlResponse<For>> {
         let value = crate::route::header_value(to).map_err(Error::corten)?;
         if self.mode == Mode::Action || (self.fetched && (has_fragment(&value) || elsewhere(&value))) {
-            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value)));
+            let vary = const { HeaderValue::from_static(MODE_VARY) };
+            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, vary)));
         }
         let headers = [
             (header::LOCATION, value),
@@ -4423,9 +4751,11 @@ const MODE_VARY: &str = "corten";
 /// otherwise. Any other request the runtime `fetched` (a navigation, the whole page after a write)
 /// that is sent to a place on a page (`#id`) or to another site gets `corten-location` too:
 /// `fetch` follows a 303 but drops its fragment, so the runtime would not know where to scroll,
-/// and may not read another origin's answer.
-pub(crate) fn redirect(mode: Mode, fetched: bool, to: HeaderValue) -> Response {
-    let vary = (header::VARY, HeaderValue::from_static(MODE_VARY));
+/// and may not read another origin's answer. `vary` is its one `Vary` line: [`MODE_VARY`], or
+/// [`VARY`] for a sign-in, which a request for data is told `401` in place of; made at compile
+/// time, since `from_static` checks its bytes when it runs.
+pub(crate) fn redirect(mode: Mode, fetched: bool, to: HeaderValue, vary: HeaderValue) -> Response {
+    let vary = (header::VARY, vary);
     match mode {
         Mode::Action => (StatusCode::NO_CONTENT, [(LOCATION_HEADER, to), vary]).into_response(),
         // `fetch` follows a redirect but drops its `#id`, and one to another origin is refused
@@ -4536,15 +4866,24 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
 /// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
 /// but not empty: one with no body (the router's `501` for a method no route has, a bare status)
 /// says its status in plain text, as an `Error` does without the page. A relayed one, or one sent
-/// as it is, is left alone.
+/// as it is, is left alone. One a request for data gets as Problem Details instead (an `Error`'s,
+/// plain text or empty, [`crate::api::render_json_failure`]) names the headers that chose between
+/// the two ([`vary_as_the_page`]).
 #[cold]
 fn without_the_page(mut res: Response) -> Response {
     let made = res.extensions().get::<crate::answer::Relayed>().is_none() && res.extensions().get::<AsIs>().is_none();
-    if made && res.body().is_known_empty() {
+    if !made {
+        return res;
+    }
+    let empty = res.body().is_known_empty();
+    if empty {
         let reason = res.status().canonical_reason().unwrap_or("Error");
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::response::TEXT));
         res.headers_mut().remove(header::CONTENT_LENGTH);
         *res.body_mut() = Body::from(reason);
+    }
+    if empty || res.extensions().get::<crate::Failed>().is_some() || crate::api::plain_failure(&res).is_some() {
+        vary_as_the_page(res.headers_mut());
     }
     res
 }
@@ -4589,8 +4928,12 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         } else if !said.has(Words::ERROR_PAGES) || json || res.extensions().get::<crate::answer::Answered>().is_some() {
             // A JSON route's failure, and any failure a request for data is answered, is JSON with
             // the app's page or without it: the word takes the page alone. (`error_pages` is a
-            // word outside an API only, so `json` here is a request for data.)
-            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
+            // word outside an API only, so `json` here is a request for data.) Outside an API, JSON
+            // in a request for data's failure's place is what a browser gets the page (or the
+            // failure as made) for, so it varies as the page does, unless its route answers JSON
+            // to both ([`vary_as_the_page`]).
+            let varied = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
+            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()), varied)
         } else {
             without_the_page(res)
         };
@@ -4679,7 +5022,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // A JSON route answers every failure as JSON, a path that did not parse included.
     if res.extensions().get::<crate::answer::Answered>().is_some() {
         drop(asked);
-        return crate::api::render_json_failure(res, shared.dev, None);
+        return crate::api::render_json_failure(res, shared.dev, None, false);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
     // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
@@ -4697,7 +5040,10 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
                 let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
                 return carried(kept, marks, error_page(shared, asked, failure).await);
             }
-            return carried(kept, marks, redirect(asked.mode, asked.fetched, to));
+            // A request for data is told 401 in Problem Details instead, so the redirect names
+            // `Accept` beside the mode header, on the one line a page's answer has; a `Vary` the
+            // refusal brought adds only the names that line lacks ([`carried`]).
+            return carried(kept, marks, redirect(asked.mode, asked.fetched, to, const { HeaderValue::from_static(VARY) }));
         };
         tracing::error!("corten: {message}");
         let failure = Failure::Failed { status: StatusCode::INTERNAL_SERVER_ERROR, detail: Some(Arc::from(message)) };
@@ -4724,6 +5070,12 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     if failed.is_none() && cause.is_none() && !empty_error && rejection.is_none() {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
         // streamed, encoded or not plain text. Its marks go out with it.
+        // Plain text that a browser gets the error page for, and a request for data Problem
+        // Details, names the headers that chose it ([`vary_as_the_page`]); any other body is
+        // every client's.
+        if !browser && crate::api::plain_failure(&res).is_some() {
+            vary_as_the_page(res.headers_mut());
+        }
         return res;
     }
     let rejected = rejection.is_some();
@@ -5208,6 +5560,18 @@ fn keep_module(marks: Marks, path: &'static str) {
     });
     MARKS.set(Marks { asked: marks.asked | WROTE_MODULE, ..marks });
 }
+/// Renders `render`, a document Corten writes whole outside a page (an MCP App view,
+/// `agent::Ui::view`), with the marks a page reads cleared before and taken after: what it returns,
+/// where its `<Corten />` was written (`None` for a document without one), and the first thing it
+/// drew that only the whole runtime acts on, said as `corten dev` says it.
+#[cfg(feature = "agent")]
+pub(crate) fn render_alone<T>(render: impl FnOnce() -> T) -> (T, Option<usize>, Option<&'static str>) {
+    MARKS.set(Marks::NONE);
+    let value = render();
+    let marks = MARKS.replace(Marks::NONE);
+    (value, marks.at(), Drew::of(marks.asked).map(Drew::what))
+}
+
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
 /// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
 /// A note outside a document is cleared when the next one starts.
@@ -5882,17 +6246,17 @@ mod carried_tests {
                 }
             }
             let read = Mode::read(&headers, check_html);
-            assert_eq!(Mode::asked(&headers), read.0);
-            assert_eq!(Mode::of(&headers), read.0 .0);
+            assert_eq!(Mode::asked(&headers), read.0 .0);
+            assert_eq!(Mode::of(&headers), read.0 .0 .0);
             let mut extensions = Extensions::new();
             let plain = ((Mode::Document, false), false);
-            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read.0);
             assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
             for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
                 extensions.insert(route);
                 assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
             }
-            read
+            read.0
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by
         // an `Accept` that names HTML.

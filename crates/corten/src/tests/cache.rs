@@ -828,9 +828,12 @@ async fn a_public_page_is_shared_only_when_nothing_makes_it_personal() {
     for personal in [("cookie", "session=abc"), ("authorization", "Bearer t")] {
         assert_eq!(cache_control(&router, "/", &[personal]).await, "private, no-cache", "{personal:?}");
     }
-    for partial in [("corten", "nav"), ("corten", "action"), ("accept", "application/json")] {
+    for partial in [("corten", "nav"), ("corten", "action"), ("accept", "application/json, text/html")] {
         assert_eq!(cache_control(&router, "/", &[partial]).await, "private, max-age=60", "only the document: {partial:?}");
     }
+    // A data client that takes no HTML is refused the page (#3525), and the refusal is not shared.
+    let refused = cache_control(&router, "/", &[("accept", "application/json")]).await;
+    assert!(!refused.contains("public") && refused.starts_with("private"), "{refused}");
     assert_eq!(cache_control(&router, "/cookie", &[]).await, "private, no-cache", "it sets a cookie");
     assert_eq!(cache_control(&router, "/cookies", &[]).await, "private, no-cache", "it sets cookies");
     assert_eq!(cache_control(&router, "/text", &[]).await, "public, max-age=60", "a closure's Public");
@@ -898,7 +901,7 @@ async fn a_public_page_that_draws_a_submit_key_is_not_shared() {
         );
     let router = App::new(Routes::from(routes)).router();
     for uri in ["/keyed", "/keyed-rendered", "/keyed-by-hand"] {
-        for asked in [&[][..], &[("corten", "nav")], &[("accept", "application/json")]] {
+        for asked in [&[][..], &[("corten", "nav")], &[("accept", "application/json, text/html")]] {
             assert_eq!(cache_control(&router, uri, asked).await, "private, no-cache", "{uri} {asked:?}");
         }
     }
@@ -2723,7 +2726,7 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header() {
     for asked in [
         &[("corten", "nav")][..],
         &[("corten", "action")],
-        &[("accept", "application/json")],
+        &[("accept", "application/json, text/html")],
         &[("corten", "page"), ("accept", "text/html")],
     ] {
         let headers = answered(&router, "/", asked).await;
@@ -2732,6 +2735,12 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header() {
         }
     }
     assert!(wrong.is_empty(), "the browser's alone, still open to a CDN: {wrong:#?}");
+    // A data client that takes no HTML is refused the page (#3525): its refusal is no CDN's either.
+    let (status, headers) = asked_for(&router, "/", &[("accept", "application/json")]).await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    for name in CDN_OVERRIDES {
+        assert!(!headers.contains_key(name), "{name}: {headers:?}");
+    }
     let headers = answered(&router, "/", &[]).await;
     assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
     for name in CDN_OVERRIDES {
@@ -2830,7 +2839,13 @@ async fn a_no_store_answer_goes_out_private_no_store_whatever_a_middleware_made_
             }
         }
     };
-    let asks: [&[(&str, &str)]; 4] = [&[], &[("cookie", "session=abc")], &[("corten", "nav")], &[("accept", "application/json")]];
+    let asks: [&[(&str, &str)]; 5] = [
+        &[],
+        &[("cookie", "session=abc")],
+        &[("corten", "nav")],
+        &[("accept", "application/json")],
+        &[("accept", "application/json, text/html")],
+    ];
     // No middleware: the handler's own word.
     let router = App::new(Routes::from(routes())).router();
     for uri in ["/statement", "/code"] {
@@ -3180,7 +3195,7 @@ async fn a_public_page_in_a_partial_mode_keeps_no_cdn_caching_header_whatever_a_
         for asked in [
             &[("corten", "nav")][..],
             &[("corten", "action")],
-            &[("accept", "application/json")],
+            &[("accept", "application/json, text/html")],
             &[("corten", "page"), ("accept", "text/html")],
         ] {
             let (status, headers) = asked_for(&router, "/", asked).await;
@@ -7180,8 +7195,10 @@ async fn corten_dev_says_whether_a_public_answer_is_kept_and_why_not() {
 }
 
 /// A body of a known size that fails when read.
+#[cfg(feature = "log")]
 struct Failing(u64);
 
+#[cfg(feature = "log")]
 impl http_body::Body for Failing {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
@@ -7586,6 +7603,7 @@ const UNREAD: &str = "is Public, and its body, of a known size, failed as corten
 
 /// A body of a known size: `piece`, then `piece` again once `wait` ends, or, if `signal` is
 /// given, `piece` while it has not ended and a failure once it has.
+#[cfg(feature = "log")]
 struct Late {
     piece: Option<bytes::Bytes>,
     rest: u8,
@@ -7593,6 +7611,7 @@ struct Late {
     signal: Option<crate::Signal>,
 }
 
+#[cfg(feature = "log")]
 impl http_body::Body for Late {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
@@ -9678,6 +9697,34 @@ struct CostFound {
     id: String,
 }
 
+#[cfg(feature = "agent")]
+async fn cost_derived_get() -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: "7".into() }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_json(crate::Json(item): crate::Json<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_form(crate::Form(item): crate::Form<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+#[crate::routes]
+mod cost_derived_routes {
+    #[route("/derived-get", get = cost_derived_get, tool = "derived.get", tool_output = CostFound)]
+    pub struct Get;
+
+    #[route("/derived-json", post = cost_derived_json, tool(idempotent) = "derived.json", tool_output = CostFound)]
+    pub struct Json;
+
+    #[route("/derived-form", post = cost_derived_form, tool(idempotent) = "derived.form", tool_output = CostFound)]
+    pub struct Form;
+}
+
 /// What an MCP tool call costs a request: `MCP_REQUESTS` (200) `POST`s to an app's MCP endpoint
 /// (`App::api` with `Tools::route`, one read tool), in process, one at a time. `MCP_CASE` is the
 /// message: `call` (the default), a call the tool answers (its result, the tool's own answer);
@@ -9689,9 +9736,20 @@ struct CostFound {
 /// set the endpoint's against: `route`, a handler for the same `POST` that takes the request and
 /// answers JSON, and `route-checked`, the same handler taking the same `Caller<McpBearer>` too, so
 /// what `checked` adds to `call` compares with what reading a caller adds to a route. With
+/// `derived-get`, `derived-json` and `derived-form`, the endpoint's one tool is a route the app
+/// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
+/// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. `list` and `derived-list`
+/// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, for
+/// which an endpoint with a route tool still has the router look for the client's headers a call
+/// to one would forward, and drops what it kept. Each message sends only `Content-Type` and
+/// `Accept`, which no call forwards; with `MCP_FORWARD` set it also sends `X-Request-Id`, one a
+/// call forwards, as a client's `Host`, `Authorization` or `Cookie` would be. With `MCP_ACCESS`
+/// set (and feature `log`), the app has its access log on, each event formatted into a sink
+/// (`formatted`) or taken and dropped (`none`), as in `log::tests::what_an_access_request_costs`. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
-/// not (`dropped`). Counted under callgrind at two numbers of requests, as
+/// not (`dropped`); with `passed` it is as `dropped`, but the middleware passes a route tool's call on by
+/// its `ToolCall`, as that type's documentation says it may. Counted under callgrind at two numbers of requests, as
 /// [`what_settling_a_page_costs`] is: `MCP_REQUESTS=1200 LD_PRELOAD=.. valgrind --tool=callgrind
 /// <the release test binary> --ignored --exact tests::cache::what_an_mcp_call_costs`, and again at 200.
 #[cfg(feature = "agent")]
@@ -9700,10 +9758,14 @@ struct CostFound {
 fn what_an_mcp_call_costs() {
     use crate::agent::Tools;
 
-    struct Cdn;
+    /// Whether it passes a route tool's call on.
+    struct Cdn(bool);
 
     impl crate::Middleware for Cdn {
         async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            if self.0 && req.extensions().get::<crate::agent::ToolCall>().is_some() {
+                return next.run(req).await;
+            }
             let mut res = next.run(req).await;
             for name in CDN_OVERRIDES {
                 res.headers_mut().insert(name, HeaderValue::from_static("public, max-age=60"));
@@ -9716,18 +9778,30 @@ fn what_an_mcp_call_costs() {
     let case = std::env::var("MCP_CASE").unwrap_or_else(|_| "call".to_string());
     let kept = std::env::var("MCP_CDN").ok().map(|cdn| match cdn.as_str() {
         "kept" => true,
-        "dropped" => false,
-        other => panic!("MCP_CDN is kept or dropped, not {other:?}"),
+        "dropped" | "passed" => false,
+        other => panic!("MCP_CDN is kept, passed or dropped, not {other:?}"),
     });
+    let passes = std::env::var("MCP_CDN").is_ok_and(|cdn| cdn == "passed");
     let message = match case.as_str() {
         "call" | "checked" | "route" | "route-checked" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
         }
+        "derived-get" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.get","arguments":{}}}"#
+        }
+        "derived-json" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.json","arguments":{"id":"7"}}}"#
+        }
+        "derived-form" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.form","arguments":{"id":"7"}}}"#
+        }
+        "list" | "derived-list" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
-        other => panic!("MCP_CASE is call, checked, unfit, unknown, route or route-checked, not {other:?}"),
+        other => panic!("MCP_CASE is call, checked, unfit, unknown, list, route, route-checked, derived-get, derived-json, derived-form or derived-list, not {other:?}"),
     };
     let checked = case == "checked" || case == "route-checked";
+    let forward = std::env::var_os("MCP_FORWARD").is_some();
     let route = match case.as_str() {
         "checked" => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
@@ -9744,41 +9818,63 @@ fn what_an_mcp_call_costs() {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
+        "derived-get" | "derived-list" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
+        "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
         _ => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
             .route(),
     };
-    let app = App::new(Routes::new()).api::<CostMcp>(|api| api.route::<CostMcp>(route));
-    let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
+    // A route-derived tool's call reaches its route through the app's routes, so they are mounted.
+    let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
+    let access = std::env::var("MCP_ACCESS").ok();
+    let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route)).access_log(access.is_some());
+    let router = if kept.is_some() { app.middleware(Cdn(passes)).router() } else { app.router() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        for _ in 0..requests {
-            let mut req = Request::post("/mcp")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ACCEPT, "application/json, text/event-stream")
-                .body(Body::from(message))
-                .unwrap();
-            if checked {
-                req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
-            }
-            let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
-            let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
-            assert_eq!(parts.status, StatusCode::OK, "{body}");
-            match case.as_str() {
-                "call" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}"),
-                "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
-                "route" => assert_eq!(body, r#"{"id":"7"}"#),
-                "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
-                "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
-                _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
-            }
-            if let Some(kept) = kept {
-                for name in CDN_OVERRIDES {
-                    assert_eq!(parts.headers.contains_key(name), kept, "{name}: {body}");
+    let run = || {
+        runtime.block_on(async {
+            for _ in 0..requests {
+                let mut req = Request::post("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json, text/event-stream")
+                    .body(Body::from(message))
+                    .unwrap();
+                if checked {
+                    req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
+                }
+                if forward {
+                    req.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+                }
+                let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
+                let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                assert_eq!(parts.status, StatusCode::OK, "{body}");
+                match case.as_str() {
+                    "call" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}"),
+                    "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
+                    "route" => assert_eq!(body, r#"{"id":"7"}"#),
+                    "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
+                    "derived-get" | "derived-json" | "derived-form" => {
+                        assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
+                    }
+                    "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
+                    "list" => assert!(body.contains(r#""name":"find""#), "{body}"),
+                    "derived-list" => assert!(body.contains(r#""name":"derived.get""#), "{body}"),
+                    _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
+                }
+                if let Some(kept) = kept {
+                    for name in CDN_OVERRIDES {
+                        assert_eq!(parts.headers.contains_key(name), kept, "{name}: {body}");
+                    }
                 }
             }
-        }
-    });
+        })
+    };
+    match access.as_deref() {
+        None => run(),
+        #[cfg(feature = "log")]
+        Some(sink @ ("formatted" | "none")) => crate::log::tests::counted(sink == "formatted", run),
+        Some(other) => panic!("MCP_ACCESS is formatted or none, with feature log, not {other:?}"),
+    }
 }
 
 /// What a plain route costs a request: `ROUTE_REQUESTS` (200) `GET`s in process, one at a time.
@@ -9816,6 +9912,98 @@ fn what_a_route_call_costs() {
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ok");
         }
+    });
+}
+
+/// What an ordinary `Json<T>` route costs a request: `JSON_ROUTE_REQUESTS` (200) `GET`s in
+/// process, one at a time, of a type with one field or, with `JSON_ROUTE_NESTED` set, one that
+/// holds three others. Counted like [`what_a_route_call_costs`].
+#[cfg(feature = "json")]
+#[test]
+#[ignore]
+fn what_a_json_route_call_costs() {
+    #[derive(crate::json::ToJson)]
+    struct CostJson {
+        id: &'static str,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Price {
+        cents: u32,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Seller {
+        name: &'static str,
+        asks: Vec<Price>,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Nested {
+        item: CostJson,
+        best: Option<Price>,
+        seller: Seller,
+    }
+    let nested = || async {
+        let seller = Seller { name: "ada", asks: vec![Price { cents: 5 }] };
+        crate::Json(Nested { item: CostJson { id: "7" }, best: Some(Price { cents: 5 }), seller })
+    };
+
+    let requests: usize = std::env::var("JSON_ROUTE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let (path, body) = match std::env::var_os("JSON_ROUTE_NESTED") {
+        Some(_) => ("/nested", r#"{"item":{"id":"7"},"best":{"cents":5},"seller":{"name":"ada","asks":[{"cents":5}]}}"#),
+        None => ("/", r#"{"id":"7"}"#),
+    };
+    let table = Table::new().route("/", get(|| async { crate::Json(CostJson { id: "7" }) })).route("/nested", get(nested));
+    let router = App::new(Routes::from(table)).kept_answers(0).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for index in 0..requests {
+            let response = router
+                .clone()
+                .oneshot(Request::get(path).header(header::ACCEPT, "application/json").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            if index == 0 {
+                eprintln!("JSON_BODY_BOX_SIZE={}", response.body().boxed_size());
+            }
+            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
+        }
+    });
+}
+
+/// What a request costs on Corten's own connection after a step that gives a value
+/// (`serve_wrapped_with`, whose every request carries a `ConnectionInfo`): `WRAPPED_REQUESTS` (200)
+/// `GET`s of a route that answers text, one at a time on one kept-alive connection, its client in
+/// the same thread. Counted like [`what_an_mcp_call_costs`], in a build with and without `agent`.
+#[test]
+#[ignore]
+fn what_a_wrapped_request_costs() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let requests: usize = std::env::var("WRAPPED_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let app = App::new(Routes::from(Table::new().route("/", get(|| async { "ok" })))).kept_answers(0);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
+        let server = tokio::spawn(crate::app::run_wrapped_with(listeners, step, app, async {
+            let _ = stopped.await;
+        }));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut answer, mut chunk) = (Vec::new(), [0u8; 1024]);
+        for _ in 0..requests {
+            client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\naccept: text/plain\r\n\r\n").await.unwrap();
+            answer.clear();
+            while !answer.ends_with(b"\r\n\r\nok") {
+                let read = client.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the connection closed: {}", String::from_utf8_lossy(&answer));
+                answer.extend_from_slice(&chunk[..read]);
+            }
+            assert!(answer.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&answer));
+        }
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     });
 }
 
@@ -11550,19 +11738,20 @@ struct McpFound {
 /// The MCP endpoint's own answers to a message it cannot serve are Corten's, not a tool's, at the
 /// status and in the envelope the protocol gives them: a JSON-RPC error at `200` for a message
 /// that is not JSON or not one request, an invalid request, a method it does not have, or a tool
-/// call without a tool, with an unknown one or arguments that are not an object, a result with
-/// `isError` for arguments that do not fit the tool's input, and the `403` for a caller its
+/// call without a tool, with an unknown one or arguments that are not an object, a read of a view
+/// it does not serve, a result with `isError` for arguments that do not fit the tool's input, and
+/// the `403` for a caller its
 /// [`crate::Identify`] turned away before the body was read. Behind a staged middleware that marks
 /// every answer for a CDN, each goes out `private, no-cache` with none of the caching headers a CDN
 /// reads first, on the endpoint for anyone and, for a caller its `Identify` found, on the one
 /// whose tools take a caller (a message that is not JSON, an unknown tool, arguments that do not
 /// fit). What a tool of an endpoint for anyone answers, its own `isError` result included, and
-/// what the endpoint answers to a message it serves keep what the middleware wrote (the
-/// controls).
+/// what the endpoint answers to a message it serves (its tools, its views and a view) keep what
+/// the middleware wrote (the controls).
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
-    use crate::agent::{ToolError, Tools};
+    use crate::agent::{ToolError, Tools, Ui};
     let find = |(), item: McpItem| async move {
         if item.id == "locked" {
             return Err(ToolError::Forbidden("that item is locked".into()));
@@ -11577,7 +11766,14 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         .router();
     // For anyone, a tool's answer is for anyone (for a caller it found, the caller's: the next test).
     let open = App::new(Routes::new())
-        .api::<McpAt>(|api| api.route::<McpAt>(Tools::new("test", "1.0").read_tool("find", "Finds an item", find).route()))
+        .api::<McpAt>(|api| {
+            let tools = Tools::new("test", "1.0").read_tool("find", "Finds an item", find).ui(Ui::new(
+                "item",
+                "<!doctype html><title>Item</title>",
+            )
+            .shows("find"));
+            api.route::<McpAt>(tools.route())
+        })
         .middleware(CdnRecaches(Some("public, max-age=60")))
         .router();
     let call = |arguments: &str| {
@@ -11616,6 +11812,13 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
             true,
         ),
         ("arguments that are not an object", call("[]"), json, serde_json::json!(-32602), true),
+        (
+            "a view it does not serve",
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/lost"}}"#.into(),
+            json,
+            serde_json::json!(-32002),
+            true,
+        ),
         ("arguments that do not fit", call("{}"), json, serde_json::json!(true), true),
         ("a caller its Identify turned away", call(r#"{"id":"7"}"#), banned, serde_json::json!(-32001), true),
         ("not JSON, from a caller it found", "{".into(), found, serde_json::json!(-32700), true),
@@ -11630,6 +11833,14 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         ("the tool's own refusal", call(r#"{"id":"locked"}"#), json, serde_json::json!(true), false),
         ("the tool's answer", call(r#"{"id":"7"}"#), json, serde_json::json!(false), false),
         ("the tools' list", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(), json, serde_json::Value::Null, false),
+        ("the views' list", r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#.into(), json, serde_json::Value::Null, false),
+        (
+            "a view",
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/item"}}"#.into(),
+            json,
+            serde_json::Value::Null,
+            false,
+        ),
     ];
     let mut wrong = Vec::new();
     for (item, message, asked, says, corten) in cases {
@@ -11680,7 +11891,8 @@ impl crate::Middleware for RelaysTheWholeRequest {
 /// Every answer of an endpoint whose tools take a [`Caller`] is that caller's, as an answer that
 /// reads one is (a shared copy would also answer a request its `Identify` turns away): behind a
 /// staged middleware that marks every answer for a CDN, the tool's result (naming its caller here),
-/// its own `isError` refusal, the list of tools, `initialize` and `ping` go out `private, no-cache`
+/// its own `isError` refusal, the list of tools, the list of views and a view, `initialize` and
+/// `ping` go out `private, no-cache`
 /// with none of the caching headers a CDN reads first, and so they do when another Corten app's
 /// staged middleware relays the endpoint's answer inline, with a [`Tools::authorization`] or
 /// without. The same tool on an endpoint for anyone keeps what the middleware wrote (the control).
@@ -11689,23 +11901,27 @@ impl crate::Middleware for RelaysTheWholeRequest {
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
-    use crate::agent::{Authorization, ToolError, Tools};
+    use crate::agent::{Authorization, ToolError, Tools, Ui};
+    let view = || Ui::new("card", "<!doctype html><title>Card</title>").shows("whoami");
     let whoami = |Caller(McpBearer(caller)): Caller<McpBearer>, item: McpItem| async move {
         if item.id == "locked" {
             return Err(ToolError::Forbidden("that item is locked".into()));
         }
         Ok(McpFound { id: format!("{caller}:{}", item.id) })
     };
-    let checked = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", whoami);
+    let checked = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", whoami).ui(view());
     let protected = Tools::new("test", "1.0")
         .authorization(Authorization::new::<McpAt>("https://cards.example", "https://auth.example"))
-        .read_tool("whoami", "Says who asks", whoami);
-    let open = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", |(), item: McpItem| async move {
-        if item.id == "locked" {
-            return Err(ToolError::Forbidden("that item is locked".into()));
-        }
-        Ok(McpFound { id: format!("anyone:{}", item.id) })
-    });
+        .read_tool("whoami", "Says who asks", whoami)
+        .ui(view());
+    let open = Tools::new("test", "1.0")
+        .read_tool("whoami", "Says who asks", |(), item: McpItem| async move {
+            if item.id == "locked" {
+                return Err(ToolError::Forbidden("that item is locked".into()));
+            }
+            Ok(McpFound { id: format!("anyone:{}", item.id) })
+        })
+        .ui(view());
     let cdn = || CdnRecaches(Some("public, max-age=60"));
     let checked_app =
         App::new(Routes::new()).api::<McpAt>(|api| api.route::<McpAt>(checked.clone().route())).middleware(cdn()).router();
@@ -11727,6 +11943,8 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
     let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_string();
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.to_string();
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_string();
+    let views = r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#.to_string();
+    let read = r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/card"}}"#.to_string();
     let asked = &[("content-type", "application/json"), ("authorization", "Bearer ann")][..];
     let mut wrong = Vec::new();
     // What each is, the app, the message, what its result must say, and whether it is the caller's.
@@ -11745,6 +11963,11 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
         ("initialize", &checked_app, initialize.clone(), None, true),
         ("ping", &checked_app, ping.clone(), None, true),
         ("the tools' list relayed inline", &relaying_checked, list.clone(), None, true),
+        ("the views' list", &checked_app, views.clone(), None, true),
+        ("a view", &checked_app, read.clone(), None, true),
+        ("a view relayed inline", &relaying_checked, read.clone(), None, true),
+        ("a protected endpoint's view", &protected_app, read.clone(), None, true),
+        ("an open endpoint's view", &open_app, read.clone(), None, false),
         ("an open endpoint's answer", &open_app, call("7"), Some("anyone:7"), false),
         ("an open endpoint's tool's refusal", &open_app, call("locked"), None, false),
     ] {
@@ -11755,6 +11978,8 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
             None if message == list => body["result"]["tools"].is_array(),
             None if message == initialize => body["result"]["protocolVersion"] == "2025-06-18",
             None if message == ping => body["result"] == serde_json::json!({}),
+            None if message == views => body["result"]["resources"][0]["uri"] == "ui://test/card",
+            None if message == read => body["result"]["contents"][0]["uri"] == "ui://test/card",
             None => body["result"]["isError"] == true,
         };
         if status != StatusCode::OK || !answered {
@@ -11858,6 +12083,12 @@ async fn a_body_error_is_the_request_s_refusal_whoever_made_it() {
 fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     // The file, what the line holds, how many lines hold it, and why each may.
     const OWN: &[(&str, &str, usize, &str)] = &[
+        (
+            "agent.rs",
+            "self.refused_caller(id, StatusCode::UNAUTHORIZED",
+            1,
+            "a route tool's route refused its caller: `refused_caller` answers through `rpc_error`, which marks it",
+        ),
         ("assets.rs", "NO_FAVICON_CACHE)]).into_response()", 1, "no icon: one 404 for everyone, public for an hour"),
         (
             "assets.rs",
