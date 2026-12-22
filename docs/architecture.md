@@ -96,8 +96,8 @@ Fastest at the user's end is four numbers on a desktop, and they do not agree:
    This differs by browser and device: Web Serial and camera capture, where a browser has them,
    reach some devices.
 
-The estimates in 2 and 3 wait on the desktop benchmark (open decision 4, below). Until it reports,
-a desktop app on Corten is one of these, the first by default:
+The estimates in 2 and 3 are not measured, and no benchmark of them is planned (open decision 4,
+below). A desktop app on Corten is one of these, the first by default:
 
 1. The browser and the installed PWA (built). The same pages any browser gets, installable with
    an offline fallback page by `corten::pwa` (What exists now, item 5). Nothing in them is
@@ -114,8 +114,8 @@ a desktop app on Corten is one of these, the first by default:
    follows feeds with `Replica`, through the same planned `corten-native` core as a phone's native
    screen (Native apps, item 2). A UI written in Rust links that core directly, without UniFFI.
    The toolkit is the app's choice; Corten owns the contract, the JSON Schema
-   (`Types::json_schema`) and the design tokens. The app writes one only for a screen where the
-   desktop benchmark shows the web view losing by the margin open decision 4 is to set.
+   (`Types::json_schema`) and the design tokens. The app writes one only for a screen
+   whose own measurement shows a web view losing by the margin set for it (open decision 4).
 
 Corten does not compile `html!` components to a native toolkit
 ([design Choice 73](design.md#choice-no-native-components)). A component is HTML, a scoped
@@ -370,12 +370,13 @@ production marketplace app:
    (above), which need no `h2`, TLS stack or trust roots on the device and on iOS keep VPN On
    Demand and background sessions, which a client on its own sockets loses (Happy Eyeballs it must
    bring itself, as hyper-util's connector does), but leave OkHttp's cap for the app to raise.
-4. The desktop benchmark: cold start, input to paint and resident memory for one screen in a
-   browser tab, an installed PWA, a web view shell and a native screen, on Windows and macOS, so
-   the estimates in [Desktop apps](#desktop-apps) become numbers. Before it runs it sets the
-   margin, on which number, by which a native screen must win before that win can justify an app
-   writing one for a kind of screen.
-   It comes first, since 5, 6 and native desktop screens are judged by it
+4. Desktop numbers: cold start, input to paint and resident memory for one screen in a browser
+   tab, an installed PWA, a web view shell and a native screen. The estimates in
+   [Desktop apps](#desktop-apps) stay estimates until an app has a choice that turns on one of
+   them. That app then measures the one number, for its own screen, with the margin the winner
+   must win by set before the measurement runs. A choice that turns on what the app must do (reach
+   a device, work offline) needs no such number: 5 and 6 name theirs. A general benchmark of the
+   four clients is closed as not planned
    ([#1934 No benchmark measures a desktop client: cold start, input to paint and memory for a browser tab, an installed PWA, a web view shell and a native screen are all estimates](https://github.com/corten-run/corten/issues/1934)).
 5. The desktop shell: whether it is the system web view (the preferred direction) or a bundled
    engine; what the framework owns in it (how client navigation maps to windows and to back and
@@ -384,10 +385,13 @@ production marketplace app:
    WebUSB, File System Access), and the prototype settles which of them each system web view has,
    who supplies one it lacks, and whether a bridge of Corten's own could meet
    [design Rule 10](design.md#rule-standard-formats); where each web view keeps the session
-   cookie; and whether these are the mobile shell's answers too
+   cookie; and whether these are the mobile shell's answers too. Not planned until an app needs
+   an OS integration or a device its users' browsers cannot reach
    ([#1935 Desktop shell: prototype the system web view (WebView2, WKWebView, WebKitGTK) around server-rendered pages, and settle what the framework owns in it](https://github.com/corten-run/corten/issues/1935)).
 6. The server in the app's process: whether a desktop app may run its Corten app in process, with
    the web view reaching it over loopback or the web view's own scheme handler, live streams with
    no HTTP/2 proxy in front ([design Limit 14](design.md#limit-http1)), and data that stays on the
-   device or syncs. A yes would reopen the README's offline-first limit, which stands until then
+   device or syncs. A yes would reopen the README's offline-first limit, which stands until then.
+   Not planned until a trace of a desktop app's action shows the network round trip is what its
+   user waits on, or an app has to work offline for longer than the PWA's fallback page covers
    ([#1936 A desktop app with the Corten server in its own process is the only design that removes the network round trip: unprototyped, and it would reopen the offline-first limit](https://github.com/corten-run/corten/issues/1936)).
