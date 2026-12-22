@@ -4163,10 +4163,11 @@ rules something out.
     requests), `get-browser` 18 more and `screen-json` 11; no allocation total changed in 126
     rows, and five of six idle readings are equal, the sixth 64 bytes more over 5,000
     connections);
-    measured (the same, a local count of one window of 1,000, `a1706e0758` against `143d508b24`, Callgrind 3.26.0, native HTTP/1.1: `get` 12,154 to 11,778
-    instructions a request, 376 fewer, `text` 385, `json` 373 and `close`, median of seven, 267;
-    `screen-json`, whose own `Vary` keeps the line in its map, 10 more; in the kit's
-    126 cases the allocations a request the same, and every answer but for the build's shell key);
+    measured (the same, a local count of one window of 1,000, `a1706e0758` against `143d508b24`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 376 fewer, `text` 385, `json` 373 and `close`,
+    median of seven, 267; `screen-json`, whose own `Vary` keeps the line in its map, 10 more; in
+    the kit's 126 cases the allocations a request the same, and every answer but for the build's
+    shell key);
     measured (the same count of the answers the kit has no case for: the largest rise 25
     instructions, 0.22%, a short text from an app without security headers or a default
     `Cache-Control`, which has no block to take the line; 10 for an answer with a `Vary` of its
