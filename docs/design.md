@@ -12984,11 +12984,11 @@ rules something out.
     costs over a native app, estimated at a few hundred milliseconds and 100 to 300 MB against tens
     of each, matter only for screens an app can write natively; no native or web view client has
     been measured, and nothing compares input to paint across a browser tab, an installed PWA, a
-    web view shell and a native screen, which
-    [#1934 No benchmark measures a desktop client: cold start, input to paint and memory for a browser tab, an installed PWA, a web view shell and a native screen are all estimates](https://github.com/corten-run/corten/issues/1934)
-    is to do); measured, of the browser only (the item page reaching the mark its code sets when
-    ready 59 ms after a cold navigation starts, on the desktop profile, Chromium 148, median of 10
-    cold loads in one round, historical r16; views taking over 1,000 server-rendered rows in
+    web view shell and a native screen; a benchmark of the four is closed as not planned,
+    [#1934 No benchmark measures a desktop client: cold start, input to paint and memory for a browser tab, an installed PWA, a web view shell and a native screen are all estimates](https://github.com/corten-run/corten/issues/1934));
+    measured, of the browser only (the item page reaching the mark its code sets when ready 59 ms
+    after a cold navigation starts, on the desktop profile, Chromium 148, median of 10 cold loads
+    in one round, historical r16; views taking over 1,000 server-rendered rows in
     10.2 ms from the parser finishing to ready, less the rendering of any long frame recorded in
     between, median of 30 loads, and the first click on a taken-over row updating the DOM in
     1.4 ms, the median of 30 fresh loads, both Chromium 156, round browser-4);
@@ -13008,15 +13008,16 @@ rules something out.
     Corten's own is a concept and a dependency that has to earn its place, Values 6; one contract
     serves every surface, Values 8).
 
-    Revisit when: the desktop benchmark (architecture, open decision 4) shows a web view losing to
-    a native screen, by the margin that decision sets on cold start, input to paint or memory, for
-    a screen most apps have; a system web view stops shipping with, or being installable on, one
-    of Windows, macOS or Linux; or an engine an app can embed draws Corten's pages faster than the
-    system web view in that benchmark. A native screen winning by that margin for one kind of
+    Revisit when: a measurement made for a desktop app (architecture, open decision 4) shows a web
+    view losing to a native screen, by the margin set for it on cold start, input to paint or
+    memory, for a screen most apps have; a system web view stops shipping with, or being
+    installable on, one of Windows, macOS or Linux; or an engine an app can embed draws Corten's pages faster than the
+    system web view in such a measurement. A native screen winning by that margin for one kind of
     screen (a camera scanner, a canvas of thousands of items) can justify the app writing a native
     desktop screen for it from its screen JSON; it does not reopen this Choice.
 
-    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-22, that no desktop measurement exists or is planned, read at
+    `40728ff1e7`; 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the builds named in [Limit 10](#limit-tested-browsers), read from `playwright-core`'s
     `browsers.json` and launched, not system web views;
     2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`
