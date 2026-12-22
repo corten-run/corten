@@ -60,7 +60,8 @@
 //!
 //! A `Public` handler cannot read a cookie or a header through an extractor of the app's own unless
 //! the app marks it [`crate::answer::Anonymous`]. A `Cache-Control` written by hand is the app's
-//! own choice apart from the rules above. A cache in front must key on `Vary` (`corten`, `accept`,
+//! own choice apart from the rules above, and one that says `private` or `no-store` on a failure
+//! holds for the error page in its place. A cache in front must key on `Vary` (`corten`, `accept`,
 //! `accept-encoding`, `cookie` on an answer to a request without one, and `accept-language` with
 //! [`crate::App::messages`] unless the handler took the locale from the URL,
 //! [`crate::Req::set_locale`]); the deploy guide names the setting for nginx, Cloudflare and CloudFront.
@@ -798,8 +799,11 @@ pub(crate) fn unshared_in_place_of(answer: &http::Extensions, mut failed: Respon
 /// failed error page's, and a debug build's diagnostic in an answer's each read them with
 /// [`Marks::of`] and put them on what they send ([`Marks::put`]), so [`settle`] holds the
 /// replacement to what held the answer, whatever a middleware made of its headers. A replacement
-/// has no key of the answer's, but what is sent for a request that drew one is settled alike
-/// whether this app drew it (its signal says so, `middleware::Keyed`) or one it relays.
+/// has no key of the answer's, but one in place of a handler's failure that drew a key is settled
+/// as if it had, as when this app drew the key (its signal says so, `middleware::Keyed`): it keeps
+/// no lifetime, tag or date of its own. In place of a relayed failure that is [`Unshared`] too,
+/// the key is not looked for and the replacement keeps a tag or a date it brought: it is private
+/// all the same, and holds no key for a `304` to give again.
 #[derive(Clone, Copy, Default)]
 #[must_use = "put the marks on the answer that replaces the one they were read from"]
 pub(crate) struct Marks {
@@ -1257,6 +1261,12 @@ pub(crate) fn mentions_no_store(line: &[u8]) -> bool {
     memchr::memchr2_iter(b'n', b'N', line).any(|at| line.get(at..at + 8).is_some_and(|w| w.eq_ignore_ascii_case(b"no-store")))
 }
 
+/// [`mentions_no_store`], for `private`: with a value (`private="set-cookie"`) or inside a quoted
+/// one too, where [`says`] finds only the plain directive.
+pub(crate) fn mentions_private(line: &[u8]) -> bool {
+    memchr::memchr2_iter(b'p', b'P', line).any(|at| line.get(at..at + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"private")))
+}
+
 const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
 
 /// Whether a `Cache-Control` line says `no-store` and `private`, each as a directive without a
@@ -1686,6 +1696,16 @@ mod tests {
         ] {
             let plain = line.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"no-store"));
             assert_eq!(mentions_no_store(line.as_bytes()), plain, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_private_is_found_wherever_a_reader_could_find_it() {
+        for line in ["private", "public, PRIVATE", "Private=\"set-cookie\"", "note=\"a, private\"", "pprivate"] {
+            assert!(mentions_private(line.as_bytes()), "{line}");
+        }
+        for line in ["", "p", "privat", "public, max-age=60, proxy-revalidate", "no-store"] {
+            assert!(!mentions_private(line.as_bytes()), "{line}");
         }
     }
 

@@ -5154,7 +5154,12 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// its own (each one it does not name already, in any case), since what the failed answer varied
 /// on still decides this one. A `Cache-Control` that names `no-store` (`NoStore`, or one written
 /// by hand, on any of its lines, however a reader could find it) makes `res` `no-store` too:
-/// whoever set it said nothing may keep the answer, a failure included. Its other directives
+/// whoever set it said nothing may keep the answer, a failure included. One that names `private`,
+/// found the same way (`private="set-cookie"` and a `private` beside `public` included), makes
+/// `res` `private, no-cache`, or `private, no-store` where either of them names that, whatever
+/// `res` says: whoever set it said no shared cache may keep the answer. A caching header a CDN
+/// reads first is then the failed answer's or none: one written on the failure (by the app's
+/// middleware) was said of it, one `res` brought was said of every failure. Its other directives
 /// described the failed answer, so they are not carried. `res` gets the failed answer's `marks`
 /// ([`crate::cache::Marks`]): the page that replaces a `NoStore` answer is `NoStore` too, whatever
 /// a middleware made of the answer's header, and the page in place of an answer that is no
@@ -5171,8 +5176,16 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
     use http::header::Entry;
     let range_refusal = res.status() == StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = res.headers_mut();
-    if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
-    {
+    let (mut no_store, mut private) = (false, false);
+    for line in kept.get_all(header::CACHE_CONTROL) {
+        no_store |= crate::cache::mentions_no_store(line.as_bytes());
+        private |= crate::cache::mentions_private(line.as_bytes());
+    }
+    // A `NoStore` answer's page is `private, no-store` by its mark.
+    if private && !marks.no_store {
+        crate::cache::drop_cdn_caching(headers);
+        crate::cache::restrict_private(headers, no_store);
+    } else if no_store && !marks.no_store {
         crate::cache::enforce_no_store(headers);
     }
     // Allocates only for a failure that varied on something.
