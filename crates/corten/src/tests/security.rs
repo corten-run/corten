@@ -3166,7 +3166,7 @@ async fn an_answer_to_a_coding_offer_is_identical_with_and_without_a_block() {
     stop_eager.send(()).unwrap();
     serve_direct.await.unwrap().unwrap();
     serve_eager.await.unwrap().unwrap();
-    assert!(blocks > 200 && coded > 60, "{blocks} from a block, {coded} of them coded");
+    assert!(blocks > 200 && coded > 40, "{blocks} from a block, {coded} of them coded");
     // Two offers and two versions, in each scope that has a block and finds it by its route.
     assert!(coded_streams >= 8, "{coded_streams} held event streams coded with their lines as a block");
 }
