@@ -13,10 +13,10 @@ def folds(data):
         for t in (0, 1):
             out += nh(words, KEY[2 * t:]).to_bytes(16, "little")
     return out
+# Every value `a_block_folds_to_the_two_passes_of_the_umac_paper` expects: blocks of the 12,077-byte body.
+whole = body(12077)
+for at, end in ((0, 1024), (1024, 1025), (1024, 1033), (1024, 1040), (1024, 2048), (2048, 2049), (11264, 12077)):
+    print(f"{at}..{end} {folds(whole[at:end]).hex()}")
+# The start of the SHA-256 of all of a body's folds, by which a separate agent's own vectors were compared.
 for n in (1024, 1025, 1033, 1040, 2048, 2049, 12077):
     print(n, hashlib.sha256(folds(body(n))).hexdigest()[:32])
-print("folds of 1024:", folds(body(1024)).hex())
-print("folds of 1025, second block:", folds(body(1025))[32:].hex())
-print("folds of 1033, second block:", folds(body(1033))[32:].hex())
-print("folds of 1040, second block:", folds(body(1040))[32:].hex())
-f = folds(body(12077)); print("folds of 12077, last block:", f[-32:].hex(), len(f))

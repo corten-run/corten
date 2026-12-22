@@ -9,4 +9,7 @@ shared Linux host, rustc 1.100.1 (`rust189`: 1.89.0), the repository's release p
 - `cargo run --release -- count <case> <bytes> <calls>` under `perf stat -e instructions:u`: counts.
 - `serve.py <dir> 12 4000`: the Request Cost probe of the base and of this commit, in turn, the
   server's own instructions, user and kernel cycles, and CPU time in ns a request (median, quartiles).
-- `vectors.py`: the folds the unit test expects, from the definition in the UMAC paper alone.
+- `vectors.py` prints every fold the unit test expects, from the definition in the UMAC paper alone.
+
+The instruction counts are from one log, `logs/counts-670931149a.log`, two loads apart so that starting is
+not in them; the times are from three (`hot1` to `hot3`). Every run was on x86-64: nothing here ran on aarch64.
