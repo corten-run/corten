@@ -2395,9 +2395,18 @@ pub(crate) enum Found<'a> {
     /// A module named by a string: `at` is where the name starts in the source. `clause` is what a
     /// static `import` or `export .. from` takes (empty for `import "x"`), None for `import("x")`.
     /// `keyword` is where the statement's `import` or `export` starts.
-    Named { at: usize, name: &'a str, clause: Option<&'a str>, keyword: usize },
+    Named {
+        at: usize,
+        name: &'a str,
+        clause: Option<&'a str>,
+        #[cfg(feature = "agent")]
+        keyword: usize,
+    },
     /// An `export` keyword, at `at`: a declaration's, a list's or a re-export's (which is `Named` too).
-    Export { at: usize },
+    Export {
+        #[cfg(feature = "agent")]
+        at: usize,
+    },
     /// `import.meta`.
     Meta,
     /// An `import(..)` whose name is not a literal.
@@ -2460,6 +2469,7 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                         at: i + 1,
                         name: &source[i + 1..end - 1],
                         clause,
+                        #[cfg(feature = "agent")]
                         keyword: statement.saturating_sub("import".len()),
                     });
                 } else if last == Token::ImportCall {
@@ -2510,7 +2520,10 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                     }
                     "export" => {
                         statement = i;
-                        each(Found::Export { at: start });
+                        each(Found::Export {
+                            #[cfg(feature = "agent")]
+                            at: start,
+                        });
                         Token::Punct
                     }
                     "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"

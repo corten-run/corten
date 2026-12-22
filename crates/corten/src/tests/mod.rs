@@ -493,8 +493,10 @@ async fn call_with_headers(
 }
 
 /// Copies the steps the request met and the route the router matched (`MatchedPath`) onto the answer.
+#[cfg(feature = "json")]
 struct Saw;
 
+#[cfg(feature = "json")]
 impl crate::Middleware for Saw {
     async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
         let steps = req.headers().get("x-steps").cloned();

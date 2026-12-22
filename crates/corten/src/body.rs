@@ -324,7 +324,7 @@ impl Planned {
     }
 
     /// Whether the handler's vector is still held as it was made, not made `Bytes`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "json", feature = "compress-rust"))]
     pub(crate) fn kept_vector(&self) -> bool {
         matches!(self.content, Content::Owned(_))
     }

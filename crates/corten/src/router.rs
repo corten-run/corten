@@ -2124,7 +2124,7 @@ impl MatchedPath {
 
     /// A route with no parameters matched by `uri`, for a test that calls a planned handler
     /// without the router.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "json"))]
     pub(crate) fn without_params(route: &str, uri: &Uri) -> Self {
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
         MatchedPath { route: Arc::from(route), params: Ranges::Few(0, HeadRoute::NotHead, [(0, 0); 4]), path }
