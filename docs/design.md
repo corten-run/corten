@@ -19040,12 +19040,12 @@ rules something out.
     measured in card-market's `tool_cost`, at the merged optimization head: three alternating
     Callgrind runs with jemalloc, each 1,200 calls less 200. The closure was 271,700 instructions
     and 90 allocations per call; the route before the optimization was 405,875 and 108; and the
-    optimized route was 283,403 and 107. The old route's inclusive `IgnoredAny::ignore_value`
+    optimized route was 284,337 and 107. The old route's inclusive `IgnoredAny::ignore_value`
     validity parse was 147,445,200 instructions over 1,200 calls (122,871 per call); it was absent
     from the optimized profile. The mark is a reserved value in the existing policy slot, so the
     ordinary whole body keeps its existing box size; the route stages, middleware, JSON writer
-    and `reply_raw` remained. This saves about 122,475 instructions, or 91.3% of the former route overhead, but leaves the
-    route 4.31% dearer and 17 allocations dearer than the closure. A replacement or wrapper
+    and `reply_raw` remained. This saves about 121,539 instructions, or 90.6% of the former route overhead, but leaves the
+    route 4.65% dearer and 17 allocations dearer than the closure. A replacement or wrapper
     remains unmarked and is still parsed.
     `Raw` carries the same mark because `Raw::new` validates its JSON before accepting it.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
