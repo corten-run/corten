@@ -1534,9 +1534,10 @@ impl DeferredPolicy {
         self.0.split_last().map_or(&[], |(_, lines)| lines)
     }
 
-    /// Whether the lines end with the scope's `Cache-Control`, which the answer's map then lacks:
-    /// for an answer that brought its type at most. No line of its map says where the block goes,
-    /// so the writer puts it straight after the type.
+    /// Whether the lines hold the scope's `Cache-Control`, which the answer's map then lacks: for
+    /// an answer that brought its type at most. It is their last line, or the one before
+    /// compression's `Vary` ([`PolicyIndex::varied`]). No line of its map says where the block
+    /// goes, so the writer puts it straight after the type.
     #[inline]
     pub(crate) fn settled(&self) -> bool {
         self.0.last() == Some(&1)

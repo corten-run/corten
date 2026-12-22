@@ -1415,8 +1415,9 @@ pub(crate) fn write(
     }
     // A deferred policy goes where the stages put theirs: after every field the answer brought
     // and before the first one a later stage or this writer added. The stages add
-    // `Cache-Control` first (`cache::settle`, or a settled block's own last line), then an `ETag`
-    // or a new `Vary`; this writer adds only a `Connection`. Such an answer's first field is its
+    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; a settled block
+    // holds that `Cache-Control` itself, and compression's `Vary` after it where the answer has
+    // one. This writer adds only a `Connection`. Such an answer's first field is its
     // Content-Type, written here without the search below. An unstaged route's lines
     // (`crate::route::Lane`) take the same place.
     let mut fields = headers.iter();
