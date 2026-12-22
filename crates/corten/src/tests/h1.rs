@@ -3104,6 +3104,11 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
     ] {
         assert_eq!(names(lines, Some(&settled), keep_alive), expected, "{lines:?}");
     }
+    // One with compression's `Vary` in it as well: only a `Connection` is left to follow it.
+    let varied = [settled.as_bytes(), b"vary: accept-encoding\r\n"].concat();
+    let varied = DeferredPolicy::new(varied, true);
+    assert_eq!(names(&[kind], Some(&varied), true), ["content-type", "x-policy", "cache-control", "vary"]);
+    assert_eq!(names(&[kind], Some(&varied), false), ["content-type", "x-policy", "cache-control", "vary", "connection"]);
 }
 
 #[test]
