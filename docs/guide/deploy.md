@@ -307,7 +307,7 @@ costs the app neither the render nor the compression. A purge at the cache in fr
 reach the app: until a write through the app drops the kept page, the cache is sent it again for
 its lifetime, then within its `stale_while_revalidate` while the app makes it again, and within its
 `stale_if_error` in place of a failure. So a page that must change at once on a purge takes a short
-lifetime in the app, a long one nowhere, and neither of the two. What is kept is held in the process's memory, 32 MiB of it unless
+lifetime and neither of those two directives. What is kept is held in the process's memory, 32 MiB of it unless
 `App::kept_answers` says otherwise, with 256 KiB beside it once it has made an answer
 it may keep and 128 KiB more once they fill it (a 256th of the bound, or up to a 128th
 where that is not a power of two).
