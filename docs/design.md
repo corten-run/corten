@@ -20100,11 +20100,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     once, when it is drawn: a call drawn before a later patch or script adds its control keeps that
     report in the console though the handler then finds the control, so a report on a page that
     draws its controls after its calls is checked against the page as it is. A call and its control
-    drawn in one `html!` expansion (a `<select name={f.service}>` given to a handler that takes an
-    input, in the same form) could be checked when the crate compiles, since the macro sees both;
-    it is not yet ([#1536 A form field's control kind is not checked at compile time when the call and the control are in the same html! expansion](https://github.com/corten-run/corten/issues/1536)),
-    and that would not reach the case this Choice is for, fields another component draws. It lifts
-    when the kind a form draws for a field is known where the call is checked.
+    drawn in one `html!` expansion are not checked when the crate compiles either, though the macro
+    sees both. Matching the two by their tokens refuses valid markup, where a helper forwards the
+    name or a macro's own binding shadows it, and a type that carries the kind refuses a plain
+    reassignment and the documented `FieldName<String>` annotation
+    ([#1688 Check form field control kinds where markup draws them](https://github.com/corten-run/corten/pull/1688)
+    was built and closed for this). It would not reach the case the Choice is for either, fields
+    another component draws. It lifts when stable proc macros can compare where two names were
+    bound, or when the kind a form draws for a field is known where the call is checked.
 
 33. <a id="limit-developer-markup-scan"></a>The developer checks for patch ids, form hints,
     empty submit keys and `data-vars` share the
