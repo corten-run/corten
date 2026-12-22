@@ -9744,7 +9744,8 @@ mod cost_derived_routes {
 /// (`formatted`) or taken and dropped (`none`), as in `log::tests::what_an_access_request_costs`. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
-/// not (`dropped`). Counted under callgrind at two numbers of requests, as
+/// not (`dropped`); with `passed` it is as `dropped`, but the middleware passes a route tool's call on by
+/// its `ToolCall`, as that type's documentation says it may. Counted under callgrind at two numbers of requests, as
 /// [`what_settling_a_page_costs`] is: `MCP_REQUESTS=1200 LD_PRELOAD=.. valgrind --tool=callgrind
 /// <the release test binary> --ignored --exact tests::cache::what_an_mcp_call_costs`, and again at 200.
 #[cfg(feature = "agent")]
@@ -9753,10 +9754,14 @@ mod cost_derived_routes {
 fn what_an_mcp_call_costs() {
     use crate::agent::Tools;
 
-    struct Cdn;
+    /// Whether it passes a route tool's call on.
+    struct Cdn(bool);
 
     impl crate::Middleware for Cdn {
         async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            if self.0 && req.extensions().get::<crate::agent::ToolCall>().is_some() {
+                return next.run(req).await;
+            }
             let mut res = next.run(req).await;
             for name in CDN_OVERRIDES {
                 res.headers_mut().insert(name, HeaderValue::from_static("public, max-age=60"));
@@ -9769,9 +9774,10 @@ fn what_an_mcp_call_costs() {
     let case = std::env::var("MCP_CASE").unwrap_or_else(|_| "call".to_string());
     let kept = std::env::var("MCP_CDN").ok().map(|cdn| match cdn.as_str() {
         "kept" => true,
-        "dropped" => false,
-        other => panic!("MCP_CDN is kept or dropped, not {other:?}"),
+        "dropped" | "passed" => false,
+        other => panic!("MCP_CDN is kept, passed or dropped, not {other:?}"),
     });
+    let passes = std::env::var("MCP_CDN").is_ok_and(|cdn| cdn == "passed");
     let message = match case.as_str() {
         "call" | "checked" | "route" | "route-checked" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
@@ -9819,7 +9825,7 @@ fn what_an_mcp_call_costs() {
     let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
     let access = std::env::var("MCP_ACCESS").ok();
     let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route)).access_log(access.is_some());
-    let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
+    let router = if kept.is_some() { app.middleware(Cdn(passes)).router() } else { app.router() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let run = || {
         runtime.block_on(async {
