@@ -1452,6 +1452,7 @@ export async function fragmentTargets(browser) {
     "focus moved while a page with a #fragment that names nothing loads stays where it was moved",
     "a kept :target's own focus handler that blurs it in the browser's scroll is not scrolled again",
     "a browser scroll to a #fragment that throws leaves no focus listener of the runtime's on the window",
+    "a page whose address names no element starts at the top where the browser's scroll leaves it, and back returns to the place left",
   ];
   // Two spellings of one fragment, each an id, far enough apart that one is out of view when the
   // other is in it: the one HTML finds, and the one it would find if it dropped a leading U+FEFF
@@ -1849,6 +1850,42 @@ export async function fragmentTargets(browser) {
     });
   });
   check(names[17], thrown.swapped && /InvalidState/.test(thrown.error) && thrown.after === thrown.before, JSON.stringify(thrown));
+
+  // Chromium before 149: `scroll()` moves a page whose address has no #fragment, or one that names
+  // nothing, nowhere, so it would open where the last one was scrolled. Stood in for by a
+  // `scroll()` that does nothing for a push; back and forward keep the browser's own.
+  const unmoved = await withFragment("page left scrolled", async (page) => {
+    await page.goto(`${base}/news`);
+    return page.evaluate(async () => {
+      const w = /** @type {any} */ (window);
+      w.__marker = 1;
+      const own = w.NavigateEvent.prototype.scroll;
+      let stood = 0;
+      w.NavigateEvent.prototype.scroll = function () {
+        if (this.navigationType === "push") stood++;
+        else own.call(this);
+      };
+      const steps = [];
+      for (const url of ["/news?mine=on", "/news?sector=energy#smoke-nothing"]) {
+        // A place every one of these pages reaches: Firefox forgets one past the end of the next.
+        scrollTo(0, 500);
+        await w.__drawn();
+        const before = Math.round(scrollY);
+        /** @type {Step} */
+        const opened = await w.__to(url);
+        await w.navigation.back().finished;
+        await w.__drawn();
+        steps.push({ before, opened, back: Math.round(scrollY) });
+      }
+      w.NavigateEvent.prototype.scroll = own;
+      return { stood, steps };
+    });
+  });
+  check(
+    names[18],
+    unmoved.stood === 2 && unmoved.steps.every(({ before, opened, back }) => opened.swapped && !opened.error && before > 0 && opened.y === 0 && back === before),
+    JSON.stringify(unmoved),
+  );
 
   // A full load at a heading's #fragment starts the next Tab from the heading (HTML's sequential
   // focus navigation starting point). A client navigation there from a link kept outside <main>
