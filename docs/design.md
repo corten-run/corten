@@ -3511,9 +3511,10 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-22, planned coding answers, reads and writes, policy bytes and their
-    local comparisons at `3c31079f59` against `bc3997308a`, with the wire tests at `c1a4a3c0c6`
-    against `7fc75134ba`; 2026-12-15, the four-word placement and maintainer decision at
+    Last checked: 2026-12-22, a coding offer's answer and one read from who asks given their scope's
+    block, and what is sent with and without the blocks, at `3c31079f59` against `bc3997308a`;
+    2026-12-22, a write that offers a coding, by its wire tests at `c1a4a3c0c6` and its counts at
+    `b5239b7d57` against `7fc75134ba`; 2026-12-15, the four-word placement and maintainer decision at
     `9e94ca2fc6` against `e5d11d62f9`; 2026-12-14, browser `Accept-Encoding` and `Host` placement
     in Chromium 160, Firefox 162 and WebKit 27.2; 2026-12-19, planned header holding and future
     sizes at `4fb7969c53` against `8f7065a4b8`; 2026-12-16, `http` 1.6.0 and the String/Bytes
@@ -13451,9 +13452,11 @@ rules something out.
     flushed. Feed policy is attached by `FeedResponse` or `Body::wrap_feed`; a generic body
     replacement does not inherit it. A client that closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
-    longer held, and when a handler is waiting behind known EOF. Corten flushes one 100 Continue,
-    then probes the socket for reset after 1 ms with doubling waits to the quiet bound. A reset
-    drops the handler; a client still reading receives the 100 and answer. The probe is not used
+    longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
+    of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
+    to the quiet bound. A reset drops the handler; a client still reading receives the `100` and its
+    answer, or two where it asked with `Expect: 100-continue` and its handler waits after reading
+    the body. The probe is not used
     for HTTP/1.0, TLS, other transports, incomplete or active uploads, buffered hidden FINs,
     relays that keep Corten's socket open, or browsers reaching examples through Docker's relay.
     It is fixed-test evidence, not a browser or Mixed Production result. Cancelling on every FIN,
