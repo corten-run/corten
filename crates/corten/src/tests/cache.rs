@@ -9744,7 +9744,7 @@ mod cost_derived_routes {
 /// (`formatted`) or taken and dropped (`none`), as in `log::tests::what_an_access_request_costs`. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
-/// not (`dropped`); with `passed` it is as `kept`, but the middleware passes a route tool's call on by
+/// not (`dropped`); with `passed` it is as `dropped`, but the middleware passes a route tool's call on by
 /// its `ToolCall`, as that type's documentation says it may. Counted under callgrind at two numbers of requests, as
 /// [`what_settling_a_page_costs`] is: `MCP_REQUESTS=1200 LD_PRELOAD=.. valgrind --tool=callgrind
 /// <the release test binary> --ignored --exact tests::cache::what_an_mcp_call_costs`, and again at 200.
@@ -9773,8 +9773,8 @@ fn what_an_mcp_call_costs() {
     let requests: usize = std::env::var("MCP_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let case = std::env::var("MCP_CASE").unwrap_or_else(|_| "call".to_string());
     let kept = std::env::var("MCP_CDN").ok().map(|cdn| match cdn.as_str() {
-        "kept" | "passed" => true,
-        "dropped" => false,
+        "kept" => true,
+        "dropped" | "passed" => false,
         other => panic!("MCP_CDN is kept, passed or dropped, not {other:?}"),
     });
     let passes = std::env::var("MCP_CDN").is_ok_and(|cdn| cdn == "passed");
