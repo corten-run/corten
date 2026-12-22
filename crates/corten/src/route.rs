@@ -5296,6 +5296,10 @@ pub mod __private {
         /// `#[route(prefix = ..)]` families, which no OpenAPI parameter describes.
         #[cfg(feature = "types")]
         pub(crate) prefixes: Vec<&'static str>,
+        /// Keep no query parameter a request may leave out, nor describe its type: those are the
+        /// page's on a route whose write is an MCP tool.
+        #[cfg(feature = "types")]
+        pub(crate) required_only: bool,
     }
 
     /// How a parameter's value is described: its type's JSON Schema (feature `types`). A type
@@ -5328,6 +5332,9 @@ pub mod __private {
         pub fn query(&mut self, name: &'static str, required: bool, schema: Schema) {
             #[cfg(feature = "types")]
             {
+                if self.required_only && !required {
+                    return;
+                }
                 let schema = (schema.0)(&mut self.generator);
                 let mut parameter = serde_json::json!({ "name": name, "in": "query", "schema": schema });
                 if required {

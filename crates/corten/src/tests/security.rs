@@ -2156,6 +2156,8 @@ fn lines_answer(kind: &str) -> Response {
         "relayed-bare" => relayed(&[("content-type", "text/plain; charset=utf-8")]),
         "relayed-page" => relayed(&[("content-type", "text/html"), ("permissions-policy", "camera=(self)"), ("vary", "cookie")]),
         "stream" => crate::Media::stream("text/csv", chunks()).into_response(),
+        // An event stream's type on held bytes, which compression reads as a stream.
+        "events-held" => ([("content-type", "text/event-stream")], "data: 1\n\n").into_response(),
         "events" => ([("content-type", "text/event-stream")], Body::from_stream(chunks())).into_response(),
         // What `Req::page` leaves on a page with a style block, and on one that drew a submit key.
         "style" => {
@@ -2515,6 +2517,145 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert_eq!(first.policy(), Some(original));
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
+    // An answer with its type alone takes the block its `Cache-Control` ends.
+    let block = policies.get(original);
+    assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
+}
+
+/// Edits an answer's own `Content-Type` or `Cache-Control` as the request asks (`x-edit`), and
+/// says in the body what it read of the two, so a line it could not see shows.
+async fn edit_lines(asked: Option<http::HeaderValue>, mut res: Response) -> Response {
+    let Some(asked) = asked else { return res };
+    let value = http::HeaderValue::from_static;
+    let read = |res: &Response| {
+        let line = |name| res.headers().get(name).map_or("none", |v| v.to_str().unwrap()).to_owned();
+        format!("type {}; cache {}", line(header::CONTENT_TYPE), line(header::CACHE_CONTROL))
+    };
+    let said = read(&res);
+    let headers = res.headers_mut();
+    match asked.to_str().unwrap() {
+        "read" => {}
+        "replace the type" => drop(headers.insert(header::CONTENT_TYPE, value("text/x-own"))),
+        "remove the type" => drop(headers.remove(header::CONTENT_TYPE)),
+        "a second type" => drop(headers.append(header::CONTENT_TYPE, value("text/x-second"))),
+        "replace the cache" => drop(headers.insert(header::CACHE_CONTROL, value("no-store"))),
+        "a cache line, removed" => {
+            headers.insert(header::CACHE_CONTROL, value("no-store"));
+            headers.remove(header::CACHE_CONTROL);
+        }
+        "no-transform" => drop(headers.insert(header::CACHE_CONTROL, value("no-transform"))),
+        "a second cache line" => drop(headers.append(header::CACHE_CONTROL, value("no-transform"))),
+        "remove the cache" => drop(headers.remove(header::CACHE_CONTROL)),
+        "a line of its own" => drop(headers.insert("x-own", value("1"))),
+        "a Vary" => drop(headers.append(header::VARY, value("origin"))),
+        other => panic!("no edit named {other}"),
+    }
+    *res.body_mut() = Body::from(format!("{said}; {}", "long ".repeat(400)));
+    res
+}
+
+const LINE_EDITS: [&str; 11] = [
+    "read",
+    "replace the type",
+    "remove the type",
+    "a second type",
+    "replace the cache",
+    "a cache line, removed",
+    "no-transform",
+    "a second cache line",
+    "remove the cache",
+    "a line of its own",
+    "a Vary",
+];
+
+struct EditLines;
+
+impl crate::Middleware for EditLines {
+    async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+        let asked = req.headers().get("x-edit").cloned();
+        edit_lines(asked, next.run(req).await).await
+    }
+}
+
+/// A middleware that reads, replaces, removes or adds an answer's `Content-Type` or
+/// `Cache-Control` sees the lines it saw, and its answer is sent byte for byte as with every line
+/// inserted, in an API and in a page scope, with and without a coding offered, on a connection
+/// kept, closed and over HTTP/1.0. An outer layer is given the whole map, the scope's
+/// `Cache-Control` in it, and what it leaves is what is sent.
+#[tokio::test]
+async fn an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted() {
+    use super::h1::find;
+    let app = || lines_app(crate::security::Policy::new().hsts(), false).middleware(EditLines);
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let mut taken = Vec::new();
+    for path in ["/closed/text", "/a/text", "/a/json"] {
+        for edit in LINE_EDITS {
+            for (version, lines) in
+                [("1.1", "Connection: close\r\n"), ("1.1", "Accept-Encoding: gzip\r\nConnection: close\r\n"), ("1.0", "")]
+            {
+                let request = format!("GET {path} HTTP/{version}\r\nHost: localhost\r\nX-Edit: {edit}\r\n{lines}\r\n");
+                let (actual, used) = page_wire(direct, &request).await;
+                let (expected, eager_used) = page_wire(eager, &request).await;
+                assert_eq!(eager_used, 0, "{path}: {edit}");
+                assert_eq!(
+                    String::from_utf8_lossy(&actual),
+                    String::from_utf8_lossy(&expected),
+                    "{path}: {edit}, HTTP/{version} {lines:?}"
+                );
+                if used == 1 && !taken.contains(&edit) {
+                    taken.push(edit);
+                }
+                if lines.contains("gzip") {
+                    assert_eq!(used, 0, "{path}: {edit}: a coding offered leaves the answer to the stages");
+                } else {
+                    let read = find(&actual, b"\r\n\r\ntype ").is_some() && find(&actual, b"; cache none; long ").is_some();
+                    assert!(read, "{path}: {edit}: the middleware reads the handler's answer, before the scope's lines");
+                }
+            }
+        }
+    }
+    // Those that leave the answer its type at most, or its type and a `Vary`, take the block.
+    assert_eq!(
+        taken,
+        ["read", "replace the type", "remove the type", "a cache line, removed", "remove the cache", "a Vary"],
+        "which edits leave an answer the block takes"
+    );
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
+
+    let layered = lines_app(crate::security::Policy::new().hsts(), false).layer(OuterFn(
+        |req: crate::http::Request, next: Router| async move {
+            let asked = req.headers().get("x-edit").cloned();
+            let res = next.oneshot(req).await.unwrap();
+            assert!(res.body().policy().is_none(), "an answer an outer layer is given holds all its lines");
+            edit_lines(asked, res).await
+        },
+    ));
+    let (addr, stop, server) = on_the_wire(layered).await;
+    for path in ["/closed/text", "/a/text"] {
+        for edit in LINE_EDITS {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nX-Edit: {edit}\r\nConnection: close\r\n\r\n");
+            let (wire, used) = page_wire(addr, &request).await;
+            let wire = String::from_utf8_lossy(&wire).into_owned();
+            assert_eq!(used, 0, "{path}: {edit}");
+            assert!(wire.contains("type text/plain; charset=utf-8; cache private, no-cache; long"), "{path}: {edit}: {wire}");
+            let head = wire.split("\r\n\r\n").next().unwrap();
+            let count = |name: &str| head.lines().filter(|line| line.starts_with(name)).count();
+            let (types, caches) = match edit {
+                "remove the type" => (0, 1),
+                "a second type" => (2, 1),
+                "a second cache line" => (1, 2),
+                "remove the cache" | "a cache line, removed" => (1, 0),
+                _ => (1, 1),
+            };
+            assert_eq!((count("content-type: "), count("cache-control: ")), (types, caches), "{path}: {edit}: {wire}");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[cfg(debug_assertions)]
@@ -2608,6 +2749,11 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         // Its type and a `Vary`: the policy goes after the `Vary`, before `Cache-Control`.
         ("a Vary of its own", get("/closed/vary"), ok, 1),
         ("a screen's data", get("/closed/screen"), ok, 1),
+        ("held bytes of an event stream's type", get("/closed/events-held"), ok, 1),
+        ("a type compression leaves alone", get("/closed/png"), ok, 1),
+        ("a long text, no coding offered", get("/closed/long"), ok, 1),
+        ("no content", get("/closed/no-content"), &[204], 0),
+        ("Problem Details", get("/closed/problem"), &[404], 0),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
@@ -2869,6 +3015,10 @@ async fn a_page_scope_s_answer_is_identical_with_its_lines_as_one_block() {
             // Its type and a `Vary`: the block goes after the `Vary`, before `Cache-Control`.
             ("a Vary of its own", get("/a/vary", ""), ok, block),
             ("a screen's data", get("/a/screen", ""), ok, block),
+            ("held bytes of an event stream's type", get("/a/events-held", ""), ok, block),
+            ("a type compression leaves alone", get("/a/png", ""), ok, block),
+            ("no content", get("/a/no-content", ""), &[204], 0),
+            ("Problem Details", get("/a/problem", ""), &[404], 0),
             ("HTML", get("/a/html", ""), ok, html),
             ("a worker's script", get("/a/worker", ""), ok, worker),
             ("pipeline", format!("{}{}{}", kept("/a/text"), kept("/a/json"), get("/a/two", "")), &[200, 200, 200], 2 * block),

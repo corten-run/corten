@@ -3155,7 +3155,7 @@ async fn http_1_0_does_not_advertise_keep_alive_after_it_observes_eof() {
 fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines() {
     use crate::h1::head::{self, Asked, Known};
     use crate::security::DeferredPolicy;
-    let policy = DeferredPolicy::for_test(b"x-policy: 1\r\n");
+    let policy = DeferredPolicy::new(b"x-policy: 1\r\n".to_vec(), false);
     let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>, keep_alive: bool| {
         let mut headers = HeaderMap::new();
         for (name, value) in lines {
@@ -3199,6 +3199,18 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
     assert_eq!(names(&[kind], Some(&policy), false), ["content-type", "x-policy", "connection"]);
     assert_eq!(names(&[kind], None, false), ["content-type", "connection"]);
     assert_eq!(names(&[kind, cache], Some(&policy), false), ["content-type", "x-policy", "cache-control", "connection"]);
+    // A settled block has the `Cache-Control` in it, so no line of the map marks its place: it
+    // goes straight after the type, before the `Vary` compression adds and any `Connection`.
+    let settled = DeferredPolicy::new(b"x-policy: 1\r\ncache-control: private, no-cache\r\n".to_vec(), true);
+    for (lines, keep_alive, expected) in [
+        (&[kind][..], true, &["content-type", "x-policy", "cache-control"][..]),
+        (&[], true, &["x-policy", "cache-control"]),
+        (&[kind, coding], true, &["content-type", "x-policy", "cache-control", "vary"]),
+        (&[kind, coding], false, &["content-type", "x-policy", "cache-control", "vary", "connection"]),
+        (&[], false, &["x-policy", "cache-control", "connection"]),
+    ] {
+        assert_eq!(names(lines, Some(&settled), keep_alive), expected, "{lines:?}");
+    }
 }
 
 #[test]

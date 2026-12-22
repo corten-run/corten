@@ -1418,8 +1418,10 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written. Cache-Control stays in the map for compression. A different order or any field
-/// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control,
+/// or `run` alone with that line (`cache`) in the map, for an answer with a Vary of its own. A
+/// different order or any field that needs special HTTP framing makes the scope ineligible,
+/// rather than skipping a field.
 #[derive(Clone)]
 pub(crate) struct Wire {
     run: PolicyIndex,
@@ -1435,6 +1437,15 @@ pub(crate) struct PolicyIndex {
     issuer: u64,
 }
 
+impl PolicyIndex {
+    /// The settled block of these lines ([`DeferredPolicy::settled`]), which [`Wire::of`] adds to
+    /// the table right after them.
+    #[inline]
+    fn settled(self) -> Self {
+        PolicyIndex { slot: self.slot.saturating_add(1), ..self }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
@@ -1443,7 +1454,7 @@ pub(crate) struct WirePolicies {
 }
 
 impl WirePolicies {
-    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
+    fn push(&mut self, bytes: Vec<u8>, settled: bool) -> PolicyIndex {
         // Tag the table once at startup. A slot can be in bounds in two different apps.
         #[cfg(debug_assertions)]
         if self.entries.is_empty() {
@@ -1451,7 +1462,7 @@ impl WirePolicies {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
         }
-        self.entries.push(DeferredPolicy(bytes.into_boxed_slice()));
+        self.entries.push(DeferredPolicy::new(bytes, settled));
         PolicyIndex {
             slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
             #[cfg(debug_assertions)]
@@ -1476,21 +1487,33 @@ impl WirePolicies {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        self.push(wire)
+        self.push(wire, false)
     }
 }
 
+/// A block's lines, then one byte that is never sent: whether they are settled
+/// ([`DeferredPolicy::settled`]). It is kept with the lines, so an entry stays a pointer and a
+/// length, the writer is given one pointer, and an answer with no block pays nothing for it.
 #[derive(Clone)]
 pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
-    pub(crate) fn as_bytes(&self) -> &[u8] {
-        &self.0
+    pub(crate) fn new(mut lines: Vec<u8>, settled: bool) -> Self {
+        lines.push(u8::from(settled));
+        DeferredPolicy(lines.into_boxed_slice())
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(lines: &[u8]) -> Self {
-        DeferredPolicy(lines.into())
+    #[inline]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.split_last().map_or(&[], |(_, lines)| lines)
+    }
+
+    /// Whether the lines end with the scope's `Cache-Control`, which the answer's map then lacks:
+    /// for an answer that brought its type at most. No line of its map says where the block goes,
+    /// so the writer puts it straight after the type.
+    #[inline]
+    pub(crate) fn settled(&self) -> bool {
+        self.0.last() == Some(&1)
     }
 }
 
@@ -1569,8 +1592,20 @@ impl Wire {
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: policies.push(wire), cache: value.clone() });
+                if wire.is_empty() || fields.next().is_some() {
+                    return None;
+                }
+                // A scope's line is Corten's own default ([`Applied::lines`] settles an empty
+                // answer). One of an app's own could say `no-transform`, which compression looks
+                // for in the map, where a settled block does not put it.
+                debug_assert_eq!(*value, crate::cache::PRIVATE, "a scope's Cache-Control is Corten's default");
+                let run = policies.push(wire.clone(), false);
+                wire.extend_from_slice(b"cache-control: ");
+                wire.extend_from_slice(value.as_bytes());
+                wire.extend_from_slice(b"\r\n");
+                let settled = policies.push(wire, true);
+                debug_assert_eq!(run.settled(), settled);
+                return Some(Self { run, cache: value.clone() });
             }
             if !matches!(
                 *name,
@@ -1636,7 +1671,7 @@ impl Wire {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        (!wire.is_empty()).then(|| policies.push(wire))
+        (!wire.is_empty()).then(|| policies.push(wire, false))
     }
 }
 
@@ -1926,11 +1961,17 @@ impl Applied {
         }
         // The scope's lines before its `Cache-Control` as one block ([`Deferral::ready`]): a page
         // scope's nonce, where it has one, is not taken, so its lines name none (above).
+        // Its `Cache-Control` is in the block too, which no later stage reads from the map, unless
+        // the answer has a `Vary` of its own. That goes before the lines and one compression adds
+        // goes after them, so there the map's `Cache-Control` says where the block goes.
+        let block = block.map(|(run, cache)| if varied { (run, Some(cache)) } else { (run.settled(), None) });
         if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
             debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()) && !caller);
             #[cfg(any(debug_assertions, test))]
             res.extensions_mut().insert(PolicyOwed(run));
-            res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
+            if let Some(cache) = cache {
+                res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
+            }
             return true;
         }
         let headers = res.headers_mut();

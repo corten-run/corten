@@ -3324,8 +3324,9 @@ rules something out.
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice, and a page scope's
-    answer's too, where no tag stage follows (below); `Cache-Control` stays in the map for
-    compression. Public routers, outer layers, access logging and `corten dev`
+    answer's too, where no tag stage follows (below); `Cache-Control` is in those bytes as well
+    for an answer that brings its type at most, and stays in the map otherwise (below). Public
+    routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
@@ -3399,8 +3400,25 @@ rules something out.
     bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
     uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
     it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`, a coding offered,
-    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken). The
-    pass leaves to the stages every answer they would treat differently (one with a header that
+    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken).
+    Until 2026-12-21 both blocks left the scope's `Cache-Control` to the map, for compression to
+    read and to say where the writer puts the block. Neither holds for an answer that brings its
+    type at most: compression takes what the scope's lines say of coding from startup
+    (`cache::BesideCoding`), and whatever a later stage adds (compression's `Vary`, a
+    `Connection`) goes after them all. So such an answer, an API's or a page scope's, takes a
+    settled block, the same lines with `Cache-Control` at their end, which the writer puts
+    straight after the type (`DeferredPolicy::settled`), and nothing is inserted into its map. An
+    answer with a `Vary` of its own keeps the block without it: the lines go after that `Vary` but
+    before one compression adds, and the map's `Cache-Control` is what says where. A scope's
+    `Cache-Control` is always Corten's own default, `private, no-cache`, or none: its lines are
+    what the stages give an empty answer (`Applied::lines`), and a policy can only leave the
+    default out. So the block never holds a `no-transform`, which compression looks for in the
+    map of an event stream's answer; a debug build asserts the value as it compiles the block
+    (`Wire::of`). The answer's own `Content-Type` is not held back: the handler's response has it
+    from the start, where a handler that wraps it, a middleware and compression each read it.
+    `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted` has a
+    middleware read, replace, remove and add each of the two lines, and an outer layer be given
+    both. The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -4115,6 +4133,24 @@ rules something out.
     per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
     taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
     is still drawn and written for each request that takes one);
+    measured (an answer's `Cache-Control` in its scope's block, `bench/request-cost`, `ed6b20cebf`
+    against `c597889dd2`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50914208348/job/157187043700),
+    Callgrind, rustc 1.100.1, median of three counts: `get` 12,442 to 12,133 instructions a
+    request, 309 fewer, `json` 311 fewer, `text` 299 and `close` 298, `get` and `text` sixteen at
+    a time 308 each; the largest rise in 131 rows 0.17% (`pipeline-hsts`, 13 more), `screen-json`,
+    whose own `Vary` keeps `Cache-Control` in its map, 19 more, and no allocation or idle reading
+    rising);
+    measured (the same, a local count of one window of 1,000, `6aae965c9e` against `c597889dd2`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 308 fewer, `json` 311, `text` 299 and `close` 361,
+    63 more than the hosted count saw, `get` and `text` sixteen at a time 304 and 262; `page`,
+    whose document keeps `Cache-Control` in its map, 10 more);
+    reasoned (a scope's `Cache-Control` is Corten's own default: `Applied::lines` settles an
+    answer with no header, to which `cache::settle` adds `private, no-cache` or, under
+    `Policy::without_default_cache_control`, nothing);
+    reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
+    and tag stages do not run for it, a scope that names origins has no block, compression is given
+    `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
@@ -4312,6 +4348,11 @@ rules something out.
     those lines or to put a per-request value among them, the pass comes to take an answer whose
     nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
     at `7e24a4b13c`, Stands on).
+    Revisit a settled block if a stage after `Applied::ready` comes to read `Cache-Control` from
+    the map of an answer that brings its type at most, or to add a line that belongs before the
+    scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
+    that says `no-transform` would have to stay in the map for compression), or if `get` saves
+    fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4334,6 +4375,11 @@ rules something out.
     `planned_json_write_coding_offer_codes_a_long_answer` and
     `planned_text_write_coding_offers_code_long_string_and_bytes_answers`, and its counts, at
     `b5239b7d57` against `7fc75134ba` as above;
+    2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
+    against `c597889dd2`: the hosted and local counts above, and
+    `a_native_api_s_policy_is_identical_with_and_without_deferral`,
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
+    `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted`;
     2026-12-21, a page scope's other answers given its lines as one block, at
     `7e24a4b13c` against `1f5d4287cd`:
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
@@ -9423,6 +9469,53 @@ rules something out.
     route outside it matched is the API's (`Scopes::foreign`, the stages' check), so neither names
     a route. Disabled dispatch has no recording branch, additional caller or logging index.
 
+    The request a route tool's call sends its route ([Choice 95](#choice-route-tools)) reaches it
+    inside the log, so no line names it, and a `DELETE` an agent makes would be read only as a `POST`
+    to the endpoint, as a `tools/list` is
+    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)).
+    With the switch on, that request writes an `INFO` event with target `corten::access::tool`: the
+    tool, and the method, path, route and status it reached, with the time to the route's answer.
+    A call that ends before the route answers (the endpoint's own deadline, a client that left)
+    writes it without a status, where a client's dropped request writes no line: the MCP request
+    may still be answered and logged as a `503`, and the route may have done its work, which
+    nothing else in the log would say. Where an API's prefix holds the path and the API answers
+    in the route's place, it names no route, as the line does.
+
+    It is a target of its own because the call is no client request: who counts `corten::access`
+    events still counts those alone, and a filter on `corten::access`, which a subscriber reads as
+    a prefix, takes both or turns both off. It is not fields on the MCP request's line, which would
+    need the endpoint to hand them out through the stages and the app's layers, on every request
+    with the switch on, and which would put a second status and path beside the ones the line is
+    about. It gives no size, since the route's answer is read into the tool's
+    result, and names no caller, as a line names none. A closure tool's call sends no request, so it
+    writes none: what a closure did is the app's to log. With the switch off a call makes one test.
+
+    Counted on 2026-12-21 (`tests::cache::what_an_mcp_call_costs`, whose `MCP_ACCESS` turns the
+    switch on; release build, rustc 1.100.1, Callgrind with jemalloc preloaded, (1,200 requests
+    minus 200) / 1,000, medians of three runs of each build in alternating order). "Before" is
+    `9c8dc5d90d`, the `main` this change was merged with, given this change's `log.rs` and
+    `tests/cache.rs` so that it has the same counter; "after" is `e4a0955de8`. Instructions a
+    request:
+
+    | Case | Access event | Before | After | Change |
+    | --- | --- | ---: | ---: | ---: |
+    | Closure tool's call | Off | 24,353.5 | 24,353.5 | 0 |
+    | `tools/list` | Off | 60,895.6 | 60,895.5 | 0 |
+    | Route tool's call, a `GET` | Off | 34,504.6 | 34,545.7 | +41 |
+    | Route tool's call, a JSON write | Off | 39,682.5 | 39,721.6 | +39 |
+    | Route tool's call, a `GET` | Accepting | 35,624.8 | 36,633.0 | +1,008 |
+    | Route tool's call, a JSON write | Accepting | 40,805.0 | 41,783.9 | +979 |
+    | Route tool's call, a `GET` | Formatted | 40,839.8 | 47,461.2 | +6,621 |
+    | Route tool's call, a JSON write | Formatted | 46,027.8 | 52,721.2 | +6,693 |
+
+    With the switch off a route tool's call costs about 41 instructions more (0.12%) and allocates
+    nothing more, and a call that is no route tool's costs nothing more. With it on, the event
+    costs about 1,000 and 2 allocations before a subscriber formats it, and about 6,700 with
+    Corten's own. No case of the Request Cost kit sends an MCP message, so CONTRIBUTING asks for
+    cycles; by the maintainer's rule that a tiny change in instructions needs no cycle reading,
+    applied here on 2026-12-21, the 41 are accepted on the count, and what they cost in cycles is
+    not known.
+
     Measured with CONTRIBUTING's request-path count (release build, Callgrind 3.19, (1,200
     requests minus 200) / 1,000, three runs in alternating order;
     `log::tests::what_an_access_request_costs`, an unlayered app answering through `oneshot` with
@@ -9510,7 +9603,11 @@ rules something out.
     `access_logging_counts_the_final_status_once` at `74fa66f5e` compared the access event to
     the wire for a committed 101 and each own-connection replacement (400, 500 and 501);
     2026-11-29, the original access-cost test repeated at `0a90cf296`, `3996135e7`, `c4bc4b1cd`
-    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`.
+    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`; 2026-12-21, a
+    route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
+    API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
+    `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
+    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -18595,7 +18692,12 @@ rules something out.
     `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]` family, whose names
     are data, is left out) with each field's doc comment, then the fields of the handler's last
     argument, a `Json<T>` or a `Form<T>`, or nothing more for a handler whose arguments read no
-    body (`Params`, a `Caller`, `State`, `Req`). The output is what the handler answers a data
+    body (`Params`, a `Caller`, `State`, `Req`). The write of a route that also has a `get`
+    leaves out a query parameter a request may leave out: it says what the page shows (card-market's
+    `offers`), which would be an argument that does nothing, and a write's own option belongs in
+    its body, where every client's submit carries it. One the route requires stays, since a request
+    without it is refused. The tool's description is the route's doc comment, or
+    `tool_description = ".."` where that describes the page. The output is what the handler answers a data
     client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`, each
     also inside `Public` or `NoStore`. Only `Req::patch_or_with_data`, whose page, patch and data
     sides are each written (its data side a `Screen<T>` from `req.screen`), makes a `Mixed<T>`
@@ -18636,8 +18738,9 @@ rules something out.
     authorization, since it says what the request is, not who sent it.
 
     The call runs inside the app's tower layers and access log, which have seen the MCP request, not through them again, so the
-    access log has no line for the route's request, only the MCP request's `POST`
-    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)). This is a decision with a
+    access log has no line for the route's request, only the MCP request's `POST`: with the log on the
+    call writes an event of its own instead, under a target of its own
+    ([Choice 61](#choice-access-logs)). This is a decision with a
     security consequence: an `App::layer` that decides by path or method saw only a `POST` to the
     endpoint's path and never decides for the call, so a route is reached past a layer's check
     written for it. Layers are not run again because a layer is a tower `Service` the app puts

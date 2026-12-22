@@ -345,7 +345,8 @@ its submit, makes its tool of the write. A write's tool is marked `idempotentHin
 `Tools::tool` adds is: when its input requires a `SubmitKey`, which the agent sends again on a
 retry, or when the route says `tool(idempotent) = "name"`, a write that a repeated call leaves as
 one call would (setting a value, not adding one). The route's doc comment is the tool's
-description. The output is what the handler answers a data client: its `Json<T>`, a screen's data
+description; where that says what the page is, `tool_description = "Sets a price alert."` says
+what the tool does. The output is what the handler answers a data client: its `Json<T>`, a screen's data
 (`data = T`), or `Mixed<T>` from `req.patch_or_with_data`, the answer of a form that draws a page
 for a browser, a patch for the runtime and data for a tool, each also inside `Public` or
 `NoStore`; `tool_output = T` names it where the route has no `data`, and a handler that answers
@@ -364,7 +365,10 @@ the route.
 The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
 each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
 doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
-sends as that body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
+sends as that body. On a route with a `get` and a write, a query parameter a request may leave out (an
+`Option`, a list, a `#[serde(default)]`) is the page's, which filter or tab it shows, so the
+write's tool leaves it out and its handler reads it as a request without it; put an option of the
+write's own in its body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
 `Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
 reads its body another way is no tool and does not compile; neither does a path or query parameter that has a body field's name
 (by the names the URL and the body read, serde renames included). A call with an argument the
@@ -427,9 +431,11 @@ impl Middleware for Limits {
 ```
 
 The call runs inside the app's tower layers and access log, which saw the MCP request, not
-through them again. A layer (`App::layer`) that decides by path or method saw only a `POST` to the
-endpoint's path and never decides for the call: put a check that guards a route or a method (a
-`DELETE`, an admin prefix) in middleware, which does. What those layers or a middleware put in the
+through them again; with `App::access_log` on, it writes an event of its own, naming the tool and
+the method, path and status it reached ([Access logs](app.md#access-logs)). A layer
+(`App::layer`) that decides by path or method saw only a `POST` to the endpoint's path and never
+decides for the call: put a check that guards a route or a method (a `DELETE`, an admin prefix) in
+middleware, which does. What those layers or a middleware put in the
 MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
 and the connection's value (`ConnectionInfo`) go with the call, as the router found them before
 any middleware ran, so one a middleware sets on the MCP request does not reach the route. Nor does

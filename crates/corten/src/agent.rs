@@ -771,7 +771,8 @@ fn forwarded(name: &HeaderName) -> bool {
 /// # fn main() {}
 /// ```
 ///
-/// (with `tool_output = Answer`, or none, so the route's `data` is the output, it compiles:)
+/// (with `tool_output = Answer`, or none, so the route's `data` is the output, it compiles; the
+/// tool's description is its route's doc comment, or its own `tool_description`:)
 ///
 /// ```
 /// use corten::prelude::*;
@@ -785,7 +786,27 @@ fn forwarded(name: &HeaderName) -> bool {
 ///
 /// #[corten::routes]
 /// mod routes {
-///     #[route("/page", get = page, data = Answer, tool = "page")]
+///     #[route("/page", get = page, data = Answer, tool = "page", tool_description = "Reads the page.")]
+///     pub struct Page;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A description on a route that names no tool describes nothing, so it does not compile:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// pub struct Answer { ok: bool }
+///
+/// async fn page(req: Req) -> HtmlResult<corten::Screen<Answer>> {
+///     req.screen(&Answer { ok: true }, html! { <html><head><title>"Page"</title><Corten /></head><body><main>"Page"</main></body></html> })
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/page", get = page, data = Answer, tool_description = "Reads the page.")]
 ///     pub struct Page;
 /// }
 /// # fn main() {}
@@ -794,13 +815,16 @@ fn forwarded(name: &HeaderName) -> bool {
 pub trait RouteTool: crate::Route {
     /// The tool's name.
     const __NAME: &'static str;
-    /// The route's doc comment.
+    /// `tool_description = ".."`, or the route's doc comment.
     const __DESCRIPTION: &'static str;
     /// The name its input's type is declared by (`ItemInput` for `Item`).
     const __INPUT_NAME: &'static str;
     /// A `GET`'s, or one marked `tool(idempotent)`; another is idempotent when its input requires
     /// a [`crate::SubmitKey`], as a closure tool's is.
     const __IDEMPOTENT: bool;
+    /// It is the write of a route that also has a `get`, whose page the route's optional query
+    /// parameters are for, so the tool's input leaves them out.
+    const __BESIDE_GET: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
     /// Each path and query field's doc comment, by the name the input gives it.
@@ -1034,6 +1058,10 @@ const FORM: &str = "application/x-www-form-urlencoded";
 /// A route tool's input, read from its route once ([`Tools::from_route`]): where its call writes
 /// each argument, and how it reads the answer.
 struct RouteInput {
+    /// The tool's name and its route's path as written, which the call's event under the access
+    /// log names.
+    tool: &'static str,
+    written: &'static str,
     method: http::Method,
     /// The route's path as the router matches it, which the call's path must reach.
     pattern: &'static str,
@@ -1071,11 +1099,16 @@ fn pieces(written: &'static str) -> Vec<Piece> {
 /// `R`'s input as one object, its definitions in `generator`, where each of its properties goes,
 /// and whether its body is a form: its path's and query's parameters as `FromUrl` describes them
 /// (a `#[route(query)]` set's each, by its own name), each with its field's doc comment, then its
-/// body's fields. A `#[route(prefix)]` family, whose names are data, is not in it: the call sends
-/// none. Panics where two have one name (a flattened body field's, which the build's check does not
+/// body's fields. A `#[route(prefix)]` family, whose names are data, is not in it, nor, for a write
+/// beside a `get`, is a query parameter a request may leave out, which the page reads: the call
+/// sends neither. Panics where two have one name (a flattened body field's, which the build's check does not
 /// see).
 fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
-    let mut parameters = crate::route::__private::Parameters { generator: std::mem::take(generator), ..Default::default() };
+    let mut parameters = crate::route::__private::Parameters {
+        generator: std::mem::take(generator),
+        required_only: R::__BESIDE_GET,
+        ..Default::default()
+    };
     R::__describe(&mut parameters);
     *generator = std::mem::take(&mut parameters.generator);
     let mut properties = serde_json::Map::new();
@@ -1264,7 +1297,9 @@ fn route_call(
     async move { route_output(answering.map_err(Ran::Corten)?, screen).await }
 }
 
-/// Sends a route tool's request to its route ([`route_call`]): the route's answer on its way.
+/// Sends a route tool's request to its route ([`route_call`]): the route's answer on its way. The
+/// app's access log saw the MCP request alone, so with it on this request writes an event of its
+/// own ([`crate::access::ToolLine`]); one that reaches no route writes none.
 fn route_send(
     input: &RouteInput,
     args: Value,
@@ -1272,7 +1307,12 @@ fn route_send(
     routes: &crate::router::Reentry,
 ) -> Result<crate::router::Answering, ToolError> {
     let request = route_request(input, args, forward)?;
-    routes.answer(request, input.pattern).map_err(|unreached| {
+    // An API whose prefix holds the path may answer it in the route's place, as an unknown URL.
+    let line = routes.logs_calls().and_then(|scopes| {
+        let route = (!scopes.foreign(input.pattern, request.uri().path())).then_some(input.written);
+        crate::access::ToolLine::start(&request, input.tool, route)
+    });
+    let answering = routes.answer(request, input.pattern).map_err(|unreached| {
         match unreached {
             crate::router::Unreached::NotServed => ToolError::internal("the app serves no route at the tool's path"),
             crate::router::Unreached::Elsewhere { path, other: true } => ToolError::Invalid(format!(
@@ -1282,6 +1322,10 @@ fn route_send(
                 ToolError::Invalid(format!("they give the path {path}, which no route of the app's answers"))
             }
         }
+    })?;
+    Ok(match line {
+        Some(line) => line.around(answering),
+        None => answering,
     })
 }
 
@@ -2470,6 +2514,8 @@ impl<A: Send + 'static> Tools<A> {
             input_schema["$defs"] = Value::Object(definitions.into_iter().collect());
         }
         let route = RouteInput {
+            tool: name,
+            written: R::WRITTEN,
             method: R::__method(),
             pattern: R::PATH,
             path: pieces(R::WRITTEN),
@@ -3724,6 +3770,143 @@ mod tests {
         }
     }
 
+    /// Which events a test's subscriber takes.
+    type Takes = fn(&tracing::Metadata<'_>) -> bool;
+
+    /// The access events `requests` write that `takes` takes, without the time each took.
+    fn access_lines(takes: Takes, requests: impl std::future::Future<Output = ()>) -> Vec<String> {
+        use tracing_subscriber::layer::SubscriberExt;
+        let lines = crate::tests::Lines(Arc::default());
+        let writer = lines.clone();
+        let format = tracing_subscriber::fmt::layer().with_ansi(false).without_time().with_writer(move || writer.clone());
+        let guard = crate::tests::log_with(
+            tracing_subscriber::registry().with(format).with(tracing_subscriber::filter::filter_fn(takes)),
+        );
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(requests);
+        drop(guard);
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(!text.contains("secret"), "{text}");
+        text.lines()
+            .filter(|line| line.contains("corten::access"))
+            .map(|line| line.trim_start().split(" bytes=").next().unwrap().split(" duration=").next().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Under the access log, the request a route tool's call sends its route writes an event of its
+    /// own before the MCP request's line, under a target no client request's line has: the tool, and
+    /// the method, path (no query), route as written and status the call reached. A tool that sends
+    /// no request, and a call that reaches no route, writes none, nor does any call with the log
+    /// off, with a filter that leaves the target out, or a client's own request to the route. An
+    /// app with a layer writes the same (per-core workers share one set of routes under the log).
+    #[test]
+    fn a_route_tool_s_call_writes_its_event_under_the_access_log() {
+        let app = |log: bool, layered: bool| {
+            let tools = Tools::<()>::new("derived", "1.0")
+                .from_route::<derived_routes::DerivedItem>()
+                .from_route::<derived_routes::DerivedRemove>()
+                .from_route::<derived_routes::DerivedFeed>()
+                .read_tool("closure", "Sends no request.", |(), _: DerivedBody| async {
+                    Ok(DerivedValue { value: String::new() })
+                });
+            let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+                .access_log(log)
+                .area(|area| derived_routes::area(area, DerivedState("kept")).middleware(Seen(Arc::default(), true)));
+            match layered {
+                true => app.layer(tower::layer::util::Identity::new()).router(),
+                false => app.router(),
+            }
+        };
+        let lines = |router: &Router, takes: Takes| {
+            access_lines(takes, async {
+                let ada = [("authorization", "Bearer ada")];
+                let denied = [ada[0], ("x-deny", "1")];
+                let get = json!({ "id": "a b", "tag": ["secret"] });
+                derived_rpc(router, call("derived.get", get), &ada).await;
+                derived_rpc(router, call("derived.remove", json!({ "id": "7" })), &denied).await;
+                derived_rpc(router, call("derived.feed", json!({ "name": "news" })), &[]).await;
+                // No request is made of any route.
+                derived_rpc(router, call("derived.remove", json!({ "id": "7", "other": 1 })), &ada).await;
+                derived_rpc(router, call("closure", json!({ "note": "" })), &ada).await;
+                let own = Request::get("/derived/feeds/news.xml").body(Body::empty()).unwrap();
+                assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::OK);
+            })
+        };
+        let mcp = r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=200"#;
+        let tool = |fields: &str| format!("INFO corten::access::tool: corten: tool call {fields}");
+        let get = tool(r#"tool="derived.get" method=GET path="/derived/items/a%20b" route="/derived/items/{id}" status=200"#);
+        let remove = tool(
+            r#"tool="derived.remove" method=DELETE path="/derived/items/7/removal" route="/derived/items/{id}/removal" status=403"#,
+        );
+        let feed =
+            tool(r#"tool="derived.feed" method=GET path="/derived/feeds/news.xml" route="/derived/feeds/{name}.xml" status=200"#);
+        let own = r#"INFO corten::access: corten: request method=GET path="/derived/feeds/news.xml" route="/derived/feeds/{name}.xml" status=200"#;
+        let access: Takes = |event| event.target().starts_with("corten::access");
+        let clients: Takes = |event| event.target() == "corten::access";
+        // A filter on one of the event's fields sees it.
+        let tools: Takes = |event| event.fields().field("tool").is_some();
+        let all = [&*get, mcp, &*remove, mcp, &*feed, mcp, mcp, mcp, own];
+        for (name, router) in [("plain", app(true, false)), ("layered", app(true, true))] {
+            assert_eq!(lines(&router, access), all, "{name}");
+            assert_eq!(lines(&router, clients), [mcp, mcp, mcp, mcp, mcp, own], "{name}");
+            assert_eq!(lines(&router, tools), [&*get, &*remove, &*feed], "{name}");
+        }
+        assert_eq!(lines(&app(false, false), access), Vec::<String>::new());
+    }
+
+    /// Starts work and never answers.
+    async fn waits_start(_: crate::Params<unanswered_routes::Waits>) -> crate::JsonResult<DerivedValue> {
+        std::future::pending().await
+    }
+
+    async fn section_item(crate::Params(at): crate::Params<unanswered_routes::SectionItem>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {}", at.section, at.id) }))
+    }
+
+    #[crate::routes]
+    mod unanswered_routes {
+        #[route("/waits/{id}", post = waits_start, tool = "waits.start", tool_output = DerivedValue)]
+        pub struct Waits {
+            pub id: String,
+        }
+
+        #[route("/{section}/{id}", get = section_item, tool = "section.get", tool_output = DerivedValue)]
+        pub struct SectionItem {
+            pub section: String,
+            pub id: String,
+        }
+    }
+
+    /// The event of a call its route did not answer: one the endpoint's own deadline ended names
+    /// the route, which may have done its work, and no status; one whose path an API's prefix
+    /// holds, which the API answers as an unknown URL of its own, names no route, as a client's
+    /// line for that URL does.
+    #[test]
+    fn a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known() {
+        let tools = Tools::<()>::new("events", "1.0")
+            .from_route::<unanswered_routes::Waits>()
+            .from_route::<unanswered_routes::SectionItem>();
+        let router = crate::App::new(unanswered_routes::router())
+            .access_log(true)
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()).deadline(std::time::Duration::from_millis(50)))
+            .router();
+        let lines = access_lines(|event| event.target().starts_with("corten::access"), async {
+            derived_rpc(&router, call("waits.start", json!({ "id": "7" })), &[]).await;
+            derived_rpc(&router, call("section.get", json!({ "section": "mcp", "id": "7" })), &[]).await;
+            let own = Request::get("/mcp/7").body(Body::empty()).unwrap();
+            assert_eq!(router.clone().oneshot(own).await.unwrap().status(), StatusCode::NOT_FOUND);
+        });
+        assert_eq!(
+            lines,
+            [
+                r#"INFO corten::access::tool: corten: tool call tool="waits.start" method=POST path="/waits/7" route="/waits/{id}""#,
+                r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=503"#,
+                r#"INFO corten::access::tool: corten: tool call tool="section.get" method=GET path="/mcp/7" status=404"#,
+                r#"INFO corten::access: corten: request method=POST path="/mcp" route="/mcp" status=200"#,
+                r#"INFO corten::access: corten: request method=GET path="/mcp/7" status=404"#,
+            ]
+        );
+    }
+
     /// A route that refuses its caller as unknown (401) is the endpoint's 401, with the route's
     /// challenge, or the endpoint's own for a caller sent to sign in, and RFC 9728's
     /// `resource_metadata` and the endpoint's scopes with an [`Authorization`], so a client with no
@@ -4233,6 +4416,87 @@ mod tests {
 
         #[route("/items/new", get = sibling_new, tool = "items.new", tool_output = DerivedValue)]
         pub struct SiblingNew;
+    }
+
+    /// What the page of [`beside_routes::Beside`] answers.
+    async fn beside_get(crate::Params(item): crate::Params<beside_routes::Beside>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?}", item.id, item.offers) }))
+    }
+
+    async fn beside_post(
+        crate::Params(item): crate::Params<beside_routes::Beside>,
+        crate::Json(body): crate::Json<DerivedBody>,
+    ) -> crate::JsonResult<DerivedValue> {
+        let value = format!("{} v{} {:?} {:?} {}", item.id, item.version, item.offers, item.tag, body.note);
+        Ok(crate::Json(DerivedValue { value }))
+    }
+
+    async fn beside_alone(
+        crate::Params(item): crate::Params<beside_routes::Alone>,
+        crate::Json(body): crate::Json<DerivedBody>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?} {}", item.id, item.quiet, body.note) }))
+    }
+
+    /// A page with a write, which is the tool, and a write alone, for
+    /// [`a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query`].
+    #[crate::routes]
+    mod beside_routes {
+        /// An item's page.
+        #[route("/beside/{id}", get = beside_get, post = beside_post, tool = "beside.save",
+            tool_description = "Saves a \"note\" on an item.", tool_output = DerivedValue)]
+        pub struct Beside {
+            pub id: String,
+            /// Which offers the page shows.
+            pub offers: Option<super::BesideOffers>,
+            pub tag: Vec<String>,
+            /// The version the write replaces.
+            pub version: u32,
+        }
+
+        /// Saves a note alone.
+        #[route("/beside/{id}/alone", post = beside_alone, tool = "beside.alone", tool_output = DerivedValue)]
+        pub struct Alone {
+            pub id: String,
+            pub quiet: Option<bool>,
+        }
+    }
+
+    #[derive(crate::UrlValue, Clone, Copy, Debug, PartialEq)]
+    pub enum BesideOffers {
+        All,
+    }
+
+    /// The tool of a write on a page's route says what the write does, not what the page is, and
+    /// does not take what the page reads: a query parameter a request may leave out is the page's,
+    /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
+    #[tokio::test]
+    async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
+        let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();
+        let router = crate::App::new(beside_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let listed = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("{name}: {listed}"));
+        let names = |name: &str| {
+            let mut names: Vec<&String> = tool(name)["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+            names.sort();
+            names
+        };
+        let save = tool("beside.save");
+        assert_eq!(save["description"], "Saves a \"note\" on an item.");
+        assert_eq!(names("beside.save"), ["count", "id", "note", "version"], "{save}");
+        assert_eq!(save["inputSchema"]["required"], json!(["id", "version", "note"]), "{save}");
+        assert_eq!(save["inputSchema"]["properties"]["version"]["description"], "The version the write replaces.");
+        assert_eq!(tool("beside.alone")["description"], "Saves a note alone.");
+        assert_eq!(names("beside.alone"), ["count", "id", "note", "quiet"]);
+
+        let got = derived_rpc(&router, call("beside.save", json!({ "id": "7", "version": 3, "note": "n" })), &[]).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "7 v3 None [] n", "{got}");
+        let paged = json!({ "id": "7", "version": 3, "note": "n", "offers": "all" });
+        let got = derived_rpc(&router, call("beside.save", paged), &[]).await;
+        assert_eq!(got["result"]["content"][0]["text"], "invalid arguments: unknown argument `offers`", "{got}");
+        let got = derived_rpc(&router, call("beside.alone", json!({ "id": "7", "quiet": true, "note": "n" })), &[]).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "7 Some(true) n", "{got}");
     }
 
     /// Arguments that give a path another of the app's routes answers are the caller's to

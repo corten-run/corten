@@ -49,6 +49,9 @@ struct Routed {
     tool: Option<(String, Span, bool)>,
     /// The typed output of the derived tool.
     tool_output: Option<TokenStream>,
+    /// `tool_description = ".."`: what the derived tool does, as written, for a route whose doc
+    /// comment says something else.
+    tool_description: Option<TokenTree>,
     /// The struct has no fields (`struct Save;`, `struct Save {}`), so no `FromUrl`.
     unit: bool,
 }
@@ -142,6 +145,8 @@ struct Serves {
     without: Option<Without>,
     tool: Option<(String, Span, bool)>,
     tool_output: Option<TokenStream>,
+    /// `tool_description = ".."`, a string literal.
+    tool_description: Option<TokenTree>,
 }
 
 /// What `#[corten::routes(..)]` says: what the handlers share (`state = Db`), the area the
@@ -607,6 +612,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 format!("{module}::{}{}", route.name, route_tool_type_args(args)).parse().expect("route tool type parses");
             let method_name = Ident::new(&method.to_string().to_uppercase(), method.span());
             let idempotent = Ident::new(if get || *explicit_idempotent { "true" } else { "false" }, *at);
+            // A write beside a `get`: the route's optional query is its page's.
+            let beside = !get && route.handlers.iter().any(|(method, _)| method.to_string() == "get");
+            let beside = Ident::new(if beside { "true" } else { "false" }, *at);
+            let description = route
+                .tool_description
+                .clone()
+                .unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
             // A route with no fields has no `FromUrl`, so no parameters.
             let (keys, docs, describe) = if route.unit {
                 (q("&[]", &[]), q("&[]", &[]), TokenStream::new())
@@ -634,6 +646,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     const __DESCRIPTION: &'static str = __A2;
                     const __INPUT_NAME: &'static str = __A3;
                     const __IDEMPOTENT: bool = __A4;
+                    const __BESIDE_GET: bool = __A12;
                     const __SCREEN: bool = ::corten::agent::__route_output_screen::<_, _, __A5, __A6>(&__A7);
                     const __URL_DOCS: &'static [(&'static str, &'static str)] = __A8;
                     fn __method() -> ::corten::http::Method { ::corten::http::Method::__A9 }
@@ -647,7 +660,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 &[
                     ty.clone(),
                     TokenTree::Literal(proc_macro::Literal::string(tool)).into(),
-                    TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())).into(),
+                    description.into(),
                     TokenTree::Literal(proc_macro::Literal::string(&format!("{}Input", route.name))).into(),
                     TokenTree::Ident(idempotent).into(),
                     state_ty.clone(),
@@ -657,6 +670,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     TokenTree::Ident(method_name).into(),
                     describe,
                     body,
+                    TokenTree::Ident(beside).into(),
                 ],
             );
             // A path or query name its body also reads is an error when the crate compiles.
@@ -1242,6 +1256,7 @@ fn scan(
                             without: None,
                             tool: None,
                             tool_output: None,
+                            tool_description: None,
                             unit: false,
                         });
                         start = None;
@@ -1322,6 +1337,7 @@ fn scan(
                         without: serves.without,
                         tool: serves.tool,
                         tool_output: serves.tool_output,
+                        tool_description: serves.tool_description,
                         unit: match tokens.get(i + 2) {
                             Some(TokenTree::Punct(end)) => end.as_char() == ';',
                             Some(TokenTree::Group(body)) => body.delimiter() == Delimiter::Brace && body.stream().is_empty(),
@@ -1511,6 +1527,24 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                     return err(output.first().map_or(key.span(), TokenTree::span), "tool_output names the tool's output type: tool_output = AlertSet");
                 }
                 serves.tool_output = Some(stream(output.iter().cloned()));
+            }
+            [TokenTree::Ident(key), TokenTree::Punct(eq), text @ ..]
+                if eq.as_char() == '=' && key.to_string() == "tool_description" =>
+            {
+                if serves.tool_description.is_some() {
+                    return err(key.span(), "tool_description is named twice");
+                }
+                let [TokenTree::Literal(literal)] = text else {
+                    return err(text.first().map_or(key.span(), TokenTree::span), "tool_description is a string: tool_description = \"Sets a price alert.\"");
+                };
+                let written = literal.to_string();
+                if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
+                    return err(literal.span(), "tool_description is a string: tool_description = \"Sets a price alert.\"");
+                }
+                if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
+                    return err(literal.span(), "tool_description is not empty: leave it out and the route's doc comment is the tool's description");
+                }
+                serves.tool_description = Some(text[0].clone());
             }
             // `unstaged`: the route is served outside the app's stages.
             [TokenTree::Ident(key), ..] if key.to_string() == "unstaged" => {
@@ -1721,6 +1755,8 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 .map_or(Span::call_site(), |token| token.span()),
             "tool_output belongs to a route with tool = \"name\"",
         );
+    } else if let Some(description) = &serves.tool_description {
+        return err(description.span(), "tool_description belongs to a route with tool = \"name\"");
     }
     // A screen's data is one answer of its `get`: `req.screen`'s, not a patch the runtime
     // applies nor a feed's rows, so a route says `data` alone of the three.
