@@ -11,7 +11,6 @@ import { selectedApps } from "../workloads/registry.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const node = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
-const network = "corten-live", app = "corten-live-app";
 const labels = ["--label", "agent.owner=codex", "--label", "agent.task=bench-live"];
 const sse = { transport: "sse", path: "/live/prices" };
 const connections = {
@@ -24,6 +23,7 @@ const { values, positionals: [round] } = parseArgs({ allowPositionals: true, opt
   passes: { type: "string", default: "5" }, seconds: { type: "string", default: "20" },
 } });
 if (!/^[\w-]+$/.test(round ?? "")) throw new Error("name the round: node bench/live/run.mjs <round>");
+const network = `corten-live-${round}`, app = `${network}-app`, load = `${network}-load`;
 const apps = values.apps.split(","), out = fileURLToPath(new URL(`results/${round}/`, import.meta.url));
 function docker(args, timeout = 60_000) {
   const { status, stdout, stderr, error } = spawnSync("docker", args, { cwd: repo, encoding: "utf8", timeout, maxBuffer: 2 ** 26 });
@@ -39,7 +39,7 @@ const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "u
 const summary = { group: "live-delivery", commit, round, settings, complete: false, passes: [] };
 
 function measure(name) {
-  attempt(["rm", "-f", "-v", app]);
+  attempt(["rm", "-f", "-v", app, load]);
   try {
     docker(["run", "-d", "--name", app, ...labels, "--network", network, "--cpuset-cpus", "1", "--memory", "1g", "--memory-swap", "1g",
       "--ulimit", "nofile=1048576:1048576", "-e", "PORT=8080", "-e", `HOSTS=${app}`, "-e", "ITEM_SOURCE=none", "-e", "API_BASE=http://localhost:1",
@@ -48,14 +48,14 @@ function measure(name) {
     const ready = `for (let i = 0; ; i++) try { await fetch("http://${app}:8080/live/publish"); break } catch (e) { if (i > 300) throw e; await new Promise((r) => setTimeout(r, 200)) }`;
     docker(["run", "--rm", ...labels, "--network", network, node, "node", "--input-type=module", "-e", ready], 120_000);
     const client = { container: app, base: `http://${app}:8080`, ...(connections[name] ?? sse), ...settings };
-    return JSON.parse(docker(["run", "--rm", ...labels, "--network", network, "--cpuset-cpus", `2-${loadCpus + 1}`, ...k6Net,
+    return JSON.parse(docker(["run", "--rm", "--name", load, ...labels, "--network", network, "--cpuset-cpus", `2-${loadCpus + 1}`, ...k6Net,
       "--ulimit", "nofile=1048576:1048576", "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", `${repo}/bench/live:/live:ro`,
       node, "node", "/live/client.mjs", JSON.stringify(client)], 15 * 60_000));
   } catch (error) {
     const state = attempt(["inspect", "-f", "{{.State.Status}}, out of memory: {{.State.OOMKilled}}", app]);
     return { error: `${error.message}\napp ${state}\n${attempt(["logs", "--tail", "20", app])}` };
   } finally {
-    attempt(["rm", "-f", "-v", app]);
+    attempt(["rm", "-f", "-v", app, load]); // a timed-out load client outlives its command
   }
 }
 

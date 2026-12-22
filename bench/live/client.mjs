@@ -86,6 +86,7 @@ export async function load({ base, transport, path, clients: levels, rate, warm,
       const share = (i) => Math.floor((clients - open) / threads) + (i < (clients - open) % threads ? 1 : 0);
       const opened = await ask("open", (i) => ({ count: share(i), perSecond: 1000 / threads }));
       open = clients;
+      if (sum(opened, "connected") < clients) throw new Error(`${sum(opened, "connected")} of ${clients} clients connected`);
       await publish(warm * 1000);
       const from = published[0];
       publishErrors = 0;
@@ -98,7 +99,7 @@ export async function load({ base, transport, path, clients: levels, rate, warm,
       await drain();
       const reports = await ask("report"), delays = sorted(reports.map((r) => r.delays));
       result.levels.push({
-        clients, connected: sum(opened, "connected"), published: published[0] - from, publishErrors,
+        clients, published: published[0] - from, publishErrors,
         deliveredPerSecond: (after - before) / ((end - begin) / 1000),
         delayMs: { p50: at(delays, 0.5), p99: at(delays, 0.99) },
         cpuPercent: (last.cpuMs - first.cpuMs) / (end - begin) * 100,
@@ -134,8 +135,10 @@ function subscribers({ base, transport, path, index, sent, due, delivered, publi
     const field = text.lastIndexOf('"seq":'); // the last: Corten's patch has the feed's own first
     if (field < 0) return;
     const seq = parseInt(text.slice(field + 6, field + 16), 10), time = now();
+    if (seq <= c.last) { repeated += 1; return; }
     delivered[index] += 1;
-    if (seq > c.last) { c.missed += seq - c.last - 1; c.last = seq; } else repeated += 1;
+    c.missed += seq - c.last - 1;
+    c.last = seq;
     if (seq > from) delays.push(time - due[seq]);
     if (!c.back && sent[seq] > wentAt) { c.back = true; back.push(time - wentAt); }
   };

@@ -168,17 +168,18 @@ function showLoad({ rate, seconds, clients, rows }) {
   return planned + " passes, each with a fresh container per app and a different app first. The app has one CPU and 1 GiB. "
     + rate + " messages/s go to every client for " + seconds + " s. Figures are median [min–max] over the passes. One app is ahead of"
     + " another only when their ranges do not overlap. A range covers one run on one host, so compare runs only on the same CPU model."
-    + "\n\nDelay is from when a message is published, or was due if the app held up the one before it, until a client has it. CPU is the whole container's, as a share of its one core. Missed and dropped are totals"
-    + " over the passes: messages a client never got, and connections that closed. (4/5) means one pass of five failed or never got there. When the busiest load thread nears 100%, the load generator"
+    + "\n\nDelay is from when a message is published, or was due if the app held up the one before it, until a client has it. CPU is the whole container's, as a share of its one core. Missed, repeated, dropped and failed publishes are totals"
+    + " over the passes: messages a client never got, messages it got twice (not counted as delivered), connections that closed, and publishes the app did not accept. (4/5) means one pass of five failed or never got there. When the busiest load thread nears 100%, the load generator"
     + " may be the limit, not the app."
     + clients.map((n) => {
       const at = level(n);
       return "\n\n### " + n.toLocaleString("en-US") + " clients\n\n" + (n * rate).toLocaleString("en-US") + " deliveries/s offered.\n\n"
         + table(["Adapter", "Delivered/s", "Delay p50 ms", "Delay p99 ms", "CPU %", "CPU µs per delivery", "Memory MiB",
-          "Missed", "Dropped", "Busiest load thread %"],
+          "Missed", "Repeated", "Dropped", "Failed publishes", "Busiest load thread %"],
         rows.map(({ app, passes }) => [app, spread(passes, at((l) => l.deliveredPerSecond)), spread(passes, at((l) => l.delayMs.p50), 1),
           spread(passes, at((l) => l.delayMs.p99), 1), spread(passes, at((l) => l.cpuPercent)), spread(passes, at((l) => l.cpuUsPerDelivery), 2),
-          spread(passes, at((l) => l.memory / 2 ** 20)), total(passes, at((l) => l.missed)), total(passes, at((l) => l.dropped)),
+          spread(passes, at((l) => l.memory / 2 ** 20)), total(passes, at((l) => l.missed)), total(passes, at((l) => l.repeated)),
+          total(passes, at((l) => l.dropped)), total(passes, at((l) => l.publishErrors)),
           spread(passes, at((l) => l.clientThreadBusy * 100))]));
     }).join("")
     + (clients.length > 1 ? "\n\n### Memory per connection\n\nThe growth from " + first.toLocaleString("en-US") + " to " + last.toLocaleString("en-US")
@@ -196,11 +197,12 @@ const journeys = { normal: "Normal", disconnect: "Disconnect", "missed-updates":
   gap: "Gap", "slow-reader": "Slow reader" };
 
 function recovery({ group, passed, cells }) {
-  requireThat(group === "recoverable-live", "Live coverage group mismatch");
-  return { passed, rows: cells.map(({ app, parity, journeys: outcomes = {} }) => {
+  requireThat(group === "recoverable-live" && cells.length, "invalid Live coverage");
+  const rows = cells.map(({ app, parity, journeys: outcomes = {} }) => {
     requireThat(id(app), "invalid Live adapter");
     return { app, parity, journeys: Object.fromEntries(Object.keys(journeys).map((key) => [key, outcomes[key] ?? "not-run"])) };
-  }) };
+  });
+  return { passed: passed && rows.every((row) => row.parity === "passed" && Object.values(row.journeys).every((o) => o === "passed")), rows };
 }
 
 function showRecovery({ passed, rows }) {

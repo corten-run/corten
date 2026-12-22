@@ -44,7 +44,7 @@ const stats = async () => ({ cpuMs: cpuMs += 100, memory: 1 });
 
 test("every message to every client is counted once, and every client comes back", async (t) => {
   const { levels, reconnect } = await load({ base: await app(t), ...settings }, stats);
-  assert.deepEqual(levels.map((l) => [l.clients, l.connected, l.missed, l.repeated, l.dropped, l.publishErrors]), [[4, 4, 0, 0, 0, 0], [8, 8, 0, 0, 0, 0]]);
+  assert.deepEqual(levels.map((l) => [l.clients, l.missed, l.repeated, l.dropped, l.publishErrors]), [[4, 0, 0, 0, 0], [8, 0, 0, 0, 0]]);
   for (const { clients, published, deliveredPerSecond, cpuUsPerDelivery, delayMs } of levels) {
     assert.ok(published >= 15 && published <= 20, `${published} published`);
     assert.ok(Math.abs(deliveredPerSecond - clients * published) <= clients * 2, `${deliveredPerSecond} delivered/s`);

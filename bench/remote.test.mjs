@@ -409,7 +409,7 @@ test("publication keeps the measured host, including when regenerated without th
     effectiveWorkload: { rowCount: 100, largeRowCount: 1000 }, selectedApps: [], collection: {} };
   check("client-heavy", {}, client, gold, "unknown");
   check("client-heavy", { cpuModel: platinum }, client, "unknown", "unknown");
-  const level = (clients, delay, memory) => ({ clients, connected: clients, published: 200, publishErrors: 0, deliveredPerSecond: clients * 10,
+  const level = (clients, delay, memory) => ({ clients, published: 200, publishErrors: 0, deliveredPerSecond: clients * 10,
     delayMs: { p50: delay, p99: delay * 2 }, cpuPercent: 40, cpuUsPerDelivery: 4, memory, missed: 1, repeated: 0, dropped: 0, clientThreadBusy: 0.25 });
   const live = (delay, allMs) => ({ idleMemory: 1, levels: [level(1000, delay, 2 ** 20), level(10_000, delay * 3, 2 ** 20 + 9000 * 2048)],
     reconnect: { clients: 10_000, back: allMs ? 10_000 : 4000, halfMs: allMs && 300, allMs, missed: 20_000 } });

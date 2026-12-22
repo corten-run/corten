@@ -39,7 +39,9 @@ app. In a pass, at 1,000 connected clients and then at 10,000:
 4. **CPU** is what the app's whole container used, as a share of one core and per delivery.
 5. **Memory** is the container's, without page cache. Memory per connection is the growth from
    1,000 to 10,000 clients, divided by the 9,000 added.
-6. **Missed** counts messages a client never got, and **dropped** connections that closed.
+6. **Missed** counts messages a client never got, **repeated** those it got twice, which are not
+   deliveries, and **dropped** connections that closed. A level that cannot connect all its
+   clients fails the pass.
 
 Then every one of the 10,000 connections is closed at once and reopened while messages continue.
 A client is back when it has a message published after it went. A refused client tries again after
