@@ -64,7 +64,8 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
-    /// Only a plain outgoing whole body can take its head's policy, and only once.
+    /// Only a plain outgoing whole body has room for its head's policy, and only once. Any other is
+    /// put beside one ([`Body::keep_policy`]).
     fn defer_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
         false
     }

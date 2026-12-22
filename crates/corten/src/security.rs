@@ -1952,8 +1952,9 @@ impl Applied {
     /// mark (one whose header a middleware took out is settled by its mark). `nonce` and `csp`
     /// are what [`Applied::headers`] is given, and `caller` whether something read a [`crate::Caller`]: such
     /// an answer is marked [`crate::cache::Personal`], as `settle` marks it, the one thing `settle`
-    /// does differently for who asked to an answer this takes. Returns whether it did; `res` is
-    /// untouched when not.
+    /// does differently for who asked to an answer this takes; one that takes the block, which only
+    /// the native writer sends, needs no mark. Returns what the answer is then owed, or `None`,
+    /// `res` untouched.
     #[inline]
     pub(crate) fn ready(
         &self,
@@ -2055,8 +2056,8 @@ impl Applied {
     /// cache mark, a relayed upstream), and a plain whole buffered body
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
-    /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
-    /// not. The caller refuses a marked answer first, as this does.
+    /// [`crate::cache::settle`] adds after them. Returns what the answer is then owed, or `None`,
+    /// `res` untouched. The caller refuses a marked answer first, as this does.
     #[inline(never)]
     pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> Option<Owed> {
         if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {

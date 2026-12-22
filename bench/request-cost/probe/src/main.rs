@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|answers|prose|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -9,6 +9,7 @@
 //   prose: GET /prose renders four item descriptions as a page.
 //          GET /json-prose returns the same descriptions as JSON.
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
+//   caller-page: GET /page renders the same document for the caller its cookie names.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
@@ -55,6 +56,12 @@ mod public_pages {
     pub struct Text;
 }
 
+#[corten::routes]
+mod caller_pages {
+    #[route("/page", get = crate::caller_page)]
+    pub struct Page;
+}
+
 /// The sum of the query values, plus the number in the body when there is one.
 async fn baseline(Params(at): Params<url::Baseline>, body: String) -> String {
     let number = body.trim().parse::<i64>().unwrap_or(0);
@@ -92,6 +99,21 @@ async fn page(req: Req) -> HtmlResult {
 
 async fn public_page(req: Req) -> Public<HtmlResult> {
     Public::new(std::time::Duration::from_secs(60), items(&req))
+}
+
+/// Who a page is for: what the request's cookie says.
+#[derive(Clone, Hash)]
+struct Visitor(String);
+
+impl<S: Sync> corten::Identify<S> for Visitor {
+    async fn identify(parts: &corten::http::request::Parts, _: &S) -> std::result::Result<Self, corten::Refused> {
+        let cookie = parts.headers.get("cookie").and_then(|value| value.to_str().ok());
+        Ok(Visitor(cookie.unwrap_or_default().to_owned()))
+    }
+}
+
+async fn caller_page(corten::Caller(_visitor): corten::Caller<Visitor>, req: Req) -> HtmlResult {
+    items(&req)
 }
 
 fn items<For>(req: &Req) -> corten::Result<corten::HtmlResponse<For>> {
@@ -311,7 +333,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -340,6 +362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
+        Some("caller-page") => App::new(caller_pages::router()),
         Some("answers") => App::new(answers::router()),
         Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
