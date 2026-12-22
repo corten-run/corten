@@ -314,6 +314,8 @@ impl Middleware for Pass {
 mod caller_pages {
     #[route("/page", get = crate::caller_page)]
     pub struct Page;
+    #[route("/page/cookie", get = crate::caller_cookie_page)]
+    pub struct Cookie;
 }
 
 /// Who a page is for: what the request's cookie says.
@@ -329,6 +331,11 @@ impl<S: Sync> corten::Identify<S> for Visitor {
 
 async fn caller_page(corten::Caller(_visitor): corten::Caller<Visitor>, req: Req) -> HtmlResult {
     items(&req)
+}
+
+/// The same page, which renews the caller's session.
+async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, req: Req) -> HtmlResult {
+    Ok(items(&req)?.with_cookie(corten::security::cookie::SetCookie::new("session", "1")))
 }
 
 #[tokio::main(flavor = "current_thread")]

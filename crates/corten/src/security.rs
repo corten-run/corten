@@ -2068,12 +2068,13 @@ impl Applied {
     /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
     /// writer, in place of [`Applied::headers`] and [`Applied::document`], where those would
     /// give it exactly those lines in the same place: a page's answer, its type first as
-    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language` and the
-    /// shell key, on a request that took no nonce, with no mark of any kind (a style block, a
-    /// cache mark, a relayed upstream), and a plain whole buffered body
+    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language`, the
+    /// shell key and `Set-Cookie`, on a request that took no nonce, with no mark of any kind (a style
+    /// block, a cache mark, a relayed upstream), and a plain whole buffered body
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
-    /// [`crate::cache::settle`] adds after them. Returns what the answer is then owed, or `None`,
+    /// [`crate::cache::settle`] adds after them, having looked for a `Set-Cookie` in the map: the
+    /// block says nothing of caching. Returns what the answer is then owed, or `None`,
     /// `res` untouched. The caller refuses a marked answer first, as this does.
     #[inline(never)]
     pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> Option<Owed> {
@@ -2082,8 +2083,9 @@ impl Applied {
         }
         let mut fields = res.headers().iter();
         if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
-            || !fields
-                .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
+            || !fields.all(|(name, _)| {
+                matches!(*name, header::VARY | header::CONTENT_LANGUAGE | header::SET_COOKIE) || name == crate::page::SHELL_HEADER
+            })
             || !res.body_mut().defer_policy(run)
         {
             return None;

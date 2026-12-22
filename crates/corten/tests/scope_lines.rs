@@ -711,6 +711,172 @@ async fn an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines
 }
 
 #[corten::routes]
+mod cookies {
+    #[route("/cookies/page", get = crate::cookie_page)]
+    pub struct Page;
+    #[route("/cookies/mine", get = crate::cookie_mine)]
+    pub struct Mine;
+    #[route("/cookies/no-store", get = crate::cookie_no_store)]
+    pub struct NoStorePage;
+    #[route("/cookies/public", get = crate::cookie_public)]
+    pub struct PublicPage;
+}
+
+/// Adds what the query names for `who`, the `handler` or a middleware `around` it, in its order: a
+/// cookie, or a line that says something of caching or that a page can have beside its cookie.
+fn add_named(headers: &mut corten::http::HeaderMap, query: &str, who: &str, session: Option<&header::HeaderValue>) {
+    let text = header::HeaderValue::from_static;
+    for word in query.split('&').filter_map(|word| word.strip_prefix(who)?.strip_prefix('.')) {
+        match word {
+            "cookie" => headers.append(header::SET_COOKIE, text("theme=dark; Path=/")),
+            "second" => headers.append(header::SET_COOKIE, text("seen=1; Path=/")),
+            "renewed" => headers.append(header::SET_COOKIE, session.cloned().unwrap_or(text("session=new"))),
+            "public" => headers.insert(header::CACHE_CONTROL, text("public, max-age=600")).is_some(),
+            "s-maxage" => headers.insert(header::CACHE_CONTROL, text("s-maxage=600")).is_some(),
+            "no-store" => headers.insert(header::CACHE_CONTROL, text("no-store")).is_some(),
+            "cdn" => headers.insert("cdn-cache-control", text("max-age=600")).is_some(),
+            "surrogate" => headers.insert("surrogate-control", text("max-age=600")).is_some(),
+            "vary" => headers.append(header::VARY, text("x-own")),
+            "language" => headers.insert(header::CONTENT_LANGUAGE, text("fr")).is_some(),
+            _ => panic!("{word}"),
+        };
+    }
+}
+
+fn drawn(Marks { mark, .. }: Marks, name: &str, req: &Req) -> HtmlResult {
+    let mut page = req.page(document(format!("for {name} ").repeat(100)))?;
+    add_named(page.headers_mut(), &mark, "handler", None);
+    Ok(page)
+}
+
+async fn cookie_page(marks: Marks, req: Req) -> HtmlResult {
+    drawn(marks, "all", &req)
+}
+
+async fn cookie_mine(marks: Marks, Caller(visitor): Caller<Visitor>, req: Req) -> HtmlResult {
+    drawn(marks, &visitor.0, &req)
+}
+
+async fn cookie_no_store(marks: Marks, req: Req) -> corten::answer::NoStore<HtmlResult> {
+    corten::answer::NoStore::new(drawn(marks, "all", &req))
+}
+
+async fn cookie_public(req: Req) -> corten::Public<HtmlResult> {
+    corten::Public::new(std::time::Duration::from_secs(60), req.page(document("for all ".repeat(100))))
+}
+
+struct SetsCookies;
+
+impl Middleware for SetsCookies {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let (query, session) = (req.uri().query().unwrap_or("").to_owned(), req.headers().get(header::COOKIE).cloned());
+        let mut res = next.run(req).await;
+        add_named(res.headers_mut(), &query, "around", session.as_ref());
+        res
+    }
+}
+
+/// The answers in `bytes`, each a head and as much body as its `Content-Length` says.
+fn answers(mut bytes: &[u8]) -> Vec<(String, &[u8])> {
+    let mut all = Vec::new();
+    while !bytes.is_empty() {
+        let (head, rest) = split(bytes);
+        let (body, next) = rest.split_at(lines(&head, "content-length")[0].parse().unwrap());
+        all.push((head, body));
+        bytes = next;
+    }
+    all
+}
+
+/// A page that sets a cookie is never one a shared cache may keep, and is sent the same, its lines
+/// in the same order, whoever writes its scope's: whether the handler, a middleware or both set
+/// it, one or several, whatever the page says of caching itself, for a visitor who is signed in and
+/// one who is not, with Corten's `Cache-Control` as the default and with none. Each connection
+/// carries every line a page can have beside its cookies, one request after another.
+#[tokio::test]
+async fn a_page_that_sets_a_cookie_is_private_whoever_writes_its_scopes_lines() {
+    let serve = |eager: bool, default: bool| async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let policy = corten::security::Policy::new();
+        let policy = if default { policy } else { policy.without_default_cache_control() };
+        let app = App::new(cookies::router()).dev(false).policy(policy).middleware(SetsCookies);
+        let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
+        (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
+    };
+    let mut beside = vec![String::new()];
+    for line in ["public", "s-maxage", "no-store", "cdn", "surrogate", "vary", "language"] {
+        beside.extend(["handler", "around"].map(|who| format!("{who}.{line}")));
+    }
+    let mut compared = 0;
+    for default in [true, false] {
+        let ((direct, serving), (eager, reference)) = (serve(false, default).await, serve(true, default).await);
+        for (path, session) in [
+            ("/cookies/page", ""),
+            ("/cookies/page", "ann"),
+            ("/cookies/mine", "ann"),
+            ("/cookies/no-store", ""),
+            ("/cookies/public", ""),
+            ("/cookies/public", "ann"),
+        ] {
+            for cookies in [
+                "handler.cookie",
+                "handler.cookie&handler.second",
+                "around.cookie",
+                "around.renewed",
+                "handler.cookie&around.renewed",
+            ] {
+                // A `Public` handler has no way to set one.
+                if path == "/cookies/public" && cookies.contains("handler") {
+                    continue;
+                }
+                for offer in ["", "Accept-Encoding: gzip\r\n"] {
+                    let session = if session.is_empty() { String::new() } else { format!("Cookie: session={session}\r\n") };
+                    // Before the cookie and after it, where one of the two sets both.
+                    let queries: Vec<String> =
+                        beside.iter().flat_map(|line| [format!("{line}&{cookies}"), format!("{cookies}&{line}")]).collect();
+                    let request: String = queries
+                        .iter()
+                        .enumerate()
+                        .map(|(at, query)| {
+                            let close = if at + 1 == queries.len() { "Connection: close\r\n" } else { "" };
+                            format!("GET {path}?{query} HTTP/1.1\r\nHost: localhost\r\n{session}{offer}{close}\r\n")
+                        })
+                        .collect();
+                    let (sent, expected) = tokio::join!(exchange(direct, &request), exchange(eager, &request));
+                    let (sent, expected) = (answers(&sent), answers(&expected));
+                    assert_eq!((sent.len(), expected.len()), (queries.len(), queries.len()), "{path} {cookies}");
+                    for ((query, (head, body)), (expected_head, expected_body)) in queries.iter().zip(&sent).zip(&expected) {
+                        let said = format!("default {default}: {path}?{query} {session:?} {offer:?}");
+                        assert_eq!(head, expected_head, "{said}");
+                        assert_eq!(body, expected_body, "{said}");
+                        assert_eq!(&head[9..12], "200", "{said}: {head}");
+                        has_its_scopes_lines(&said, head);
+                        assert_eq!(lines(head, "set-cookie").len(), cookies.split('&').count(), "{said}: {head}");
+                        assert_eq!(lines(head, "content-encoding").is_empty(), offer.is_empty(), "{said}: {head}");
+                        let kept_out = path.ends_with("/no-store") || query.contains(".no-store");
+                        let private = if kept_out { "private, no-store" } else { "private, no-cache" };
+                        assert_eq!(lines(head, "cache-control"), [private], "{said}: {head}");
+                        for cdn in ["cdn-cache-control", "surrogate-control"] {
+                            assert!(lines(head, cdn).is_empty(), "{said}: {head}");
+                        }
+                        // The block's place: after each line of the page's own and before the
+                        // `Cache-Control` the stages add, where the page brought none.
+                        let own = ["public", "s-maxage", "no-store"].iter().any(|says| format!("{path}{query}").contains(says));
+                        let at = |name: &str| head.rfind(&format!("\r\n{name}: ")).unwrap();
+                        assert!(at("set-cookie") < at("content-security-policy"), "{said}: {head}");
+                        assert!(own || at("content-security-policy") < at("cache-control"), "{said}: {head}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        serving.abort();
+        reference.abort();
+    }
+    assert!(compared > 2000, "{compared}");
+}
+#[corten::routes]
 mod switches {
     #[route("/switch", get = crate::switch)]
     pub struct Switch;
