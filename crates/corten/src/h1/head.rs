@@ -720,9 +720,8 @@ pub(crate) fn build_held(
 /// With `DEFER`, `fields` and the names a plan declines on ([`declines`]), a head a plan may
 /// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
 /// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
-/// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
-/// (`PlannedRead::CODED`); the write plan reads a line the same-origin check reads where it is
-/// (`Fields::first`). Every
+/// in `declines` (`PlannedRead::names`): none a plan declines; the write plan reads a coding offer
+/// and the line the same-origin check reads where it is (`Fields::first`). Every
 /// line is read into `fields` first, and those of a head that turns out not to be one then go in
 /// the map, in order, as without `fields`. Every check of the lines is made as they are read either
 /// way, so a head is refused for the same line with the same answer. Without `DEFER`, the

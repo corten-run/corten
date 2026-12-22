@@ -1158,6 +1158,13 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("handler panics", fixed("POST /api/write/1", json, "20"), 500, true, true),
         ("cross-site origin", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), "20"), 403, false, false),
         (
+            "cross-site coding offer",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nAccept-Encoding: gzip\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
             "cross-site absolute",
             fixed("POST http://localhost/api/write/7", &format!("{json}Origin: https://elsewhere.test\r\n"), "20"),
             403,
@@ -1370,7 +1377,9 @@ async fn planned_text_write_coding_offers_code_long_string_and_bytes_answers() {
             let request = format!(
                 "POST /api/{route}/2 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n20"
             );
+            let before = crate::app::PLANNED_WRITE_RUNS.get();
             let planned = native.closed_bytes(request.as_bytes()).await;
+            assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - before, 1, "{route}, {offer}: planned");
             let staged = eager.closed_bytes(request.as_bytes()).await;
             assert_eq!(undated(&planned), undated(&staged), "{route}, {offer}");
             assert!(planned.len() > 100, "{route}, {offer}: long answer");
