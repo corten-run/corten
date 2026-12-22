@@ -50,7 +50,7 @@
 //   STAND_IN_STALLS              append a line to this file as a turnover capture stalls there
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 //   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
-//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN, and a client still there 20 s later
 //   STAND_IN_CONNECT            old or current response for the release turnover control
 //   STAND_IN_BODY_RESET=1       serve the incomplete upload and synthesize its syscall trace
 //   STAND_IN_MISSING_RESET=<n>  drop connection n's reset read from the synthesized reset-own trace
@@ -411,7 +411,10 @@ function serve() {
       release();
       if (options && process.env.STAND_IN_OPTIONS === "stall") {
         if (process.env.STAND_IN_OPTIONS_FIN) writeFileSync(process.env.STAND_IN_OPTIONS_FIN, `${options} replies before FIN\n`);
-        setTimeout(() => socket.end(), 3000).unref();
+        setTimeout(() => {
+          if (process.env.STAND_IN_OPTIONS_FIN && !socket.destroyed) appendFileSync(process.env.STAND_IN_OPTIONS_FIN, "still there after 20 s\n");
+          socket.end();
+        }, 20_000).unref();
         return;
       }
       socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);

@@ -372,6 +372,7 @@ test("an OPTIONS capture that stalls after the client's FIN expires without skip
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
+  // The capture's own deadline ended it, not the stand-in, which would have said so.
   assert.equal(readFileSync(fin, "utf8"), "3 replies before FIN\n");
   assert.equal(existsSync(file), false);
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
