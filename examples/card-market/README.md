@@ -67,6 +67,3 @@ The `items.get` MCP tool is derived from the same `GET /api/items/{id}` route th
 JSON clients. `alerts.create` is likewise derived from the item-page alert route, so the MCP app
 and browser form use the same handler and validation.
 
-For `items.get`, the route's `Json<T>` response carries Corten's internal well-formed-body mark,
-so a release tool call does not parse the same JSON a second time; middleware that replaces or
-wraps the body loses the mark and is still validated, and debug builds validate every output.

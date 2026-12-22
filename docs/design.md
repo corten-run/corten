@@ -19020,12 +19020,9 @@ rules something out.
     from the optimized profile. The mark is a reserved value in the existing policy slot, so the
     ordinary whole body keeps its existing box size. `String::from_utf8` stayed at about 6,137,300 instructions per
     1,200 calls, and the route stages, middleware, JSON writer and `reply_raw` remained. The
-    `Bytes` from a whole body is taken into a `Vec` without a copy, and `String::from_utf8` takes
-    that allocation without another copy. This saves about 122,475 instructions, or 91.3% of the
-    former route overhead, but leaves the route 4.31% dearer and 17 allocations dearer than the
-    closure. The measured card-market route is a derived output whose `well_formed` flag already
-    skips `not_one_object`'s parse; the profile's `Value` parse is the MCP request parser, not a
-    second route-output parse. A replacement or wrapper remains unmarked and is still parsed.
+    This saves about 122,475 instructions, or 91.3% of the former route overhead, but leaves the
+    route 4.31% dearer and 17 allocations dearer than the closure. A replacement or wrapper
+    remains unmarked and is still parsed.
     `Raw` carries the same mark because `Raw::new` validates its JSON before accepting it.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
@@ -19052,7 +19049,7 @@ rules something out.
     or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-22, at `9419d17454`, the route-tool tests in
+    Last checked: 2026-12-22, at `ffe526f499`, the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,

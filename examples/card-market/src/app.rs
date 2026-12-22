@@ -499,15 +499,13 @@ pub(crate) async fn embed_item(req: Req, State(source): State<Source>, Params(at
 }
 
 /// The cached item, serialized where it is.
-pub(crate) type ItemJsonOutput = Arc<ItemView>;
-
 pub(crate) async fn item_json(State(source): State<Source>, Params(at): Params<api::ItemJson<'_>>) -> JsonResult<Arc<ItemView>> {
     item_view(&source, &at.id).await
 }
 
 /// The item `id` as JSON, or a 404.
 async fn item_view(source: &Source, id: &str) -> JsonResult<Arc<ItemView>> {
-    Ok(Json(source.item(id).await?.ok_or_else(Error::not_found)?))
+    Ok(Json(source.item(id).await?.ok_or_else(|| Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))?))
 }
 
 /// A partner's alert for one of its users: the form's rules, as JSON. A missing item is a 404
@@ -1726,7 +1724,7 @@ mod tests {
         let unknown = json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "items.get", "arguments": { "id": "nope" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), unknown)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
-        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: Not Found", "{res}");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope", "{res}");
         let missing =
             json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "items.get", "arguments": {} } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), missing)).await.2).unwrap();
@@ -1747,7 +1745,7 @@ mod tests {
         assert_eq!(body, serde_json::to_string(&view).unwrap());
         assert!(body.contains(r#""title":"Pika <Promo> & \"Friends\"""#), "{body}");
         let res = app.get(&api::ItemJson { id: "nope" }).header(header::ACCEPT, "*/*").await;
-        assert_eq!((res.status(), res.text()), (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404}"#));
+        assert_eq!((res.status(), res.text()), (StatusCode::NOT_FOUND, r#"{"title":"no item nope","status":404}"#));
     }
 
     #[tokio::test]
