@@ -1417,11 +1417,9 @@ async fn planned_write_codes_answers_failures_and_refusals_from_held_lines() {
         })
     };
     let native = Served::start(app(), true).await;
-    let eager = Served::start(
-        app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
-        true,
-    )
-    .await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
     let zstd = cfg!(feature = "compress").then_some("zstd");
     // The offer, and its coding up to 16 KiB and past it.
     let offers = [
