@@ -1,0 +1,80 @@
+{
+  "plan": 2,
+  "name": "stale-windows",
+  "base": "05610297796ba6b354668eb8fcca7d5891686744",
+  "head": "37f617f4d43493bbff0a12fdd1063e76fdb463c8",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "kept",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT kept",
+      "declared": "GET /page, a page of about 6 KB the app keeps, given from the kept copy: Public for an hour, whose handler runs once in a start and would answer 500 a second time, so every counted answer after the first is the kept copy. A middleware of the probe drops Age, on both sides. Head's kept entry is 368 bytes from 360 and the app's shared state 504 from 488 (kind 3), and this request reads both. No lock, atomic, wake, timer or system call is added to it. Ordinary class (Choice 72): a short nonwaiting GET with no pipelining and no compression.",
+      "request": {
+        "path": "/page",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122211,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "plain",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+      "declared": "GET /private, the same page for one visitor, not kept, with no middleware: the whole of a page's request. Head's shared state, which every request reads, is 504 bytes from 488 (kind 3); this request keeps nothing and is given nothing kept. Ordinary class (Choice 72): a short nonwaiting GET with no pipelining and no compression.",
+      "request": {
+        "path": "/private",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122212,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
