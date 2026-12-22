@@ -1,0 +1,1 @@
+- An answer to a request that accepts compression, as nearly every browser's does, or whose handler reads a `Caller` now takes its fixed security and `Cache-Control` lines as one block made at startup, as other answers do; what is sent is the same. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)

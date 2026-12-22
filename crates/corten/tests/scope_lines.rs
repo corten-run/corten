@@ -95,7 +95,6 @@ fn document(text: String) -> impl corten::Document {
     }
 }
 
-
 async fn home(req: Req) -> HtmlResult {
     req.page(document("home ".repeat(400)))
 }

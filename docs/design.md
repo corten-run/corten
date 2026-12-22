@@ -3339,17 +3339,17 @@ rules something out.
     `Stack::of` and `Stack::staged` (a scope's stack, and the ordinary stages a declined planned
     read or write takes) and
     `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
-    `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
+    `Layer::secure`, which `At::run` calls (method, status, submit key, and a caller read where the
+    scope has no default `Cache-Control`),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
-    `GET` or `POST`, a request that accepts a coding (with compression built in, one it
-    negotiates; without it, any coding but identity the request names at a positive weight, a
-    wildcard included), a status other than `200`, a request marked personal or that drew a
+    `GET` or `POST`, a status other than `200`, a request that drew a
     submit key, an answer with a cache mark, a header map that before the policy is added holds
     anything but nothing, one `Content-Type` value, or one `Content-Type` value and then one
     `Vary` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
-    complete header map; the check for a lost deferred policy runs only in debug and test builds.
+    complete header map; the writer's check for a lost deferred policy runs only in debug and test
+    builds, and in every build the last stage puts the block on the body it sends (below).
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
     `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
@@ -3358,8 +3358,8 @@ rules something out.
     the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
     `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
     a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
-    action, not data) that names no tag and accepts no coding, from a route whose scope is fixed,
-    outside `corten dev`, under the same status, nonce, personal and submit-key checks
+    action, not data) that names no tag, from a route whose scope is fixed,
+    outside `corten dev`, under the same status, nonce, caller and submit-key checks
     (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
     `Applied::document` give that answer, compiled once from a representative of it by
     `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
@@ -3371,8 +3371,8 @@ rules something out.
     and invalidation is not measured.
     `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
     bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
-    each answer it takes and each it leaves (a `HEAD`, a `304` and a stale tag, a coding offered,
-    each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    each answer it takes (a coding offered and a caller's page among them) and each it leaves (a
+    `HEAD`, a `304` and a stale tag, each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
     a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
     page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
     compiled lines to the two stages' and each refusal to an untouched answer.
@@ -3393,7 +3393,7 @@ rules something out.
     connection that closes: 1,740 of its 20,312 instructions, measured once the change was made). So
     a page scope's answer the pass takes (`Applied::ready`) now writes the scope's lines
     before `Cache-Control` from one block too (`Wire::lines`, the same compile as an API's):
-    under the API's gate (the native server, no coding offered, a `200`, no caller read or submit
+    under the API's gate (the native server, a `200`, no submit
     key drawn, a plain whole buffered body), but on a `GET` alone where an API's also takes a
     `POST`, and on a request that names no tag, as for the document, so a `304` and its tag are
     made from the whole map. The pass already leaves to the stages a request that took its
@@ -3405,7 +3405,7 @@ rules something out.
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` compares the native wire
     bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
     uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
-    it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`, a coding offered,
+    it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`,
     a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken).
     Until 2026-12-21 both blocks left the scope's `Cache-Control` to the map, for compression to
     read and to say where the writer puts the block. Neither holds for an answer that brings its
@@ -3439,6 +3439,37 @@ rules something out.
     reads its route's status, type, challenges and `Retry-After`.
     `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
     it in the block.
+    Until 2026-12-22 no answer to a request that offers a coding took a block, so almost no
+    browser's did, and none whose handler read a `Caller`. Nothing recorded why; the code gave
+    three reasons, and one of them held. An event stream's held answer that is coded is sent as a
+    new body, the coded stream, and the block was in the old one: the answer would have gone out
+    without its scope's CSP, `nosniff` and `private, no-cache`, with only a debug build to notice.
+    So the block an answer takes is now kept beside it as well (`security::Owed`), and the one
+    way out of the stages puts it on whatever body the answer has by then (`Owed::on`,
+    `Body::keep_policy`): a stage can replace or empty a body and need know nothing of the
+    block, and one added later is covered as well. `Owed` is `#[must_use]`, so dropping it
+    unread is a warning, which CI refuses. The two places after the stages that empty a body (a
+    `HEAD` or `CONNECT` in the router's last step, a switched connection's) pass the block on
+    too (`Body::replace`). The other two reasons did not hold. Any other answer is coded in
+    place, in the body that has the block, and compression reads what the scope's lines say of
+    coding from startup, as above; a page scope's answer to such a request is given a tag, which
+    none of the scope's lines is part of, and can become a `304` only where the request names
+    one, which still leaves it to the stages. And a block holds nothing of who asked: it is
+    compiled at startup, its `Cache-Control` is the `private, no-cache` a caller's answer has to
+    have, and a scope without that default (`Policy::without_default_cache_control`) still leaves
+    a caller's answer to the stages, which make it private. The mark `cache::Personal` such an
+    answer had in its extensions is for an app that relays it inline, which the native server's
+    router never is.
+    `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` (`crates/corten/tests/scope_lines.rs`)
+    compares the bytes an app sends with those it sends behind a layer, which turns every block
+    off: text, JSON, pages and held event streams, on an API and on page scopes, held empty
+    bodies, signed in, refused, expired and with a `Set-Cookie`, under nine `Accept-Encoding`
+    values, `GET` and `HEAD`, HTTP/1.1 and HTTP/1.0, with and without a tag named. It reads only
+    what is sent, so it holds in a release build too, where the writer's check is not compiled,
+    and it fails on the lost block above. Two more tests there send two callers' requests on one
+    connection and on two workers, and
+    `an_answer_to_a_coding_offer_is_identical_with_and_without_a_block` holds which coded answers
+    take a block.
     The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
@@ -4170,8 +4201,22 @@ rules something out.
     answer with no header, to which `cache::settle` adds `private, no-cache` or, under
     `Policy::without_default_cache_control`, nothing);
     reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
-    and tag stages do not run for it, a scope that names origins has no block, compression is given
-    `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
+    stage does not run for it, the tag stage and compression are given what it says
+    (`cache::BesideATag`, `compress::BesideCoding`), a scope that names origins has no block, and an
+    outer layer, access logging or `corten dev` turns every block off);
+    measured (a coding offer's answer and a caller's given their scope's block, `bench/request-cost`,
+    a local count of one window of 1,000, `901a58f8c7` against `b0083ac19a`, Callgrind 3.26.0,
+    native HTTP/1.1: `page-browser` 208,573 to 205,765 instructions a request, 2,808 fewer,
+    `text-browser` 2,174 fewer (9.9%), `get-browser` 1,759 fewer (9.1%) and `page-caller-browser`,
+    a signed-in page, 2,978 fewer. An answer that took its block before pays for `Owed` and the
+    last step: `get` 31 more (0.27%), `text` 26, `json` 27 and `page` 41 (0.15%). `page-304-browser`
+    pays 39 (0.06%) and `page-public` 9; planned and unstaged answers none. In 32 cases the kit does
+    not have (tags named, `HEAD`, errors, held event streams, callers' text) the largest rise is 51
+    instructions, 0.22%, a short text to a request that names a tag; every answer was the same but
+    for the build's shell key. The stage's future is 1,992 bytes and the handler's 664, as before);
+    measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
+    `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` fails on a held event stream sent
+    with gzip, whose head has none of its scope's lines);
     measured (compression's `Vary` in the block, `bench/request-cost`, `c20f3f19c5` against
     `9419d17454`,
     [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50944770637/job/157289159332),
@@ -4401,6 +4446,11 @@ rules something out.
     scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
     that says `no-transform` would have to stay in the map for compression), or if `get` saves
     fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
+    Revisit the block of an answer to a coding offer or of a caller's if a scope's lines come to
+    say anything of the request or of who asked, if a scope can have a `Cache-Control` other than
+    Corten's default, if a stage comes to send an answer by a way out of
+    `At::run_offered` other than its last line, or if `page-browser` saves fewer than about 1,000
+    instructions a request by it (2,808 at `901a58f8c7`, Stands on).
     Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
     `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
     to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
@@ -4422,7 +4472,11 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-22, a write that offers a coding, at `c1a4a3c0c6`, by
+    Last checked: 2026-12-22, a coding offer's answer and a caller's given their scope's block, at
+    `901a58f8c7` against `b0083ac19a`: the local counts above, the four comparisons of what is
+    sent with and without blocks named there, in debug and release builds, and the same
+    comparison passing on `b0083ac19a` and on the release before, `7ac04ffbc3`;
+    2026-12-22, a write that offers a coding, at `c1a4a3c0c6`, by
     `planned_json_write_wire_matches_the_layered_service`,
     `planned_json_write_coding_offer_codes_a_long_answer`,
     `planned_text_write_coding_offers_code_long_string_and_bytes_answers` and

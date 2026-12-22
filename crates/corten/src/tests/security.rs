@@ -2780,7 +2780,8 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     let uncoded = "GET /closed/uncoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
-    let events_coded = "GET /closed/events-held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n";
+    let events_coded =
+        "GET /closed/events-held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2967,8 +2968,18 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
             ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), page),
             ("a coding refused", get("/big", "Accept-Encoding: gzip;q=0\r\n"), Some(ok), page),
-            ("a coding offered and a stale If-None-Match", get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: \"a\"\r\n"), Some(ok), 0),
-            ("a coding offered and If-None-Match: *", get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: *\r\n"), Some(&[304]), 0),
+            (
+                "a coding offered and a stale If-None-Match",
+                get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: \"a\"\r\n"),
+                Some(ok),
+                0,
+            ),
+            (
+                "a coding offered and If-None-Match: *",
+                get("/big", "Accept-Encoding: gzip\r\nIf-None-Match: *\r\n"),
+                Some(&[304]),
+                0,
+            ),
             ("a caller's page", get("/mine", "Viewer: Pat\r\n"), Some(ok), page),
             ("a caller's page, a coding offered", get("/mine", "Viewer: Pat\r\nAccept-Encoding: gzip\r\n"), Some(ok), page),
             ("a refused caller, a coding offered", get("/mine", "Accept-Encoding: gzip\r\n"), Some(&[303]), 0),
