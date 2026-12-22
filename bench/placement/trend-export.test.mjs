@@ -78,7 +78,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/4.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/5.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
@@ -212,9 +212,22 @@ for (const source of ["crates/corten/src/tests/mcp_apps.rs", "crates/corten/src/
   });
 }
 
-test("the same address in an unlisted source file still refuses", t => {
-  const loopback = [127, 0, 0, 1].join(".");
-  setup(t, { "run/check-plain/work/crates/corten/src/tests/other.rs": `bind("${loopback}:0")\n` }).refuse(/unscreened address/);
+test("an unlisted source file that serves on loopback is exported as it is", t => {
+  const path = "run/check-plain/work/crates/corten/tests/other.rs", text = `bind("${[127, 0, 0, 1].join(".")}:0")\n`;
+  const { get, run } = setup(t, { [path]: text });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(get("out/export/" + name + "/" + path), text);
+});
+
+for (const [label, bytes] of [["another address", [203, 0, 113, 7]], ["an address that ends as loopback does", [1127, 0, 0, 1]]]) {
+  test(label + " in an unlisted source file still refuses", t => {
+    setup(t, { "run/check-plain/work/crates/corten/tests/other.rs": `bind("${bytes.join(".")}:0")\n` }).refuse(/unscreened address/);
+  });
+}
+
+test("loopback in a receipt that is not edited still refuses", t => {
+  setup(t, { "run/plain-pilot/results/report.md": [127, 0, 0, 1].join(".") + "\n" }).refuse(/unscreened address/);
 });
 
 test("a UTF-16 receipt is withheld as opaque, not read as text", t => {
