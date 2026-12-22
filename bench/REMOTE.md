@@ -27,7 +27,7 @@ runner arguments.
 | `fullstack-browser` | `fullstack-browser/run.mjs` | c-8 | 8 h |
 | `mixed-production` | `mixed-production/run.mjs` | c-8 | 8 h |
 | `hardening` | `hardening/run.mjs` | c-8 | 6 h |
-| `live-delivery` | `live/run.mjs` (native mode) | c-8 | 4 h |
+| `live-delivery` | `live/run.mjs` | c-8 | 4 h |
 | `recoverable-live` | `recoverable-live/run.mjs` | c-8 | 4 h |
 | `client-heavy` | `client-heavy/run.mjs` | c-8 | 3 h |
 
@@ -41,9 +41,8 @@ For Catalog commits predating `c32-generator-v1` support, pass `--size c-16`.
 The script uploads committed files and a shallow Git directory so the native
 runners see the real commit, not a synthetic commit. Use only source and runner
 arguments you trust: the job runs as root on a disposable host. Arguments after
-`--` go to the native runner. Every group runs its full timed comparison:
-Mixed and both Live groups get `--measure`, and Live Delivery uses the
-`native-feed` profile so the Corten port is included. Client Heavy uses the
+`--` go to the native runner. Every group runs its full comparison:
+Mixed gets `--measure`, and Client Heavy uses the
 `client-heavy-comparison-v1` profile.
 
 Mixed pins the app to CPU 1, the upstream to CPUs 2–3, and the load generator
@@ -57,7 +56,7 @@ connections. After cloud-init the
 guest reloads SSH with keepalives so it can close connections whose clients
 stop responding. This applies to connections accepted after the reload, not
 to those already open during startup. Before installing Docker, Fullstack Browser,
-Live Delivery, Recoverable Live and Client Heavy hosts set
+Recoverable Live and Client Heavy hosts set
 `net.ipv6.conf.default.disable_ipv6=1`, so container network interfaces get no
 IPv6 link-local address. Removing a container deletes its address, and Chromium
 can treat that as a network change and abort requests in flight about two

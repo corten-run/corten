@@ -143,8 +143,6 @@ node bench/live/apps/topcoat/test/edges.mjs http://127.0.0.1:8080
 node bench/live/apps/topcoat/test/http.mjs http://127.0.0.1:8080
 node bench/live/apps/topcoat/test/browser.mjs http://127.0.0.1:8080 bounded
 node bench/live/apps/topcoat/test/browser.mjs http://127.0.0.1:8080 native-feed
-node bench/live/apps/topcoat/test/browser.mjs http://127.0.0.1:8080 bounded normal,slow-reader live-delivery
-node bench/live/apps/topcoat/test/browser.mjs http://127.0.0.1:8080 native-feed normal,slow-reader live-delivery
 ```
 
 Optional `LIVE_EVIDENCE` writes compressed actual native frames, HTTP bodies,

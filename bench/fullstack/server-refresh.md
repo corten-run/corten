@@ -523,8 +523,8 @@ benchmark host: catalog fixture and API checks for Spring, Rails and Phoenix (50
 and 120 page checks per source), marketplace fixture and API checks for the same three (500
 records, 264 page checks and 12 profiles per source), [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for each against
 Corten, the Rails app's 13 tests (203 assertions) on Ruby 4.0.10, Spring's 19 Maven tests on
-Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, bounded live-delivery parity for the
-live Gin, Rails and Phoenix apps (2 of 2 journeys each, verified by `bench/live/verify.mjs`),
+Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, the former live-delivery journeys for the
+live Gin, Rails and Phoenix apps (2 of 2 each; that group is now a load test),
 recoverable-live parity for live Rails and Phoenix (6 of 6 each), the live Rails store test
 (12 runs) and Phoenix store test (14), and `node --test` over `bench/live` and the
 workloads live and deployments suites. The Phoenix catalog image first failed to build when
@@ -532,7 +532,7 @@ ex_cldr could not reach `raw.githubusercontent.com` for the German locale; the s
 passed on the next attempt. `mix format --check-formatted` reports seven unformatted files
 in the fullstack Phoenix app, the same seven at the commit before this change. After Rack
 moved to 3.2.9: [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for Rails and Phoenix, catalog and marketplace fixture and API
-checks for Rails, Phoenix and Nuxt (the same counts as above), live-delivery (2 of 2) and
+checks for Rails, Phoenix and Nuxt (the same counts as above), the former live-delivery (2 of 2) and
 recoverable-live (6 of 6) parity for live Rails and Phoenix, the fullstack Rails tests (13
 runs, 203 assertions) and the live Rails store test (12 runs) all passed.
 

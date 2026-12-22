@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 
 export const liveStateSchema = "live-keyed-state/v1";
 export const liveCaptureSchema = "live-application-capture/v1";
-export const liveContracts = Object.freeze({
-  "live-delivery": "live-delivery/v1",
-  "recoverable-live": "recoverable-live/v1",
-});
+export const liveContracts = Object.freeze({ "recoverable-live": "recoverable-live/v1" });
 
 const integer = (n, name, min = 0) => assert.ok(Number.isSafeInteger(n) && n >= min, `${name}: invalid integer`);
 const duration = (n, name) => assert.ok(Number.isFinite(n) && n > 0, `${name}: positive finite duration required`);
@@ -86,8 +83,7 @@ export function validateLiveCapture(workload, capture, settings, normalize = (re
   assert.deepEqual(workload, createLiveWorkload(workload), "workload must match versioned deterministic fixture");
   const { group, scenario } = settings;
   assert.ok(Object.hasOwn(liveContracts, group), "unknown live group");
-  const scenarios = group === "live-delivery" ? ["normal", "slow-reader"]
-    : ["normal", "disconnect", "missed-updates", "expired-cursor", "gap", "slow-reader"];
+  const scenarios = ["normal", "disconnect", "missed-updates", "expired-cursor", "gap", "slow-reader"];
   assert.ok(scenarios.includes(scenario), "unknown live scenario");
   integer(settings.queueLimit, "queueLimit"); integer(settings.historyLimit, "historyLimit");
   for (const k of ["maxRecoveryMs", "maxCleanupMs", "cleanupObservationMs", "maxSlowMs", "maxPublishLagMs"]) duration(settings[k], k);

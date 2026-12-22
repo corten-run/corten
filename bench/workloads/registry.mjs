@@ -47,9 +47,9 @@ export const groups = freeze({
   "client-heavy": group("Client-heavy screens", ["react", "vue"], ["solid", "svelte", "remix"],
     ["equal-loaded-keyed-rows", "dashboard-mutations", "sort-filter-selection", "no-operation-http", "subscription-cleanup", "final-dom"],
     [{ key: "loaded-screen", target: "client" }]),
-  "live-delivery": group("Live delivery", ["aspnet", "express", "phoenix", "rails"], ["gin", "drogon", "leptos"],
-    ["equal-initial-state", "ordered-visible-events", "native-transport", "bounded-slow-client", "browser-correctness", "cleanup"],
-    [{ key: "delivery", target: "live" }]),
+  "live-delivery": group("Live delivery", ["aspnet", "phoenix"], ["gin", "drogon", "leptos"],
+    ["native-transport", "many-clients", "every-update", "ordered-updates", "reconnect-all"],
+    [{ key: "load", target: "live" }, { key: "reconnect", target: "live" }]),
   "recoverable-live": group("Recoverable live application", ["phoenix", "rails", "laravel", "aspnet"], ["leptos", "topcoat"],
     ["equal-initial-state", "disconnect", "gap-detection", "replay-or-resnapshot", "no-duplicate-effects", "final-keyed-state", "bounded-slow-client", "cleanup"],
     [{ key: "recovery", target: "live" }]),
@@ -59,7 +59,6 @@ export const groups = freeze({
 });
 
 export const groupNames = Object.freeze(Object.keys(groups));
-export const liveGroup = (group) => group === "live-delivery" || group === "recoverable-live";
 const runners = Object.freeze({
   "catalog-page": ["bench/catalog/run.mjs", "--group", "catalog-page"],
   "json-api": ["bench/json-api/run.mjs", "--group", "json-api"],
@@ -67,7 +66,7 @@ const runners = Object.freeze({
   "mixed-production": ["bench/mixed-production/run.mjs"],
   "fullstack-browser": ["bench/fullstack-browser/run.mjs"],
   "client-heavy": ["bench/client-heavy/run.mjs"],
-  "live-delivery": ["bench/live/run.mjs", "--group", "live-delivery"],
+  "live-delivery": ["bench/live/run.mjs"],
   "recoverable-live": ["bench/recoverable-live/run.mjs"],
   hardening: ["bench/hardening/run.mjs"],
 });
