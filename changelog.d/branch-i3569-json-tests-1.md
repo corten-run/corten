@@ -1,0 +1,1 @@
+- Without the `compress` feature, an API read that offers a coding, as every browser's `fetch` does, takes the same short path as in a build with it: about 42% fewer instructions for a small JSON read. [#3569 Two planned-read tests fail in builds with JSON but no compression, and CI never runs them there](https://github.com/corten-run/corten/issues/3569)

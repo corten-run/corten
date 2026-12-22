@@ -2731,8 +2731,8 @@ rules something out.
     `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Cookie`,
     `Authorization`, `Accept` of `*/*` or `application/json` (for a text read too, since the
     staged API path does not read `Accept`),
-    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding`: any
-    offer with `compress`, `identity` alone without it. Every occurrence must pass. The API does
+    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding` with any
+    offer. Every occurrence must pass. The API does
     not choose a page mode, language, or kept answer, it has no allowed origins, the same-origin
     check is for writes, and nothing reads the request's cache directives or client hints here.
     Only `ClientIp` reads `X-Forwarded-For`, and the handler cannot take it. The native parser has
@@ -2744,8 +2744,15 @@ rules something out.
     is given is kept for another, and an answer that does depend on who asks comes from a handler
     that reads a `Caller`, which takes the stages. A proxy's credentials, `Origin`, validators,
     ranges, framing fields, upgrades and unknown fields (an `X-Api-Key` among them, which only an
-    app's own caller reads) go through the ordinary stages, as do encoding offers other than
-    `identity` without `compress`.
+    app's own caller reads) go through the ordinary stages. Without `compress` every offer is
+    answered uncoded on either path, so the plan takes any there too. It took `identity` alone,
+    which left every browser's and Node `fetch` read to the stages: with `bench/request-cost`'s
+    probe built without `compress` (Callgrind, rustc 1.100.1, medians of three counts of each
+    build, `50dc44bb26` against `2df2e2bb5a`), `json-read-browser` goes from 20,132 to 11,715
+    instructions a request and `json-read-node` from 17,210 to 10,143, each from 8 allocations to
+    3; `json-read-identity` reads 207 fewer, since its value is no longer read again; and
+    `json-read-host`, `json-read-curl`, `json-read-node-apikey`, `json-write-browser` and `get`
+    are within 1.
 
     The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
     followed by Corten's own `Json<T>`, `String` or `Bytes`, answered with buffered `Json<T>` or
@@ -2862,7 +2869,7 @@ rules something out.
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
     `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
     staged because the plan is for ordinary HTTP/1.1 reads. A proxy that passes the browser's
-    or Node `fetch`'s default coding offer keeps the read planned with `compress`; one that adds
+    or Node `fetch`'s default coding offer keeps the read planned; one that adds
     `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` leaves it staged because those names
     are not on the closed list. `Host`, not a forwarding field, still determines whether Corten
     serves the request.
@@ -2884,8 +2891,8 @@ rules something out.
     request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already matches
     each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
     `http` gives the rest, and it classes the name there as the plan's one list does
-    (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
-    without `compress`, `Accept-Encoding` have values to read. The head's read gives the classes,
+    (`PlannedRead::names`): a name outside the list declines, and `Accept` and `Connection`
+    have values to read. The head's read gives the classes,
     with a mark that it read the head, beside the request it made, and the connection notes them
     in a thread-local only through the guard it holds for its call of the service with that
     request, which clears the note once the call returns or unwinds; a refused head makes no
@@ -2999,9 +3006,8 @@ rules something out.
     elsewhere) among them.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
-    Only after every name passes are the values of `Accept` and `Connection` (and, without
-    `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
-    before any value lookup.
+    Only after every name passes are the values of `Accept` and `Connection` read, every line of
+    each, so a name outside the list declines before any value lookup.
     In the scan, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are refused, and
     `Cookie` and `Authorization` admitted, on the standard name's tag without reading its
     spelling; `If-Match`,
@@ -4164,6 +4170,8 @@ rules something out.
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
+    measured (a coding offer planned in a build without `compress`, given with the admission rules
+    above);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
@@ -4436,6 +4444,9 @@ rules something out.
     `planned_read_future_sizes` read 1,736 to 1,400 for the stage and 128 to 80 for the
     handler in both profiles. Both tests still use one request as their margin. These are
     smaller layouts, not a speed claim;
+    2026-12-21, a read that offers a coding in a build without `compress`, planned, at `50dc44bb26`
+    against `2df2e2bb5a` (the counts with the admission rules above), and its wire tests against
+    the stages with `json` alone;
     2026-12-16, the short header reads and response reservations at `689ea063a4`
     against `ec34035b22` with the same lock (Request Cost on x86-64 Linux, rustc 1.100.1,
     Callgrind 3.24.0, median of three 1,000-request windows, one allocation window).
@@ -9477,6 +9488,53 @@ rules something out.
     route outside it matched is the API's (`Scopes::foreign`, the stages' check), so neither names
     a route. Disabled dispatch has no recording branch, additional caller or logging index.
 
+    The request a route tool's call sends its route ([Choice 95](#choice-route-tools)) reaches it
+    inside the log, so no line names it, and a `DELETE` an agent makes would be read only as a `POST`
+    to the endpoint, as a `tools/list` is
+    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)).
+    With the switch on, that request writes an `INFO` event with target `corten::access::tool`: the
+    tool, and the method, path, route and status it reached, with the time to the route's answer.
+    A call that ends before the route answers (the endpoint's own deadline, a client that left)
+    writes it without a status, where a client's dropped request writes no line: the MCP request
+    may still be answered and logged as a `503`, and the route may have done its work, which
+    nothing else in the log would say. Where an API's prefix holds the path and the API answers
+    in the route's place, it names no route, as the line does.
+
+    It is a target of its own because the call is no client request: who counts `corten::access`
+    events still counts those alone, and a filter on `corten::access`, which a subscriber reads as
+    a prefix, takes both or turns both off. It is not fields on the MCP request's line, which would
+    need the endpoint to hand them out through the stages and the app's layers, on every request
+    with the switch on, and which would put a second status and path beside the ones the line is
+    about. It gives no size, since the route's answer is read into the tool's
+    result, and names no caller, as a line names none. A closure tool's call sends no request, so it
+    writes none: what a closure did is the app's to log. With the switch off a call makes one test.
+
+    Counted on 2026-12-21 (`tests::cache::what_an_mcp_call_costs`, whose `MCP_ACCESS` turns the
+    switch on; release build, rustc 1.100.1, Callgrind with jemalloc preloaded, (1,200 requests
+    minus 200) / 1,000, medians of three runs of each build in alternating order). "Before" is
+    `9c8dc5d90d`, the `main` this change was merged with, given this change's `log.rs` and
+    `tests/cache.rs` so that it has the same counter; "after" is `e4a0955de8`. Instructions a
+    request:
+
+    | Case | Access event | Before | After | Change |
+    | --- | --- | ---: | ---: | ---: |
+    | Closure tool's call | Off | 24,353.5 | 24,353.5 | 0 |
+    | `tools/list` | Off | 60,895.6 | 60,895.5 | 0 |
+    | Route tool's call, a `GET` | Off | 34,504.6 | 34,545.7 | +41 |
+    | Route tool's call, a JSON write | Off | 39,682.5 | 39,721.6 | +39 |
+    | Route tool's call, a `GET` | Accepting | 35,624.8 | 36,633.0 | +1,008 |
+    | Route tool's call, a JSON write | Accepting | 40,805.0 | 41,783.9 | +979 |
+    | Route tool's call, a `GET` | Formatted | 40,839.8 | 47,461.2 | +6,621 |
+    | Route tool's call, a JSON write | Formatted | 46,027.8 | 52,721.2 | +6,693 |
+
+    With the switch off a route tool's call costs about 41 instructions more (0.12%) and allocates
+    nothing more, and a call that is no route tool's costs nothing more. With it on, the event
+    costs about 1,000 and 2 allocations before a subscriber formats it, and about 6,700 with
+    Corten's own. No case of the Request Cost kit sends an MCP message, so CONTRIBUTING asks for
+    cycles; by the maintainer's rule that a tiny change in instructions needs no cycle reading,
+    applied here on 2026-12-21, the 41 are accepted on the count, and what they cost in cycles is
+    not known.
+
     Measured with CONTRIBUTING's request-path count (release build, Callgrind 3.19, (1,200
     requests minus 200) / 1,000, three runs in alternating order;
     `log::tests::what_an_access_request_costs`, an unlayered app answering through `oneshot` with
@@ -9564,7 +9622,11 @@ rules something out.
     `access_logging_counts_the_final_status_once` at `74fa66f5e` compared the access event to
     the wire for a committed 101 and each own-connection replacement (400, 500 and 501);
     2026-11-29, the original access-cost test repeated at `0a90cf296`, `3996135e7`, `c4bc4b1cd`
-    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`.
+    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`; 2026-12-21, a
+    route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
+    API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
+    `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
+    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -18695,8 +18757,9 @@ rules something out.
     authorization, since it says what the request is, not who sent it.
 
     The call runs inside the app's tower layers and access log, which have seen the MCP request, not through them again, so the
-    access log has no line for the route's request, only the MCP request's `POST`
-    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)). This is a decision with a
+    access log has no line for the route's request, only the MCP request's `POST`: with the log on the
+    call writes an event of its own instead, under a target of its own
+    ([Choice 61](#choice-access-logs)). This is a decision with a
     security consequence: an `App::layer` that decides by path or method saw only a `POST` to the
     endpoint's path and never decides for the call, so a route is reached past a layer's check
     written for it. Layers are not run again because a layer is a tower `Service` the app puts

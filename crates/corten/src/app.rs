@@ -1271,6 +1271,12 @@ impl<M: Middleware> App<M> {
     /// (the final body's known size, or `"stream"`), and `duration` (time to the finished
     /// response, not time to send its body). Uses the app's tracing subscriber, including
     /// Corten's default one under `serve`; no subscriber is installed by `router` or `test`.
+    ///
+    /// The request a route tool's call sends its route (`agent::Tools::from_route`) is no client
+    /// request, so it writes an `INFO` event with target `corten::access::tool` instead, with
+    /// fields `tool`, `method`, `path`, `route`, `status` and `duration`, before the line of the
+    /// MCP request that asked for it. A call the endpoint's own deadline or a client that left ends
+    /// before the route answers has no `status`: the route may have done its work.
     pub fn access_log(mut self, enabled: bool) -> Self {
         self.access_log = enabled;
         self
@@ -2471,6 +2477,10 @@ impl<M: Middleware> App<M> {
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
             table = table.telling();
+        }
+        #[cfg(feature = "agent")]
+        if self.access_log {
+            table = table.logging_calls(scopes.clone());
         }
         // An app whose areas and APIs have no middleware of their own runs the app's alone.
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
@@ -5098,10 +5108,11 @@ impl PlannedRead {
 
     /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
     pub(crate) const DECLINES: u8 = 1;
-    /// One whose values it reads: `Accept`, `Connection` and, without compression,
-    /// `Accept-Encoding`.
+    /// One whose values it reads: `Accept` and `Connection`.
     const ACCEPT: u8 = 2;
     const CONNECTION: u8 = 4;
+    /// `Accept-Encoding`, whose values only the write's own scan reads
+    /// ([`PlannedWrite::accepts_fields`]): [`Self::names`] never gives it.
     const ENCODING: u8 = 8;
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
@@ -5143,7 +5154,7 @@ impl PlannedRead {
             && self.host.here_with_line(req)
     }
 
-    const VALUED: u8 = Self::ACCEPT | Self::CONNECTION | Self::ENCODING;
+    const VALUED: u8 = Self::ACCEPT | Self::CONNECTION;
 
     /// Inlined into the planned method, as is `names`: a call of its own saved more
     /// registers than a declined read's scan of a few names costs.
@@ -5170,9 +5181,9 @@ impl PlannedRead {
     /// handler cannot read them, and no stage answers a buffered answer with no `Cache` mark
     /// differently for them, so the plan's fields, which hold no decision about who asks, are the
     /// stages' for every caller and for none.
-    /// HeaderName classifies standard names already and lowercases the rest. With compression
-    /// the stages have already negotiated the offer and the writer applies its winner, so any
-    /// offer is admitted unread. Without it, only identity is.
+    /// HeaderName classifies standard names already and lowercases the rest. Any coding offer is
+    /// admitted unread: with compression the stages have already negotiated it and the writer
+    /// applies its winner, and without it the stages answer every offer as identity too.
     #[inline(always)]
     pub(crate) fn names(name: &http::HeaderName) -> u8 {
         match *name {
@@ -5183,11 +5194,8 @@ impl PlannedRead {
             | header::PRAGMA
             | header::REFERER
             | header::COOKIE
-            | header::AUTHORIZATION => 0,
-            #[cfg(feature = "compress-rust")]
-            header::ACCEPT_ENCODING => 0,
-            #[cfg(not(feature = "compress-rust"))]
-            header::ACCEPT_ENCODING => Self::ENCODING,
+            | header::AUTHORIZATION
+            | header::ACCEPT_ENCODING => 0,
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
             // A write's own fields, which only a read declines.
@@ -5467,9 +5475,8 @@ impl PlannedWrite {
     /// values of `Accept` and `Connection` are read, when the request has them.
     #[inline(always)]
     pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
-        const VALUED: u8 = PlannedRead::ACCEPT | PlannedRead::CONNECTION;
         names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
-            && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
+            && (names & PlannedRead::VALUED == 0 || PlannedRead::accepts_valued(headers, names & PlannedRead::VALUED))
     }
 
     /// The planned answer to the request `req` holds, borrowed as [`PlannedRead::run`] borrows it.
