@@ -3464,10 +3464,12 @@ rules something out.
     compares the bytes an app sends with those it sends behind a layer, which turns every block
     off: text, JSON, pages and held event streams, on an API and on page scopes, held empty
     bodies, signed in, refused, expired and with a `Set-Cookie`, under nine `Accept-Encoding`
-    values, `GET` and `HEAD`, HTTP/1.1 and HTTP/1.0, with and without a tag named. It reads only
+    values, `GET` and `HEAD` over HTTP/1.1 and HTTP/1.0 and `POST` over HTTP/1.1, with and
+    without a tag named, and failures, unknown URLs and a refused method too. It reads only
     what is sent, so it holds in a release build too, where the writer's check is not compiled,
-    and it fails on the lost block above. Two more tests there send two callers' requests on one
-    connection and on two workers, and
+    and it fails on the lost block above. The other tests there compare a file's answers (`200`,
+    `206`, `304`, `412` and `416`) and send two callers' requests on one connection and on two
+    workers, and
     `an_answer_to_a_coding_offer_is_identical_with_and_without_a_block` holds which coded answers
     take a block.
     The pass leaves to the stages every answer they would treat differently (one with a header that
@@ -4209,10 +4211,11 @@ rules something out.
     native HTTP/1.1: `page-browser` 208,573 to 205,765 instructions a request, 2,808 fewer,
     `text-browser` 2,174 fewer (9.9%), `get-browser` 1,759 fewer (9.1%) and `page-caller-browser`,
     a signed-in page, 2,978 fewer. An answer that took its block before pays for `Owed` and the
-    last step: `get` 31 more (0.27%), `text` 26, `json` 27 and `page` 41 (0.15%). `page-304-browser`
+    last step: `get` 31 more (0.26%), `text` 26, `json` 26 and `page` 41 (0.15%). `page-304-browser`
     pays 39 (0.06%) and `page-public` 9; planned and unstaged answers none. In 32 cases the kit does
-    not have (tags named, `HEAD`, errors, held event streams, callers' text) the largest rise is 51
-    instructions, 0.22%, a short text to a request that names a tag; every answer was the same but
+    not have (tags named, `HEAD`, errors, held event streams, callers' text) the largest rise is
+    0.25%, 29 instructions of an API's short text, and the most instructions are 86, 0.04% of a
+    `HEAD` of a page that offers a coding; every answer was the same but
     for the build's shell key. The stage's future is 1,992 bytes and the handler's 664, as before);
     measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
     `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` fails on a held event stream sent
@@ -4473,7 +4476,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-22, a coding offer's answer and a caller's given their scope's block, at
-    `901a58f8c7` against `b0083ac19a`: the local counts above, the four comparisons of what is
+    `901a58f8c7` against `b0083ac19a`: the local counts above, the comparisons of what is
     sent with and without blocks named there, in debug and release builds, and the same
     comparison passing on `b0083ac19a` and on the release before, `7ac04ffbc3`;
     2026-12-22, a write that offers a coding, at `c1a4a3c0c6`, by
