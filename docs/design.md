@@ -19043,9 +19043,8 @@ rules something out.
     optimized route was 283,403 and 107. The old route's inclusive `IgnoredAny::ignore_value`
     validity parse was 147,445,200 instructions over 1,200 calls (122,871 per call); it was absent
     from the optimized profile. The mark is a reserved value in the existing policy slot, so the
-    ordinary whole body keeps its existing box size. `String::from_utf8` stayed at about 6,137,300 instructions per
-    1,200 calls, and the route stages, middleware, JSON writer and `reply_raw` remained. The
-    This saves about 122,475 instructions, or 91.3% of the former route overhead, but leaves the
+    ordinary whole body keeps its existing box size; the route stages, middleware, JSON writer
+    and `reply_raw` remained. This saves about 122,475 instructions, or 91.3% of the former route overhead, but leaves the
     route 4.31% dearer and 17 allocations dearer than the closure. A replacement or wrapper
     remains unmarked and is still parsed.
     `Raw` carries the same mark because `Raw::new` validates its JSON before accepting it.
