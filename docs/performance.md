@@ -537,10 +537,9 @@ templates. It still formats prices per request where some others use stored stri
 page improvement is therefore not a like-for-like rendering speedup. JavaScript got worse,
 13,187 to 14,392 gzip bytes (+9.1%); no other Corten regression crosses the thresholds.
 Requests a second compare only within a round, since droplets of one size differ; instruction
-counts compare across rounds. Pushing live updates
-was measured by the retired bench/live price stream ([its r3 table](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/README.md#L365),
-kept at the archive commit): at 10,000 open connections on one core, only
-Corten and Leptos delivered all 100,000 messages a second.
+counts compare across rounds. Pushing live updates to 1,000 and 10,000 clients is
+[Live Delivery](../bench/live/README.md)'s own measurement, with its latest table in
+[its report](../bench/results/live-delivery/report.md).
 
 ### Historical CPU and memory per request
 

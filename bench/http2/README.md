@@ -1,5 +1,10 @@
 # HTTP/2 without a proxy
 
+**HTTP/2 stays at the proxy, and an HTTP/2 path in `corten::serve` is not planned** (2026-12-22,
+[#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)).
+[Choice 25](../../docs/design.md#choice-axum-router) says why and what reopens it. This file keeps
+the measurements behind that. The drivers and the probe are retired and linked where they are named.
+
 Decision on 2026-11-13: **option 2 for now**, with option 1 the direction to revisit. Do not
 ship an HTTP/2 feature that silently weakens a security bound. The send stall was measured;
 the idle-watch bug was found by inspection, not by the historical partial-head probe. This does not
@@ -193,19 +198,13 @@ Shipping Corten is unchanged.
 
 ### Follow-up Method
 
-The [standalone probe](probe/Cargo.toml) uses the retained prototype's hyper, h2 and TLS
-versions and Corten's `Body` and `live`, not the shipping connection loop. It retains
-`/events?n=1` and `/quiet` and adds fixture answers for the new controls. The probe is a
-separate Cargo workspace; no feature or dependency is added to Corten.
+The [standalone probe](https://github.com/corten-run/corten/tree/05610297796ba6b354668eb8fcca7d5891686744/bench/http2/probe) used the retained prototype's hyper, h2 and TLS
+versions and Corten's `Body` and `live`, not the shipping connection loop. It kept
+`/events?n=1` and `/quiet` and added fixture answers for the new controls. It was a separate
+Cargo workspace, so no feature or dependency was added to Corten. For a historical run, use the
+source and lockfile from that run's commit.
 
-The probe links the current checkout's Corten. Its registry pins are kept out of
-general dependency refreshes; release version bumps synchronize only the local
-package entries. Update a registry pin here if the linked Corten raises its
-minimum, as it did for the yanked `pin-project-lite` release. For a historical
-run, use the source and lockfile from that run's commit rather than using the
-current probe to attest to past results.
-
-The JavaScript drivers are retired. See the [archived follow-up procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/README.md#running-the-follow-up)
+See the [archived follow-up procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/README.md#running-the-follow-up)
 for the modes, TLS setup, socket buffers and Callgrind controls.
 
 ### Follow-up Results
@@ -467,10 +466,10 @@ These runs are evidence for, not completion of,
 [#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686).
 One parser-free path held both bounds with the socket watch under the 17 original combined
 controls, which passed in every round. The 18th, the socket watch's steady reader control,
-failed 1 of 7 rounds, so the combined evidence is not complete. That issue stays open for
-the remaining probe work: the full combined suite, steady reader included, passing 10
-consecutive rounds with zero failures. Shipping Corten is unchanged. The shipping work is
-tracked in
+failed 1 of 7 rounds, so the combined evidence is not complete, and the work to complete it is
+not planned. A path that ships would need the full combined suite, steady reader included, to
+pass 10 consecutive rounds with zero failures. Shipping Corten is unchanged. It would also need
+the checks listed in
 [#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739):
 shutdown with open streams, reset-flood and resource bounds, decoded-header limits,
 explicit h2 Upgrade refusal with HTTP/1 WebSocket fallback, three-engine TLS smoke, and

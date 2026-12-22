@@ -469,7 +469,7 @@ test("execution actual Docker limits and cleanup receipts", { skip: process.env.
   const s = summary(); s.runId = `mixed-w999-${randomBytes(4).toString("hex")}`;
   s.executionMounts.output = mountSourceHash(folder);
   s.provenance.nativeSource.commit = immutableGit(process.cwd(), ["rev-parse", "HEAD"]).toString().trim();
-  const actualImage = JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0].Id;
+  const actualImage = JSON.parse(await docker(["image", "inspect", "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e"]))[0].Id;
   s.tools.nodeImage = actualImage; s.tools.browserImage = actualImage; s.apps.corten.image.id = actualImage;
   const collector = createExecutionEvidence({ folder, summary: s, docker }), name = `${s.runId}-corten-fixture`, network = `${s.runId}-net`;
   const labels = ["--label", "agent.owner=codex", "--label", `agent.task=${s.runId}`, "--label", `run.corten.mixed-production=${s.runId}`];

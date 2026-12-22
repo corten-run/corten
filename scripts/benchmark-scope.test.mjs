@@ -280,7 +280,7 @@ test("only the Catalog locks for Leptos and Topcoat select their Catalog adapter
   const refresh = ["Cargo.lock", "bench/catalog/corten/Cargo.lock", "bench/fullstack/apps/axum-maud/Cargo.lock",
     "bench/fullstack/apps/leptos/Cargo.lock", "bench/fullstack/apps/topcoat/Cargo.lock",
     "bench/fullstack/server-refresh.md", "bench/live/apps/corten/Cargo.lock", ...liveLocks,
-    "bench/marketplace/corten/Cargo.lock", "bench/nodelay/app/Cargo.lock",
+    "bench/marketplace/corten/Cargo.lock",
     "changelog.d/branch-pin-project-lock-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh),
     { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });
@@ -1373,7 +1373,7 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
   const go = [gin + "go.mod", gin + "go.sum"];
   const fastapiReadme = fastapi + "README.md";
   const djangoGuide = django + "production.md";
-  const liveGin = "bench/live/apps/gin/go.sum";
+  const liveLock = "bench/live/apps/topcoat/Cargo.lock";
   const manifest = astro + "package.json";
   const lock = astro + "package-lock.json";
   const guide = "bench/fullstack/README.md";
@@ -1381,7 +1381,7 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
   const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
   const route = tanstack + "src/routes/index.tsx";
   for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
-  for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveGin]) write(path);
+  for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveLock]) write(path);
   for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/browser/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
@@ -1428,7 +1428,7 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
     [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
     [[python[0], python[2]]], [[python[2], go[0]]], [[go[1], manifest]], [[...pair, python[0]]],
     [[fastapiReadme, refresh]], [[djangoGuide]], [[python[0], djangoGuide]], [[python[2], fastapiReadme]],
-    [[python[0], guide]], [[go[0], djangoGuide]], [[liveGin]], [[go[1], liveGin]],
+    [[python[0], guide]], [[go[0], djangoGuide]], [[liveLock]], [[go[1], liveLock]],
     [[python[0], fastapi + "app/main.py"]], [[python[2], django + "Dockerfile"]],
     [[...go, gin + "unused/go.sum"]], [[go[0]], () => makeExecutable(go[0])],
     [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],

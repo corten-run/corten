@@ -67,8 +67,8 @@ With the native container running, the independent app-local correctness check i
 `node bench/live/apps/rails/test/browser.mjs http://localhost:8080` from the root.
 It exercises all six bounded-profile fault scenarios and strictly checks actual
 DOM/effects against captured raw Action Cable events/snapshots. It is not the
-source-bound shared runner, does not qualify the larger native-feed profile or
-fan-out measurements, and does not claim group readiness. The unit suite includes
+source-bound shared runner, does not qualify the larger native-feed profile,
+and does not claim group readiness. The unit suite includes
 four independent readers, real Turbo template rendering, native HTTP control
 dispatch, expiry, duplicate/gap effects and real bounded queue saturation.
 `node bench/live/apps/rails/test/adversarial.mjs http://localhost:8080` intercepts

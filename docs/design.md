@@ -1294,30 +1294,29 @@ rules something out.
    defaults, its background thread, no decay, `retain:false` or `thp:never`, and none with
    `tcache_max` at 64 KiB or 8 MiB, as on glibc (`bench/fullstack/alloc-faults.mjs`, the server's
    `minflt` over 2,000 requests, three rounds, `results/alloc-faults-br`); with `identity` or zstd
-   jemalloc's defaults, the tuned image and glibc took none (`results/alloc-faults`). That probe's
-   coarse CPU time put a brotli page at 355 to 595 microseconds with those faults and 285 to 350
-   without in one set, but 430 to 580 against 340 to 530 (tuned) and 345 to 465 (glibc) in the
-   other, so it agrees in direction only. On the benchmark item page (`bench/fullstack/ab.mjs`,
-   jemalloc as it comes, tuned, and glibc alternating, three rounds, 300 requests a second for 40
-   seconds, then 64 users, `results/ab-jemalloc-tuned`) the tuned image used 12.4% of its core at
-   300 brotli pages a second (12.0 to 14.4) against 16.8% (15.8 to 18.4) and 17.0% on glibc (16.3
-   to 17.5), and served 3,486 a second at 64 users (2,298 to 3,829) against 2,132 (1,303 to 2,210)
-   and 2,357 (1,908 to 2,470); with `identity` and with a browser's encodings (zstd) their ranges
-   overlapped, except a browser's at 64 users, where glibc's 2,139 to 3,392 sat below both (while in
-   `results/ab-jemalloc` glibc's median, 4,936, was above theirs, 3,607 and 3,454, the ranges
-   overlapping). No image with glibc's tunables went through `ab.mjs`, since none gave a flood's
-   memory back. An earlier set without the thread cache
-   (`results/ab-jemalloc`) had glibc at 3,554 brotli pages a second against 1,720 for jemalloc and
-   1,905 with its background thread. Those rounds ran on Docker Desktop with other work running,
-   where rounds of one image moved by up to 2.4 times at 64 users (glibc with `identity`, 3,490 to
-   8,467) and CPU time at 300 a second by up to 1.9 times (7.8 to 14.5% in `results/ab-jemalloc`),
-   so they show no cost they could see, and a brotli gain that the fault counts explain but whose
-   size they do not settle. Under callgrind the item page took about 83,000 instructions per
-   request with jemalloc and 87,000 with glibc (five runs each, at `547b54ae`). The image grows by
-   1.8 MB (84.1 against 82.3). A `#[global_allocator]` crate in the app would do the same in the
-   program, but it compiles C into every build and binds the app to it outside Docker too; the
-   image's three lines are the app's, which it removes to run on glibc's, and card-market's image
-   has them too
+   jemalloc's defaults, the tuned image and glibc took none (`results/alloc-faults`). On a
+   quiet Linux host the image's settings, with the 512 KiB limit below, are not shown to cost a
+   request more than glibc's allocator. One card-market image of `928ec03291` ran under both, with
+   `LD_PRELOAD` and `MALLOC_CONF` emptied for glibc's, by the protocol of the second declared run
+   below: 200 pairs on the 9,715-byte item page in each encoding, each after glibc's against itself
+   under two labels, and 40 on a page of 32,423 bytes, with a plan written before the run
+   ([#1011 Design Choice 23's jemalloc default rests on one flood run each and CPU rounds on a shared desktop; brotli and glibc's own tunables were never measured](https://github.com/corten-run/corten/issues/1011#issuecomment-7952843491)).
+   User and kernel cycles a request, the image's against glibc's, with one-sided 95% bounds:
+
+   | Page | `Accept-Encoding` | glibc's against itself, each way | Change, median | From | To |
+   |---|---|---|---|---|---|
+   | 9,715 | `identity` | +0.03%, +0.33% | -0.83% | -1.12% | -0.56% |
+   | 9,715 | `gzip, deflate, br, zstd` | +0.16%, +0.39% | -0.28% | -0.49% | +0.13% |
+   | 9,715 | `br` | +0.10%, +0.22% | -0.66% | -0.80% | -0.55% |
+   | 32,423 | `br` | not run | -0.04% | -0.57% | +0.58% |
+   | 32,423 | `gzip, deflate, br, zstd` | not run | -0.19% | -0.58% | +0.35% |
+
+   The short page's bounds are all under the +1% the plan asked. The longer page was read without a
+   comparison of glibc's with itself, so its rows are indicative. User instructions fell by 2.78%,
+   0.65% and 0.43% on the short page. The image grows by 1.8 MB (84.1 against 82.3). A
+   `#[global_allocator]` crate in the app would do the same in the program, but it compiles C into
+   every build and binds the app to it outside Docker too; the image's three lines are the app's,
+   which it removes to run on glibc's, and card-market's image has them too
    ([#886 The template's image runs glibc's allocator, which keeps what a flood of unfinished heads freed; preloading jemalloc gives it back, unmeasured for throughput](https://github.com/corten-run/corten/issues/886)).
 
    The limit was 64 KiB until
@@ -1529,10 +1528,11 @@ rules something out.
    `evidence/thread-cache-1979`, is the receipt as it stood before the diagnostic, the bursts and
    the 512 KiB fault counts with other encodings were run. The second run's receipt is commit
    `431fe209d`, under `evidence/thread-cache-1979-second-trial`: its plan, the one-setting turns
-   looked at before it, the scripts, every log, the readings and the script trial's logs; its
-   parent `5fcf9d73b`, under `evidence/thread-cache-1979-second`, is that receipt before the
-   trial's logs were added. The third run's is commit `e3cdc9658`, under
-   `evidence/thread-cache-1979-third`: its plan, its script, both hosts' logs and the readings.
+   looked at before it, the scripts, every log, the readings and the script trial's logs; its parent
+   `5fcf9d73b`, under `evidence/thread-cache-1979-second`, is that receipt before the trial's logs
+   were added. The third run's is commit `e3cdc9658`, under `evidence/thread-cache-1979-third`: its
+   plan, its script, both hosts' logs and the readings. The run against glibc's allocator is the tag
+   `evidence/jemalloc-glibc-1011`: the scripts as run, every log and the host's versions.
 
    Revisited for small Brotli responses: `compress.rs` now keeps its own scratch for whole bodies
    up to 16 KiB at quality 1. On `a59d0b1656` it retained 180,727 requested heap bytes on one
@@ -1555,63 +1555,63 @@ rules something out.
    keeps it only once it has served such a client, and is not measured again for them.
 
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
-   faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
-   request under callgrind, five runs each; for the limit, page faults a request by page length and
-   limit, three rounds; cycles under load, 40 and 60 pairs a workload on one host and one runtime,
-   which met five of the six margins their plan declared and missed the uncompressed page's, and
-   a second declared run on three hosts with the app on the host's network, 200 and 40 pairs a
-   workload, each short-page workload first read against itself, which met all six, and a third
-   on two of those hosts, 200 pairs a workload on the 202,041-byte page uncompressed and as
-   zstd, each first read against itself, which met both; memory
-   after floods on that host, three or six runs a setting, with eight CPUs, three rounds, and after
-   bursts of slow readers, three runs); measured, noisy (CPU time and throughput in three rounds on
-   a shared desktop, whose rounds moved by up to 2.4 times); platform (Debian 13's `libjemalloc2`,
-   5.3.0, has `background_thread` off and a 32 KiB `tcache_max` unless set, and takes these option
-   names; jemalloc 5.3.0's `src/tcache.c` and its manual's size classes for what a thread's cache
-   may keep); bet (an app's image is Debian with that package; a page compressed per request is
-   seldom past 200 KB, where this limit stops holding every buffer; an app's container has room for
-   what its threads' caches keep, 3 to 5 MiB a CPU here; enough of an app's long pages go to a
-   client without zstd, which gets Brotli 1 past 16 KiB unless it ranks gzip above Brotli
-   ([Choice 82](#choice-request-gzip-first)), to be worth that memory; the first declared run's
-   miss on the uncompressed page was its protocol's spread and not a cost of this limit, which
-   is this Choice's bet on the two later runs; the maintainer's judgment was on the gate alone,
-   and no rule clears the miss); reasoned (an image package
-   binds only the image, where a `#[global_allocator]` crate compiles C into every build).
+   faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; user and kernel
+   cycles a request against glibc's allocator on one host, one CPU and one runtime, 200 pairs an
+   encoding on the short page, each after glibc's against itself, and 40 on a longer one; for the
+   limit, page faults a request by page length and limit, three rounds; cycles under load, 40 and 60
+   pairs a workload on one host and one runtime, which met five of the six margins their plan
+   declared and missed the uncompressed page's, and a second declared run on three hosts with the
+   app on the host's network, 200 and 40 pairs a workload, each short-page workload first read
+   against itself, which met all six, and a third on two of those hosts, 200 pairs a workload on the
+   202,041-byte page uncompressed and as zstd, each first read against itself, which met both;
+   memory after floods on that host, three or six runs a setting, with eight CPUs, three rounds, and
+   after bursts of slow readers, three runs); platform (Debian 13's `libjemalloc2`, 5.3.0, has
+   `background_thread` off and a 32 KiB `tcache_max` unless set, and takes these option names;
+   jemalloc 5.3.0's `src/tcache.c` and its manual's size classes for what a thread's cache may
+   keep); bet (an app's image is Debian with that package; a page compressed per request is seldom
+   past 200 KB, where this limit stops holding every buffer; an app's container has room for what
+   its threads' caches keep, 3 to 5 MiB a CPU here; enough of an app's long pages go to a client
+   without zstd, which gets Brotli 1 past 16 KiB unless it ranks gzip above Brotli
+   ([Choice 82](#choice-request-gzip-first)), to be worth that memory; the first declared run's miss
+   on the uncompressed page was its protocol's spread and not a cost of this limit, which is this
+   Choice's bet on the two later runs; the maintainer's judgment was on the gate alone, and no rule
+   clears the miss); reasoned (an image package binds only the image, where a `#[global_allocator]`
+   crate compiles C into every build).
 
    Revisit when: an app is measured to hold more than 5 MiB a CPU at rest above what it holds with a
    64 KiB limit (3 MiB here after brotli pages of nine lengths and up to 4.9 after bursts of slow
    readers, on eight CPUs); a run that can tell 1% on an uncompressed page shows it taking more
    cycles a request with this limit than with 64 KiB (the second declared run, which read 64 KiB
-   against itself within 0.43%, had a bound of 0.20% more; the first's was 1.98% more, by a
-   protocol that read 64 KiB as 1.56% apart from itself); `compress.rs` starts keeping the
-   encoder's buffers for the longer pages that benefit from this limit; a run under load on a quiet Linux
-   host shows the image's settings taking more cycles a request than glibc's allocator (glibc was
-   not in the cycles runs; the probe's CPU ticks had the two within their rounds for brotli pages
-   from 20 KB with this limit); brotli pages past 200 KB are common enough to want 1 MiB; the brotli
-   encoder or its level changes what it allocates (the table is brotli 1's, of the `brotli` crate
-   9.1.3); no client that matters takes Brotli without gzip or ranks Brotli above gzip, so the
-   small Brotli scratch serves none and can go, or such clients are shown common enough that its
-   180,727 bytes a thread should be measured for them again; Debian's jemalloc changes its thread
-   cache's default, how many objects a cache keeps or when it trims, or drops `background_thread`;
-   or an allocator Debian ships returns a flood's memory with no settings.
+   against itself within 0.43%, had a bound of 0.20% more; the first's was 1.98% more, by a protocol
+   that read 64 KiB as 1.56% apart from itself); `compress.rs` starts keeping the encoder's buffers
+   for the longer pages that benefit from this limit; a run that can tell 1% shows the image's
+   settings taking more cycles a request than glibc's allocator (the short page's upper bounds were
+   0.56% fewer, 0.13% more and 0.55% fewer, and the longer page was held to no margin); brotli pages
+   past 200 KB are common enough to want 1 MiB; the brotli encoder or its level changes what it
+   allocates (the table is brotli 1's, of the `brotli` crate 9.1.3); no client that matters takes
+   Brotli without gzip or ranks Brotli above gzip, so the small Brotli scratch serves none and can
+   go, or such clients are shown common enough that its 180,727 bytes a thread should be measured
+   for them again; Debian's jemalloc changes its thread cache's default, how many objects a cache
+   keeps or when it trims, or drops `background_thread`; or an allocator Debian ships returns a
+   flood's memory with no settings.
 
-   Last checked: 2026-11-06, the callgrind runs on `547b54ae`, recorded at `b179987a`; 2026-11-08,
-   the floods, the page faults and the rounds, images of `81f1f8ef` (but for the tuned image in
-   `results/alloc-faults` and `alloc-idle`, a build whose commit was not recorded); 2026-11-19,
-   Debian's libjemalloc2 5.3.0 (package 5.3.0-3) in `debian:trixie-slim` on amd64, its defaults
-   printed by `MALLOC_CONF=stats_print:true`; 2026-11-23, the limit (the page faults, the cycles,
-   the floods, the bursts, the memory with eight CPUs and the idle CPU), card-market's image of
-   `bcf4aa073` on a DigitalOcean c-16 with a Xeon Platinum 8280, Linux 6.8.0-149, Docker 29.10.0,
+   Last checked: 2026-11-08, the floods and the page faults, images of `81f1f8ef` (but for the tuned
+   image in `results/alloc-faults` and `alloc-idle`, a build whose commit was not recorded);
+   2026-11-19, Debian's libjemalloc2 5.3.0 (package 5.3.0-3) in `debian:trixie-slim` on amd64, its
+   defaults printed by `MALLOC_CONF=stats_print:true`; 2026-11-23, the limit (the page faults, the
+   cycles, the floods, the bursts, the memory with eight CPUs and the idle CPU), card-market's image
+   of `bcf4aa073` on a DigitalOcean c-16 with a Xeon Platinum 8280, Linux 6.8.0-149, Docker 29.10.0,
    perf 6.8.12, `wrk` 4.1.0, libjemalloc2 5.3.0 and `brotli` 9.1.3, with jemalloc 5.3.0's
-   `src/tcache.c` and the size classes in jemalloc's manual as they read that day; 2026-11-23,
-   the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
-   with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
-   the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
-   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5;
-   2026-12-12, which clients get Brotli 1 and what gzip's path allocates, read in `compress.rs` at
-   `c013c3c4f4` (not measured); 2026-12-12, which clients the small Brotli scratch serves, read in
-   `compress.rs` at `ebbf6e5f98` (not measured).
-
+   `src/tcache.c` and the size classes in jemalloc's manual as they read that day; 2026-11-23, the
+   second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two with a
+   Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and the third on
+   the two with an 8280, the same image; 2026-12-09, the small-body scratch bound and the unchanged
+   path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5; 2026-12-12, which clients
+   get Brotli 1 and what gzip's path allocates, read in `compress.rs` at `c013c3c4f4` (not
+   measured); 2026-12-12, which clients the small Brotli scratch serves, read in `compress.rs` at
+   `ebbf6e5f98` (not measured); 2026-12-22, the image's settings against glibc's, card-market's
+   image of `928ec03291` on a DigitalOcean c-16 with a Xeon Platinum 8280, Linux 6.8.0-155, Docker
+   29.10.2, perf 6.8.12, `wrk` 4.1.0, libjemalloc2 5.3.0-3 and libc6 2.41-12+deb13u6.
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
    its 3.1 schemas are JSON Schema, which Corten already generates for JSON types; a failure is
@@ -1775,10 +1775,13 @@ rules something out.
        no frame parser. The 17 original combined controls passed in every round, including a
        paused TCP reader that only the socket watch closed, with h2 holding no DATA buffers. The
        steady reader control, the 18th, failed 1 of 7 rounds with a false close by the socket
-       watch, so the combined evidence is not complete; the remaining probe work stays in
-       [#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686).
-       Even complete, it is a probe, not `serve`: nothing ships before the checks that Revisit
-       when lists.
+       watch, so the combined evidence is not complete, and it is not being completed. HTTP/2 in
+       `serve` is not planned
+       ([#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)):
+       with hyper out of the server ([Choice 78](#choice-own-http1)) it would be a second
+       connection loop on the `h2` crate beside Corten's own, with bounds of its own for streams,
+       resets, header lists and shutdown, and each later change to the transport made twice, for
+       what the proxy that live streams need already gives browsers.
        Do not add a second frame parser or treat closing the whole connection as a substitute
        for detecting the stall.
        The auto builder's missing HTTP/1 `max_header_size` setter is also a prototype
@@ -1790,8 +1793,9 @@ rules something out.
        This weighs two reliability failures, not reliability against convenience alone:
        the no-proxy live app already fails at the fourth tab, and an opt-in feature would
        leave the default unchanged. The reason to defer is that a feature must not silently
-       weaken a security bound. Keep the proxy requirement (option 2) until the connection-level
-       design (option 1) holds both bounds on an opt-in `serve` path. One stream per page
+       weaken a security bound. Keep the proxy requirement (option 2); Revisit when says what
+       reopens the connection-level design (option 1), which must hold both bounds on an opt-in
+       `serve` path. One stream per page
        (option 3) still exhausts the cross-tab cap and adds a custom format where HTTP/2 is
        standard, against [Rule 10](#rule-standard-formats). HTTP/3 remains out: `quinn` and an
        unstable `h3`, TLS tied to QUIC, and no need for it merely to remove this connection cap.
@@ -2343,23 +2347,17 @@ rules something out.
     `tests::the_server_writes_an_answer_s_length_from_its_body` checks it): the router then sets
     the length again unless the sender is shown not to need it. When an app serves a `Router`
     with another library, that server writes the length ([the app guide](guide/app.md)). For
-    HTTP/2, an upstream active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
-    signal covering queued data after the body ends reopens the send design. The
-    [isolated controls](../bench/http2/README.md#follow-up-acceptance) qualify each detector
-    with the other disabled. The probe's combined mode held both bounds with the socket watch
-    under the 17 original [combined controls](../bench/http2/README.md#combined-results) in
-    every round, but the steady reader control failed 1 of 7 rounds, so that evidence is not
-    complete; the full combined suite, steady reader included, passing 10 consecutive rounds
-    with zero failures stays in
-    [#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686).
-    Reopen the proxy decision when an opt-in path in `serve` passes that suite to the same
-    bar and the shipping checks below
-    ([#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)).
-    A combined case failing on a rerun reopens the combined evidence in Stands on, not the
-    proxy decision. An upstream header-block timeout
+    HTTP/2, the proxy decision reopens when an app with live streams is shown that cannot put an
+    HTTP/2 proxy or CDN in front, or when that proxy is measured to cost an app more than a second
+    connection loop costs Corten. An opt-in path must then pass the 18
+    [combined controls](../bench/http2/README.md#combined-results), steady reader included, in 10
+    consecutive rounds with zero failures. The probe failed that reader in 1 of 7 rounds, and
+    later traces of the failure saw TCP accept no bytes during the wait that cut it
+    ([#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686)),
+    so its send timer needs a design before a rerun. An upstream header-block timeout
     ([hyperium/h2 #928 Proposal: enable an HTTP/2 header-block read timeout](https://github.com/hyperium/h2/issues/928))
-    reopens the header half only. The historical open-sibling case is a control, not a demand
-    for a stronger header guarantee. Shipping still needs shutdown with open streams,
+    settles the header half only. The historical open-sibling case is a control, not a demand
+    for a stronger header guarantee. Shipping then still needs shutdown with open streams,
     reset-flood and resource checks, decoded head limits, explicit h2 Upgrade refusal and
     HTTP/1 WebSocket fallback, full three-engine TLS smoke, and the enabled path's cost
     against HTTP/1.1.
@@ -2371,7 +2369,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    Last checked: 2026-12-22, at `0561029779`, `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only
+    as a dev-dependency of `corten`; 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
     `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
     extra values and collision state together on demand;
     2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
@@ -17623,11 +17622,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     once, when it is drawn: a call drawn before a later patch or script adds its control keeps that
     report in the console though the handler then finds the control, so a report on a page that
     draws its controls after its calls is checked against the page as it is. A call and its control
-    drawn in one `html!` expansion (a `<select name={f.service}>` given to a handler that takes an
-    input, in the same form) could be checked when the crate compiles, since the macro sees both;
-    it is not yet ([#1536 A form field's control kind is not checked at compile time when the call and the control are in the same html! expansion](https://github.com/corten-run/corten/issues/1536)),
-    and that would not reach the case this Choice is for, fields another component draws. It lifts
-    when the kind a form draws for a field is known where the call is checked.
+    drawn in one `html!` expansion are not checked when the crate compiles either, though the macro
+    sees both. Matching the two by their tokens refuses valid markup, where a helper forwards the
+    name or a macro's own binding shadows it, and a type that carries the kind refuses a plain
+    reassignment and the documented `FieldName<String>` annotation
+    ([#1688 Check form field control kinds where markup draws them](https://github.com/corten-run/corten/pull/1688)
+    was built and closed for this). It would not reach the case the Choice is for either, fields
+    another component draws. It lifts when stable proc macros can compare where two names were
+    bound, or when the kind a form draws for a field is known where the call is checked.
 
 33. <a id="limit-developer-markup-scan"></a>The developer checks for patch ids, form hints,
     empty submit keys and `data-vars` share the

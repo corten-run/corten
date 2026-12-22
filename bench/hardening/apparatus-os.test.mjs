@@ -66,11 +66,11 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
   try {
     // No image pull or package install. The control Dockerfile has no RUN and
     // copies exactly one committed marker from the retained archive.
-    const base = JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0];
+    const base = JSON.parse(await docker(["image", "inspect", "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e"]))[0];
     const dockerfile = "bench/marketplace/corten/Dockerfile"; mkdirSync(join(repository, "bench/marketplace/corten"), { recursive: true });
     writeFileSync(join(repository, "marker.txt"), "committed apparatus build input\n");
     const server = 'require("node:http").createServer((q,s)=>s.end("apparatus only")).listen(8080,"0.0.0.0")';
-    writeFileSync(join(repository, dockerfile), `FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818\nCOPY marker.txt /marker.txt\nCMD ${JSON.stringify(["node", "-e", server])}\n`);
+    writeFileSync(join(repository, dockerfile), `FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e\nCOPY marker.txt /marker.txt\nCMD ${JSON.stringify(["node", "-e", server])}\n`);
     git(["init", "--quiet"]); git(["add", "."]);
     git(["-c", "user.name=Apparatus Test", "-c", "user.email=apparatus@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "apparatus inputs"]);
     const commit = git(["rev-parse", "HEAD"]), files = committed(repository, commit);
@@ -80,7 +80,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
     summary.builds = { corten: build }; summary.ownedImages = [tag];
     assert.equal(build.command.inputSha256, digest(readFileSync(join(result, "corten-build-context.tar"))));
     assert.deepEqual(savedFiles(join(result, "corten-build-context")), before);
-    assert.equal(JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0].Id, base.Id, "shared base tag changed");
+    assert.equal(JSON.parse(await docker(["image", "inspect", "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e"]))[0].Id, base.Id, "shared base tag changed");
     writeFileSync(join(result, "build.json"), JSON.stringify(build));
     const labels = ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`, "--label", `run.corten.hardening=${runId}`];
     networkReserved = true; summary.ownedNetworks = [`${runId}-net`];
