@@ -416,6 +416,11 @@ through too:
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
 
+A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
+request on at once, which saves the call that work: a tool's result takes nothing of them. Of its
+route's answer the call reads the status, the body, `Content-Type`, `WWW-Authenticate` and
+`Retry-After`, so a middleware that writes one of these must still run for it.
+
 ```rust,ignore
 impl Middleware for Limits {
     async fn call(&self, req: Request, next: impl Next) -> Response {

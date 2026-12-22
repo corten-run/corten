@@ -474,6 +474,11 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
 ///
+/// A middleware that only adds headers to its answer (caching headers, a request id) may pass a
+/// marked request on at once: a tool's result takes nothing of them. Of its route's answer the
+/// call reads the status, the body, `Content-Type`, `WWW-Authenticate` and `Retry-After`, so a
+/// middleware that writes one of these must still run.
+///
 /// An [`App::layer`](crate::App::layer) runs around the app's routes, not inside them: it saw the
 /// MCP request, `POST` to the endpoint's path, and does not see the call, so a check by path or
 /// method belongs in middleware, which does.
@@ -3658,6 +3663,52 @@ mod tests {
         }
         assert_eq!(counted.load(std::sync::atomic::Ordering::SeqCst), 3, "one for each call");
         assert_eq!(seen.lock().unwrap().len(), 6, "each call went through the app's middleware twice");
+    }
+
+    /// Writes a caching header and a request id on every answer or, with `.0`, passes a route
+    /// tool's call on without them.
+    struct AddsHeaders(bool);
+
+    impl crate::Middleware for AddsHeaders {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            if self.0 && req.extensions().get::<ToolCall>().is_some() {
+                return next.run(req).await;
+            }
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=60"));
+            res.headers_mut().insert("x-request-id", HeaderValue::from_static("r-1"));
+            res
+        }
+    }
+
+    /// A tool's result takes nothing of the headers a middleware adds to its route's answer, so one
+    /// that only adds them may pass the call on, as [`ToolCall`] says: a call that answers and one
+    /// its route refuses give the same head and body either way, with the headers the middleware
+    /// put on the MCP request's own answer.
+    #[tokio::test]
+    async fn a_middleware_that_only_adds_headers_may_pass_a_route_tool_s_call_on() {
+        let mut answers = Vec::new();
+        for passes in [false, true] {
+            let tools = Tools::<()>::new("derived", "1.0")
+                .from_route::<derived_routes::DerivedItem>()
+                .from_route::<derived_routes::DerivedFeed>();
+            let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+                .middleware(AddsHeaders(passes))
+                .area(|area| derived_routes::area(area, DerivedState("kept")))
+                .router();
+            for (name, arguments) in [("derived.feed", json!({ "name": "news" })), ("derived.get", json!({ "id": "1" }))] {
+                let req = Request::post("/mcp")
+                    .header("content-type", "application/json")
+                    .body(Body::from(call(name, arguments).to_string()))
+                    .unwrap();
+                let (status, headers, body) = send(&router, req).await;
+                assert_eq!(headers["x-request-id"], "r-1", "{name}: {body}");
+                answers.push((name, status, headers, body));
+            }
+        }
+        let (runs, passes) = answers.split_at(2);
+        assert_eq!(runs, passes);
+        assert_eq!((runs[0].1, runs[1].1), (StatusCode::OK, StatusCode::UNAUTHORIZED), "{runs:?}");
     }
 
     /// A middleware that lets one request through at a time, as a concurrency limit does, and,
