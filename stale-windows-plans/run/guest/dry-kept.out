@@ -1,0 +1,34 @@
+plan stale-windows, sha256 f142210a3a9cdc9aedee59b90006a2450ac499136485043eadcffdd2d5d4f5e5: base 05610297796ba6b354668eb8fcca7d5891686744, head 37f617f4d43493bbff0a12fdd1063e76fdb463c8
+gated kept (DRY RUN: a test of the scripts, read for nothing): K = 6 placements, R = 2 recorded pairs each after one that is not, 1 s turns; comparisons aa-kept and change-kept
+thresholds: the margin (+2%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 6th smallest of the 6 placement medians, the lower bound the 1st; the order is drawn from seed 2026122211
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192
+12 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 2, 2, 1, 1, by quarter of a page: 2, 1, 2, 1; q: 4, 2, 0, 0 and 1, 1, 2, 2
+the pairs: 6 ordered combinations of the line phases of p and q; q - p mod 4096 takes 6 distinct values, 1, 2, 2, 1 by quarter of a page (at least 0 asked in each)
+link order: shuffled; each placement's link is LLD's order for --shuffle-sections=.text.*=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed 2026122211 and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 bbcd4582368228457973852b706ef59119cd9c3039cea9bfe40319baea1d5b3a
+inputs: sha256 015763fed1e308db2f7a5381af1edfc6e5ec8c9f3e90591e4dd0b715046c9f75 over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/pl/dry-kept/plan
+DRY RUN: K=6; a test of the scripts, read for nothing
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 05610297796ba6b354668eb8fcca7d5891686744, 18:16:07
+warning: `placement-stale-windows` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 12s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base dc125804cdbe74dc9a635694823c72d2b3af83862c6e13195ddc379107806e43 5878872 bytes
+base built in 73 s
+== head: 37f617f4d43493bbff0a12fdd1063e76fdb463c8, 18:17:20
+warning: `placement-stale-windows` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 13s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head eb75e6e77f2f32210f22ba78e46cbb09ec56d2e4ae9f168f514587c857d04254 5967160 bytes
+head built in 75 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)
+20 binaries, no two of one side with the same sha256; placements linked and checked in 11 s
+BUILD-DONE
+two starts of base: every header the plan masks differs between them (none masked)
+starts sealed-v2-d81bc442-f22b-4be2-9195-4bf70f233b66 6be4943922ece7a9a9220de8571542752c0f1616572e9472b13494468b78f563 sha256 b6aa3bc1fbab834c140780974bb248120deb7dad524f79ed1d0ba7c47a0804e2 b6aa3bc1fbab834c140780974bb248120deb7dad524f79ed1d0ba7c47a0804e2
+verify: 18 placements answer as their unpadded binary
