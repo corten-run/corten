@@ -70,6 +70,11 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         false
     }
 
+    /// Whether this body has its head's policy: the one it took, or else `policy`, if it has room.
+    fn keep_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
+        false
+    }
+
     /// Only a body that took its head's settled policy has one to vary.
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
@@ -205,6 +210,11 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
         true
     }
 
+    fn keep_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
+        self.get_mut().1.get_or_insert(policy);
+        true
+    }
+
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
         let slot = &mut self.get_mut().1;
@@ -266,6 +276,10 @@ impl Piece for Carried {
         body.empty_for_head();
         body.keep_policy(policy);
         body
+    }
+
+    fn keep_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
+        true
     }
 
     fn stream_state(&self) -> StreamState {
@@ -565,7 +579,7 @@ impl Body {
     /// body it was put in place of took.
     #[inline]
     pub(crate) fn keep_policy(&mut self, policy: PolicyIndex) {
-        if self.policy().is_none() {
+        if !self.0.as_mut().is_some_and(|body| body.as_mut().keep_policy(policy)) {
             self.carry(policy);
         }
     }
@@ -573,9 +587,7 @@ impl Body {
     #[cold]
     #[inline(never)]
     fn carry(&mut self, policy: PolicyIndex) {
-        if !self.defer_policy(policy) {
-            *self = Body::piece(Carried { body: std::mem::take(self), policy });
-        }
+        *self = Body::piece(Carried { body: std::mem::take(self), policy });
     }
 
     /// Puts `body` in place of this one, with the policy this one took for its head.
