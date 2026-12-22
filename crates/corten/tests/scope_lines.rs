@@ -826,15 +826,19 @@ async fn a_page_that_sets_a_cookie_is_private_whoever_writes_its_scopes_lines() 
                 "around.renewed",
                 "handler.cookie&around.renewed",
             ] {
-                // A `Public` handler has no way to set one.
-                if path == "/cookies/public" && cookies.contains("handler") {
+                // A `Public` handler has no way to set one, or a line: a middleware sets them.
+                let around_only = path == "/cookies/public";
+                if around_only && cookies.contains("handler") {
                     continue;
                 }
                 for offer in ["", "Accept-Encoding: gzip\r\n"] {
                     let session = if session.is_empty() { String::new() } else { format!("Cookie: session={session}\r\n") };
                     // Before the cookie and after it, where one of the two sets both.
-                    let queries: Vec<String> =
-                        beside.iter().flat_map(|line| [format!("{line}&{cookies}"), format!("{cookies}&{line}")]).collect();
+                    let queries: Vec<String> = beside
+                        .iter()
+                        .filter(|line| !(around_only && line.starts_with("handler")))
+                        .flat_map(|line| [format!("{line}&{cookies}"), format!("{cookies}&{line}")])
+                        .collect();
                     let request: String = queries
                         .iter()
                         .enumerate()
