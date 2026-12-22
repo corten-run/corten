@@ -567,8 +567,55 @@ export async function backToLink(swaps, browser, noSwaps) {
   }
 }
 
+/**
+ * Back and forward go to where each page was left, with a shorter page between them that was left
+ * at its top or scrolled (Firefox and Chromium each restore one of these wrong on their own,
+ * #3577), and leave the scroll to a page that keeps its own.
+ * @param {boolean} swaps @param {import("@playwright/test").Browser} browser
+ */
+async function placesLeft(swaps, browser) {
+  const name = "back and forward return to the place each page was left, a shorter page between them";
+  await reportChecksAfter((record) => withPage(browser, name, async (page) => {
+    await page.setViewportSize({ width: 360, height: 200 });
+    await page.goto(`${base}/news`);
+    await page.evaluate(() => void (/** @type {any} */ (window).__marker = 1));
+    /** Scrolls the page to `y` as far as it goes, and lets the browser note it. @param {number} y */
+    const leaveAt = async (y) => {
+      const at = await page.evaluate(async (y) => {
+        scrollTo(0, y);
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return Math.round(scrollY);
+      }, y);
+      await page.waitForTimeout(100);
+      return at;
+    };
+    /** Where the page ends up, once it is the one titled `title`. @param {string} title */
+    const landed = async (title) => {
+      await page.waitForFunction((title) => document.title.startsWith(title), title, { timeout: 5000 });
+      await page.waitForTimeout(300);
+      return page.evaluate(() => Math.round(scrollY));
+    };
+    const steps = [];
+    for (const [news, alerts] of [[1000, 0], [1000, 200], [300, 1e6]]) {
+      const left = [await leaveAt(news)];
+      await page.evaluate(() => /** @type {HTMLElement} */ (document.querySelector('header nav a[href="/alerts"]')).click());
+      await landed("Alerts");
+      left.push(await leaveAt(alerts));
+      await page.goBack();
+      const back = await landed("News");
+      await page.goForward();
+      const forward = await landed("Alerts");
+      await page.goBack();
+      steps.push({ left, back: [back, forward], again: await landed("News") });
+    }
+    const same = await page.evaluate(() => /** @type {any} */ (window).__marker === 1);
+    record(name, same === swaps && steps.every(({ left, back, again }) => left[0] > 0 && left[0] === back[0] && left[1] === back[1] && again === left[0]), JSON.stringify({ same, steps }));
+  }));
+}
+
 export async function history(swaps, browser, noSwaps, errors) {
   await detachedScreens(browser);
+  await placesLeft(swaps, browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the
   // browser does without the script; the page is still drawn again from the server.
   if (swaps) {
