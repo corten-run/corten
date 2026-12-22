@@ -8595,7 +8595,8 @@ async fn a_kept_page_stands_in_for_a_failure_while_the_answer_s_body_is_read() {
     let never = Gate::new(tokio::sync::Semaphore::new(0));
     let read = |read: ReadAs| reads.lock().unwrap().push_back(read);
     tokio::time::advance(Duration::from_secs(1)).await;
-    for (at, read_as, made) in [("/?deadline", ReadAs::Gated(never.clone()), 1), ("/?panic", ReadAs::Panics(Slot::default()), 2)] {
+    for (at, read_as, made) in [("/?deadline", ReadAs::Gated(never.clone()), 1), ("/?panic", ReadAs::Panics(Slot::default()), 2)]
+    {
         read(read_as);
         let (status, headers, body) = fetch(&router, "GET", at, &[]).await;
         assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), made), "{at}: {headers:?}");
@@ -8901,8 +8902,9 @@ async fn a_named_change_ends_a_page_past_its_lifetime() {
     let page = steps.clone();
     let app = App::with_kept_invalidation(|kept| {
         change = Some(kept);
-        let both =
-            |page: Public<HtmlResult>| page.stale_while_revalidate(Duration::from_secs(5)).stale_if_error(Duration::from_secs(60));
+        let both = |page: Public<HtmlResult>| {
+            page.stale_while_revalidate(Duration::from_secs(5)).stale_if_error(Duration::from_secs(60))
+        };
         App::new(Routes::from(page.routes(both)))
     });
     let (change, finishing) = (change.expect("the handle"), app.finishing());
@@ -8930,14 +8932,14 @@ static TIMELESS: (tokio::sync::Semaphore, std::sync::atomic::AtomicUsize) =
 
 #[crate::routes]
 mod timeless_url {
-    #[route("/figure", get = timeless_figure, without(deadline))]
+    #[route("/figure", get = timeless_figure, without(deadline, error_pages))]
     pub struct Figure;
 }
 
 async fn timeless_figure() -> Public<String> {
     TIMELESS.0.acquire().await.unwrap().forget();
     let run = 1 + TIMELESS.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Public::new(Duration::from_secs(1), format!("made by run {run} {}", "figure ".repeat(400)))
+    Public::new(Duration::from_secs(20), format!("made by run {run} {}", "figure ".repeat(400)))
         .stale_while_revalidate(Duration::from_secs(60))
         .stale_if_error(Duration::from_secs(3600))
 }
@@ -8951,8 +8953,8 @@ async fn a_route_without_a_deadline_has_none_past_its_answer_s_lifetime() {
     let router = app.router();
     fetch(&router, "GET", "/figure", &[]).await;
     assert_eq!(age_of(&fetch(&router, "GET", "/figure", &[]).await.1), Some(0), "kept");
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(age_of(&fetch(&router, "GET", "/figure", &[]).await.1), Some(1));
+    tokio::time::advance(Duration::from_secs(20)).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/figure", &[]).await.1), Some(20));
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(finishing.running(), 1, "past the app's deadline");
     TIMELESS.0.add_permits(1);

@@ -2687,7 +2687,8 @@ Public::new(Duration::from_secs(60), page)
 ```
 
 Both stale directives stay on an answer sent privately, for any private cache that implements
-them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`).
+them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`). The app
+follows both for [the answers it keeps](#past-its-lifetime), so they work with no CDN in front.
 
 `App` still checks what it can see before it lets a shared cache keep the answer (on every route
 but an unstaged one):
@@ -2955,6 +2956,29 @@ behind a CDN. Count views in a middleware rather than in the handler, and give a
 must show at once a short lifetime, or leave it private. An answer given again carries `Age`,
 counted from when the request it was made for reached the handler, so a browser and a CDN count
 the lifetime from when the page was made.
+
+<a id="past-its-lifetime"></a>Past that lifetime the app gives a kept answer for as long as the
+answer's stale directives say, counted from the lifetime's end
+([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html)), and its `Age` keeps counting from when
+it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to a shared cache.
+
+- Within `.stale_while_revalidate(..)` a request is given the kept answer at once, and the handler
+  makes it again in the background, once at a time for each copy. That run has the request as your
+  middleware left it, on a `Signal` of its own, and your middleware does not run for it, so a
+  handler that reads a task-local your middleware sets should not use this directive. It ends at
+  the route's deadline, at the window's end, at shutdown or when the copy leaves the store,
+  whichever is first.
+- After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
+  answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
+  that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
+  with none of the caching headers a CDN reads first. A failure in your own middleware is sent as
+  the failure it is.
+
+Anything else the handler answers takes the old answer's place, or ends it when it may not be
+kept: a redirect, a `404`, a page that reads who asks. A failure that read who asks, or drew a
+form's submit key, is sent as it is. A write to the path ends both windows as it ends a fresh
+answer, also for a run already begun. A `HEAD` can be given an answer within
+`.stale_while_revalidate(..)`, and has nothing made again.
 
 A kept page stands where the handler does, after [your own middleware](#your-own-middleware). Every
 stage runs for every request: a middleware that refuses, counts or stamps a header still does, and

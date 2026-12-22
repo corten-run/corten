@@ -2460,6 +2460,8 @@ impl<A: Shareable> Public<A> {
     }
 
     /// After `max_age`, a cache may still serve it for up to `stale` while it fetches a fresh one.
+    /// The app does so with an answer it keeps ([`crate::App::kept_answers`]), whose handler makes
+    /// it again in the background; not with `shared`, as for `stale_if_error`.
     pub fn stale_while_revalidate(mut self, stale: Duration) -> Self {
         self.cache = self.cache.stale_while_revalidate(stale);
         self
@@ -2472,7 +2474,8 @@ impl<A: Shareable> Public<A> {
     /// the answer is sent privately, since RFC 5861 does not limit it to shared caches.
     /// `s-maxage` forbids a shared cache to serve the response stale (RFC 9111, 5.2.2.10), so a
     /// shared cache that follows RFC 9111 serves neither stale directive on an answer that also has
-    /// `shared`.
+    /// `shared`. The app follows it too with an answer it keeps ([`crate::App::kept_answers`]),
+    /// given when the handler answers one of those, panics or passes its deadline.
     pub fn stale_if_error(mut self, if_error: Duration) -> Self {
         self.cache = self.cache.stale_if_error(if_error);
         self

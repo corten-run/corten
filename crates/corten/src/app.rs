@@ -1532,7 +1532,9 @@ impl<M: Middleware> App<M> {
     /// gives, and the app is the first of them: the whole document, or such a body of a route
     /// that answers JSON, text or a file, made for a `GET` with no cookie or `Authorization` is given to the
     /// next such request in the handler's place until that lifetime ends (`s-maxage` where the
-    /// answer has `.shared(..)`, else `max_age`), with an `Age`. Every stage still runs for it,
+    /// answer has `.shared(..)`, else `max_age`), with an `Age`. Past it, an answer without
+    /// `.shared(..)` is still given within its `stale_while_revalidate`, while the handler makes it
+    /// again in the background, and within its `stale_if_error` where the handler fails. Every stage still runs for it,
     /// the app's middleware too; what it saves is the handler, the render or the writing of the
     /// JSON, the tag's hash and the compression. So a `Public` handler does not run for every
     /// request, and what it reads may be that old when it is seen, as it already may be behind a
@@ -1549,7 +1551,7 @@ impl<M: Middleware> App<M> {
     /// its page is kept. A write to a page's path drops what is
     /// kept there, whatever it is answered, and so does one that redirects to it; a
     /// handler or app task can also name a changed path with [`crate::KeptAnswers::changed`].
-    /// A change made in another instance shows here when the lifetime ends. None is kept
+    /// A change made in another instance shows here once the answer is made again. None is kept
     /// under `corten dev`, where the log says instead, once for each route and verdict, whether a
     /// release build would keep a `Public` route's answer to a `GET` that shows nothing about who
     /// asks while its store has room, and if not the first reason (a bound of 0 among them); an
