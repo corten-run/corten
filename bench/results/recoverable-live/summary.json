@@ -2,261 +2,100 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "recoverable-live",
-    "commit": "bc3997308abcc15c3f71d0b6d03ec332fd167975",
+    "commit": "ba28a7d6c1c4fb02175d79f06b747e97a969ad1f",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-22T05:02:21Z",
+    "startedAt": "2026-12-22T17:16:23Z",
     "exitCode": 0,
-    "cpuModel": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz",
+    "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
   },
   "data": {
-    "readyForLoad": true,
+    "passed": true,
     "rows": [
       {
         "app": "corten",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 33.60009765625,
-            "serverCpuUs": 44906,
-            "serverMemoryCurrentBytes": 9863168
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 31.199951171875,
-            "serverCpuUs": 46338,
-            "serverMemoryCurrentBytes": 5578752
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 33,
-            "serverCpuUs": 47516,
-            "serverMemoryCurrentBytes": 5484544
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "phoenix",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 38.800048828125,
-            "serverCpuUs": 143922,
-            "serverMemoryCurrentBytes": 143785984
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 29.300048828125,
-            "serverCpuUs": 181746,
-            "serverMemoryCurrentBytes": 133156864
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 37.10009765625,
-            "serverCpuUs": 215993,
-            "serverMemoryCurrentBytes": 132186112
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "rails",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 48.300048828125,
-            "serverCpuUs": 161566,
-            "serverMemoryCurrentBytes": 106549248
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 40.699951171875,
-            "serverCpuUs": 219275,
-            "serverMemoryCurrentBytes": 107409408
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 46.000244140625,
-            "serverCpuUs": 341516,
-            "serverMemoryCurrentBytes": 108498944
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "laravel",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 46.89990234375,
-            "serverCpuUs": 1135966,
-            "serverMemoryCurrentBytes": 179593216
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 1415.099853515625,
-            "serverCpuUs": 1890245,
-            "serverMemoryCurrentBytes": 179544064
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 1263.300048828125,
-            "serverCpuUs": 3413527,
-            "serverMemoryCurrentBytes": 183558144
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "aspnet",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 24.699951171875,
-            "serverCpuUs": 160953,
-            "serverMemoryCurrentBytes": 46944256
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 32,
-            "serverCpuUs": 98509,
-            "serverMemoryCurrentBytes": 46628864
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 31.699951171875,
-            "serverCpuUs": 152715,
-            "serverMemoryCurrentBytes": 46714880
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "leptos",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 36.099853515625,
-            "serverCpuUs": 45076,
-            "serverMemoryCurrentBytes": 10190848
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 22,
-            "serverCpuUs": 51409,
-            "serverMemoryCurrentBytes": 10706944
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 22.39990234375,
-            "serverCpuUs": 50632,
-            "serverMemoryCurrentBytes": 10407936
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       },
       {
         "app": "topcoat",
         "parity": "passed",
-        "measurement": "complete",
-        "journeys": "6/6",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 30,
-            "serverCpuUs": 93067,
-            "serverMemoryCurrentBytes": 11145216
-          },
-          {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 31.5,
-            "serverCpuUs": 97719,
-            "serverMemoryCurrentBytes": 11153408
-          },
-          {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 37.900146484375,
-            "serverCpuUs": 123775,
-            "serverMemoryCurrentBytes": 11345920
-          }
-        ]
+        "journeys": {
+          "normal": "passed",
+          "disconnect": "passed",
+          "missed-updates": "passed",
+          "expired-cursor": "passed",
+          "gap": "passed",
+          "slow-reader": "passed"
+        }
       }
     ]
   }

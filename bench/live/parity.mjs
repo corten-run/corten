@@ -14,9 +14,7 @@ import { inventory, nativePorts, scenarios, settingsFor, workloadFor } from "./n
 import { wireEvents, wireSnapshots, wireResumes, verifyWireCapture } from "./wire.mjs";
 import { captureHttp, captureHtml } from "./native-http.mjs";
 import { negativeRequests, verifyIdentity, verifyScenario } from "./admission.mjs";
-import { inspectFormat, kernelCommand } from "./measurement.mjs";
 import { verifyResources } from "./resources.mjs";
-import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout, waitForFanoutDrain } from "./fanout.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, "../..");
 const nativeInstanceFormat = '{"Id":{{json .Id}},"Image":{{json .Image}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}';
@@ -243,7 +241,7 @@ export function verifyArtifact(artifact, expected) {
 }
 
 export async function runLiveAdapters({ group, out, requested },
-  { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney, fanout = fanoutJourney } = {}) {
+  { spawn = spawnSync, chromium, signal: testSignal, journey = browserJourney } = {}) {
   const profile = "native-feed";
   const apps = select(group, requested);
   const workload = workloadFor(profile);
@@ -258,12 +256,10 @@ export async function runLiveAdapters({ group, out, requested },
   const code = { runner: hash(await readFile(fileURLToPath(import.meta.url))),
     oracle: hash(await readFile(join(here, "../workloads/live.mjs"))),
     native: hash(await readFile(join(here, "native.mjs"))), wire: hash(await readFile(join(here, "wire.mjs"))),
-    fanout: hash(await readFile(join(here, "fanout.mjs"))), resources: hash(await readFile(join(here, "resources.mjs"))),
-    admission: hash(await readFile(join(here, "admission.mjs"))), measurement: hash(await readFile(join(here, "measurement.mjs"))),
+    resources: hash(await readFile(join(here, "resources.mjs"))), admission: hash(await readFile(join(here, "admission.mjs"))),
     nativeHttp: hash(await readFile(join(here, "native-http.mjs"))) };
   const plan = { schema: "native-live-plan/v2", group, round: roundId, startedAt: new Date().toISOString(), apps: selectedApps(group), requested: apps,
-    profile, measurement: fanoutProfile,
-    inventory: inventory(group), workload, scenarios: scenarios(group), settings: scenarios(group).map((s) => settingsFor(group, s, profile)),
+    profile, inventory: inventory(group), workload, scenarios, settings: scenarios.map((s) => settingsFor(group, s, profile)),
     commit, diffSha256: hash(diff), code, contractSha256: contractSha256(group),
     environment: { hostname: hostname(), platform: platform(), release: release(), arch: arch(), cpus: cpus().length, node: process.version },
     budget: { appCpus: 1, appMemoryBytes: 1073741824, browsers: 1, clients: 1 },
@@ -273,7 +269,7 @@ export async function runLiveAdapters({ group, out, requested },
   await writeFile(join(out, "plan.json"), JSON.stringify(plan, null, 2));
   await writeFile(join(out, "source.diff.gz"), gzipSync(diff));
   const cells = [], outputs = [];
-  let readyForLoad = false;
+  let passed = false;
   const stop = new AbortController(), signal = testSignal ? AbortSignal.any([stop.signal, testSignal]) : stop.signal;
   const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((name) => [name, () => stop.abort(new Error(`native live runner cancelled (${name})`))]);
   for (const [name, handler] of handlers) process.on(name, handler);
@@ -286,8 +282,8 @@ export async function runLiveAdapters({ group, out, requested },
       const name = `parity-live-${randomUUID()}`, context = join(here, "apps", port.directory);
       let ownedId, launched;
       const docker = (args, options) => command("docker", args, options, spawn);
-      const files = [], measurementFiles = [];
-      let qualified = 0, scenarioFailures = 0, measurementFailures = 0, adapterError;
+      const files = [], journeys = {};
+      let adapterError;
       try {
         const appSources = async () => port.rootContext ? {
           app: await sources(context), crates: await sources(join(root, "crates")),
@@ -330,18 +326,18 @@ export async function runLiveAdapters({ group, out, requested },
         launched = await openAdapterBrowser(chromium, signal);
         const { browser } = launched;
         signal.throwIfAborted();
-        for (const scenario of scenarios(group)) {
+        for (const scenario of scenarios) {
           signal.throwIfAborted();
           const settings = settingsFor(group, scenario, profile), file = `${app}-${scenario}.json.gz`;
           let artifact;
           try {
             const observed = await journey(browser, base, workload, settings, port);
             artifact = { schema: "native-live-evidence/v1", profile, app, group, scenario, provenance, workload, settings, ...observed };
-            assert.ok(isDeepStrictEqual(artifact.provenance, provenance), "qualification scenario provenance differs from the measured native instance");
+            assert.ok(isDeepStrictEqual(artifact.provenance, provenance), "qualification scenario provenance differs from the running native instance");
             artifact.summary = verifyArtifact(artifact, { app, group, scenario });
-            qualified++;
+            journeys[scenario] = "passed";
           } catch (error) {
-            scenarioFailures++;
+            journeys[scenario] = "failed";
             console.error(`${app}/${scenario}: ${error.message}`);
             artifact = { ...artifact, ...error.evidence, schema: "native-live-failure/v1", profile, app, group, scenario, provenance, workload, settings, error: error.message };
             delete artifact.summary;
@@ -352,52 +348,6 @@ export async function runLiveAdapters({ group, out, requested },
         signal.throwIfAborted();
         assert.deepEqual(await appSources(), sourceHashes, "native source changed during capture");
         assert.equal(inspectOwnedLiveContainer(docker, ownedId).Image, imageId);
-        if (qualified === scenarios(group).length) {
-          const kernelCounters = (id, phase) => {
-            const capture = (args) => {
-              const startedAt = performance.now(), stdout = docker(args), finishedAt = performance.now();
-              return { request: { program: "docker", args }, stdout, status: 0, startedAt, finishedAt };
-            };
-            const instance = capture(["inspect", "--format", inspectFormat, provenance.containerId]);
-            const receipt = { ...capture(["exec", provenance.containerId, "sh", "-c", kernelCommand(id, phase)]), instance };
-            return { ...kernelObservation(receipt.stdout), receipt };
-          };
-          const settings = settingsFor(group, "normal", profile);
-          for (const [index, clients] of fanoutProfile.clients.entries()) {
-            signal.throwIfAborted();
-            let a;
-            const teardown = {};
-            try {
-              const observed = await fanout(browser, base, settings, clients, port, kernelCounters, teardown);
-              a = { schema: "native-live-fanout/v3", profile: fanoutProfile, app, group, provenance, qualification: files,
-                comparative: false, repeats: 1, ...observed };
-              assert.ok(!teardown.failure, "native fanout teardown refused");
-              assert.equal(a.clients, clients, "wrong fan-out level");
-              a.summary = verifyFanout(a, { app, group, provenance, qualification: files, settings, wire: port.wire });
-            } catch (error) {
-              measurementFailures++;
-              a = { ...a, ...error.evidence, schema: "native-live-fanout-failure/v1", app, group, clients, provenance, qualification: files, error: error.message };
-              delete a.summary;
-              if (!browser.isConnected()) a.browserFailure = { stage: "fanout", disconnected: true };
-              console.error(`${app}/fanout-${clients}: ${error.message}`);
-            }
-
-            let teardownFailure = teardown.failure;
-            if (!teardownFailure && a.schema === "native-live-fanout-failure/v1"
-              && index + 1 < fanoutProfile.clients.length && !signal.aborted) {
-              teardownFailure = await waitForFanoutDrain(base, settings.maxCleanupMs, signal, teardown.deadline);
-            }
-            if (teardownFailure) a.teardownFailure = teardownFailure;
-            const file = `${app}-fanout-${clients}.json.gz`, bytes = gzipSync(JSON.stringify(a));
-            await writeFile(join(out, file), bytes); measurementFiles.push({ file, sha256: hash(bytes) });
-            if (teardownFailure) {
-              if (!signal.aborted) stop.abort(new Error("native fanout teardown refused"));
-              signal.throwIfAborted();
-            }
-          }
-        }
-        signal.throwIfAborted();
-        assert.deepEqual(await appSources(), sourceHashes, "native source changed during measurement");
       } catch (error) {
         if (!signal.aborted || error !== signal.reason) adapterError = error;
         if (error.receipt?.args[0] === "run") {
@@ -412,23 +362,17 @@ export async function runLiveAdapters({ group, out, requested },
           // Finalize completed case files even if the next boundary observed
           // cancellation. Unattempted cases do not get synthetic artifacts.
           const artifact = files.length ? `${app}-artifacts.json` : undefined;
-          const measurementArtifact = measurementFiles.length ? `${app}-measurements.json` : undefined;
-          outputs.push(...files, ...measurementFiles);
-          for (const [file, manifest] of [[artifact, { app, group, files }],
-            [measurementArtifact, { app, group, profile: fanoutProfile, files: measurementFiles }]]) {
-            if (!file) continue;
-            const bytes = JSON.stringify(manifest, null, 2);
-            await writeFile(join(out, file), bytes);
-            outputs.push({ file, sha256: hash(bytes) });
+          outputs.push(...files);
+          if (artifact) {
+            const bytes = JSON.stringify({ app, group, files }, null, 2);
+            await writeFile(join(out, artifact), bytes);
+            outputs.push({ file: artifact, sha256: hash(bytes) });
           }
           if (adapterError) await writeFile(join(out, `${app}-failure.json`), JSON.stringify({ app, error: adapterError.message, receipt: adapterError.receipt }, null, 2));
-          const parity = scenarioFailures || adapterError ? "failed" : qualified === scenarios(group).length ? "passed" : "not-run";
-          const measurement = measurementFailures || (adapterError && measurementFiles.length) ? "failed"
-            : measurementFiles.length === fanoutProfile.clients.length ? "complete" : "not-run";
-          cells.push({ app, case: group === "live-delivery" ? "delivery" : "recovery", implementation: "implemented", parity, measurement,
-            ...(artifact ? { artifact } : {}), ...(measurementArtifact ? { measurementArtifact } : {}),
-            reason: artifact ? `${qualified}/${scenarios(group).length} bounded native browser journeys passed; no load qualification`
-              : adapterError?.message ?? "Cancelled before first scenario" });
+          const outcomes = Object.values(journeys), passes = outcomes.filter((outcome) => outcome === "passed").length;
+          const parity = outcomes.length > passes || adapterError ? "failed" : passes === scenarios.length ? "passed" : "not-run";
+          cells.push({ app, case: "recovery", implementation: "implemented", parity, measurement: "not-run", journeys, ...(artifact ? { artifact } : {}),
+            reason: artifact ? `${passes}/${scenarios.length} journeys passed` : adapterError?.message ?? "Cancelled before first scenario" });
         } finally {
           try { await launched?.close(); }
           finally { if (ownedId) removeOwnedLiveContainer(docker, ownedId); }
@@ -436,11 +380,11 @@ export async function runLiveAdapters({ group, out, requested },
       }
     }
     signal.throwIfAborted();
-    readyForLoad = cells.length === plan.apps.length && cells.every((r) => r.parity === "passed" && r.measurement === "complete");
+    passed = cells.length === plan.apps.length && cells.every((r) => r.parity === "passed");
   } finally {
     for (const [name, handler] of handlers) process.off(name, handler);
     const rows = inventory(group).map((entry) => cells.find((c) => c.app === entry.app) ?? {
-      app: entry.app, case: group === "live-delivery" ? "delivery" : "recovery", implementation: entry.implementation,
+      app: entry.app, case: "recovery", implementation: entry.implementation,
       parity: "not-run", measurement: "not-run", reason: signal.aborted && apps.includes(entry.app) && nativePorts[entry.app]
         ? "Cancelled before adapter started" : entry.reason,
     });
@@ -451,20 +395,12 @@ export async function runLiveAdapters({ group, out, requested },
     const ledger = coverage(group, rows);
     if (signal.aborted) {
       ledger.cancelled = true;
-      readyForLoad = false;
+      passed = false;
     }
-    ledger.readyForLoad = readyForLoad;
+    Object.assign(ledger, { commit, passed });
     const pending = join(out, "coverage.json.tmp");
     await writeFile(pending, JSON.stringify(ledger, null, 2));
     await rename(pending, join(out, "coverage.json"));
   }
-  return readyForLoad;
-}
-
-export async function runRound(group, args) {
-  const delivery = group === "live-delivery";
-  assert.ok(delivery || group === "recoverable-live");
-  assert.deepEqual(args, ["remote", ...(delivery ? ["--group", group] : []), "--build", "--profile", "native-feed", "--measure"],
-    "use node bench/remote.mjs --group " + group);
-  return runLiveAdapters({ group, out: resolve(here, delivery ? "results/parity/remote" : "../recoverable-live/results/remote") });
+  return passed;
 }

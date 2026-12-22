@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { gunzipSync } from "node:zlib";
 import { isDeepStrictEqual } from "node:util";
 import { allApps, catalogPeers, jsonPeers } from "../fullstack/inventory.mjs";
 
@@ -17,12 +16,11 @@ const groups = {
   "mixed-production": "Mixed production journeys and steady operation rates",
   "fullstack-browser": "Native Marketplace journeys across browser profiles",
   "client-heavy": "Mounting and updating interactive browser screens",
-  "live-delivery": "Delivery and slow-reader behavior with bounded browser fan-out",
-  "recoverable-live": "Reconnect, replay, and snapshot recovery plus bounded fan-out",
+  "live-delivery": "Updates to 1,000 and 10,000 clients, and every client reconnecting at once",
+  "recoverable-live": "Missed updates, expired history and slow readers in a browser, pass or fail",
 };
 const native = { "catalog-page": "catalog", "localized-marketplace": "marketplace", "json-api": "json-api" };
 const read = (dir, name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
-const readGzip = (dir, name) => JSON.parse(gunzipSync(readFileSync(join(dir, name))));
 const id = (value) => typeof value === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 const requireThat = (ok, label) => { if (!ok) throw new Error(label); };
 const maybe = (dir, name) => existsSync(join(dir, name)) ? read(dir, name) : null;
@@ -142,69 +140,80 @@ function showClient({ rowCount, largeRowCount, rankingEligible, readyForLoad, ro
       }));
 }
 
-function guestTime(value) {
-  if (typeof value !== "string") return NaN;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) && new Date(ms).toISOString() === value.replace(/(T\d\d:\d\d:\d\d)Z$/, "$1.000Z") ? ms : NaN;
+// The runner's error text stays in the download.
+function load({ settings: { rate, seconds, clients }, passes }) {
+  requireThat(clients?.length && passes?.length, "invalid Live settings");
+  const apps = [...new Set(passes.flatMap(Object.keys))];
+  requireThat(apps.every(id), "invalid Live adapter");
+  return { rate, seconds, clients, rows: apps.map((app) => ({ app, passes: passes.map(({ [app]: result }) => {
+    if (!result || result.error) return null;
+    const { levels, reconnect } = result;
+    return { levels, reconnect };
+  }) })) };
 }
 
-function liveArchitecture(dir, run) {
-  let plan;
-  try { plan = read(dir, "plan.json"); }
-  catch { return "unknown"; }
-  if (plan?.group !== run.group || plan.commit !== run.commit) return "unknown";
-  const start = guestTime(run.startedAt), end = guestTime(run.endedAt), planned = guestTime(plan.startedAt);
-  // The guest shell records whole seconds; Live records milliseconds within that last second.
-  const last = end + (typeof run.endedAt === "string" && !run.endedAt.includes(".") ? 999 : 0);
-  return start <= planned && planned <= last ? architecture(plan.environment?.arch) : "unknown";
-}
-
-function live(dir, meta) {
-  const coverage = read(dir, "coverage.json");
-  requireThat(coverage.group === meta.group, "Live coverage group mismatch");
-  const checked = (app, file) => {
-    requireThat(id(app) && basename(file) === file && file.startsWith(app + "-"), "invalid Live artifact name");
-    const saved = readGzip(dir, file);
-    requireThat(saved.app === app && saved.group === meta.group && saved.provenance.commit === meta.commit, "Live artifact identity mismatch");
-    return saved;
+function showLoad({ rate, seconds, clients, rows }) {
+  const planned = rows[0].passes.length, first = clients[0], last = clients.at(-1);
+  const spread = (passes, value, digits = 0) => {
+    const ran = passes.filter(Boolean);
+    return ran.length ? range(ran.map(value), digits) + (ran.length < planned ? " (" + ran.length + "/" + planned + ")" : "") : "failed";
   };
-  return { readyForLoad: coverage.readyForLoad, rows: coverage.cells.map(({ app, parity, measurement, reason }) => {
-    requireThat(id(app), "invalid Live adapter");
-    const index = maybe(dir, app + "-measurements.json");
-    const profile = index?.profile;
-    const levels = (profile?.clients ?? [1, 2, 4]).map((clients) => {
-      const file = app + "-fanout-" + clients + ".json.gz";
-      if (!index?.files.some((entry) => entry.file === file)) return { clients, outcome: "not recorded" };
-      const saved = checked(app, file);
-      const { deliveredEffects, visibleLatencyP95Ms, serverCpuUs, serverMemoryCurrentBytes } = saved.summary ?? {};
-      return { clients, outcome: Number.isFinite(visibleLatencyP95Ms) ? "measured" : "failed",
-        deliveredEffects, expectedEffects: profile.eventCount * clients, visibleLatencyP95Ms, serverCpuUs, serverMemoryCurrentBytes };
-    });
-    const journeys = /^(\d+\/\d+) bounded native browser journeys passed/.exec(reason)?.[1];
-    return { app, parity, measurement, journeys, levels };
-  }) };
+  const level = (n) => (value) => (pass) => value(pass.levels.find((l) => l.clients === n));
+  const total = (passes, value) => passes.filter(Boolean).reduce((sum, pass) => sum + value(pass), 0);
+  const time = (passes, key) => {
+    const reached = passes.map((pass) => pass && pass.reconnect[key] !== null ? pass : null);
+    return passes.some(Boolean) && !reached.some(Boolean) ? "never" : spread(reached, (pass) => pass.reconnect[key]);
+  };
+  const perConnection = ({ levels }) => (levels.at(-1).memory - levels[0].memory) / (last - first) / 1024;
+  return planned + " passes, each with a fresh container per app and a different app first. The app has one CPU and 1 GiB. "
+    + rate + " messages/s go to every client for " + seconds + " s. Figures are median [min–max] over the passes. One app is ahead of"
+    + " another only when their ranges do not overlap. A range covers one run on one host, so compare runs only on the same CPU model."
+    + "\n\nDelay is from when a message is published, or was due if the app held up the one before it, until a client has it. CPU is the whole container's, as a share of its one core. Missed, repeated, dropped and failed publishes are totals"
+    + " over the passes: messages a client never got, messages it got twice (not counted as delivered), connections that closed, and publishes the app did not accept. (4/5) means one pass of five failed or never got there. When the busiest load thread nears 100%, the load generator"
+    + " may be the limit, not the app."
+    + clients.map((n) => {
+      const at = level(n);
+      return "\n\n### " + n.toLocaleString("en-US") + " clients\n\n" + (n * rate).toLocaleString("en-US") + " deliveries/s offered.\n\n"
+        + table(["Adapter", "Delivered/s", "Delay p50 ms", "Delay p99 ms", "CPU %", "CPU µs per delivery", "Memory MiB",
+          "Missed", "Repeated", "Dropped", "Failed publishes", "Busiest load thread %"],
+        rows.map(({ app, passes }) => [app, spread(passes, at((l) => l.deliveredPerSecond)), spread(passes, at((l) => l.delayMs.p50), 1),
+          spread(passes, at((l) => l.delayMs.p99), 1), spread(passes, at((l) => l.cpuPercent)), spread(passes, at((l) => l.cpuUsPerDelivery), 2),
+          spread(passes, at((l) => l.memory / 2 ** 20)), total(passes, at((l) => l.missed)), total(passes, at((l) => l.repeated)),
+          total(passes, at((l) => l.dropped)), total(passes, at((l) => l.publishErrors)),
+          spread(passes, at((l) => l.clientThreadBusy * 100))]));
+    }).join("")
+    + (clients.length > 1 ? "\n\n### Memory per connection\n\nThe growth from " + first.toLocaleString("en-US") + " to " + last.toLocaleString("en-US")
+      + " clients, divided by the clients added.\n\n"
+      + table(["Adapter", "KiB per connection"], rows.map(({ app, passes }) => [app, spread(passes, perConnection, 1)])) : "")
+    + "\n\n### Every client reconnects at once\n\nAll " + last.toLocaleString("en-US") + " connections close together while messages continue, as when a"
+    + " deploy replaces the server. The process itself does not restart. A client is back when it has a message published after it went."
+    + " Missed counts the messages each client never got: a plain stream has no way to ask for them, and Corten's feed resumes from where it stopped."
+      + " An app that could not keep up with this many clients above starts this test already behind, so its time includes catching up.\n\n"
+    + table(["Adapter", "Clients back", "Half back ms", "All back ms", "Missed per client"],
+      rows.map(({ app, passes }) => [app, spread(passes, (p) => p.reconnect.back), time(passes, "halfMs"), time(passes, "allMs"),
+        spread(passes, (p) => p.reconnect.missed / p.reconnect.clients, 1)]));
 }
 
-function showLive({ readyForLoad, rows }, group) {
-  const clients = [...new Set(rows.flatMap((r) => r.levels.map((l) => l.clients)))].sort((a, b) => a - b);
-  const fanout = (levels, n) => levels.find((l) => l.clients === n) ?? { outcome: "not recorded" };
-  const highest = clients.at(-1);
-  return "One repeat per fan-out level. p95 is the latency from publication start to the browser's"
-    + " paint opportunity. CPU is whole-container time during the highest fan-out level; current memory"
-    + " is the recorded container sample, not peak. These are not saturation measurements."
-    + (readyForLoad ? " The selected group completed its recorded parity and measurement gates."
-      : " The selected group did not complete all parity and measurement gates.")
-    + (group === "recoverable-live" ? " The recovery journeys are pass/fail within their 10-second bound; how long each"
-      + " app took is not compared, because the apps reconnect by different mechanisms." : "")
-    + "\n\n" + table(["Adapter", "Parity (journeys)", "Measurements", ...clients.map((n) => "p95 ms (" + n + (n === 1 ? " client)" : " clients)")),
-      "Effects (" + highest + " clients)", "CPU ms", "Current MiB"],
-    rows.map(({ app, parity, measurement, journeys, levels }) => {
-      const high = fanout(levels, highest);
-      return [app, parity + (journeys ? " (" + journeys + ")" : ""), measurement,
-        ...clients.map((n) => { const level = fanout(levels, n); return level.outcome === "measured" ? number(level.visibleLatencyP95Ms) : level.outcome; }),
-        high.deliveredEffects === undefined ? "—" : high.deliveredEffects + "/" + high.expectedEffects,
-        number(high.serverCpuUs, 1000), number(high.serverMemoryCurrentBytes, 2 ** 20)];
-    }));
+const journeys = { normal: "Normal", disconnect: "Disconnect", "missed-updates": "Missed updates", "expired-cursor": "Expired history",
+  gap: "Gap", "slow-reader": "Slow reader" };
+
+function recovery({ group, passed, cells }) {
+  requireThat(group === "recoverable-live" && cells.length, "invalid Live coverage");
+  const rows = cells.map(({ app, parity, journeys: outcomes = {} }) => {
+    requireThat(id(app), "invalid Live adapter");
+    return { app, parity, journeys: Object.fromEntries(Object.keys(journeys).map((key) => [key, outcomes[key] ?? "not-run"])) };
+  });
+  return { passed: passed && rows.every((row) => row.parity === "passed" && Object.values(row.journeys).every((o) => o === "passed")), rows };
+}
+
+function showRecovery({ passed, rows }) {
+  const words = { passed: "pass", failed: "fail", "not-run": "not run" };
+  const word = (outcome) => { requireThat(Object.hasOwn(words, outcome), "invalid Live outcome"); return words[outcome]; };
+  return (passed ? "Every app passed every journey." : "The group did not pass every journey.")
+    + " Each journey runs once in Chromium and is pass or fail: every update is applied once and in order, the rows end up right,"
+    + " recovery finishes within 10 s, and the server releases the subscription. These are not timings.\n\n"
+    + table(["Adapter", "Result", ...Object.values(journeys)], rows.map((r) => [r.app,
+      word(r.parity).replace(/^./, (c) => c.toUpperCase()), ...Object.keys(journeys).map((key) => word(r.journeys[key]))]));
 }
 
 function hardening(s) {
@@ -299,11 +308,11 @@ function showMixed(s, _group, { commit }) {
 }
 
 const summarize = {
-  "fullstack-browser": browser, "client-heavy": client, hardening, "mixed-production": mixed,
+  "fullstack-browser": browser, "client-heavy": client, hardening, "mixed-production": mixed, "live-delivery": load, "recoverable-live": recovery,
 };
 const render = {
   "fullstack-browser": showBrowser, "client-heavy": showClient,
-  "live-delivery": showLive, "recoverable-live": showLive,
+  "live-delivery": showLoad, "recoverable-live": showRecovery,
   "hardening": (s) => s.rows.reduce((n, r) => n + r.observed, 0) + "/" + s.rows.reduce((n, r) => n + r.cells, 0)
     + " cells observed. " + (s.groupReady ? "The recorded matrix passed its observation gates." : "The recorded matrix did not pass all observation gates.")
     + " These are bounded functional observations, not throughput or a stress ranking.\n\n"
@@ -461,10 +470,6 @@ async function reportSource(group, path, meta, remote, reporterRoot) {
       "compact summary does not belong to the recorded run");
     return saved.data;
   }
-  if (group === "live-delivery" || group === "recoverable-live") {
-    meta.architecture = reconcile(meta.architecture, liveArchitecture(dirname(path), remote));
-    return live(dirname(path), meta);
-  }
   const saved = read(dirname(path), basename(path));
   const measured = saved.code?.commit ?? saved.commit ?? saved.provenance?.commit;
   requireThat(measured === meta.commit, "summary and runner commits differ");
@@ -520,7 +525,7 @@ async function publish(group, input, reporterRoot) {
   if (fromRemote || Object.hasOwn(run, "architecture")) meta.architecture = architecture(run.architecture);
   const results = join(dir, "results");
   const path = fromRemote ? resolve(dir, summary ?? ("results/" + (group === "client-heavy" ? "result.json"
-    : group === "live-delivery" || group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;
+    : group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;
   requireThat(!fromRemote || path.startsWith(results + sep), "summary must be inside the downloaded results");
   const source = await reportSource(group, path, meta, fromRemote ? run : null, reporterRoot);
   const data = JSON.stringify({ schema: "benchmark-publication/v1", run: meta, data: source }, null, 2) + "\n";

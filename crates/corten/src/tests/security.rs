@@ -2219,6 +2219,19 @@ async fn lines_viewer_page(Caller(viewer): Caller<Viewer>, req: Req) -> HtmlResu
     req.test_page("Mine", html! { <p>{viewer.0.repeat(400)}</p> })
 }
 
+/// A page that sets two cookies.
+async fn lines_cookie_page(req: Req) -> HtmlResult {
+    use crate::security::cookie::SetCookie;
+    let page = req.test_page("Cookies", html! { <p>{"set ".repeat(400)}</p> })?;
+    Ok(page.with_cookie(SetCookie::new("a", "1")).with_cookie(SetCookie::new("b", "2")))
+}
+
+/// A page that renews its caller's session.
+async fn lines_renewed_page(Caller(viewer): Caller<Viewer>, req: Req) -> HtmlResult {
+    let page = req.test_page("Renewed", html! { <p>{viewer.0.repeat(400)}</p> })?;
+    Ok(page.with_cookie(crate::security::cookie::SetCookie::new("session", viewer.0)))
+}
+
 async fn lines_moved(req: Req) -> HtmlResult {
     req.redirect(&Done)
 }
@@ -2256,6 +2269,8 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .route("/keyed", get(lines_keyed_page))
         .route("/shared", get(lines_shared_page))
         .route("/mine", get(lines_viewer_page))
+        .route("/cookies", get(lines_cookie_page))
+        .route("/renewed", get(lines_renewed_page))
         .route("/moved", get(lines_moved))
         .route("/fails", get(|| async { Err::<Response, _>(Error::new("down")) }))
         // An answer with its type alone whose handler took the request's nonce.
@@ -2940,8 +2955,9 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
 /// it, whether the native writer writes the scope's document lines from bytes compiled at
 /// startup ([`crate::security::Wire::document`]) or the stages insert them: under each policy,
 /// to a plain `GET`, one with a language, a cookie or a browser's navigation lines, over HTTP/1.0
-/// and in a pipeline, one that offers a coding, from a caller, and in an area with a policy of its
-/// own. What it does not take is sent as it was too, the writer given no lines: a `HEAD`, a
+/// and in a pipeline, one that offers a coding, from a caller, one whose page sets cookies, and in
+/// an area with a policy of its own. What it does not take is sent as it was too, the writer given
+/// no lines: a notice's page, a `HEAD`, a
 /// conditional `GET` (its `304` too), the runtime's navigation and action and a request for
 /// data, a public or keyed page, a redirect, the error page, a style block, a relayed page and
 /// HTML of another type. Only `Date` and a request's nonce are masked; `ETag`, `Cache-Control`,
@@ -2955,6 +2971,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
     let keep10 = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
     let close10 = "GET /big HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: none\r\n";
+    let notice = format!("Cookie: __Host-corten-notice=p={}&m=Saved\r\n", crate::page::path_key("/"));
     let (mut deferred_total, mut compared) = (0, 0);
     for (name, policy, dev) in lines_policies() {
         // `corten dev` defers nothing. A policy with no default `Cache-Control` leaves the native
@@ -2996,6 +3013,18 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("a caller's page", get("/mine", "Viewer: Pat\r\n"), Some(ok), page),
             ("a caller's page, a coding offered", get("/mine", "Viewer: Pat\r\nAccept-Encoding: gzip\r\n"), Some(ok), page),
             ("a refused caller, a coding offered", get("/mine", "Accept-Encoding: gzip\r\n"), Some(&[303]), 0),
+            ("a page that sets cookies", get("/cookies", ""), Some(ok), page),
+            ("a page that sets cookies, a coding offered", get("/cookies", "Accept-Encoding: gzip\r\n"), Some(ok), page),
+            ("a page that sets cookies, If-None-Match: *", get("/cookies", "If-None-Match: *\r\n"), None, 0),
+            ("a renewed session's page", get("/renewed", "Viewer: Pat\r\n"), Some(ok), page),
+            (
+                "a renewed session's page, a coding offered",
+                get("/renewed", "Viewer: Pat\r\nAccept-Encoding: gzip\r\n"),
+                Some(ok),
+                page,
+            ),
+            // Its cookie's removal comes with a `corten-notice` line, which the block does not take.
+            ("a notice's page", get("/", &notice), Some(ok), 0),
             ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
@@ -3426,10 +3455,18 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert!(applied.defer_document(&mut res, Some(&slot), run).is_some(), "{name}");
         assert_eq!(res.body().policy(), Some(run), "{name}");
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
+        // A cookie's lines stay in the map, where the cache stage looks for them.
+        let mut res = page();
+        for cookie in ["a=1", "b=2"] {
+            res.headers_mut().append(header::SET_COOKIE, http::HeaderValue::from_static(cookie));
+        }
+        let own = lines_of(res.headers());
+        assert!(applied.defer_document(&mut res, Some(&slot), run).is_some(), "{name}: cookies");
+        assert_eq!((res.body().policy(), lines_of(res.headers())), (Some(run), own), "{name}: cookies");
         let taken = NonceSlot::new(7, false);
         taken.get();
         type Change = fn(&mut Response);
-        let changes: [(&str, Change); 8] = [
+        let changes: [(&str, Change); 12] = [
             ("JSON", |res| {
                 res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
             }),
@@ -3439,8 +3476,27 @@ fn only_a_page_s_own_document_defers_its_lines() {
             ("a line of its own", |res| {
                 res.headers_mut().insert("x-own", http::HeaderValue::from_static("1"));
             }),
+            ("a line of its own after cookies", |res| {
+                for cookie in ["a=1", "b=2"] {
+                    res.headers_mut().append(header::SET_COOKIE, http::HeaderValue::from_static(cookie));
+                }
+                res.headers_mut().insert("x-own", http::HeaderValue::from_static("1"));
+            }),
+            ("its type twice", |res| {
+                let kind = res.headers()[header::CONTENT_TYPE].clone();
+                res.headers_mut().append(header::CONTENT_TYPE, kind);
+            }),
+            ("a second type", |res| {
+                res.headers_mut().append(header::CONTENT_TYPE, http::HeaderValue::from_static("text/plain"));
+            }),
             ("a Cache-Control", |res| {
                 res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+            }),
+            // `remove` moves the map's last line into the place it empties.
+            ("a Cache-Control right after its type", |res| {
+                res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+                res.headers_mut().remove(header::VARY);
+                assert_eq!(res.headers().keys().nth(1), Some(&header::CACHE_CONTROL));
             }),
             ("a style block", |res| {
                 res.extensions_mut().insert(StyleBlock("'sha256-c3R5bGU='".to_string()));

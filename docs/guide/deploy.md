@@ -13,12 +13,9 @@ For live streams this is a requirement, not just a choice of where to end TLS: a
 to configure, update and operate. Ten of the thirteen rows below are proxy-specific concerns;
 row 5 is conditional on a shared cache, while health checks (9) and HTTPS policy (12) also apply
 without a proxy. Not every row is a new cost caused by the HTTP/2 requirement.
-An opt-in prototype passed an eight-tab h2 check but missed a flow-controlled send timeout;
-its idle watch also remained permanently busy by inspection. The partial-header probe kept
-a response open, which leaves the HTTP/1.1 watch busy too, so it did not establish a lost
-header-timeout guarantee. The idle h2 case and a connection-level body-stall detector remain
-untried. [Choice 25](../design.md#choice-axum-router) and the
-[partial weighing](../../bench/http2/README.md) record the evidence and reopening tests.
+HTTP/2 in `corten::serve` is not planned: a prototype kept eight live tabs open but did not hold
+the send timeout or, by inspection, the idle one. [Choice 25](../design.md#choice-axum-router) and the
+[weighing](../../bench/http2/README.md) record the evidence and what would reopen it.
 
 ## Connection budget
 
@@ -300,13 +297,14 @@ The app keeps its own `Public` pages too, and its `Public` JSON, text and files 
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
 so a cache in front may be sent one the app made earlier. Such an answer carries `Age`, and a cache
 that follows RFC 9111 counts its own lifetime from when the page was made rather than from when it
-fetched it: a page is never shown past its lifetime because two caches each kept it for the whole
+fetched it: a page's lifetime is never doubled because two caches each kept it for the whole
 of it. With `.shared(..)` longer than `max_age`, a page older than `max_age` reaches the browser
 already stale, as it does from any CDN, and the browser asks again each time; the `304` it gets
 costs the app neither the render nor the compression. A purge at the cache in front does not
-reach the app: the cache is sent the kept page again until its lifetime ends or a write through
-the app drops it, so a page that must change at once on a purge takes a short lifetime in the app
-and a long one nowhere. What is kept is held in the process's memory, 32 MiB of it unless
+reach the app: until a write through the app drops the kept page, the cache is sent it again for
+its lifetime, then within its `stale_while_revalidate` while the app makes it again, and within its
+`stale_if_error` in place of a failure. So a page that must change at once on a purge takes a short
+lifetime and neither of those two directives. What is kept is held in the process's memory, 32 MiB of it unless
 `App::kept_answers` says otherwise, with 256 KiB beside it once it has made an answer
 it may keep and 128 KiB more once they fill it (a 256th of the bound, or up to a 128th
 where that is not a power of two).

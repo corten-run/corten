@@ -29,8 +29,8 @@ skills/corten/     The agent skill for building apps on Corten
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
 bench/catalog/       Optional locale-neutral record detail and JSON diagnostic, with a separate baseline
-bench/live/          One price feed pushed to many clients in the same frameworks
-bench/nodelay/       A burst of small live events through nginx, with and without TCP_NODELAY
+bench/live/          Live updates to 10,000 clients in six frameworks, and the recovery journeys' apps
+bench/nodelay/       Recorded results: a burst of small live events through nginx, with and without TCP_NODELAY
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
 
@@ -158,14 +158,13 @@ compromised:
 5. Record the timeline, what ran it and what was rotated in an issue once the fix has merged.
 
 A workspace `Cargo.lock` refresh also moves the standalone Corten benchmark locks
-(`bench/catalog/corten`, `bench/marketplace/corten`, `bench/live/apps/corten` and `bench/nodelay/app`),
+(`bench/catalog/corten`, `bench/marketplace/corten` and `bench/live/apps/corten`),
 so each uses the workspace's locked version of a registry crate their trees share where the app's
 own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
-[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+forced.
 The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
 benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
@@ -788,10 +787,8 @@ publication, not collection, validation, or any other benchmark's publishing pro
 
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
 `bench/fullstack` ignores historical packed archives but not loose counter output.
-The standalone round packer is retired. `bench/live` and
-`bench/recoverable-live` ignore the gzip files `parity.mjs` writes under their `results/`,
-leaving its `coverage.json`, `plan.json` and other JSON visible. Catalog and Marketplace ignore
-their results directories. An output path given explicitly is used as given.
+The standalone round packer is retired. Catalog, Marketplace, Live Delivery and Recoverable Live
+ignore their results directories. An output path given explicitly is used as given.
 
 `npm run check` runs `scripts/bench-size.mjs`, which keeps raw data out of what a pull request
 merges. It does not publish, fetch or verify an archive.

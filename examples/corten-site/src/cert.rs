@@ -52,6 +52,8 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "bc3997308abc", date: "2026-12-22", host: "c-8" };
+/// The run of the two live groups: a load test and a recovery check.
+const LIVE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
 const FULLSTACK_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
@@ -104,14 +106,14 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..NIGHTLY_RUN },
-        corten: "At four clients, the second-smallest container memory sample (9.3 MiB against Gin's 7.4 MiB); p95 at four clients was 35.5 ms against Leptos's 22.2 ms. One run per fan-out level, so small gaps are not conclusive.",
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_RUN },
+        corten: "With 10,000 clients on one core, 99,949 updates delivered a second of the 100,000 sent, a p99 delay of 254.5 ms against Leptos's 290.8 and Gin's 591.3, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,107 ms with nothing missed; Leptos's 2,387 ms is within the spread. Medians of five passes.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
-        run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (5.2 MiB); p95 at two clients was 31.2 ms against Leptos's 22.0 ms. One run per fan-out level.",
+        run: Run { measures: "Missed updates, expired history and slow readers in a browser, pass or fail", ..LIVE_RUN },
+        corten: "Passed all six journeys, as did the other six apps: normal updates, a disconnect, missed updates, expired history, a gap and a slow reader. Pass or fail, not timings.",
     },
 ];
 
@@ -129,29 +131,14 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
 
 pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static [&'static str])];
 
-pub const TRAILING: [(Workload, &str, Behind); 3] = [
-    (
-        Workload::RecoverableLive,
-        "In Recoverable Live, ASP.NET and Topcoat had a lower p95 at one client (24.7 and 30.0 ms against Corten's 33.6), Phoenix and Leptos at two (29.3 and 22.0 ms against 31.2), and ASP.NET and Leptos at four (31.7 and 22.4 ms against 33.0).",
-        &[
-            ("", "p95 ms (1 client)", "ASP.NET and Topcoat had a lower p95 at one client", &["aspnet", "topcoat"]),
-            ("", "p95 ms (2 clients)", "Phoenix and Leptos at two", &["phoenix", "leptos"]),
-            ("", "p95 ms (4 clients)", "ASP.NET and Leptos at four", &["aspnet", "leptos"]),
-        ],
-    ),
+pub const TRAILING: [(Workload, &str, Behind); 2] = [
     (
         Workload::LiveDelivery,
-        "In Live Delivery, ASP.NET, Express, Phoenix, Gin, Drogon and Leptos had a lower p95 at one client (31.2, 23.7, 26.5, 21.9, 34.9 and 24.7 ms against Corten's 35.9), Phoenix, Drogon and Leptos at four (35.3, 35.0 and 22.2 ms against 35.5), and Leptos used less CPU (49.8 ms against Corten's 50.7). Gin used less memory at four clients (7.4 MiB against Corten's 9.3).",
+        "In Live Delivery at 1,000 clients, Drogon had a shorter delay (a median of 8.1 ms against Corten's 9.1, and a p99 of 17.9 against 19.3) and used less CPU for each delivery (15.51 µs against 16.90).",
         &[
-            (
-                "",
-                "p95 ms (1 client)",
-                "ASP.NET, Express, Phoenix, Gin, Drogon and Leptos had a lower p95 at one client",
-                &["aspnet", "express", "phoenix", "gin", "drogon", "leptos"],
-            ),
-            ("", "p95 ms (4 clients)", "Phoenix, Drogon and Leptos at four", &["phoenix", "drogon", "leptos"]),
-            ("", "CPU ms", "Leptos used less CPU", &["leptos"]),
-            ("", "Current MiB", "Gin used less memory", &["gin"]),
+            ("1,000 clients", "Delay p50 ms", "Drogon had a shorter delay (a median of", &["drogon"]),
+            ("1,000 clients", "Delay p99 ms", "and a p99 of", &["drogon"]),
+            ("1,000 clients", "CPU µs per delivery", "used less CPU for each delivery", &["drogon"]),
         ],
     ),
     (
@@ -316,7 +303,6 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     for (_, said, _) in TRAILING {
                         {said} " "
                     }
-                    "The live groups ran once at each fan-out level, so their small gaps are not conclusive. "
                     <a href={links::results()}>"Read every report."</a>
                 </p>
             </section>
@@ -466,6 +452,15 @@ mod tests {
         cell.split_whitespace().next().and_then(|n| n.replace(',', "").parse().ok()).unwrap_or(f64::NAN)
     }
 
+    /// The lowest and highest a cell gives: `2.2 [2.0–2.5] (4/5)` is 2.0 and 2.5, and a cell with no
+    /// range is its one number twice.
+    fn ends(cell: &str) -> (f64, f64) {
+        let Some((low, high)) = cell.split_once('[').and_then(|(_, rest)| rest.split_once(']')?.0.split_once('–')) else {
+            return (first(cell), first(cell));
+        };
+        (first(low), first(high))
+    }
+
     /// A report's tables: the `###` heading each is under (empty where it is under none), its
     /// column heads and its rows.
     fn tables(report: &str) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
@@ -490,8 +485,10 @@ mod tests {
         found
     }
 
-    /// Every report column with an app that did better than Corten.
+    /// Every report column with an app that did better than Corten. In a report that says an app is
+    /// ahead only when the ranges do not overlap, an app whose range meets Corten's is not ahead.
     fn behind_corten(report: &str) -> Vec<(String, String, Vec<String>)> {
+        let apart = report.contains("only when their ranges do not overlap");
         let mut behind = Vec::new();
         for (heading, heads, rows) in tables(report) {
             if !["Adapter", "Framework"].contains(&heads[0].as_str()) {
@@ -499,9 +496,9 @@ mod tests {
             }
             let Some(ours) = rows.iter().find(|row| row[0] == "corten") else { continue };
             for (column, head) in heads.iter().enumerate().skip(1) {
-                let more = head.contains("req/s") || head.contains("Requests/CPU-second");
+                let more = ["req/s", "Requests/CPU-second", "Delivered/s", "Clients back"].iter().any(|m| head.contains(m));
                 let mine = first(&ours[column]);
-                if head == "CPU %" || mine.is_nan() {
+                if ["CPU %", "Busiest load thread %"].contains(&head.as_str()) || mine.is_nan() {
                     continue;
                 }
                 let better: Vec<String> = rows
@@ -509,6 +506,10 @@ mod tests {
                     .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:"))
                     .filter(|row| {
                         let theirs = first(&row[column]);
+                        if apart {
+                            let ((low, high), (our_low, our_high)) = (ends(&row[column]), ends(&ours[column]));
+                            return if more { low > our_high } else { high < our_low };
+                        }
                         if more { theirs > mine } else { theirs < mine }
                     })
                     .map(|row| row[0].clone())
@@ -565,7 +566,7 @@ mod tests {
                 }
             }
         }
-        for group in [Workload::LiveDelivery, Workload::RecoverableLive, Workload::LocalizedMarketplace] {
+        for group in [Workload::LiveDelivery, Workload::LocalizedMarketplace] {
             assert!(TRAILING.iter().any(|trailing| trailing.0 == group), "{}", group.dir());
         }
         let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
@@ -573,6 +574,8 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].1.as_str(), found[0].2.as_slice()), ("req/s", ["gin".to_string()].as_slice()));
         assert_eq!((found[1].0.as_str(), found[1].1.as_str()), ("A / 64-user closed loop", "p95 ms"));
+        let passes = "ahead of another only when their ranges do not overlap\n\n| Adapter | CPU |\n|---|---|\n| corten | 20 [18–22] |\n| gin | 17 [16–18] |\n| leptos | 16 [15–17] (4/5) |\n| rails | failed |";
+        assert_eq!(behind_corten(passes), [(String::new(), "CPU".to_string(), vec!["leptos".to_string()])]);
     }
 
     /// A table's apps by one column, best first, and its rows: the table under `heading` with
@@ -709,18 +712,43 @@ mod tests {
                 .contains(&format!("created 1000 rows in {:.1} ms against Solid's {:.1} ms", rows[0].1, rows[1].1))
         );
 
-        // Live Delivery: Gin had the smallest memory sample and Corten the next smallest.
-        let memory = ranked(Workload::LiveDelivery.report(), "", "Current MiB", false);
-        assert_eq!((memory[0].0.as_str(), memory[1].0.as_str()), ("gin", "corten"));
-        let written = format!("({:.1} MiB against Gin's {:.1} MiB)", memory[1].1, memory[0].1);
+        // Live Delivery at 10,000 clients: Corten had the lowest p99 delay and memory, and every client
+        // was back as soon as Leptos's within the passes' ranges.
+        let live = |heading: &str, app: &str, column: &str| {
+            let (_, heads, rows) = tables(Workload::LiveDelivery.report())
+                .into_iter()
+                .find(|(under, heads, _)| under == heading && heads.iter().any(|head| head == column))
+                .expect("the table");
+            let at = heads.iter().position(|head| head == column).expect("the column");
+            rows.iter().find(|row| row[0] == app).expect("the app's row")[at].clone()
+        };
+        let (many, burst) = ("10,000 clients", "Every client reconnects at once");
+        let [ours, leptos, gin] = ["corten", "leptos", "gin"].map(|app| live(many, app, "Delay p99 ms"));
+        assert!(ends(&ours).1 < ends(&leptos).0 && ends(&leptos).1 < ends(&gin).0, "{ours}; {leptos}; {gin}");
+        let [mib, drogon] = ["corten", "drogon"].map(|app| live(many, app, "Memory MiB"));
+        assert!(ends(&mib).1 < ends(&drogon).0, "{mib}; {drogon}");
+        let [back, next] = ["corten", "leptos"].map(|app| live(burst, app, "All back ms"));
+        assert!(ends(&next).0 <= ends(&back).1 && first(&back) < first(&next), "{back}; {next}");
+        assert_eq!(ends(&live(burst, "corten", "Missed per client")), (0.0, 0.0));
+        let whole = |cell: &str| grouped(first(cell) as u32);
+        let written = format!(
+            "{} updates delivered a second of the 100,000 sent, a p99 delay of {:.1} ms against Leptos's {:.1} and Gin's {:.1}, and {} MiB against Drogon's {}. When every client dropped at once, all were back in {} ms with nothing missed; Leptos's {} ms is within the spread. Medians of five passes",
+            whole(&live(many, "corten", "Delivered/s")),
+            first(&ours),
+            first(&leptos),
+            first(&gin),
+            first(&mib),
+            first(&drogon),
+            whole(&back),
+            whole(&next)
+        );
         assert!(said(Workload::LiveDelivery).contains(&written), "{written}");
+        assert!(Workload::LiveDelivery.report().contains("\n5 passes, each with a fresh container"));
 
         let recoverable = Workload::RecoverableLive.report();
-        assert_eq!(rows_of(recoverable, "corten").next().expect("Corten's row")[1], "passed (6/6)");
-        assert!(recoverable.contains("pass/fail within their 10-second bound"));
-        let memory = ranked(recoverable, "", "Current MiB", false);
-        assert_eq!(memory[0].0, "corten");
-        assert!(said(Workload::RecoverableLive).contains(&format!("({:.1} MiB)", memory[0].1)));
+        assert!(recoverable.contains("Every app passed every journey."));
+        let (_, _, apps) = tables(recoverable).remove(0);
+        assert_eq!((apps.len(), apps.iter().filter(|row| row[1] == "Pass").count()), (7, 7));
 
         let hardening = Workload::Hardening.report();
         let corten = rows_of(hardening, "corten").next().expect("Corten's row");

@@ -50,14 +50,12 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
   }
 });
 
-test("both Gin recipes and modules use the reviewed Go builder and x/net version", () => {
+test("the Gin recipe and module use the reviewed Go builder and x/net version", () => {
   const builder = "golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa";
-  for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
-    const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
-    const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
-    assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS ${stage}`, suite);
-    const mod = readFileSync(new URL("go.mod", app), "utf8");
-    assert.match(mod, /^go 1\.27\.5\r?$/m, suite);
-    assert.match(mod, /^\s*golang\.org\/x\/net v0\.65\.0(?: \/\/ indirect)?\r?$/m, suite);
-  }
+  const app = new URL("../fullstack/apps/gin/", import.meta.url);
+  const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+  assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS tools`);
+  const mod = readFileSync(new URL("go.mod", app), "utf8");
+  assert.match(mod, /^go 1\.27\.5\r?$/m);
+  assert.match(mod, /^\s*golang\.org\/x\/net v0\.65\.0(?: \/\/ indirect)?\r?$/m);
 });

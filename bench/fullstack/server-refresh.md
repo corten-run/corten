@@ -42,6 +42,8 @@ performance claim.
   to 0.0.37 (2026-12-18T14:58:25Z).
 - ASP.NET's test parser moves AngleSharp 1.11.1 to 1.11.2, published at
   2026-12-18T23:43Z. The test source is unchanged.
+- Node moves from 26.15.0 to 26.15.1 in every app, tool and upstream
+  ([Node runtime refresh](refresh-node-runtime.md#node-26151-refresh-2026-12-22)).
 - Fullstack and Live challenger locks use Cargo 1.100.1's three-day resolver.
   Moved packages include smallvec 1.16.7 (2026-12-19T09:16:56Z), icu_locale
   and icu_locale_data 2.4.1 (2026-12-18T02:38:50Z and 02:38:43Z),
@@ -51,11 +53,6 @@ performance claim.
 
 ### Held
 
-- Node 26.15.1 is held as a suite. The full `node:26.15.1-trixie` image clears
-  at 2026-12-22T17:40Z, so `.node-version`, all Node pin assertions, every
-  `node:26.15.0-*` reference and both Laravel full-trixie asset stages remain
-  unchanged. This avoids mixing Node versions within Fullstack, Live and shared
-  benchmark tooling.
 - Nuxt 4.7.1 is held because its dependency graph contains packages published
   after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
 - Remix 3.5.0 remains held because the repeat-mount control required by
@@ -526,8 +523,8 @@ benchmark host: catalog fixture and API checks for Spring, Rails and Phoenix (50
 and 120 page checks per source), marketplace fixture and API checks for the same three (500
 records, 264 page checks and 12 profiles per source), [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for each against
 Corten, the Rails app's 13 tests (203 assertions) on Ruby 4.0.10, Spring's 19 Maven tests on
-Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, bounded live-delivery parity for the
-live Gin, Rails and Phoenix apps (2 of 2 journeys each, verified by `bench/live/verify.mjs`),
+Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, the former live-delivery journeys for the
+live Gin, Rails and Phoenix apps (2 of 2 each; that group is now a load test),
 recoverable-live parity for live Rails and Phoenix (6 of 6 each), the live Rails store test
 (12 runs) and Phoenix store test (14), and `node --test` over `bench/live` and the
 workloads live and deployments suites. The Phoenix catalog image first failed to build when
@@ -535,7 +532,7 @@ ex_cldr could not reach `raw.githubusercontent.com` for the German locale; the s
 passed on the next attempt. `mix format --check-formatted` reports seven unformatted files
 in the fullstack Phoenix app, the same seven at the commit before this change. After Rack
 moved to 3.2.9: [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for Rails and Phoenix, catalog and marketplace fixture and API
-checks for Rails, Phoenix and Nuxt (the same counts as above), live-delivery (2 of 2) and
+checks for Rails, Phoenix and Nuxt (the same counts as above), the former live-delivery (2 of 2) and
 recoverable-live (6 of 6) parity for live Rails and Phoenix, the fullstack Rails tests (13
 runs, 203 assertions) and the live Rails store test (12 runs) all passed.
 

@@ -54,8 +54,9 @@
 //! headers went out, so they carry no such mark.
 //!
 //! The app is the first shared cache of its own `Public` pages, JSON, text and files: the whole document
-//! or body one made for a request without credentials is kept for its shared lifetime and given
-//! again in the handler's place ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
+//! or body one made for a request without credentials is kept for its shared lifetime, and past it as
+//! its stale directives say, and given again in the handler's place
+//! ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
 //! the same checks as the handler's own answer.
 //!
 //! A `Public` handler cannot read a cookie or a header through an extractor of the app's own unless
@@ -150,12 +151,23 @@ impl Cache {
         Cache { kind: Kind::Immutable }
     }
 
-    /// How long a shared cache may keep it, in seconds: `s-maxage` where it has one, else
-    /// `max-age` (RFC 9111 section 4.2.1). 0 for one nothing keeps, or that its URL names.
-    fn lifetime(self) -> u64 {
-        match self.kind {
-            Kind::Public { max_age, shared, .. } => shared.unwrap_or(max_age),
-            Kind::NoStore | Kind::Immutable => 0,
+    /// The mark of an answer with this: for how long a shared cache may keep it (`s-maxage` where
+    /// it has one, else `max-age`, RFC 9111 section 4.2.1), 0 for one nothing keeps or that its URL
+    /// names, and for how long after that it may give it stale. With `s-maxage` that is never: it
+    /// says what `proxy-revalidate` does (sections 5.2.2.10 and 4.2.4).
+    fn typed(self) -> Typed {
+        let (lifetime, stale, if_error) = match self.kind {
+            Kind::Public { shared: Some(shared), .. } => (shared, 0, 0),
+            Kind::Public { max_age, shared: None, stale, if_error } => (max_age, stale, if_error),
+            Kind::NoStore | Kind::Immutable => (0, 0, 0),
+        };
+        let seconds = |said: u64| u32::try_from(said).unwrap_or(u32::MAX);
+        Typed {
+            named: self.kind == Kind::Immutable,
+            no_store: self.kind == Kind::NoStore,
+            lifetime: seconds(lifetime),
+            stale: seconds(stale),
+            if_error: seconds(if_error),
         }
     }
 
@@ -207,11 +219,7 @@ impl Cache {
     /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
     pub(crate) fn apply(self, res: &mut Response) {
         self.write_header(res.headers_mut());
-        res.extensions_mut().insert(Typed {
-            named: self.kind == Kind::Immutable,
-            no_store: self.kind == Kind::NoStore,
-            lifetime: self.lifetime(),
-        });
+        res.extensions_mut().insert(self.typed());
     }
 }
 
@@ -220,7 +228,7 @@ impl IntoResponseParts for Cache {
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         self.write_header(res.headers_mut());
-        res.extensions_mut().insert(Typed { named: false, no_store: self.kind == Kind::NoStore, lifetime: self.lifetime() });
+        res.extensions_mut().insert(Typed { named: false, ..self.typed() });
         Ok(res)
     }
 }
@@ -233,16 +241,39 @@ pub(crate) struct Typed {
     named: bool,
     /// A [`Cache::no_store`] answer: no cache, and so no CDN, may keep it.
     no_store: bool,
-    /// [`Cache::lifetime`], for the app's own keeping of the answer ([`crate::kept`]).
-    lifetime: u64,
+    /// For the app's own keeping of the answer ([`crate::kept`]), in seconds: its lifetime, and
+    /// how long past it `stale-while-revalidate` and `stale-if-error` let a shared cache give it
+    /// ([`Cache::typed`]). More than a `u32` holds (136 years) is the most it holds.
+    lifetime: u32,
+    stale: u32,
+    if_error: u32,
 }
 
 impl Typed {
+    pub(crate) fn lifetime(self) -> u64 {
+        self.lifetime.into()
+    }
+
+    /// How long past its lifetime it may be given while it is made again.
+    pub(crate) fn stale(self) -> u64 {
+        self.stale.into()
+    }
+
+    /// How long past its lifetime it may be given in a failure's place.
+    pub(crate) fn if_error(self) -> u64 {
+        self.if_error.into()
+    }
+
+    /// How long it may be given for at all: its lifetime and the longer of its windows past it.
+    pub(crate) fn lasts(self) -> u64 {
+        self.lifetime() + self.stale().max(self.if_error())
+    }
+
     /// `res`'s mark and its lifetime in seconds, when it is an answer a shared cache may keep for
     /// one: what the app itself keeps ([`crate::kept`]).
     pub(crate) fn shared(res: &Response) -> Option<(Typed, u64)> {
         let typed = *res.extensions().get::<Typed>()?;
-        (!typed.named && typed.lifetime > 0).then_some((typed, typed.lifetime))
+        (!typed.named && typed.lifetime > 0).then_some((typed, typed.lifetime()))
     }
 
     /// Whether `res` is a [`crate::NoStore`] answer: the error page that replaces it is marked
@@ -261,7 +292,12 @@ impl Typed {
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Typed { named: false, no_store: false, lifetime: 60 }
+        Typed::windowed(60, 0, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn windowed(lifetime: u32, stale: u32, if_error: u32) -> Self {
+        Typed { named: false, no_store: false, lifetime, stale, if_error }
     }
 }
 
@@ -1877,6 +1913,22 @@ mod tests {
         let n = u64::MAX;
         let text = format!("public, max-age={n}, s-maxage={n}, stale-while-revalidate={n}, stale-if-error={n}");
         assert_eq!((longest.to_str().ok(), text.len()), (Some(text.as_str()), LONGEST));
+    }
+
+    /// The windows the app keeps an answer past its lifetime for are the header's; none with
+    /// `s-maxage`, which forbids a shared cache to give it stale, and none for an answer at a URL
+    /// that names its content.
+    #[test]
+    fn the_stale_windows_the_app_keeps_by_are_the_header_s_but_under_s_maxage() {
+        let (minute, day) = (Duration::from_secs(60), Duration::from_secs(86_400));
+        let windows = |cache: Cache| (cache.typed().stale(), cache.typed().if_error());
+        assert_eq!(windows(Cache::public(minute)), (0, 0));
+        assert_eq!(windows(Cache::public(minute).stale_while_revalidate(minute).stale_if_error(day)), (60, 86_400));
+        assert_eq!(windows(Cache::public(minute).stale_if_error(day).shared(day)), (0, 0));
+        assert_eq!(windows(Cache::public(minute).shared(day).stale_while_revalidate(minute)), (0, 0));
+        assert_eq!(windows(Cache::immutable().stale_if_error(day)), (0, 0));
+        let far = Duration::from_secs(u64::from(u32::MAX) + 7);
+        assert_eq!(windows(Cache::public(minute).stale_if_error(far)), (0, u64::from(u32::MAX)), "held to 32 bits");
     }
 
     #[test]

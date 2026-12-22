@@ -2511,6 +2511,107 @@ mod layout_reads {
         assert!(body.contains(r#"<span class="count">3</span>"#) && body.contains("<p>403</p>"), "{body}");
     }
 
+    /// A `Public` page made again past its lifetime leaves the reads of the request that found it
+    /// as they are: one a middleware's `Req` started, and in by the time the kept page is given, is
+    /// drawn in the error page that middleware then turns the page into, as on a fresh kept page.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_made_again_leaves_the_reads_of_the_request_that_found_it() {
+        /// The count, in at once.
+        struct AtOnce;
+
+        impl LayoutRead for AtOnce {
+            type Value = u32;
+
+            fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+                Some(std::future::ready(3))
+            }
+
+            fn view(count: &u32) -> impl Render + '_ {
+                html! { <span class="count">{*count}</span> }
+            }
+        }
+
+        /// Takes `Req`, and refuses the page a while after it is given when the request says so.
+        struct Refuses;
+
+        impl crate::Middleware for Refuses {
+            async fn call(&self, req: crate::http::Request, next: impl crate::middleware::Next) -> crate::response::Response {
+                use crate::extract::FromRequestParts;
+                let refuses = req.headers().contains_key("x-refuse");
+                let (mut parts, body) = req.into_parts();
+                let _ = Req::from_request_parts(&mut parts, &()).await.expect("staged");
+                let res = next.run(crate::http::Request::from_parts(parts, body)).await;
+                if !refuses {
+                    return res;
+                }
+                assert!(res.headers().contains_key(header::AGE), "the kept page: {:?}", res.headers());
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                crate::response::IntoResponse::into_response(crate::Refused::forbidden())
+            }
+        }
+
+        fn counted<For>(req: &Req, text: String) -> crate::Result<crate::HtmlResponse<For>> {
+            req.page(html! {
+                <!DOCTYPE html>
+                <html>
+                    <head>
+                        <title>"Shop"</title>
+                        <Corten />
+                    </head>
+                    <body>
+                        <header>"Cart "{later::<AtOnce>()}</header>
+                        <main><p>{text}</p></main>
+                    </body>
+                </html>
+            })
+        }
+
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ran = runs.clone();
+        let page = move |req: Req| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Public::new(Duration::from_secs(1), counted(&req, "for all".into()))
+                    .stale_while_revalidate(Duration::from_secs(60))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0)))
+            .error_page(
+                |failure: Failure, req: Req| async move { counted::<ForOne>(&req, failure.status().as_u16().to_string()) },
+                (),
+            )
+            .layout_read(AtOnce)
+            .middleware(Refuses)
+            .router();
+        let ask = |refuse: bool| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::get("/").header("accept", "text/html");
+                if refuse {
+                    req = req.header("x-refuse", "1");
+                }
+                let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let status = res.status();
+                let body = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+                (status, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        let (status, body) = ask(false).await;
+        assert!(status == StatusCode::OK && body.contains("<header>Cart </header>"), "no one's count: {body}");
+        let refused = r#"<header>Cart <span class="count">3</span></header><main><p>403</p>"#;
+        for (made, ran) in [("fresh", 1), ("past its lifetime", 2)] {
+            let (status, body) = ask(true).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{made}");
+            assert!(body.contains(refused), "{made}: {body}");
+            assert_eq!(runs.load(Ordering::SeqCst), ran, "{made}: made again while the middleware had the page");
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let (_, body) = ask(false).await;
+        assert!(body.contains("<header>Cart </header>"), "nor in the page made again: {body}");
+    }
+
     /// What a whole document that draws two layout reads costs: `READ_PAGES` (200) requests in
     /// process, one at a time; with `READ_MODE=nav`, a navigation's `<main>` in the same app, which
     /// draws none. Counting it under callgrind at two numbers of requests gives the instructions per

@@ -17,7 +17,6 @@ const rustDockerfiles = [
   "bench/catalog/corten/Dockerfile",
   "bench/live/apps/corten/Dockerfile",
   "bench/marketplace/corten/Dockerfile",
-  "bench/nodelay/app/Dockerfile",
   "bench/live/apps/corten/Dockerfile.parity",
   "bench/live/apps/leptos/Dockerfile",
   "bench/live/apps/topcoat/Dockerfile",

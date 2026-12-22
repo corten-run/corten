@@ -1,0 +1,1 @@
+- A page that sets a cookie now takes its security lines from the block made at startup, as other pages do, so a signed-in page that renews its session costs the server less. What is sent is the same, and such a page is still `private`. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)

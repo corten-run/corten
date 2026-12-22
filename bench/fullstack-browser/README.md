@@ -5,7 +5,7 @@ Pull the pinned Node image for the numeric API first (the [remote runner](../REM
 does this automatically).
 
 ```sh
-docker pull node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+docker pull node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 node bench/fullstack-browser/run.mjs w1 --build --out bench/fullstack-browser/work/w1
 ```
 
