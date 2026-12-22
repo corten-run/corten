@@ -307,11 +307,11 @@
 //! beside a hand-written schema is E0119). A hand-written one writes exactly one JSON object. An
 //! output derived over types whose `ToJson` Corten or serde writes (every field, at any depth) goes
 //! into the response as written, unparsed; one that is, or holds, a `ToJson`, a `ToJsonMembers` or
-//! a map key written by hand is parsed first, in every build, and one that is not one JSON object is
-//! the tool's internal error, logged with the tool's name, the output's size and the fault, not its
-//! data. A debug build
-//! (`corten dev`, tests without `--release`) parses every output and answers one that is not one
-//! object with the app's 500 and a log line naming the tool, so a test stops at it.
+//! a map key written by hand, or a flattened field whose type is a type parameter or a
+//! `dyn ToJsonMembers`, is parsed first, in every build, and one that is not one JSON object is the
+//! tool's internal error, logged with the tool's name, the output's size and the fault, not its
+//! data. A debug build (`corten dev`, tests without `--release`) parses every output and answers one
+//! that is not one object with the app's 500 and a log line naming the tool, so a test stops at it.
 //!
 //! An output that derives only serde's `Serialize`, beside a schema written by hand, does not
 //! compile:

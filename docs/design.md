@@ -5979,9 +5979,10 @@ rules something out.
     protocol, as every derived one does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
     debug build's parse catches and a release build sends as written, as before this Choice. An
     output derived over well-formed types, the common case, goes out unparsed; one that is or holds
-    a hand-written `ToJson`, `ToJsonMembers` or `JsonKey` is parsed in every build, and one that is
-    not one JSON object is the tool's internal error, logged with the tool's name, the output's size and the fault, not its
-    data. A debug build parses every output and answers a bad one with a 500, so a test stops at it.
+    a hand-written `ToJson`, `ToJsonMembers` or `JsonKey`, or a flattened field whose type is a type
+    parameter or a `dyn ToJsonMembers` (neither says who wrote its members), is parsed in every
+    build, and one that is not one JSON object is the tool's internal error, logged with the tool's
+    name, the output's size and the fault, not its data. A debug build parses every output and answers a bad one with a 500, so a test stops at it.
     Not chosen: parsing every output in a release build, about 92,700 more instructions a call
     (303,500 against 210,762, 44% of `tool_cost`, and 14% over the serde path this replaced) for
     outputs Corten's and the derives' impls cannot break; and checking only an output's ends, which
@@ -6107,7 +6108,9 @@ rules something out.
     counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
     (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
     append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0);
-    2026-12-21, the `tool_cost` count of `items.get` as a route tool, at `a2898ad280`.
+    2026-12-21, the `tool_cost` count of `items.get` as a route tool, at `a2898ad280`; 2026-12-22,
+    which outputs are parsed, with the flattened fields that are (written by hand, a type parameter,
+    a `dyn ToJsonMembers`) and are not, at `446be34a89`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -19180,8 +19183,9 @@ rules something out.
     or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-22, at `717941ed2a`, the counts of `items.get` and of a `Json<T>` route
-    above, `Body::json` in `crates/corten/src/body.rs` with
+    Last checked: 2026-12-22, at `446be34a89`, which types' answers a release build parses, flattened
+    fields included ([Choice 38](#choice-json-derives)); 2026-12-22, at `717941ed2a`, the counts of
+    `items.get` and of a `Json<T>` route above, `Body::json` in `crates/corten/src/body.rs` with
     `only_json_corten_wrote_whole_is_known_well_formed`, and the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
     `a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed`,
