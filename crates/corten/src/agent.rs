@@ -3896,7 +3896,7 @@ mod tests {
         kind: HandMembers,
     }
 
-    async fn flattened(_: crate::Params<hand_api::HandFlat>) -> crate::JsonResult<Flattens> {
+    async fn flattened() -> crate::JsonResult<Flattens> {
         Ok(crate::Json(Flattens { id: 1, kind: HandMembers }))
     }
 
@@ -3918,7 +3918,7 @@ mod tests {
         }
     }
 
-    async fn vouched(_: crate::Params<hand_api::Vouches>) -> crate::JsonResult<Vouched> {
+    async fn vouched() -> crate::JsonResult<Vouched> {
         Ok(crate::Json(Vouched))
     }
 
