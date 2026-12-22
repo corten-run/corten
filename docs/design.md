@@ -12820,8 +12820,8 @@ rules something out.
     placements (98 cheaper, from the archive that
     [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
     names by SHA-256) shows no bias of the pads, so the default band, recorded from padded
-    builds, still tests the catalog's unpadded images; the figure is read from that issue, not
-    recomputed;
+    builds, still tests the catalog's unpadded images, the figure read from that issue and not
+    recomputed, and the rules here read at `4ea1ab94bc`;
     2026-12-16, reopened by
     [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)'s
     `pipelined` reading, a +3.96% cost across a pad-only placement set that relinks in shuffled
