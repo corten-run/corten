@@ -655,7 +655,7 @@ impl Reading {
             header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
             // Any offer is in a planned read's list (`PlannedRead::names`).
             header::ACCEPT_ENCODING => {
-                // Mark a coding offer so the planned read can hold it outside the map.
+                // An offer of a coding, which the stages negotiate before either plan (`PlannedRead::CODED`).
                 // The exact bytes first, as `PlannedRead::accepts_values` reads them.
                 if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
                     self.names |= PlannedRead::CODED;

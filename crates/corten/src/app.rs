@@ -5695,9 +5695,10 @@ where
             return Err((route, crate::router::UNREAD));
         }
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
-        // an API `Layer::secure` still reads it for the page's tag). A coded GET or HEAD has its
-        // offer in the connection's held lines. A POST reads it too: write plans admit every
-        // Accept-Encoding field and apply the stages' winner to their answer.
+        // an API `Layer::secure` still reads it for the page's tag). Nor is one read that Corten's
+        // connection found no coding in as it read the head (`PlannedRead::CODED`, set for every
+        // `Accept-Encoding` line but `identity`): its answer is identity whatever the stages
+        // negotiate, and a declined plan leaves the offer to them unread.
         let names = crate::h1::names();
         let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
