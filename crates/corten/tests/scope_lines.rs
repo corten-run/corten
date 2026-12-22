@@ -148,7 +148,7 @@ struct Edits;
 
 impl Middleware for Edits {
     async fn call(&self, req: Request, next: impl Next) -> Response {
-        let empties = req.uri().path().ends_with("/emptied");
+        let empties = req.uri().path().ends_with("/emptied") && matches!(req.method().as_str(), "GET" | "HEAD");
         let session = req.headers().get(header::COOKIE).filter(|_| req.uri().path().ends_with("/cookie")).cloned();
         let mut res = next.run(req).await;
         if empties {
