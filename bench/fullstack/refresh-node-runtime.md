@@ -1,5 +1,24 @@
 # Node runtime refresh
 
+## Node 26.15.1 held, 2026-12-22
+
+The full `node:26.15.1-trixie` index was pushed at 2026-12-19T17:39Z and
+clears the wait at 2026-12-22T17:39Z. Fullstack and Live Laravel require this
+variant, so this batch leaves the entire Node suite consistently on 26.15.0
+rather than mixing versions. The slim, Alpine, helper, workflow, browser-tool,
+`.node-version` and assertion files are held with them. Earlier results keep
+their measured inputs; no Node input changes in this batch and no performance
+claim is made.
+
+## Bun 1.5.0, 2026-12-22
+
+The Express Bun deployment uses `oven/bun:1.5.0` by its verified Docker Hub
+index. Bun 1.5.0 was released at 2026-12-18T22:02:22Z and the image index was
+pushed at 2026-12-18T22:09Z. The release notes describe production defaults for
+`Bun.serve()` and `bun build`, and an async assertion change in `bun test`.
+The Express adapter uses none of those paths, so its ordinary conformance
+check is the compatibility gate. Earlier results keep their measured inputs.
+
 ## Fullstack Browser, 2026-12-13
 
 Astro, Next.js, Nuxt, React Router, both SvelteKit recipes, TanStack Start,
