@@ -9843,8 +9843,8 @@ rules something out.
     could replace or take that signal there, and a caller read then went unseen (a key drawn
     there was already seen by the error page's own watch, which reads the thread's draw whatever
     the signal). An error page in place of a handler's own failure goes out with the
-    `Cache-Control`, tag and date it writes, unless the failure says `private` or `no-store` in its
-    own `Cache-Control` or another Corten app this one relays inline marked it as one visitor's
+    `Cache-Control`, tag and date it writes, unless the failure names `private` or `no-store` in its
+    own caching headers or another Corten app this one relays inline marked it as one visitor's
     (`cache::Marks`), so such a page did reach a shared cache
     (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
     `49712a33d` for a caller read through a replaced or removed signal, which went out

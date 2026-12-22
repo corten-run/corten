@@ -545,8 +545,8 @@ mod layout_reads {
 
     /// The error page that takes the place of another Corten app's failure for one visitor, relayed
     /// inline, is that visitor's also when its layout draws reads into it: `private`, with none of
-    /// the caching headers a CDN reads first. One in place of a failure nothing made personal keeps
-    /// what the middleware wrote, and is `private` where that failure said so.
+    /// the caching headers a CDN reads first, and so is one in place of a failure that says `private`
+    /// itself. One in place of any other failure keeps what the middleware wrote.
     #[tokio::test]
     async fn an_error_page_filled_with_reads_keeps_the_marks_of_another_app_s_failure() {
         use crate::tests::cache::{failing_app, kept_from_cdns, CdnRecaches, FailsAsAnother};
@@ -557,7 +557,7 @@ mod layout_reads {
             ("/public", None, true),
             ("/key", None, true),
             ("/nobody", None, false),
-            ("/nobody", Some("private"), false),
+            ("/nobody", Some("private"), true),
         ] {
             let count = CartCount::default();
             let router = App::new(Routes::new())
@@ -594,10 +594,7 @@ mod layout_reads {
                 );
                 if !personal {
                     assert_eq!(parts.headers["cdn-cache-control"], "public, max-age=60", "{from}?{kind}");
-                    let sent = parts.headers.get("cache-control").map(|cache| cache.to_str().unwrap());
-                    if sent != says.map(|_| "private, no-cache") {
-                        wrong.push(format!("{from}?{kind}, saying {says:?}: Cache-Control {sent:?}"));
-                    }
+                    assert!(!parts.headers.contains_key("cache-control"), "{from}?{kind}: {:?}", parts.headers);
                 } else if !parts.headers.contains_key("cache-control") {
                     wrong.push(format!("{from}?{kind}: no Cache-Control"));
                 } else {
