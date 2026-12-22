@@ -18933,8 +18933,15 @@ rules something out.
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, fails on `326691ad30`
     (run there with the mark's column taken out of what its middleware records, as that commit
     has no `ToolCall`): the app's middleware saw `POST /derived/mcp` twice and never the routes'
-    `GET /derived/items/1` or `DELETE /derived-api/things/2`. That cost is followed in
-    [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
+    `GET /derived/items/1` or `DELETE /derived-api/things/2`. A middleware that only adds headers
+    to its answer decides nothing for the call, and the tool's result takes nothing of them, so it
+    may pass a marked call on, as `ToolCall` says
+    ([#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547)).
+    With the six-header middleware doing so (`MCP_CDN=passed`), at `289563bd2b` on 2026-12-21, a
+    `GET`'s call is 44,946.8 instructions and 71 allocations against 50,656.2 and 78 without, and a
+    JSON `POST`'s 50,125.6 and 86 against 55,838.0 and 93 (medians of three counts, within 1.1):
+    5,709.4 and 5,712.4 fewer, and the 7 allocations of its second run. Corten cannot do this for
+    the app: it cannot tell a middleware that only adds headers from one that decides.
     An endpoint without a route tool, which main has, is of the kind whose cycles CONTRIBUTING asks
     for, since no case of the Request Cost kit sends an MCP message, and so are the `POST`s above
     that carry the way to copy a connection's value: by the maintainer's rule that a tiny change in
@@ -18961,7 +18968,9 @@ rules something out.
     per-call idempotency key or a status-specific error the table cannot say; a plan should answer
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
     unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
-    a middleware needs more than the mark to tell a tool's call from its MCP request; or a route
+    a middleware needs more than the mark to tell a tool's call from its MCP request; a tool's result
+    takes a header of its route's answer that it drops now (then a middleware that adds it must run);
+    or a route
     tool's call costs more over a closure tool's than measured above.
 
     Last checked: 2026-12-21, at `84c461232f`, the route-tool tests in
@@ -18970,6 +18979,7 @@ rules something out.
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,
     `a_limit_that_skips_a_tool_call_counts_each_call_once`,
     `a_limit_of_one_place_that_admits_a_tool_call_answers_it`,
+    `a_middleware_that_only_adds_headers_may_pass_a_route_tool_s_call_on`,
     `a_per_route_limit_counts_and_refuses_a_route_tool_s_call`,
     `an_endpoint_that_refuses_a_bad_token_answers_it_with_its_own_401`,
     `a_header_the_endpoint_s_middleware_adds_does_not_reach_the_route`,
