@@ -1975,19 +1975,28 @@ are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`
 and never uses this deferral; one it declines takes the ordinary stages and can still defer.
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
-excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
-request marked personal, and an answer with any header but one `Content-Type`, or one
-`Content-Type` and then one `Vary`, before the policy is added. A page's own document takes
+excludes: among others, a status other than `200`, a request that drew a form's submit key, and
+an answer with any header but one `Content-Type`, or one
+`Content-Type` and then one `Vary`, before the policy is added. The lines are made when the app
+starts and say nothing of who asked, so an answer read from who asks can leave them to the head as
+well, and so can one the request lets Corten compress. Such an answer looked up a `Caller` (even
+where there is none), a `ClientIp` or a `ConnectionInfo`, took `ClientZone` or called
+`req.provided()` (whether or not there is a value), called `req.zone()` or drew a date under
+`App::zoned_dates` where the visitor's zone is known, called `req.notice()` where there is one, or
+drew a layout read that looked up who asks. It stays private, as the lines say `private, no-cache`.
+An app without the default
+`Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled for its scopes, so
+all its staged answers keep the ordinary path. A page's own document takes
 the same deferral when served directly: the page
-`Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
-`If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
+`Req::page` makes, with nothing added to it (a cookie or a notice adds a header), to a plain `GET` for the document that names no
+`If-None-Match`, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
 a redirect and the error page keep the ordinary path for the document. Any other answer of a
 page scope that is given its lines in one pass (a handler's text or JSON with its type alone,
 for example, or its HTML where the policy gives a document no line of its own) takes the
-scope's lines as one block the same way, to a `GET` that names no `If-None-Match` and accepts
-no coding, under the same gate; an answer whose request took a nonce keeps the
+scope's lines as one block the same way, to a `GET` that names no `If-None-Match`,
+under the same gate; an answer whose request took a nonce keeps the
 ordinary path, so its nonce is new each time.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which

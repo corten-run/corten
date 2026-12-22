@@ -5750,7 +5750,7 @@ where
             let accepts_coding =
                 !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
-                res,
+                answer,
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
@@ -5759,20 +5759,21 @@ where
                 .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
-                res
-            } else {
-                crate::compress::finish(res, coding, asset, given)
+            let last = |res| {
+                if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+                    res
+                } else {
+                    crate::compress::finish(res, coding, asset, given)
+                }
             };
             #[cfg(not(feature = "compress-rust"))]
-            let res = {
-                let mut res = res;
+            let last = |mut res| {
                 if let Some(pending) = asset {
                     crate::assets::finish_match(&pending, &mut res, false);
                 }
                 res
             };
-            res
+            answer.through(last)
         })
     }
 }
@@ -5983,17 +5984,20 @@ struct Layer<S> {
 /// What [`Layer::secure`] hands compression: the answer, an asset's pending match, and what the
 /// answer's lines say of buffered coding when they are its scope's alone.
 struct Secured {
-    res: Response,
+    /// Out of reach but through the last stage, which gives it the lines it is owed.
+    answer: crate::security::Owing,
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
 }
 
 impl Secured {
-    /// An answer refused before any stage: compression checks its headers.
+    /// An answer refused before any stage: compression checks its headers. Only for one that has all
+    /// its lines in its map: it says the answer is owed no block, so one that took a block would
+    /// lose its scope's lines with its body, in a release build without a word.
     fn early(res: Response) -> Self {
         Self {
-            res,
+            answer: crate::security::Owed::NOTHING.hold(res),
             asset: None,
             #[cfg(feature = "compress-rust")]
             given: None,
@@ -6019,14 +6023,11 @@ impl<S: Steps> Layer<S> {
         // reads it where it is used, so nothing worked out from it is held as well.
         use crate::stage::Words;
         let req = pending.get();
-        // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
-        let wire = wire.filter(|wire| {
-            !accepts_coding
-                && match *req.method() {
-                    http::Method::GET => true,
-                    http::Method::POST => wire.api().is_some(),
-                    _ => false,
-                }
+        // An API's answer to a GET or a POST; a page's to a GET. No other method's takes a block.
+        let wire = wire.filter(|wire| match *req.method() {
+            http::Method::GET => true,
+            http::Method::POST => wire.api().is_some(),
+            _ => false,
         });
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -6219,40 +6220,46 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
-        // caller or drew a submit key needs `private`: the stages settle it.
-        // A page scope's answer takes its block only where no tag stage follows, as its document
-        // does (below): a `304` in its place is made from the whole map. The block is made in
-        // the call, so the future holds nothing more across the tag stage's wait.
-        let ready = (!(caller || drew_key) || self.policy.cache_default())
-            && self.policy.ready(
-                &mut res,
-                &scope.lines,
-                page.nonce.as_ref(),
-                csp,
-                caller,
-                wire.and_then(|wire| wire.ready(&scope.lines, has.is_some())),
-            );
+        // The scope's lines were compiled at startup, so a block holds nothing of who asked. An
+        // answer read from who asks (`caller`: whatever set `Signal::mark_personal` or
+        // `mark_caller`) may take one where the scope's `Cache-Control` is the default,
+        // `private, no-cache`, which is what `settle` gives such an answer too, and only there has
+        // a scope one (`Wire::of`, `Wire::document`). The mark was read after the last of the
+        // app's code that runs for the answer, a layout's reads included.
+        let wire = wire.filter(|_| {
+            !drew_key && (!caller || self.policy.cache_default()) && asset.is_none() && res.status() == http::StatusCode::OK
+        });
+        // A page scope's answer takes a block only where the request names no tag: a `304` in its
+        // place is made from the whole map. One that offers a coding and names none is only
+        // tagged, and its scope's lines are no part of the tag.
+        let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
+        // Without a default `Cache-Control` the scope's lines have none, and an answer read from who
+        // asks (`caller`) or that drew a submit key needs `private`: the stages settle it.
+        let given = if !(caller || drew_key) || self.policy.cache_default() {
+            let block = wire.and_then(|wire| wire.ready(&scope.lines, named));
+            self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, block)
+        } else {
+            None
+        };
+        let ready = given.is_some();
         // A page's document, to a request for one, can leave its scope's document lines to the
-        // native writer when no tag stage follows: a request that names no tag, so its answer is
-        // not replaced by a `304`.
+        // native writer, on the same terms.
         // An answer with a mark of any kind (a public or kept page's) is told apart here, without
         // a call.
-        let deferred = !ready
-            && has.is_none()
-            && mode == Mode::Document
-            && res.extensions().is_empty()
-            && wire
+        let given = match given {
+            None if !named && mode == Mode::Document && res.extensions().is_empty() => wire
                 .and_then(crate::security::Deferral::document)
-                .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
-        if !ready && !deferred {
+                .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
+            given => given,
+        };
+        let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut res, csp, mode.swaps());
             }
-        }
+            crate::security::Owed::NOTHING
+        });
         let nonced = page.nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
         let seen = Seen {
             credentials: personal,
@@ -6297,7 +6304,7 @@ impl<S: Steps> Layer<S> {
             mount.cors(cors, &mut res);
         }
         Secured {
-            res,
+            answer: owed.hold(res),
             asset,
             #[cfg(feature = "compress-rust")]
             given,
