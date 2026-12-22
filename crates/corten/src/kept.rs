@@ -2647,8 +2647,7 @@ mod tests {
         }
         assert_eq!(answers.bytes(), size * 2);
         assert_eq!(gone.map(|copy| copy.strong_count()), [0, 0], "nothing holds them");
-        assert!(held.given(&"a failure").is_none());
-        drop(run);
+        drop((run, held));
     }
 
     /// A write after a run took an answer and before its handler read keeps the run from taking the

@@ -8086,27 +8086,36 @@ async fn a_marked_failure_is_not_replaced_by_a_kept_page_within_stale_if_error()
 
 /// A request whose handler fails within `stale-if-error` is not given the kept page once another
 /// request ended it while the first one's handler ran: one whose handler answered `404`, or made a
-/// page that may not be kept (it drew the request's nonce). The first gets its own failure.
+/// page that may not be kept (it drew the request's nonce), or a write to the page's path. The first
+/// gets its own failure, also while an earlier answer from the page, not sent yet, has it in memory.
 #[tokio::test(start_paused = true)]
 async fn a_kept_page_another_request_ended_is_not_given_for_a_failure() {
     let steps = Steps::new();
     let router = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2))))).router();
-    let ends = [Does::Status(StatusCode::NOT_FOUND), Does::DrawsNonce];
-    for n in 0..ends.len() {
-        fetch(&router, "GET", &format!("/?n={n}"), &[]).await;
+    let ends = [("/", Some(Does::Status(StatusCode::NOT_FOUND))), ("/?n", Some(Does::DrawsNonce)), ("/written", None)];
+    let mut unsent = Vec::new();
+    for (at, _) in ends {
+        fetch(&router, "GET", at, &[]).await;
+        let res = router.clone().oneshot(Request::get(at).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(age_of(res.headers()), Some(0), "{at}");
+        unsent.push(res);
     }
     tokio::time::advance(Duration::from_secs(1)).await;
-    for (n, end) in ends.into_iter().enumerate() {
-        let at = format!("/?n={n}");
+    for (at, end) in ends {
         let gate = steps.held(Does::Fails);
         let failing = tokio::spawn({
-            let (router, at) = (router.clone(), at.clone());
-            async move { fetch(&router, "GET", &at, &[]).await }
+            let router = router.clone();
+            async move { fetch(&router, "GET", at, &[]).await }
         });
         steps.started().await;
-        steps.then(end);
-        let (_, headers, _) = fetch(&router, "GET", &at, &[]).await;
-        assert!(age_of(&headers).is_none(), "{end:?}: the handler's answer: {headers:?}");
+        if let Some(end) = end {
+            steps.then(end);
+            let (_, headers, _) = fetch(&router, "GET", at, &[]).await;
+            assert!(age_of(&headers).is_none(), "{end:?}: the handler's answer: {headers:?}");
+        } else {
+            let (status, _, _) = fetch(&router, "POST", at, &[("sec-fetch-site", "same-origin")]).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
         gate.add_permits(1);
         let (status, headers, _) = failing.await.unwrap();
         assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{end:?}: {headers:?}");
