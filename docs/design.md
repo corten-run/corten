@@ -3455,12 +3455,16 @@ rules something out.
     the answer comes out of it only through the last stage, compression, after which it is given
     the block on whatever body it then has (`Owing::through`, `Body::keep_policy`): the stage can
     put another body on the answer and need know nothing of the block, and sending the answer
-    without that step does not compile. Two things are held by tests and not by the type. Inside
+    without that step does not compile. Three things are held by tests and not by the type. Inside
     `Layer::secure` the answer is still loose, where a forgotten `Owed` is a warning only if
-    nothing names it. And the block kept beside the answer is the one without compression's `Vary`,
-    so a step that put another body on it after compression had named itself in the block would
-    lose that line; none does. A `HEAD`, a `CONNECT` and a switched
-    connection's answer, whose bodies are emptied after the stages, take no block.
+    nothing names it. The block kept beside the answer is the one without compression's `Vary`, so
+    the last stage would lose that line if it put another body on the answer after compression had
+    named itself in the block; it does not. And `Owing::through` returns an ordinary answer, so a
+    stage added after it compiles, and one that put another body on the answer would lose the whole
+    block; there is none. A `HEAD`, a `CONNECT` and a switched
+    connection's answer, whose bodies are emptied after the stages, take no block
+    (`a_switched_answer_is_sent_the_same_whoever_writes_its_scopes_lines` compares the last two's
+    bytes as below).
     The other two reasons did not hold. Any other answer is coded in
     place, in the body that has the block, and compression reads what the scope's lines say of
     coding from startup, as above; a page scope's answer to such a request is given a tag, which
@@ -4233,16 +4237,18 @@ rules something out.
     (`cache::BesideATag`, `compress::BesideCoding`), a scope that names origins has no block, and an
     outer layer, access logging or `corten dev` turns every block off);
     measured (a coding offer's answer and a caller's given their scope's block, `bench/request-cost`,
-    a local count of one window of 1,000, `901a58f8c7` against `b0083ac19a`, Callgrind 3.26.0,
-    native HTTP/1.1: `page-browser` 208,573 to 205,765 instructions a request, 2,808 fewer,
-    `text-browser` 2,173 fewer (9.9%), `get-browser` 1,759 fewer (9.1%) and `page-caller-browser`,
-    a signed-in page, 2,979 fewer. An answer that took its block before pays for `Owed` and the
-    last step: `get` 29 more (0.25%), `text` 25, `json` 26 and `page` 41 (0.15%). `page-304-browser`
-    pays 39 (0.06%) and `page-public` 8; planned and unstaged answers none. In 32 cases the kit does
-    not have (tags named, `HEAD`, errors, held event streams, callers' text) the largest rise is
-    0.25%, 29 instructions of an API's short text, and the most instructions are 88, 0.04% of a
-    `HEAD` of a page that offers a coding; every answer was the same but
-    for the build's shell key. The stage's future is 1,992 bytes and the handler's 664, as before);
+    a local count of one window of 1,000, `3c31079f59` against `bc3997308a`, Callgrind 3.26.0,
+    native HTTP/1.1: `page-browser` 208,618 to 205,744 instructions a request, 2,874 fewer,
+    `text-browser` 2,162 fewer (9.8%), `get-browser` 1,747 fewer (9.0%) and `page-caller-browser`,
+    a signed-in page, 3,059 fewer. An answer that took its block before pays for `Owing` and the
+    last step: `get` 41 more (0.35%), `text` 39, `json` 38 and `page` 52 (0.19%). `page-304-browser`
+    pays 51 (0.07%) and `page-public` 21; planned and unstaged answers none. In 36 cases the kit
+    does not have (tags named, `HEAD`, errors, held event streams, callers' text, pages with a
+    `Set-Cookie`) the largest rise is 175 instructions, 0.499%, medians of five windows: a page
+    with a `Set-Cookie` for a signed-in visitor whose client offers no coding, which now tries its
+    scope's block and is refused for that header; the same page for a browser pays 78 (0.04%).
+    Every `GET` and `POST` answer was the same but for the build's shell key. The stage's future is
+    1,992 bytes and the handler's 664, as before);
     measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
     `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` fails on a held event stream sent
     with gzip, whose head has none of its scope's lines);
@@ -4478,10 +4484,14 @@ rules something out.
     Revisit the block of an answer to a coding offer or of one read from who asks if a scope's
     lines come to say anything of the request or of who asked, if a scope can have a
     `Cache-Control` other than Corten's default, if the app's code comes to run for a whole answer
-    after `Layer::secure` reads that mark, if anything after compression comes to put another body
-    on an answer (it would lose the `Vary` compression named in the block), if a `HEAD`, a
-    `CONNECT` or a switched answer comes to take one, or if `page-browser` saves fewer than about 1,000
-    instructions a request by it (2,808 at `901a58f8c7`, Stands on).
+    after `Layer::secure` reads that mark, if an answer gets a second way out of the stages beside
+    `Owing::through`, if a stage comes to run after that step (one that put another body on an
+    answer would lose the whole block), if something in the last stage comes to put another body
+    on an answer after compression has named itself in the block (it would lose that `Vary`), if a
+    `HEAD`, a `CONNECT` or a switched answer comes to take one, if a signed-in visitor's page with a
+    `Set-Cookie` and no coding offered comes to pay more than the 175 instructions it does (0.499%,
+    at the +0.5% counted budget), or if `page-browser` saves fewer than about 1,000 instructions a request by it
+    (2,874 at `3c31079f59`, Stands on).
     Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
     `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
     to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
@@ -4504,9 +4514,9 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-22, a coding offer's answer and one read from who asks given their scope's block, at
-    `901a58f8c7` against `b0083ac19a`: the local counts above, the comparisons of what is
-    sent with and without blocks named there, in debug and release builds, and the same
-    comparison passing on `b0083ac19a` and on the release before, `7ac04ffbc3`;
+    `3c31079f59` against `bc3997308a`: the local counts above, the comparisons of what is
+    sent with and without blocks named there, in debug and release builds, and the first of them
+    passing on `b0083ac19a` and on the release before, `7ac04ffbc3`;
     2026-12-22, a write that offers a coding, at `c1a4a3c0c6`, by
     `planned_json_write_wire_matches_the_layered_service`,
     `planned_json_write_coding_offer_codes_a_long_answer`,

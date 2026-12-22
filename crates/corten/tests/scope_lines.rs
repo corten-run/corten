@@ -707,6 +707,96 @@ async fn an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines
     }
 }
 
+#[corten::routes]
+mod switches {
+    #[route("/switch", get = crate::switch)]
+    pub struct Switch;
+    #[route("/unoffered", get = crate::text)]
+    pub struct Unoffered;
+}
+
+#[corten::routes(api = SwitchesApi)]
+mod switches_api {
+    #[route("/api")]
+    pub struct SwitchesApi;
+    #[route("/api/switch", get = crate::switch)]
+    pub struct Switch;
+    #[route("/api/unoffered", get = crate::text)]
+    pub struct Unoffered;
+}
+
+async fn switch(upgrade: corten::upgrade::Upgrade) -> corten::upgrade::Switch {
+    upgrade.switch(corten::http::HeaderMap::new(), |_, _| async {})
+}
+
+/// Sends an `/unoffered` answer, text with a body, as a `101` nothing switched for. To a request
+/// that offers no switch it goes out as it is, without that body.
+struct Claims;
+
+impl Middleware for Claims {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let claims = req.uri().path().ends_with("/unoffered");
+        let mut res = next.run(req).await;
+        if claims {
+            *res.status_mut() = corten::http::StatusCode::SWITCHING_PROTOCOLS;
+        }
+        res
+    }
+}
+
+/// An answer whose body goes after the stages, where nothing puts its lines back: a `CONNECT`'s,
+/// accepted, refused or a `200` with no tunnel behind it, and a `101`, switched or only claimed.
+#[tokio::test]
+async fn a_switched_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
+    let serve = |eager: bool| async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = App::new(switches::router()).api(switches_api::api).dev(false).middleware(Claims);
+        let app = app.connect(|mut req: Request| async move {
+            match req.uri().authority().map(|at| at.host().to_owned()).as_deref() {
+                Some("tunnel.localhost") => corten::upgrade::tunnel(&mut req, |_, _| async {}).unwrap(),
+                Some("text.localhost") => Response::new("text ".repeat(400).into()),
+                _ => corten::http::IntoResponse::into_response(corten::http::StatusCode::FORBIDDEN),
+            }
+        });
+        let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
+        (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
+    };
+    let ((direct, serving), (eager, reference)) = (serve(false).await, serve(true).await);
+    let mut statuses = std::collections::BTreeSet::new();
+    let connect = |host: &str| format!("CONNECT {host}.localhost:443 HTTP/1.1\r\nHost: {host}.localhost\r\n");
+    let offer = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade, close\r\nUpgrade: echo\r\n");
+    let plain = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    for asked in [
+        connect("tunnel"),
+        connect("text"),
+        connect("refused"),
+        offer("/switch"),
+        offer("/unoffered"),
+        offer("/api/switch"),
+        offer("/api/unoffered"),
+        plain("/unoffered"),
+        plain("/api/unoffered"),
+    ] {
+        for coding in ["", "Accept-Encoding: gzip\r\n"] {
+            let request = format!("{asked}{coding}\r\n");
+            let (sent, expected) = tokio::join!(exchange(direct, &request), exchange(eager, &request));
+            let said = request.replace("\r\n", " | ");
+            assert_eq!(split(&sent), split(&expected), "{said}");
+            let (head, _) = split(&sent);
+            // A switch the connection refuses is sent with no line of the app's.
+            if !head[9..].starts_with('5') {
+                has_its_scopes_lines(&said, &head);
+            }
+            statuses.insert(format!("{} {}", asked.split(' ').next().unwrap(), &head[9..12]));
+        }
+    }
+    for status in ["CONNECT 200", "CONNECT 403", "CONNECT 501", "GET 101", "GET 500"] {
+        assert!(statuses.contains(status), "{status}: {statuses:?}");
+    }
+    serving.abort();
+    reference.abort();
+}
 /// Requests from two callers, one behind the other on one connection, with a refused one between:
 /// each answer is its own caller's, `private`, with that caller's cookie and no other's.
 #[tokio::test]

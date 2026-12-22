@@ -5992,7 +5992,9 @@ struct Secured {
 }
 
 impl Secured {
-    /// An answer refused before any stage: compression checks its headers.
+    /// An answer refused before any stage: compression checks its headers. Only for one that has all
+    /// its lines in its map: it says the answer is owed no block, so one that took a block would
+    /// lose its scope's lines with its body, in a release build without a word.
     fn early(res: Response) -> Self {
         Self {
             answer: crate::security::Owed::NOTHING.hold(res),
@@ -6231,8 +6233,8 @@ impl<S: Steps> Layer<S> {
         // place is made from the whole map. One that offers a coding and names none is only
         // tagged, and its scope's lines are no part of the tag.
         let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
-        // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
-        // caller or drew a submit key needs `private`: the stages settle it.
+        // Without a default `Cache-Control` the scope's lines have none, and an answer read from who
+        // asks (`caller`) or that drew a submit key needs `private`: the stages settle it.
         let given = if !(caller || drew_key) || self.policy.cache_default() {
             let block = wire.and_then(|wire| wire.ready(&scope.lines, named));
             self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, block)

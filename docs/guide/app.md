@@ -1985,8 +1985,8 @@ where there is none), a `ClientIp` or a `ConnectionInfo`, took `ClientZone` or c
 `App::zoned_dates` where the visitor's zone is known, called `req.notice()` where there is one, or
 drew a layout read that looked up who asks. It stays private, as the lines say `private, no-cache`.
 An app without the default
-`Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled, so all its
-answers keep the ordinary path. A page's own document takes
+`Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled for its scopes, so
+all its staged answers keep the ordinary path. A page's own document takes
 the same deferral when served directly: the page
 `Req::page` makes, with nothing added to it (a cookie or a notice adds a header), to a plain `GET` for the document that names no
 `If-None-Match`, outside `corten dev`. Its security lines are what the

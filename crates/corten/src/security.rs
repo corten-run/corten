@@ -2019,7 +2019,7 @@ impl Applied {
             return None;
         }
         // Without a default `Cache-Control` the scope's lines have none, so an answer that is one
-        // visitor's (a caller read, a submit key drawn, marked never shared or personal) goes to
+        // visitor's (read from who asks, a submit key drawn, marked never shared or personal) goes to
         // the stages, which make it private.
         if !self.cache_default && (caller || own_visitor_s(res)) {
             return None;
