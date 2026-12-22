@@ -54,8 +54,9 @@
 //! headers went out, so they carry no such mark.
 //!
 //! The app is the first shared cache of its own `Public` pages, JSON, text and files: the whole document
-//! or body one made for a request without credentials is kept for its shared lifetime and given
-//! again in the handler's place ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
+//! or body one made for a request without credentials is kept for its shared lifetime, and past it as
+//! its stale directives say, and given again in the handler's place
+//! ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
 //! the same checks as the handler's own answer.
 //!
 //! A `Public` handler cannot read a cookie or a header through an extractor of the app's own unless
@@ -260,6 +261,11 @@ impl Typed {
     /// How long past its lifetime it may be given in a failure's place.
     pub(crate) fn if_error(self) -> u64 {
         self.if_error.into()
+    }
+
+    /// How long it may be given for at all: its lifetime and the longer of its windows past it.
+    pub(crate) fn lasts(self) -> u64 {
+        self.lifetime() + self.stale().max(self.if_error())
     }
 
     /// `res`'s mark and its lifetime in seconds, when it is an answer a shared cache may keep for

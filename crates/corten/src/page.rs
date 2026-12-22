@@ -5318,7 +5318,8 @@ fn deadline_failure(
             }
             .into_response()
         }
-        Waited::Nothing => {
+        // Still held after its last poll: its kept answer could not be given.
+        Waited::Nothing | Waited::Held => {
             let limit = deadline.expect("timed out");
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
@@ -5334,7 +5335,9 @@ fn deadline_failure(
 /// about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where the
 /// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
 /// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
-/// is polled as it is.
+/// is polled as it is. A dispatch that waited for a handler with a kept answer behind it when the
+/// timer fired is polled once more, which gives that answer ([`crate::extract::LastPoll`]): the time
+/// a middleware waited before the handler counts, as it does for every other request.
 macro_rules! until_deadline {
     ($dispatch:expr, $deadline:expr) => {{
         use std::{pin::pin, task::Poll};
@@ -5342,12 +5345,18 @@ macro_rules! until_deadline {
         let mut timer = pin!(crate::deadline::Timer::Unset);
         std::future::poll_fn(|cx| {
             let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
-            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
-            crate::extract::forget_wait();
-            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-                return Poll::Ready(Ok(out));
+            let mut last = None;
+            loop {
+                // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+                crate::extract::forget_wait();
+                if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                    return Poll::Ready(Ok(out));
+                }
+                match waited_until(timer.as_mut(), limit, cx) {
+                    Poll::Ready(Err(Late(Waited::Held))) if last.is_none() => last = Some(crate::extract::LastPoll::begin()),
+                    waited => return waited,
+                }
             }
-            waited_until(timer.as_mut(), limit, cx)
         })
         .await
     }};

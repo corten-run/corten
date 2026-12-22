@@ -1822,7 +1822,8 @@ impl Answer for Relay {
 /// as any `Public` handler cannot. A [`Public::new`] one of 1,024 bytes or more, whatever its
 /// type (a CSV, an SVG, a PNG, a PDF), is kept by the app
 /// as `Public` text is, with its headers, and given again in the handler's place to a request
-/// that shows nothing about who asks, until its lifetime ends
+/// that shows nothing about who asks, for its lifetime and past it as its `stale_while_revalidate`
+/// and `stale_if_error` say
 /// ([`App::kept_answers`](crate::App::kept_answers)): the app then holds a second copy of its
 /// bytes while it is kept, and makes its `ETag` once and not for each such request. Any other from such
 /// a route is the handler's for every request: a smaller one, a stream, an immutable one, one

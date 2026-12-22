@@ -487,21 +487,27 @@ pub fn pieces_up_to(body: Body, max: usize) -> Pieces {
 }
 
 std::thread_local! {
-    /// What a read of the request body waited for during the handler's poll that the deadline is
-    /// making ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`] and
-    /// [`reading_past`], cleared before each poll.
+    /// What the handler waited for during the poll of it that the deadline is making
+    /// ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`],
+    /// [`reading_past`] and [`wait_held`], cleared before each poll.
     static WAITED: std::cell::Cell<Waited> = const { std::cell::Cell::new(Waited::Nothing) };
+    /// Whether the poll under way is the one a passed deadline makes for a kept answer
+    /// ([`LastPoll`]).
+    static LAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What the handler's last poll waited for of the request body, for the deadline's answer.
+/// What the handler's last poll waited for, for the deadline's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waited {
-    /// Nothing of the body.
+    /// Nothing the deadline's answer differs by.
     Nothing,
     /// The client, to send more of the body.
     Body,
     /// The client, to send more of a body over its limit, read past so the client reads the 413.
     PastLimit(Over),
+    /// A handler with a kept answer behind it ([`crate::kept::Again::hold`]), which gives that
+    /// answer when it is polled once more ([`LastPoll`]).
+    Held,
 }
 
 /// The limit a body read past went over, as the reader's own error says it.
@@ -549,9 +555,39 @@ pub(crate) fn forget_wait() {
     WAITED.set(Waited::Nothing);
 }
 
-/// What the handler's last poll waited for of the request body.
+/// What the handler's last poll waited for.
 pub(crate) fn waited() -> Waited {
     WAITED.get()
+}
+
+/// Marks that the poll under way waits for a handler with a kept answer behind it.
+pub(crate) fn wait_held() {
+    if WAITED.get() == Waited::Nothing {
+        WAITED.set(Waited::Held);
+    }
+}
+
+/// While it is there, the poll under way is the last one of a request whose deadline has passed: a
+/// handler with a kept answer behind it gives that answer now. Kept apart from [`WAITED`], which a
+/// deadline inside the one that passed clears before its own poll.
+pub(crate) struct LastPoll(());
+
+impl LastPoll {
+    pub(crate) fn begin() -> Self {
+        LAST.set(true);
+        LastPoll(())
+    }
+
+    pub(crate) fn under_way() -> bool {
+        LAST.get()
+    }
+}
+
+impl Drop for LastPoll {
+    /// Also when the poll panics: the thread goes on to other requests.
+    fn drop(&mut self) {
+        LAST.set(false);
+    }
 }
 
 /// `fut`, a read of a body over `over`'s limit that is read past: a poll of it that waits marks

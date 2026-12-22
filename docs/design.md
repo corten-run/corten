@@ -9513,12 +9513,20 @@ rules something out.
     ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
     Within the first it is given at once, and a `GET` starts one run of the handler for that
     copy, on a task shutdown waits for, with a signal of its own that knows the locale a
-    middleware chose and nothing else of who asked. The run ends at the route's deadline, the
+    middleware chose, whether it was read from `Accept-Language`, and nothing else of who asked.
+    The run ends at the route's deadline, the
     window's end, shutdown or when the copy leaves the store, whichever is first, and what it
-    makes is kept only while its copy is, with no write to the path since the run began. After that,
-    within the second, a `GET` runs the handler as a miss does, and the copy is given where that
+    makes is kept only while its copy is, with no write to the path since the run began. A run that
+    fails leaves the copy, and its task keeps the copy's claim for a second more, so a handler
+    that keeps failing is not run by every request; nothing else reads the claim, and shutdown ends
+    that wait. Past the first window and
+    within the other, a `GET` runs the handler as a miss does, and the copy is given where that
     answers `500`, `502`, `503` or `504`, makes a body that cannot be read to be kept, panics or
-    passes its deadline. Any other answer replaces the copy or ends it. A failure that read who
+    passes its deadline. The deadline is the stages' own, which began at the request's first wait,
+    a middleware's too: a poll that waits for such a handler is marked, and when the timer fires on
+    a marked poll the request is polled once more, which gives the copy. Any other answer replaces
+    the copy or ends it. An answer that took its lifetime or longer to make is kept while a window
+    is left to give it in. A failure that read who
     asks or drew a key is sent as it is. All of this is at the handler's place too: the copy given
     for a failure goes back through the middleware, and a middleware's own panic or passed
     deadline is sent as the failure, since the copy would leave without what that middleware does
@@ -9619,7 +9627,7 @@ rules something out.
     (reasoned from the run of 64 and the one in 256, not measured) leaves more often than not
     and gives up what those would have saved. While a route leaves the store out, a body it
     kept earlier stays, and may be given after a newer one its handler made, within the
-    lifetime the route wrote, as two instances may answer. An app whose only `Public` routes
+    lifetime and windows the route wrote, as two instances may answer. An app whose only `Public` routes
     answer JSON, text or files has a store,
     also when every body turns out too small, which is
     known only as each is made: an app whose one `Public` route is a short `robots.txt`, or a
@@ -10148,7 +10156,8 @@ rules something out.
     itself. A write that went through also drops the place on
     the site its `Location` or `Content-Location` names. A write is counted when it is answered or dropped, so one whose
     effect lands later (a task the handler did not wait for, a store whose readers lag) can
-    leave a page as it was for its lifetime, which the lifetime allows and the guide says.
+    leave a page as it was for its lifetime and its windows past it, which the route wrote and the
+    guide says.
     Writes are counted by a hash of the path with its escapes decoded, and a kept page stands
     only while the count is the one its request found before its handler ran: a write takes no
     lock and searches nothing, and a page whose handler was reading while the write went
@@ -10174,7 +10183,8 @@ rules something out.
     including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
     A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
     do not drop a kept answer here.
-    The lifetime still bounds what this process can give again if it is not told of a change.
+    The lifetime and the windows past it still bound what this process can give again if it is not
+    told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
     stages too; holding a page's whole render buffer, which is an eighth larger than the page

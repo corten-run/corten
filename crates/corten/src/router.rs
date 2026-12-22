@@ -455,7 +455,7 @@ fn past(
 ) -> Answering {
     match missed {
         Some(missed) if !expired.revalidates() => {
-            let held = expired.held(&req, &missed);
+            let held = expired.held(&missed);
             return Box::pin(held.hold(missed, made(inner.clone(), req)));
         }
         Some(mut missed) => {
