@@ -9086,7 +9086,7 @@ async fn a_late_write_that_waits_again_after_its_deadline_cuts_no_other_request_
         gate.add_permits(1);
     });
     assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, None, 4), "{headers:?}");
-    assert_eq!(steps.last_signal().reason(), None, "its handler was not ended");
+    assert_eq!(steps.last_signal().reason(), Some(crate::Abort::Responded), "its handler was not ended");
     let (status, headers, body) = write.await.unwrap();
     assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &both), "{headers:?}");
 }
