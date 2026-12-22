@@ -11915,7 +11915,14 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
+    Last checked: 2026-12-22 for an answer past its lifetime, `7e7573936` against main `b18c6eaa4c`,
+    rustc 1.100.1, release, all features: with `tests/router_cost.rs` under callgrind (valgrind
+    3.26.0, 1,200 requests less 200), a kept page given again took 14,213 instructions (14,212
+    before), one made and kept 27,181 (27,197), one made and not kept 20,301 (20,297) and an
+    unknown URL 17,604 (17,604). A kept answer's entry is 368 bytes (360), which with its `Arc`'s
+    counts is in the same 384-byte class of jemalloc, and the future that makes and keeps a page
+    1,192 (1,200). No cycles were read, and giving an answer past its lifetime was not counted;
+    2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
     `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
     `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
     refusal and miss bookkeeping. At that head, `a_kept_validator_follows_the_response_out_of_middleware`
