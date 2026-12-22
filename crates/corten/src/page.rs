@@ -5405,8 +5405,11 @@ async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
     let mut fill: Option<std::pin::Pin<Box<dyn Future<Output = Response> + Send>>> = None;
     // One more turn for a kept answer once the deadline has passed, as `until_deadline` makes: a
     // middleware may have made a page's `GET` of the write.
-    let mut last = None;
+    let mut last = false;
     std::future::poll_fn(|cx| loop {
+        // For this turn alone: the timer may not be ready again in the turn after it fired (a
+        // middleware that used up the task's budget), and then other requests run on the thread.
+        let _last = last.then(crate::extract::LastPoll::begin);
         if limit.is_some() {
             crate::extract::forget_wait();
         }
@@ -5430,7 +5433,7 @@ async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
         }
         let Some(limit) = limit else { return Poll::Pending };
         match waited_until(timer.as_mut(), limit, cx) {
-            Poll::Ready(Err(Late(Waited::Held))) if last.is_none() => last = Some(crate::extract::LastPoll::begin()),
+            Poll::Ready(Err(Late(Waited::Held))) if !last => last = true,
             waited => return waited,
         }
     })

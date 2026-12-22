@@ -511,7 +511,7 @@ thread_local! {
 /// small. Without one (64 failures in a row from a route with bodies kept, too) it leaves,
 /// until the request that asks is one for a body kept or worth keeping. While a route leaves the store out, a body it kept
 /// earlier is not given, but to the request that asks: it is made again, as it would be had it
-/// not been kept, and the kept one may be given after it, while its lifetime lasts.
+/// not been kept, and the kept one may be given after it, while its lifetime or a stale window lasts.
 ///
 /// The count has a cache line to itself: every request to the route reads it, and a request
 /// that finds nothing kept writes the counts of the `Arc` that holds it.

@@ -569,13 +569,14 @@ pub(crate) fn wait_held() {
 
 /// While it is there, the poll under way is the last one of a request whose deadline has passed: a
 /// handler with a kept answer behind it gives that answer now. Kept apart from [`WAITED`], which a
-/// deadline inside the one that passed clears before its own poll.
-pub(crate) struct LastPoll(());
+/// deadline inside the one that passed clears before its own poll. It is for the thread, so it is not
+/// `Send`: a request's future cannot hold it over a wait, while other requests run there.
+pub(crate) struct LastPoll(std::marker::PhantomData<*const ()>);
 
 impl LastPoll {
     pub(crate) fn begin() -> Self {
         LAST.set(true);
-        LastPoll(())
+        LastPoll(std::marker::PhantomData)
     }
 
     pub(crate) fn under_way() -> bool {

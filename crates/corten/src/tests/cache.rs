@@ -9025,6 +9025,72 @@ async fn a_kept_page_stands_in_for_a_passed_deadline_of_a_write_made_a_get() {
     assert_eq!((began.elapsed(), steps.runs.count()), (deadline, 2));
 }
 
+/// The poll a passed deadline makes for a kept page is the late write's own: where its middleware then
+/// uses up the task's budget and the write waits for another turn, a request that runs on the thread
+/// meanwhile still waits for its handler, and is not given its old page as if its time were up.
+#[tokio::test(start_paused = true)]
+async fn a_late_write_that_waits_again_after_its_deadline_cuts_no_other_request_short() {
+    struct NoRead;
+
+    impl crate::LayoutRead for NoRead {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    /// Makes a `GET` of a `POST`, says when it has the answer, and then takes more turns than one
+    /// poll of a task may.
+    struct BusyAfter(Gate);
+
+    impl crate::Middleware for BusyAfter {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let write = req.method() == http::Method::POST;
+            *req.method_mut() = http::Method::GET;
+            req.headers_mut().remove("corten");
+            let res = next.run(req).await;
+            if write {
+                self.0.add_permits(1);
+                let ready = tokio::sync::Semaphore::new(1);
+                for _ in 0..300 {
+                    drop(ready.acquire().await.unwrap());
+                }
+            }
+            res
+        }
+    }
+
+    let answered = Gate::new(tokio::sync::Semaphore::new(0));
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2)))));
+    let app = app.deadline(Duration::from_millis(300)).layout_read(NoRead);
+    let router = app.middleware(BusyAfter(answered.clone())).router();
+    let (_, _, both) = fetch(&router, "GET", "/both", &[]).await;
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Waits);
+    let write = {
+        let router = router.clone();
+        tokio::spawn(async move { fetch(&router, "POST", "/both", &[("corten", "action")]).await })
+    };
+    answered.acquire().await.unwrap().forget();
+    assert!(!write.is_finished(), "the write waits for another turn");
+    let gate = steps.held(Does::Answers);
+    let ((status, headers, body), ()) = tokio::join!(fetch(&router, "GET", "/", &[]), async {
+        steps.started().await;
+        gate.add_permits(1);
+    });
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, None, 4), "{headers:?}");
+    assert_eq!(steps.last_signal().reason(), None, "its handler was not ended");
+    let (status, headers, body) = write.await.unwrap();
+    assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &both), "{headers:?}");
+}
+
 /// The body a failure is stood in for as it is read is one the store reads to keep it. An answer
 /// it would not keep (here one that sets a cookie) is passed on unread, as a miss's
 /// is: the old page goes, and a failure as a later stage reads that body (the tag's, for a request
