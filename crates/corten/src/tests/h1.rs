@@ -1265,7 +1265,13 @@ async fn planned_json_write_wire_matches_the_layered_service() {
             false,
         ),
         ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, true, true),
-        ("coding offers repeated", fixed(post, &format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n"), "20"), 200, true, true),
+        (
+            "coding offers repeated",
+            fixed(post, &format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
         ("coding offer empty", fixed(post, &format!("{json}Accept-Encoding:\r\n"), "20"), 200, true, true),
         ("expect", fixed(post, &format!("{json}Expect: 100-continue\r\n"), "20"), 200, false, true),
         ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
@@ -1277,7 +1283,10 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     // name the write declines on, put in the map only where the plan does not answer it.
     let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let held = !matches!(label, "coding offer" | "coding offers repeated" | "coding offer empty" | "expect" | "unknown field" | "HTTP/1.0");
+        let held = !matches!(
+            label,
+            "coding offer" | "coding offers repeated" | "coding offer empty" | "expect" | "unknown field" | "HTTP/1.0"
+        );
         for behind in [false, true] {
             let mut replies = Vec::new();
             for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
@@ -1338,7 +1347,8 @@ async fn planned_json_write_coding_offer_codes_a_long_answer() {
     assert_eq!(PLANNED_WRITE_RUNS.get() - before, 1);
     let staged = eager.closed_bytes(request).await;
     assert_eq!(undated(&planned), undated(&staged));
-    let head = String::from_utf8_lossy(&planned[..planned.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4]).to_ascii_lowercase();
+    let head = String::from_utf8_lossy(&planned[..planned.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4])
+        .to_ascii_lowercase();
     assert!(head.contains("\r\ncontent-encoding: gzip\r\n"), "{head}");
     assert!(head.contains("\r\nvary: accept-encoding\r\n"), "{head}");
 }
@@ -1462,7 +1472,14 @@ async fn planned_text_write_wire_matches_the_layered_service() {
                 false,
             ),
             ("coding offer", fixed(&post, "Accept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), true, true),
-            ("coding offers repeated", fixed(&post, "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), true, true),
+            (
+                "coding offers repeated",
+                fixed(&post, "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n", b"20"),
+                200,
+                ok(b"20"),
+                true,
+                true,
+            ),
             ("coding offer empty", fixed(&post, "Accept-Encoding:\r\n", b"20"), 200, ok(b"20"), true, true),
             ("expect", fixed(&post, "Expect: 100-continue\r\n", b"20"), 200, ok(b"20"), false, true),
             ("unknown field", fixed(&post, "X-Api-Key: probe\r\n", b"20"), 200, ok(b"20"), false, true),
@@ -1565,7 +1582,14 @@ async fn planned_cross_write_wire_matches_the_layered_service() {
                 false,
             ),
             ("coding offer", fixed(&format!("{json}Accept-Encoding: gzip, deflate\r\n")), 200, Some(answer), true, true),
-            ("coding offers repeated", fixed(&format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\n")), 200, Some(answer), true, true),
+            (
+                "coding offers repeated",
+                fixed(&format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\n")),
+                200,
+                Some(answer),
+                true,
+                true,
+            ),
             ("coding offer empty", fixed(&format!("{json}Accept-Encoding:\r\n")), 200, Some(answer), true, true),
             ("unknown field", fixed(&format!("{json}X-Api-Key: probe\r\n")), 200, Some(answer), false, true),
             (
