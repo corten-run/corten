@@ -306,9 +306,10 @@
 //! `ToJson` by hand too, beside its `ToJsonSchema`, two impls you keep in step (deriving `ToJson`
 //! beside a hand-written schema is E0119). A hand-written one writes exactly one JSON object. An
 //! output derived over types whose `ToJson` Corten or serde writes (every field, at any depth) goes
-//! into the response as written, unparsed; one that is, or holds, a `ToJson` or map key written by
-//! hand is parsed first, in every build, and one that is not one JSON object is the tool's internal
-//! error, logged with the tool's name, the output's size and the fault, not its data. A debug build
+//! into the response as written, unparsed; one that is, or holds, a `ToJson`, a `ToJsonMembers` or
+//! a map key written by hand is parsed first, in every build, and one that is not one JSON object is
+//! the tool's internal error, logged with the tool's name, the output's size and the fault, not its
+//! data. A debug build
 //! (`corten dev`, tests without `--release`) parses every output and answers one that is not one
 //! object with the app's 500 and a log line naming the tool, so a test stops at it.
 //!
@@ -3900,12 +3901,15 @@ mod tests {
         Ok(crate::Json(Flattens { id: 1, kind: HandMembers }))
     }
 
-    /// Says its JSON is well formed, and it is not: what shows whether a call parsed it.
-    pub struct Vouched;
+    /// Says its JSON is well formed, and it is not: what shows whether a call parsed it. Holds how
+    /// much white space it writes.
+    pub struct Vouched(usize);
 
     impl ToJson for Vouched {
         fn write_json(&self, out: &mut Vec<u8>) {
-            out.extend_from_slice(b"{\"a\":}");
+            out.extend_from_slice(b"{\"a\":");
+            out.resize(out.len() + self.0, b' ');
+            out.push(b'}');
         }
         fn __well_formed() -> bool {
             true
@@ -3919,7 +3923,11 @@ mod tests {
     }
 
     async fn vouched() -> crate::JsonResult<Vouched> {
-        Ok(crate::Json(Vouched))
+        Ok(crate::Json(Vouched(0)))
+    }
+
+    async fn vouched_kept() -> crate::Public<crate::JsonResult<Vouched>> {
+        crate::Public::new(std::time::Duration::from_secs(60), crate::JsonResult::Ok(crate::Json(Vouched(5000))))
     }
 
     async fn hand_written(crate::Params(at): crate::Params<hand_api::HandThing>) -> crate::JsonResult<HandWritten> {
@@ -3944,13 +3952,18 @@ mod tests {
         /// Reads what says it is well formed.
         #[route("/hand-api/vouched", get = vouched, tool = "hand.vouched", tool_output = Vouched)]
         pub struct Vouches;
+
+        /// Reads one the app may keep.
+        #[route("/hand-api/kept", get = vouched_kept, tool = "hand.kept", tool_output = Vouched)]
+        pub struct VouchesKept;
     }
 
     fn hand_app() -> Router {
         let tools = Tools::<()>::new("hand", "1.0")
             .from_route::<hand_api::HandThing>()
             .from_route::<hand_api::HandFlat>()
-            .from_route::<hand_api::Vouches>();
+            .from_route::<hand_api::Vouches>()
+            .from_route::<hand_api::VouchesKept>();
         crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))).api(hand_api::api).router()
     }
 
@@ -3969,14 +3982,14 @@ mod tests {
     }
 
     /// A release build too parses a route's answer whose `ToJson` or flattened members the app wrote
-    /// by hand, before it is spliced into the call's: what does not parse is the tool's internal
-    /// error, not sent.
+    /// by hand, and one the app keeps, whatever its type says, before it is spliced into the call's:
+    /// what does not parse is the tool's internal error, not sent.
     #[tokio::test]
     async fn a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed() {
         let router = hand_app();
         let good = derived_rpc(&router, call("hand.get", json!({ "n": 7 })), &[]).await;
         assert_eq!(good["result"]["structuredContent"], json!({ "a": 7 }), "{good}");
-        for tool in ["hand.get", "hand.flat"] {
+        for tool in ["hand.get", "hand.flat", "hand.kept", "hand.kept"] {
             let (bad, log) = logging(derived_rpc(&router, call(tool, json!({})), &[])).await;
             assert_eq!(bad["result"]["content"][0]["text"], "internal error", "{tool}: {bad}");
             assert!(log.contains("its route answered JSON that does not parse"), "{tool}: {log}");
@@ -5360,6 +5373,31 @@ mod tests {
                 hand: Members,
             },
         }
+        // A `dyn ToJsonMembers` is still a type an app can hold, and not known to be derived; nor is
+        // a flattened type parameter.
+        #[derive(crate::json::ToJson)]
+        struct AnyFlat {
+            #[serde(flatten)]
+            any: Box<dyn crate::json::ToJsonMembers>,
+        }
+        #[derive(crate::json::ToJson)]
+        struct Around<T: crate::json::ToJsonMembers> {
+            #[serde(flatten)]
+            inner: T,
+        }
+        // Transparent: its one field is written as itself, so its type's `ToJson` is asked.
+        #[derive(crate::json::ToJson)]
+        #[serde(transparent)]
+        struct Alone<T> {
+            #[serde(flatten)]
+            only: T,
+        }
+        let any = AnyFlat { any: Box::new(Whole { theirs: Members }) };
+        assert_eq!(any.to_json(), r#"{"theirs":null}"#);
+        assert!(!<AnyFlat>::__well_formed());
+        assert!(!<Around<Whole>>::__well_formed());
+        assert!(<Alone<std::collections::BTreeMap<String, u8>>>::__well_formed());
+        assert!(!<Alone<Hand>>::__well_formed());
         assert!(<Flat>::__well_formed());
         assert!(!<HandFlat>::__well_formed());
         assert!(!<HoldsHandFlat>::__well_formed());

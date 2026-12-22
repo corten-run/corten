@@ -413,8 +413,8 @@ pub trait ToJson {
 
     /// Whether every value of the type writes one well-formed JSON value, so an agent tool's
     /// output need not be parsed to know it: true for the std types, `Raw` and what serde writes,
-    /// the AND of the fields' for the derive (a flattened one's members' own answer,
-    /// [`ToJsonMembers`]), and false for an impl written by hand, which an agent tool's output is
+    /// the AND of the fields' for the derive (false for a flattened one whose [`ToJsonMembers`] is
+    /// written by hand), and false for an impl written by hand, which an agent tool's output is
     /// parsed for in a release build. Not a public API.
     #[doc(hidden)]
     fn __well_formed() -> bool {
@@ -671,14 +671,6 @@ pub trait ToJsonMembers {
     /// Appends the members, `"key":value` each, without braces: a comma before the first one
     /// unless `first` (nothing is in the object yet). Returns whether the object is still empty.
     fn write_json_members(&self, out: &mut Vec<u8>, first: bool) -> bool;
-
-    /// Whether every value's members are well formed, as [`ToJson::__well_formed`] says of a whole
-    /// value: the derive's are where its type's are, and an impl written by hand says no, whatever
-    /// the type's own `ToJson` or `Serialize` writes. Not a public API.
-    #[doc(hidden)]
-    fn __members_well_formed() -> bool {
-        false
-    }
 }
 
 impl<T: ToJsonMembers> ToJsonMembers for Option<T> {
@@ -689,20 +681,12 @@ impl<T: ToJsonMembers> ToJsonMembers for Option<T> {
             None => first,
         }
     }
-
-    fn __members_well_formed() -> bool {
-        T::__members_well_formed()
-    }
 }
 
 impl<T: ToJsonMembers + ?Sized> ToJsonMembers for Box<T> {
     #[inline]
     fn write_json_members(&self, out: &mut Vec<u8>, first: bool) -> bool {
         (**self).write_json_members(out, first)
-    }
-
-    fn __members_well_formed() -> bool {
-        T::__members_well_formed()
     }
 }
 
@@ -1551,6 +1535,40 @@ pub mod __private {
             true
         }
     }
+
+    /// A type whose [`ToJsonMembers`](super::ToJsonMembers) the derive wrote, or an `Option` or
+    /// `Box` of one, so its members are well formed where its `ToJson` is. Apart from that trait, so
+    /// an app can still hold a `dyn ToJsonMembers`.
+    pub trait DerivedMembers: ToJson {}
+
+    impl<T: DerivedMembers> DerivedMembers for Option<T> {}
+
+    impl<T: DerivedMembers + ?Sized> DerivedMembers for Box<T> {}
+
+    // A flattened field's type, resolved the same way: the derive's members answer as their type's
+    // `ToJson` does, and any others no, whatever that type's own `ToJson` or `Serialize` writes. A
+    // flattened type parameter is not known to be derived, so its answer is no too.
+    pub trait WellMembers {
+        fn __members_well_formed(&self) -> bool;
+    }
+
+    impl<T: DerivedMembers + ?Sized> WellMembers for Type<T> {
+        #[inline]
+        fn __members_well_formed(&self) -> bool {
+            T::__well_formed()
+        }
+    }
+
+    pub trait HandMembers {
+        fn __members_well_formed(&self) -> bool;
+    }
+
+    impl<T: ?Sized> HandMembers for &Type<T> {
+        #[inline]
+        fn __members_well_formed(&self) -> bool {
+            false
+        }
+    }
 }
 
 /// A body with a JSON content type (`application/json`, or a `+json` one), up to the route's
@@ -1915,6 +1933,14 @@ mod tests {
         again: Empty,
     }
 
+    /// Transparent, so its one field is written as itself: a map, which no other struct flattens.
+    #[derive(Serialize, ToJson)]
+    #[serde(transparent)]
+    struct FlatAlone {
+        #[serde(flatten)]
+        counts: BTreeMap<&'static str, u8>,
+    }
+
     #[derive(Serialize, ToJson)]
     #[serde(tag = "op")]
     enum FlatChange {
@@ -1941,6 +1967,7 @@ mod tests {
             same(&OnlyFlat { empty: AllOptional { a }, after: AllOptional { a: b } });
         }
         same(&AroundEmpty { empty: Empty {}, x: 1, again: Empty {} });
+        same(&FlatAlone { counts: [("a", 1), ("b", 2)].into() });
         same(&FlatChange::Set { id: id(Some(1)), n: -1 });
         same(&FlatChange::Set { id: id(None), n: 0 });
         same(&FlatChange::Wrap { only: AllOptional { a: None } });

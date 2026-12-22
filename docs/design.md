@@ -5974,8 +5974,8 @@ rules something out.
     `Raw` (parsed when it is made) and for what serde writes, the AND of its fields' for the derive
     (each type expanded once in a question, so a tree, a cycle or a type many others hold answers at
     once), and false for an impl written by hand (`JsonKey` likewise, for a map's keys, and
-    `ToJsonMembers`, for a `#[serde(flatten)]` field's, which its type's own `ToJson` or `Serialize`
-    says nothing of). serde_json writes well-formed JSON for a `Serialize` that follows serde's
+    for a `#[serde(flatten)]` field whose `ToJsonMembers` the derive did not write, of which its
+    type's own `ToJson` or `Serialize` says nothing). serde_json writes well-formed JSON for a `Serialize` that follows serde's
     protocol, as every derived one does; it does not check a hand-written one that calls a map's `serialize_key` twice, which a
     debug build's parse catches and a release build sends as written, as before this Choice. An
     output derived over well-formed types, the common case, goes out unparsed; one that is or holds

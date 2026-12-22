@@ -3,8 +3,8 @@ use super::*;
 /// Which bodies a route answers a tool's call with say their bytes are JSON Corten wrote whole,
 /// which the call then sends without parsing it: a derived type's, a std type's and `Raw`'s, and
 /// neither one an app's own `ToJson` wrote any of nor bytes a handler made. None does once the bytes
-/// may be changed or are read from it, and a middleware's body around one does not. An answer to
-/// any other request is the body its bytes alone make, and its type is not asked.
+/// may be changed or are read from it, and a middleware's body around one does not, nor one made on
+/// another thread. An answer to any other request is the body its bytes alone make, and its type is not asked.
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn only_json_corten_wrote_whole_is_known_well_formed() {
@@ -27,6 +27,9 @@ async fn only_json_corten_wrote_whole_is_known_well_formed() {
         in_a_tool_s_call(|| answer.into_response().into_body())
     }
     let derived = || sent(crate::Json(Derived { n: 1 }));
+    let elsewhere = in_a_tool_s_call(|| {
+        std::thread::spawn(|| crate::Json(Derived { n: 1 }).into_response().into_body()).join().unwrap()
+    });
     for (name, body, known) in [
         ("derived", derived(), true),
         ("a list of them", sent(crate::Json(vec![Derived { n: 1 }])), true),
@@ -37,6 +40,7 @@ async fn only_json_corten_wrote_whole_is_known_well_formed() {
         ("bytes", sent(r#"{"n":1}"#), false),
         ("nothing", Body::empty(), false),
         ("wrapped", Body::from_stream(derived().into_data_stream()), false),
+        ("made on another thread", elsewhere, false),
     ] {
         assert_eq!(body.json_well_formed(), known, "{name}");
     }
