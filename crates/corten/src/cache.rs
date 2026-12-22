@@ -928,7 +928,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 }
 
 /// The key a page's tag is made with ([`tag`]), random for each process. Drawn as an app's router
-/// is built, so a system with no random source stops the start and not a request.
+/// is built: the start fails where the system has no random source, and waits where it is not ready.
 pub(crate) static TAG_KEY: std::sync::LazyLock<TagKey> = std::sync::LazyLock::new(|| {
     let mut fold = [[0; 8]; FOLD_KEY];
     getrandom::fill(fold.as_flattened_mut()).expect("the OS random source is available");
