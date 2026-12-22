@@ -1748,7 +1748,10 @@ mod tests {
         assert_eq!(body, serde_json::to_string(&view).unwrap());
         assert!(body.contains(r#""title":"Pika <Promo> & \"Friends\"""#), "{body}");
         let res = app.get(&api::ItemJson { id: "nope" }).header(header::ACCEPT, "*/*").await;
-        assert_eq!((res.status(), res.text()), (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404,"detail":"no item nope"}"#));
+        assert_eq!(
+            (res.status(), res.text()),
+            (StatusCode::NOT_FOUND, r#"{"title":"Not Found","status":404,"detail":"no item nope"}"#)
+        );
     }
 
     #[tokio::test]
