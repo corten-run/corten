@@ -134,13 +134,9 @@ publication.
    with, not a newer compatible release already on the registry. CI checks the requirements
    before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
-   and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
-   `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
-   lockfile. In `bench/http2/probe/Cargo.lock`, synchronize only the local `corten-run` and
-   `corten-macros` versions and verify with
-   `cargo tree --locked --manifest-path bench/http2/probe/Cargo.toml`. Leave the registry pins
-   unchanged. Update `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and
-   the README's Status where the version shown there changes.
+   and `bench/marketplace/corten` (built with `--locked`) and `bench/live/apps/corten`.
+   `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's lockfile. Update
+   `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and the README's Status where the version shown there changes.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
