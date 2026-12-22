@@ -220,9 +220,16 @@ test("an unlisted source file that serves on loopback is exported as it is", t =
   assert.equal(get("out/export/" + name + "/" + path), text);
 });
 
-for (const [label, bytes] of [["another address", [203, 0, 113, 7]], ["an address that ends as loopback does", [1127, 0, 0, 1]]]) {
+for (const [label, bytes, tail, reason] of [
+  ["another address", [203, 0, 113, 7], ":0", /unscreened address/],
+  ["another loopback address", [127, 0, 0, 2], ":0", /unscreened address/],
+  ["an address that starts as loopback does", [127, 0, 0, 10], ":0", /unscreened address/],
+  ["an address that ends as loopback does", [1127, 0, 0, 1], ":0", /unscreened address/],
+  ["a longer dotted number", [127, 0, 0, 1, 5], ":0", /unscreened address/],
+  ["a host account after loopback", [127, 0, 0, 1], "@mail.example.com", /unscreened account or host/],
+]) {
   test(label + " in an unlisted source file still refuses", t => {
-    setup(t, { "run/check-plain/work/crates/corten/tests/other.rs": `bind("${bytes.join(".")}:0")\n` }).refuse(/unscreened address/);
+    setup(t, { "run/check-plain/work/crates/corten/tests/other.rs": `bind("${bytes.join(".")}${tail}")\n` }).refuse(reason);
   });
 }
 

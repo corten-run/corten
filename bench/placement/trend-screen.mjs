@@ -30,7 +30,8 @@ export const probe = /\/probe\/src\/main\.rs$/;
 // Never edit answers, plans, report inputs or exported source to make them pass.
 const editable = /^(?:setup\.out|run\.out|run\/(?!.*\/work\/).+\/(?:[^/]+\.(?:log|env|out|map(?:\.gz)?)|host\.txt|server-env\.txt|resolved\.sh|args\.json|link-(?:head|base)\.json|cc))$/;
 const address = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
-// Loopback names no host, and tests that serve on it are ordinary source.
+// Loopback names no host, and tests that serve on it are ordinary source. The check reads a
+// word in its place, so what stands around it still meets the other rules.
 const loopback = /(?<![\d.])127\.0\.0\.1(?![\d.])/g;
 const local = "machine-local path";
 const system = "system path";
@@ -85,7 +86,7 @@ export function check(text, source = false) {
     if (text[index - 1] === ">" && /^::[a-f\d]{1,4}$/i.test(run)) continue;
     if (run.length > 1 && hasIPv6(run)) throw Error("unscreened IPv6 address");
   }
-  if (source) text = text.replaceAll(loopback, "");
+  if (source) text = text.replaceAll(loopback, "loopback");
   for (const [reason, pattern] of source ? refused : [...refused, ...receiptOnly]) {
     if (pattern.test(text)) throw Error("unscreened " + reason);
   }

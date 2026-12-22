@@ -225,7 +225,8 @@ replacements by path and reason only (- marks a build directory or a replaced
 file, whose original digest would confirm a guess at what was masked). Wrappers,
 binaries and selected source files are excluded. The screen masks the local
 paths, accounts, hosts, mirrors and addresses it has rules for; any other form
-it recognizes stops the export rather than being published.
+it recognizes stops the export rather than being published, except the IPv4
+loopback address in exported source, which names no host and stays as written.
 
 After verifying and extracting the archive, run \`sha256sum -c files.sha256\`
 inside \`${name}\`. It checks the screened files including \`outside.tsv\`, except this README, \`.gitattributes\`,
