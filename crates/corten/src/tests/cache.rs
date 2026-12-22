@@ -8615,6 +8615,93 @@ async fn a_marked_failure_is_not_replaced_by_a_kept_page_within_stale_if_error()
     }
 }
 
+/// On a route whose kept page is past its lifetime and within `stale-if-error`, a failure that names
+/// `private` or `no-store`, or was one visitor's in another Corten app it relays, gives that visitor
+/// the kept page, which is everyone's, or the error page for the failure, which is theirs alone:
+/// `private`, with no caching header a CDN reads first, though the error page and a middleware both
+/// write one. The kept page stands in for the statuses `stale-if-error` covers, as for any failure
+/// of the app's; the visitor's own is what a `404`, a navigation, or a failure that read who asks or
+/// drew a submit key gets (the app relayed inline does either in this request's run). Never the failure's text, nor a page made for it that a shared cache may keep.
+#[tokio::test(start_paused = true)]
+async fn a_private_failure_past_a_kept_page_s_lifetime_gives_that_page_or_a_private_one() {
+    #[derive(Clone, Copy)]
+    enum Fails {
+        Saying(&'static str),
+        /// As the route of [`failing_url`]'s it names.
+        Relaying(&'static str),
+    }
+    use Fails::{Relaying, Saying};
+    const KEPT: Option<&str> = None;
+    let covered = StatusCode::BAD_GATEWAY;
+    let other = failing_app();
+    let mut wrong = Vec::new();
+    // What the request gets: the kept page, or its own error page and the `Cache-Control` it has.
+    for (case, fails, status, nav, gets) in [
+        ("private", Saying("private"), covered, false, KEPT),
+        ("private beside public", Saying("public, max-age=60, private"), covered, false, KEPT),
+        ("no-store", Saying("no-store"), covered, false, KEPT),
+        ("one visitor's by a caller", Relaying("/caller?text"), covered, false, Some("private, no-cache")),
+        ("one visitor's by a cookie", Relaying("/cookie?text"), covered, false, KEPT),
+        ("one visitor's by a key", Relaying("/key?text"), covered, false, Some("private, no-cache")),
+        ("private, 404", Saying("private"), StatusCode::NOT_FOUND, false, Some("private, no-cache")),
+        ("no-store, 404", Saying("no-store"), StatusCode::NOT_FOUND, false, Some("private, no-store")),
+        ("one visitor's, 404", Relaying("/caller?text"), StatusCode::NOT_FOUND, false, Some("private, no-cache")),
+        ("private, navigation", Saying("private"), covered, true, Some("private, no-cache")),
+        ("one visitor's, navigation", Relaying("/caller?text"), covered, true, Some("private, no-cache")),
+    ] {
+        let runs = Runs::default();
+        let (counted, other) = (runs.clone(), other.clone());
+        let page = move |req: Req| {
+            counted.ran();
+            let (run, other) = (counted.count(), other.clone());
+            async move {
+                let mut page = req.test_page_for("Stale", html! { <p>{"kept ".repeat(400)}</p> });
+                if run != 1 {
+                    let mut failure = match fails {
+                        Saying(line) => (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, line)], "for ann").into_response(),
+                        Relaying(from) => {
+                            let asked = Request::get("/").header("x-fails", from).body(Body::empty()).unwrap();
+                            failure_of(&other, &asked).await
+                        }
+                    };
+                    *failure.status_mut() = status;
+                    **page.as_mut().unwrap() = failure;
+                }
+                Public::new(Duration::from_secs(1), page).stale_if_error(Duration::from_secs(2))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0)))
+            .policy(crate::security::Policy::new().without_default_cache_control())
+            .error_page(error_page_with, (Some("public, max-age=60"), Some("max-age=7")))
+            .middleware(CdnWrites)
+            .router();
+        let (made, _, original) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!(made, StatusCode::OK, "{case}");
+        assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "{case}: kept");
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        let asked: &[(&'static str, &str)] = if nav { &[("corten", "nav")] } else { &[("accept", "text/html")] };
+        let (got, headers, body) = fetch(&router, "GET", "/", asked).await;
+        assert_eq!(runs.count(), 2, "{case}: the handler ran");
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("for ann"), "{case}: {text}");
+        match gets {
+            None => {
+                let public = headers[header::CACHE_CONTROL] == "public, max-age=1, stale-if-error=2";
+                if (got, age_of(&headers)) != (StatusCode::OK, Some(1)) || body != original || !public {
+                    wrong.push(format!("{case}: not the kept page: {got} {headers:?}"));
+                }
+            }
+            Some(sent) => {
+                if (got, age_of(&headers)) != (status, None) || !text.contains("sorry") {
+                    wrong.push(format!("{case}: not its own error page: {got} {headers:?}"));
+                }
+                wrong.extend(kept_from_cdns(&headers, sent).into_iter().map(|what| format!("{case}: {what}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
 /// A request whose handler fails within `stale-if-error` is not given the kept page once another
 /// request ended it while the first one's handler ran: one whose handler answered `404`, or made a
 /// page that may not be kept (it drew the request's nonce), or a write to the page's path. The first
