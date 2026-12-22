@@ -34,7 +34,7 @@ Rust links `Replica` directly rather than through UniFFI ([Desktop apps](#deskto
 3. The example's `watch` handler serves a browser with and without JavaScript, and a data
    client, from one function. `examples/watchlist/src/home.rs` tests all three.
 4. `corten::agent` (feature `agent`): actions as Model Context Protocol tools over HTTP POST.
-   `examples/card-market` exposes `items.get` (a read tool returning the screen JSON) and
+    `examples/card-market` exposes `items.get` (a route-derived read tool returning the screen JSON) and
    `alerts.create` (the same rule the form uses), behind bearer tokens.
 5. PWA: a manifest and a generated service worker (`corten::pwa`) make the web app installable
    with an offline fallback page; the card-market smoke test checks both in Chromium.

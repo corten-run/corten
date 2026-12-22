@@ -5871,15 +5871,19 @@ rules something out.
     instruction-cache misses was not measured);
     platform (the std types' `ToJson` and `FromJson` write and read what serde and
     serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
-    measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
+    measured (an agent's pre-route-tool `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
     14,464 bytes an answer on average over the calls counted; parsing each output in a release build
     would add about 92,700 a call, a median of 303,500 (302,705 to 303,650) against 210,762 (210,433
     to 211,420), three runs each, on `19fd761c` with its debug parse made unconditional
-    (`debug_assert!` to `assert!`); card-market's output is derived, so it is not parsed; tests
-    compare a tool answer's bytes with serde's for the item, and each std type's with serde's, and
-    check which outputs are parsed); reasoned (serde_json writes well-formed JSON for a `Serialize`
+    (`debug_assert!` to `assert!`); after card-market's `items.get` became a route tool at
+    `a2898ad280`, its three alternating callgrind pairs on `smoke.json` measured 405,875
+    instructions and 108 allocations per call, against 271,694 and 90 before, an increase of
+    134,180 instructions (49.39%) and 18 allocations (20.00%), with jemalloc preloaded; the
+    route tool parses the JSON answer before writing it again, while the old closure wrote the
+    cached item directly; tests compare a tool answer's bytes with serde's for the item, and each
+    std type's with serde's, and check which outputs are parsed); reasoned (serde_json writes well-formed JSON for a `Serialize`
     that follows serde's protocol, not checked for one that does not, where a debug build's parse is
     the net; the separate `ToJson::__well_formed` check recognizes a type asked again in one
     question by its derive's static and its `type_name`, which can coincide for one generic type

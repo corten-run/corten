@@ -604,7 +604,7 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 
 /// The same read and write the page offers, as MCP tools. Agents authenticate with a bearer
 /// token (`AGENT_TOKENS`, comma separated), never with the browser's cookies: each tool takes the
-/// [`Agent`] that sent it. Input and output schemas come from the structs above. A host that
+/// [`Agent`] that sent it. Input and output schemas come from the route and structs above. A host that
 /// renders MCP Apps shows `items.get`'s result in the item view (`views::ITEM_APP`), which sets an
 /// alert with `alerts.create`; its links open from `origin`, the app's own.
 fn tools(origin: &str) -> Tools<Caller<Agent>> {

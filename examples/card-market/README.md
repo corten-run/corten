@@ -62,3 +62,7 @@ The browser test of the production pieces: [`smoke.mjs`](smoke.mjs), against an 
 count of the requests that reach the server there and at `/mcp` ([`src/smoke.rs`](src/smoke.rs));
 a deploy's image is built without it and cannot serve them. The item page is the one the
 [full-stack benchmark](../../bench/fullstack) measures.
+
+The `items.get` MCP tool is derived from the same `GET /api/items/{id}` route that serves other
+JSON clients. `alerts.create` is likewise derived from the item-page alert route, so the MCP app
+and browser form use the same handler and validation.
