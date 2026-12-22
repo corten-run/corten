@@ -18902,12 +18902,12 @@ rules something out.
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
-    success is read whole, as a closure tool's output is. A release build skips the validity parse
-    only when the body is the distinct whole-body mark Corten puts on its own JSON writer's output
-    for a `ToJson` whose `__well_formed()` is true; debug builds parse it too. A middleware that
-    replaces, wraps or maps the body receives an unmarked body, so its bytes are parsed before they
-    can reach the JSON-RPC answer, and a screen's whole document is always parsed to take out its
-    `data`. Of the route's headers only
+    success is read whole, as a closure tool's output is, and parsed before it is sent, since a
+    middleware may have put its own bytes in it. A release build skips that parse for one body:
+    JSON Corten's own writer wrote, for a type whose `ToJson` promises a well-formed value
+    (`__well_formed`), which carries a mark (`BodySlot`). The mark goes when anything takes the
+    bytes to change them, and a body a middleware made, replaced or wrapped never has it. A
+    screen's document is always parsed, to take out its `data`. Of the route's headers only
     `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
@@ -18961,10 +18961,8 @@ rules something out.
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; and splicing a
-    route's JSON in unparsed solely because its type writes well-formed JSON, which a middleware's
-    bytes need not; the chosen mark is narrower: only the direct body Corten's JSON writer made for
-    a `ToJson` whose `__well_formed()` is true skips the release validity parse, and every body
-    wrapper or replacement loses it; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
+    route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
+    need not be: the mark is on the body, not the type; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
     without `error="invalid_token"`, which sends a client to authorize again, then to the same
     refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;

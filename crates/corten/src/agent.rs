@@ -3892,9 +3892,8 @@ mod tests {
     #[tokio::test]
     async fn a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed() {
         let tools = Tools::<()>::new("hand", "1.0").from_route::<hand_api::HandThing>();
-        let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
-            .api(hand_api::api)
-            .router();
+        let router =
+            crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))).api(hand_api::api).router();
         let good = derived_rpc(&router, call("hand.get", json!({ "n": 7 })), &[]).await;
         assert_eq!(good["result"]["structuredContent"], json!({ "a": 7 }), "{good}");
         let (bad, log) = logging(derived_rpc(&router, call("hand.get", json!({})), &[])).await;
