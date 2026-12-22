@@ -311,7 +311,7 @@ at `8d0802448f58d2934a09f6a17482f6b4a23cc89b`. Fullstack Browser runs weekly and
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
 | [Client Heavy](bench/results/client-heavy/report.md) | c-8 | Corten had the lowest mount-ready time at 42.5 ms vs. React's 46.6 ms and created 1000 rows in 66.0 ms vs. Solid's 70.7 ms. Three samples per adapter, not a ranking. |
 | [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, 196 µs of server CPU for each update delivered vs. Gin's 265, with Leptos's 204 within the spread. The median update reached the page in 2.4 ms, level with Gin's 2.3 and behind Drogon's 1.6. Medians of five passes. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, with each required recovery within 10 seconds. At four clients, 194 µs of server CPU for each update delivered and a median arrival of 2.3 ms, both level with Leptos's 194 and 2.3; no app was ahead beyond the spread. Medians of five passes; Laravel fell behind the publishing rate at four clients in two of them. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, with each required recovery within 10 seconds. At four clients, 194 µs of server CPU for each update delivered and a median arrival of 2.3 ms, both level with Leptos's 194 and 2.3; no app was ahead beyond the spread. Medians of five passes; Laravel completed the four-client level in three of them. |
 
 ### Earlier measurements
 

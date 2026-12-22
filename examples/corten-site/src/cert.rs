@@ -113,7 +113,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..LIVE_RUN },
-        corten: "6/6 journeys passed, with each required recovery within 10 seconds. At four clients, 194 µs of server CPU for each update delivered and a median arrival of 2.3 ms, both level with Leptos's 194 and 2.3; no app was ahead beyond the spread. Medians of five passes; Laravel fell behind the publishing rate at four clients in two of them.",
+        corten: "6/6 journeys passed, with each required recovery within 10 seconds. At four clients, 194 µs of server CPU for each update delivered and a median arrival of 2.3 ms, both level with Leptos's 194 and 2.3; no app was ahead beyond the spread. Medians of five passes; Laravel completed the four-client level in three of them.",
     },
 ];
 
@@ -759,6 +759,12 @@ mod tests {
         );
         assert!(said(Workload::RecoverableLive).contains(&written), "{written}");
         assert!(live(Workload::RecoverableLive, "laravel", "CPU µs per update (4 clients)").ends_with("(3/5)"));
+        assert!(said(Workload::RecoverableLive).contains("Laravel completed the four-client level in three of them"));
+        for workload in [Workload::LiveDelivery, Workload::RecoverableLive] {
+            assert!(workload.report().contains("\n5 passes, each with a fresh container"), "{}", workload.dir());
+            assert_eq!(live(workload, "corten", "Measured passes"), "5/5", "{}", workload.dir());
+            assert!(said(workload).contains("Medians of five passes"), "{}", workload.dir());
+        }
 
         let hardening = Workload::Hardening.report();
         let corten = rows_of(hardening, "corten").next().expect("Corten's row");
