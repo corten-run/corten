@@ -13512,9 +13512,10 @@ rules something out.
 
     **Idle connections.** A connection that has waited for a request past `FREE_AFTER`, 6 seconds,
     frees its two buffers where nothing is unread or unsent. The clock thread marks it, so a kept
-    request pays only for a look at the mark. Per-thread lists of freed buffers were rejected: they save 320 to about 750 instructions on a connection that comes
-    back and cost a median 55 on a new one, so they come out ahead only above about one return for
-    every 6 to 14 new connections, which no app is known to see.
+    request pays only for a look at the mark. Per-thread lists of freed buffers were rejected:
+    they save 320 to about 750 instructions on a connection that comes back and cost a median 55
+    on a new one, so they come out ahead only above about one return for every 6 to 14 new
+    connections, which no app is known to see.
 
     **Memory and release waiver.** The controlled release comparison retained the six-slot small
     response map and saved 656 live requested bytes per idle socket after one unstaged answer;
