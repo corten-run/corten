@@ -4468,8 +4468,14 @@ async fn the_error_page_in_place_of_another_app_s_personal_failure_is_not_shared
                         wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}: {got}"));
                     }
                     // The page's own answer to a `HEAD` has no body, so the third app draws its page
-                    // in place of it, which keeps its `no-store` and nothing else it said.
-                    let says = says.filter(|says| asked.0 == "GET" || *says == "no-store");
+                    // in place of it, which keeps that it is `no-store` or `private` and nothing else
+                    // it said: a failure that says `private` itself is never replaced by a page that
+                    // may be shared, no one's included.
+                    let says = match says {
+                        Some("private, max-age=60") if asked.0 == "HEAD" => Some("private, no-cache"),
+                        Some("public, max-age=60") if asked.0 == "HEAD" => None,
+                        says => says,
+                    };
                     for got in error_pages_open_to_a_cache(&third, at, from, asked, says, opted_out).await {
                         wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}, relayed again: {got}"));
                     }
@@ -4523,6 +4529,240 @@ async fn error_pages_open_to_a_cache(
     }
     wrong
 }
+
+/// One app's failure whose `Cache-Control` lines are the query's number of [`SAID`]'s: with the
+/// error page in its place, and as made for an app that relays it.
+#[crate::routes]
+mod said_url {
+    #[route("/said", get = fails_saying)]
+    pub struct Said;
+    #[route("/said/plain", get = fails_saying, without(error_pages))]
+    pub struct SaidPlain;
+    #[route("/said/sign-in", get = refuses_saying)]
+    pub struct SaidSignIn;
+}
+
+/// The `Cache-Control` lines a failure may have, and what they say of it: `private` in any form a
+/// reader could take as that, `no-store` the same way, or neither.
+const SAID: &[(&[&[u8]], Says)] = &[
+    (&[b"private"], Says::Private),
+    (&[b"PRIVATE, max-age=600"], Says::Private),
+    // A shared cache may keep an answer but for the field this names; one that reads no value
+    // keeps none of it, so none may.
+    (&[b"private=\"set-cookie\""], Says::Private),
+    (&[b"public, max-age=60, private"], Says::Private),
+    (&[b"private, public"], Says::Private),
+    (&[b"public, max-age=60", b"Private"], Says::Private),
+    (&[b"s-maxage=60, note=\"a, private\""], Says::Private),
+    (&[b"max-age=60, note=\"open", b"private\""], Says::Private),
+    (&[b"private, note=\"\xff\""], Says::Private),
+    (&[b"private, no-store"], Says::PrivateNoStore),
+    (&[b"no-store", b"private"], Says::PrivateNoStore),
+    (&[b"must-understand, no-store, private=\"x\""], Says::PrivateNoStore),
+    (&[b"no-store"], Says::NoStore),
+    (&[], Says::Neither),
+    (&[b"no-cache"], Says::Neither),
+    (&[b"public, max-age=60"], Says::Neither),
+    (&[b"max-age=0, s-maxage=0"], Says::Neither),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Says {
+    Private,
+    PrivateNoStore,
+    NoStore,
+    Neither,
+}
+
+/// `res` with the `Cache-Control` lines `uri`'s query names.
+fn saying(uri: &http::Uri, mut res: crate::response::Response) -> AnyFailure {
+    let (lines, _) = SAID[uri.query().unwrap().parse::<usize>().unwrap()];
+    for line in lines {
+        res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+    }
+    res.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+    AnyFailure(res)
+}
+
+async fn fails_saying(uri: http::Uri) -> AnyFailure {
+    saying(&uri, (StatusCode::NOT_FOUND, "for ann").into_response())
+}
+
+async fn refuses_saying(uri: http::Uri) -> AnyFailure {
+    saying(&uri, crate::Refused::sign_in(&super::caller::caller_url::SignIn).into_response())
+}
+
+/// An error page with the state's `Cache-Control` and, where it says so, a CDN's own lifetime.
+async fn error_page_with(
+    _: Failure,
+    req: Req,
+    crate::extract::State((says, cdn)): crate::extract::State<(Option<&'static str>, bool)>,
+) -> HtmlResult {
+    req.test_page("Sorry", html! { <p>"sorry"</p> }).map(|mut page| {
+        if let Some(says) = says {
+            page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+        }
+        if cdn {
+            page.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=7"));
+        }
+        page
+    })
+}
+
+/// A failure that says `private` itself, on any line and in any form a reader could take as that
+/// ([`SAID`]), is never replaced by an error page (or the PWA's offline page) a shared cache may
+/// keep: the page goes out `private, no-cache`, or `private, no-store` where either names that,
+/// whatever it says of caching itself and with no default `Cache-Control` too, whether this app's
+/// handler failed or another app's that a middleware or a handler here relays inline. A CDN's own
+/// lifetime the page brought goes; one the app's middleware wrote on the failure stays, as on the
+/// failure itself. A failure that says neither gets the page as the page says (the controls).
+#[tokio::test]
+async fn the_error_page_in_place_of_a_failure_that_says_private_is_private() {
+    let other = App::new(said_url::router()).policy(crate::security::Policy::new().without_default_cache_control()).router();
+    let mut wrong = Vec::new();
+    for page in [None, Some("public, max-age=60"), Some("private, max-age=60"), Some("no-store")] {
+        for (opted_out, page_cdn, written) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let app = |relays: bool| {
+                let policy = crate::security::Policy::new();
+                let theirs = other.clone();
+                let handler = Table::new().route("/handler", get(move |req: Request| failure_of(&theirs, &req)));
+                let app = App::new(if relays { Routes::from(handler) } else { said_url::router() })
+                    .policy(if opted_out { policy.without_default_cache_control() } else { policy })
+                    .pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+                    .error_page(error_page_with, (page, page_cdn));
+                match (written, relays) {
+                    (true, true) => app.middleware((CdnWrites, FailsAsAnother(other.clone()))).router(),
+                    (true, false) => app.middleware(CdnWrites).router(),
+                    (false, true) => app.middleware(FailsAsAnother(other.clone())).router(),
+                    (false, false) => app.router(),
+                }
+            };
+            let (own, relaying) = (app(false), app(true));
+            for (at, (index, (_, said))) in ["/said", "/said/sign-in", "/", "/handler", "/offline"]
+                .into_iter()
+                .flat_map(|at| SAID.iter().enumerate().map(move |said| (at, said)))
+            {
+                for (method, name, value) in
+                    [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")]
+                {
+                    let what = format!(
+                        "{method} {name}: {value} {at}, failure {index} ({said:?}), page {page:?}, opted out {opted_out}, CDN lifetime by the page {page_cdn}, by middleware {written}"
+                    );
+                    let (router, uri) =
+                        if at.starts_with("/said") { (&own, format!("{at}?{index}")) } else { (&relaying, at.into()) };
+                    let req = Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("x-fails", format!("/said/plain?{index}"))
+                        .header(name, value);
+                    let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+                    let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                    assert!(!body.contains("for ann"), "{what}: {body}");
+                    assert_eq!(parts.headers["x-request-id"], "7", "{what}");
+                    let cache: Vec<_> =
+                        parts.headers.get_all(header::CACHE_CONTROL).iter().map(|v| v.to_str().unwrap()).collect();
+                    let cdn = parts.headers.get("cdn-cache-control").map(|v| v.to_str().unwrap());
+                    let never = matches!(said, Says::PrivateNoStore | Says::NoStore);
+                    let (sent, sent_cdn) = if at == "/said/sign-in" {
+                        // A refusal's redirect is never shared, whatever anything wrote on it.
+                        assert_ne!(parts.status, StatusCode::NOT_FOUND, "{what}");
+                        (Some(if never { "private, no-store" } else { "private, no-cache" }), None)
+                    } else {
+                        let offline = at == "/offline" && method == "GET";
+                        assert_eq!(parts.status, if offline { StatusCode::OK } else { StatusCode::NOT_FOUND }, "{what}");
+                        assert!(method == "HEAD" || body.contains("sorry"), "{what}: {body}");
+                        let of_failure = written.then_some("public, max-age=60");
+                        let of_page = page_cdn.then_some("max-age=7");
+                        match said {
+                            Says::Private if page != Some("no-store") => (Some("private, no-cache"), of_failure),
+                            Says::Private | Says::PrivateNoStore => (Some("private, no-store"), of_failure),
+                            Says::NoStore => (Some("no-store"), of_page.or(of_failure)),
+                            Says::Neither => (page.or((!opted_out).then_some("private, no-cache")), of_page.or(of_failure)),
+                        }
+                    };
+                    if cache != Vec::from_iter(sent) || cdn != sent_cdn {
+                        wrong.push(format!(
+                            "{what}: Cache-Control {cache:?}, not {sent:?}; CDN-Cache-Control {cdn:?}, not {sent_cdn:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} error pages not as the failure said: {wrong:#?}", wrong.len());
+}
+
+/// An error page that redirects, or fails and is sent as plain text, in place of a failure that is
+/// one visitor's (another Corten app's, relayed inline) or says `private` itself is as private as
+/// one that draws a page. The redirect in place of any other failure is sent as the page made it;
+/// the plain text is never shared, whatever it is in place of.
+#[tokio::test]
+async fn an_error_page_that_redirects_or_fails_is_private_where_the_failure_was() {
+    async fn goes_to_sign_in(_: Failure, req: Req) -> HtmlResult {
+        req.redirect(&super::caller::caller_url::SignIn)
+    }
+    async fn breaks(_: Failure, _: Req) -> HtmlResult {
+        Err(Error::new("the error page broke"))
+    }
+    let theirs = failing_app();
+    let said = App::new(said_url::router()).policy(crate::security::Policy::new().without_default_cache_control()).router();
+    let mut wrong = Vec::new();
+    for redirects in [true, false] {
+        let app = |other: &Router, says: Option<&'static str>| {
+            let app = App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().without_default_cache_control());
+            let app = if redirects { app.error_page(goes_to_sign_in, ()) } else { app.error_page(breaks, ()) };
+            // What the relaying app's own middleware writes on the failure.
+            app.middleware((CdnRecaches(says), FailsAsAnother(other.clone()))).router()
+        };
+        for (other, from, says, personal) in [
+            (&theirs, "/caller?text", None, true),
+            (&theirs, "/cookie?text", None, true),
+            (&theirs, "/public?text", None, true),
+            (&theirs, "/key?text", None, true),
+            (&said, "/said/plain?13", Some("private"), false),
+            (&said, "/said/plain?13", None, false),
+        ] {
+            for (method, name, value) in
+                [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")]
+            {
+                let what = format!("redirects {redirects}, {from} saying {says:?}, {method} {name}: {value}");
+                let req = Request::builder().method(method).uri("/").header("x-fails", from).header(name, value);
+                let (parts, body) = app(other, says).oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+                let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                assert_eq!(parts.headers["x-request-id"], "7", "{what}");
+                assert!(!body.contains("for ann"), "{what}: {body}");
+                if redirects {
+                    assert!(
+                        parts.headers.contains_key("location") || parts.headers.contains_key("corten-location"),
+                        "{what}: {parts:?}"
+                    );
+                } else {
+                    assert_eq!(parts.status, StatusCode::NOT_FOUND, "{what}");
+                    assert!(method == "HEAD" || body.starts_with("The page could not be shown."), "{what}: {body}");
+                }
+                let cache = parts.headers.get(header::CACHE_CONTROL).map(|cache| cache.to_str().unwrap());
+                let cdn = CDN_OVERRIDES.into_iter().filter(|name| parts.headers.contains_key(*name)).count();
+                let sent = match (personal || !redirects, says) {
+                    (true, _) => (Some("private, no-cache"), 0),
+                    (false, Some(_)) => (Some("private, no-cache"), CDN_OVERRIDES.len()),
+                    (false, None) => (None, CDN_OVERRIDES.len()),
+                };
+                if (cache, cdn) != sent {
+                    wrong.push(format!("{what}: Cache-Control {cache:?} and {cdn} CDN headers, not {sent:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Staged middleware that answers with a typed refusal turned into a `200`, made before the request's
 /// stages ran (when the app was built, held here) or, with `x-spawned`, on another thread.
 struct AnswersAMadeRefusal(std::sync::Mutex<Vec<crate::response::Response>>);
@@ -11705,10 +11945,31 @@ async fn a_header_that_is_not_one_keeps_the_no_store_of_the_answer_it_replaces()
 /// still read. With and without a status, made directly, and as a handler's answer through the
 /// app, behind a middleware that writes the CDN headers, where the error page in its place goes
 /// out `private, no-store` with none of them. A tuple without `NoStore` stays `private, no-cache`
-/// (the control).
+/// (the control). Nothing else a later part marks the answer with is read: the refusal is Corten's,
+/// not the visitor's answer that part was for.
 #[tokio::test]
 async fn a_failed_header_part_keeps_no_store_whatever_order_the_parts_are_in() {
+    struct ForOneVisitor;
+    impl crate::response::IntoResponseParts for ForOneVisitor {
+        type Error = std::convert::Infallible;
+
+        fn into_response_parts(
+            self,
+            mut parts: crate::response::ResponseParts,
+        ) -> Result<crate::response::ResponseParts, Self::Error> {
+            parts.extensions_mut().insert(crate::cache::Personal);
+            parts.extensions_mut().insert(crate::cache::Unrepeatable);
+            Ok(parts)
+        }
+    }
     let bad = || [("bad name", "1")];
+    for failed in
+        [(bad(), ForOneVisitor, "secret").into_response(), (StatusCode::OK, bad(), ForOneVisitor, "secret").into_response()]
+    {
+        assert!(failed.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(failed.extensions().get::<crate::cache::Personal>().is_none());
+        assert!(failed.extensions().get::<crate::cache::Unrepeatable>().is_none());
+    }
     for (item, failed, no_store) in [
         ("NoStore first", (Cache::no_store(), bad(), "secret").into_response(), true),
         ("NoStore after", (bad(), Cache::no_store(), "secret").into_response(), true),
