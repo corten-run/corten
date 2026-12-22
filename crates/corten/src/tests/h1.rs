@@ -1400,7 +1400,7 @@ async fn planned_text_write_coding_offers_code_long_string_and_bytes_answers() {
 /// A long answer, a long 400 and a long same-origin refusal take the stages' coding, whether the
 /// offer is read from the map (a connection's first head) or from the lines kept outside it (one
 /// behind a planned answer): each coding built in, and gzip tied with brotli on each side of 16 KiB.
-#[cfg(feature = "compress-rust")]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn planned_write_codes_answers_failures_and_refusals_from_held_lines() {
     use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
