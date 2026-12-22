@@ -10403,7 +10403,10 @@ rules something out.
     unknown URL 17,608 (17,603) and a route with no `Public` answer 11,025 (11,019). A kept
     answer's entry is 368 bytes (360), which with its `Arc`'s
     counts is in the same 384-byte class of jemalloc, and the future that makes and keeps a page
-    1,192 (1,200). No cycles were read, and giving an answer past its lifetime was not counted;
+    1,192 (1,200). A placement run at `37f617f4d4` against `0561029779` on a dedicated Xeon Platinum
+    8280 read a kept page at +0.17% cycles a request (bound +0.52%) and a page not kept at -0.03%
+    (bound +0.15%), so both meet +2%, with each A/A resolved (tag `evidence/stale-windows-run`,
+    `stale-windows-plans/run/`). Giving an answer past its lifetime was not counted or timed;
     2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
     `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
     `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
