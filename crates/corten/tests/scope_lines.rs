@@ -9,8 +9,9 @@
 #![cfg(feature = "compress-rust")]
 
 use corten::{
-    http::{header, request::Parts, Body, Request, Response},
+    http::{header, request::Parts, Request, Response},
     prelude::*,
+    Media,
 };
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
@@ -94,70 +95,69 @@ fn document(text: String) -> impl corten::Document {
     }
 }
 
-fn typed(kind: &'static str, body: impl Into<Body>) -> Response {
-    Response::builder().header(header::CONTENT_TYPE, kind).body(body.into()).unwrap()
-}
 
 async fn home(req: Req) -> HtmlResult {
     req.page(document("home ".repeat(400)))
 }
 
-async fn text() -> Response {
-    typed("text/plain; charset=utf-8", "text ".repeat(400))
+async fn text() -> String {
+    "text ".repeat(400)
 }
 
-async fn short() -> Response {
-    typed("text/plain; charset=utf-8", "ok")
+async fn short() -> &'static str {
+    "ok"
 }
 
 /// Held bytes of an event stream's type: compression sends them as a coded stream, another body.
-async fn events() -> Response {
-    typed("text/event-stream", "data: price\n\n".repeat(200))
+async fn events() -> Media {
+    Media::new("text/event-stream", "data: price\n\n".repeat(200))
 }
 
 async fn mine(Caller(visitor): Caller<Visitor>, req: Req) -> HtmlResult {
     req.page(document(format!("for {} ", visitor.0).repeat(200)))
 }
 
-async fn mine_text(Caller(visitor): Caller<Visitor>) -> Response {
-    typed("text/plain; charset=utf-8", format!("for {} on {:?}", visitor.0, std::thread::current().id()))
+async fn mine_text(Caller(visitor): Caller<Visitor>) -> String {
+    format!("for {} on {:?}", visitor.0, std::thread::current().id())
 }
 
-async fn mine_events(Caller(visitor): Caller<Visitor>) -> Response {
-    typed("text/event-stream", format!("data: for {}\n\n", visitor.0).repeat(200))
+async fn mine_events(Caller(visitor): Caller<Visitor>) -> Media {
+    Media::new("text/event-stream", format!("data: for {}\n\n", visitor.0).repeat(200))
 }
 
-async fn mine_cookie(Caller(visitor): Caller<Visitor>) -> Response {
-    let mut res = typed("text/plain; charset=utf-8", format!("for {}", visitor.0));
-    res.headers_mut().insert(header::SET_COOKIE, format!("seen={}", visitor.0).parse().unwrap());
-    res
+/// [`Edits`] sends the caller's cookie with it.
+async fn mine_cookie(Caller(visitor): Caller<Visitor>) -> String {
+    format!("for {}", visitor.0)
 }
 
 /// Anyone may ask: a session that has expired is no one's.
-async fn greeting(visitor: Option<Caller<Visitor>>) -> Response {
-    let name = visitor.map_or_else(|| "no one".to_owned(), |Caller(visitor)| visitor.0);
-    typed("text/plain; charset=utf-8", format!("for {name}"))
+async fn greeting(visitor: Option<Caller<Visitor>>) -> String {
+    format!("for {}", visitor.map_or_else(|| "no one".to_owned(), |Caller(visitor)| visitor.0))
 }
 
-/// Reads the one piece of an `/emptied` answer's body and sends the body on: held, and empty.
-struct Empties;
+/// Reads the one piece of an `/emptied` answer's body and sends the body on, held and empty, and
+/// renews the cookie of a session a `/cookie` route answers.
+struct Edits;
 
-impl Middleware for Empties {
+impl Middleware for Edits {
     async fn call(&self, req: Request, next: impl Next) -> Response {
         let empties = req.uri().path().ends_with("/emptied");
+        let session = req.headers().get(header::COOKIE).filter(|_| req.uri().path().ends_with("/cookie")).cloned();
         let mut res = next.run(req).await;
         if empties {
             res.body_mut().frame().await.unwrap().unwrap();
         }
+        if let Some(session) = session.filter(|_| res.status().is_success()) {
+            res.headers_mut().insert(header::SET_COOKIE, session);
+        }
         res
     }
 }
-
 /// The app served, whether each line is in the map of its answers (`eager`), and its address.
 async fn serve(eager: bool, per_core: bool) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = App::new(pages::router()).api(api::api).dev(false).middleware(Empties);
+    let app = App::new(pages::router()).api(api::api).dev(false).middleware(Edits);
     let app = if per_core { app.per_core() } else { app };
     let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
     (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
@@ -303,7 +303,7 @@ async fn two_callers_on_one_connection_get_their_own_answers() {
                 has_its_scopes_lines(path, head);
                 assert!(lines(head, "cache-control")[0].starts_with("private"), "{path}: {head}");
                 for name in ["ann", "bob"] {
-                    let (theirs, cookie) = (body.contains(&format!("for {name}")), format!("seen={name}"));
+                    let (theirs, cookie) = (body.contains(&format!("for {name}")), format!("session={name}"));
                     assert_eq!(theirs, name == session, "{path}, {session}: {answer}");
                     let set = path.ends_with("/cookie") && name == session;
                     assert_eq!(lines(head, "set-cookie").contains(&&*cookie), set, "{path}, {session}: {head}");
