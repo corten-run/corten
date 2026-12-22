@@ -877,8 +877,27 @@ struct Inner {
     slots: Vec<Option<Arc<Entry>>>,
     free: Vec<usize>,
     hand: usize,
-    /// The runs whose answers were dropped under the lock now held ([`Store::change`]).
+}
+
+/// The entries, locked to be changed ([`Store::change`]), and the runs whose answers were dropped
+/// under the lock.
+struct Changing<'a> {
+    inner: std::sync::RwLockWriteGuard<'a, Inner>,
     ended: Vec<crate::Signal>,
+}
+
+impl std::ops::Deref for Changing<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for Changing<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
 }
 
 /// What a copy is kept for, in one allocation: its URL (the path and query), the `Host` it was
@@ -1180,10 +1199,10 @@ impl Store {
     /// What `change` does to the entries, under the store's lock. The runs that were making an entry
     /// it dropped again are aborted once the lock is released: what an abort wakes may ask the store
     /// for something, or drop a run, which looks for its entry's.
-    fn change<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> T {
-        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+    fn change<T>(&self, change: impl FnOnce(&mut Changing) -> T) -> T {
+        let mut inner = Changing { inner: self.inner.write().unwrap_or_else(PoisonError::into_inner), ended: Vec::new() };
         let changed = change(&mut inner);
-        let ended = std::mem::take(&mut inner.ended);
+        let Changing { inner, ended } = inner;
         drop(inner);
         for run in ended {
             run.abort(crate::Abort::Responded);
@@ -1193,7 +1212,7 @@ impl Store {
 
     /// Takes `entry` out of its slot and its URL's copies, and its size out of the bytes kept. Within
     /// [`Store::change`], which ends the run that makes it again.
-    fn drop_entry(&self, inner: &mut Inner, entry: &Arc<Entry>) {
+    fn drop_entry(&self, inner: &mut Changing, entry: &Arc<Entry>) {
         let slot = entry.place.slot;
         if inner.slots.get(slot).and_then(Option::as_ref).is_some_and(|held| Arc::ptr_eq(held, entry)) {
             inner.slots[slot] = None;
@@ -1231,7 +1250,7 @@ impl Store {
     /// Drops entries until the bound holds: one that no longer stands (past its lifetime, or
     /// written to since), or not used since the hand last passed it, as the hand comes to it.
     /// Never `kept`, the one room is made for.
-    fn make_room(&self, inner: &mut Inner, kept: &Entry) {
+    fn make_room(&self, inner: &mut Changing, kept: &Entry) {
         let now = now();
         // Twice around: the first pass clears every mark, so the second finds one to drop.
         let mut steps = inner.slots.len() * 2;
@@ -1332,7 +1351,7 @@ impl Answers {
     fn keep_if(
         &self,
         (written, make): (Written, impl FnOnce(Place, Written) -> Entry),
-        way: impl FnOnce(&Store, &mut Inner) -> bool,
+        way: impl FnOnce(&Store, &mut Changing) -> bool,
     ) -> Option<Arc<Entry>> {
         self.0.change(|inner| self.keep_in(inner, written, make, way))
     }
@@ -1341,10 +1360,10 @@ impl Answers {
     #[inline(always)]
     fn keep_in(
         &self,
-        inner: &mut Inner,
+        inner: &mut Changing,
         written: Written,
         make: impl FnOnce(Place, Written) -> Entry,
-        way: impl FnOnce(&Store, &mut Inner) -> bool,
+        way: impl FnOnce(&Store, &mut Changing) -> bool,
     ) -> Option<Arc<Entry>> {
         let store = &*self.0;
         // Check under the same lock as replacement: a newer fill may have been kept while
@@ -1801,7 +1820,7 @@ impl Again {
     /// Drops the old answer for the one just made, and whether that may be kept. A request's own
     /// always may, as a miss's. A run apart from any may only take the place of the answer it was
     /// started for, while that is kept and unwritten to, before its time is up and the app stops.
-    fn replaces(&self, store: &Store, inner: &mut Inner) -> bool {
+    fn replaces(&self, store: &Store, inner: &mut Changing) -> bool {
         let copy = self.copy.upgrade().filter(|copy| !copy.gone());
         if let Some(stop) = &self.stop {
             let over = stop.is_aborted() || self.until.is_some_and(|until| tokio::time::Instant::now() >= until);
@@ -1961,11 +1980,15 @@ impl Missed {
     /// for the head's count ([`head_bytes`]).
     #[inline(always)]
     pub(crate) fn keep<const TELL: bool>(self, res: Response) -> impl Future<Output = Response> {
-        self.keep_if::<TELL, _>(res, |_: &Store, _: &mut Inner| true)
+        self.keep_if::<TELL, _>(res, |_: &Store, _: &mut Changing| true)
     }
 
     /// [`Missed::keep`], where `way` may still refuse the answer its place ([`Answers::keep_if`]).
-    async fn keep_if<const TELL: bool, W: FnOnce(&Store, &mut Inner) -> bool>(mut self, mut res: Response, way: W) -> Response {
+    async fn keep_if<const TELL: bool, W: FnOnce(&Store, &mut Changing) -> bool>(
+        mut self,
+        mut res: Response,
+        way: W,
+    ) -> Response {
         let Some(signal) = &self.signal else { return res };
         let Some(answers) = signal.shared().and_then(|shared| shared.kept.as_ref()) else { return res };
         // Not kept: under `corten dev` the reason is made for the route to say.

@@ -7888,8 +7888,8 @@ impl Steps {
         self.signals.lock().unwrap().last().cloned().expect("a run")
     }
 
-    /// `/` (at any query) and `/written`, which takes a `POST`: a `Public` page for a second with
-    /// the windows `windows` adds.
+    /// `/` (at any query), `/written`, which takes a `POST`, and `/both`, which answers a `POST` with
+    /// the page too: a `Public` page for a second with the windows `windows` adds.
     fn routes(&self, windows: fn(Public<HtmlResult>) -> Public<HtmlResult>) -> Table {
         let steps = self.clone();
         let page = move |req: Req| {
@@ -7943,6 +7943,7 @@ impl Steps {
         };
         Table::new()
             .route("/", crate::route::get(page.clone()).0)
+            .route("/both", crate::route::get(page.clone()).post(page.clone()).0)
             .route("/written", crate::route::get(page).0.post(|| async { StatusCode::NO_CONTENT }))
     }
 }
@@ -8395,8 +8396,8 @@ async fn a_page_slower_to_make_than_its_lifetime_is_kept_for_its_stale_window() 
     // Never given if it were kept.
     let shared = |page: Public<HtmlResult>| page.shared(Duration::from_secs(1)).stale_while_revalidate(Duration::from_secs(60));
     let window = |page: Public<HtmlResult>| page.stale_while_revalidate(Duration::from_secs(60));
-    let cases: [(fn(Public<HtmlResult>) -> Public<HtmlResult>, Duration); 3] =
-        [(|page| page, slow), (shared, slow), (window, minute + Duration::from_secs(1))];
+    type Windows = fn(Public<HtmlResult>) -> Public<HtmlResult>;
+    let cases: [(Windows, Duration); 3] = [(|page| page, slow), (shared, slow), (window, minute + Duration::from_secs(1))];
     for (n, (windows, slow)) in cases.into_iter().enumerate() {
         let steps = Steps::new();
         let router = App::new(Routes::from(steps.routes(windows))).deadline(minute * 2).router();
@@ -8980,6 +8981,48 @@ async fn a_kept_page_stands_in_for_a_passed_deadline_that_began_in_a_middleware(
         assert_eq!((status, age_of(&headers)), (StatusCode::SERVICE_UNAVAILABLE, None), "{waits:?}: {headers:?}");
         assert_eq!(began.elapsed(), deadline, "{waits:?}");
     }
+}
+
+/// The deadline of a write whose page is filled late (a runtime's, in an app with layout reads) is
+/// kept apart from every other request's, and gives the kept page too, where a middleware made a
+/// `GET` of the write and the route answers both with the page.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_stands_in_for_a_passed_deadline_of_a_write_made_a_get() {
+    struct Count;
+
+    impl crate::LayoutRead for Count {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    struct MadeAGet;
+
+    impl crate::Middleware for MadeAGet {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            *req.method_mut() = http::Method::GET;
+            req.headers_mut().remove("corten");
+            next.run(req).await
+        }
+    }
+
+    let deadline = Duration::from_millis(300);
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2)))));
+    let router = app.deadline(deadline).layout_read(Count).middleware(MadeAGet).router();
+    let (_, _, made) = fetch(&router, "GET", "/both", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Waits);
+    let began = tokio::time::Instant::now();
+    let (status, headers, body) = fetch(&router, "POST", "/both", &[("corten", "action")]).await;
+    assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &made), "{headers:?}");
+    assert_eq!((began.elapsed(), steps.runs.count()), (deadline, 2));
 }
 
 /// The body a failure is stood in for as it is read is one the store reads to keep it. An answer
