@@ -475,9 +475,10 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
 ///
 /// A middleware that only adds headers to its answer (caching headers, a request id) may pass a
-/// marked request on at once: a tool's result takes nothing of them. Of its route's answer the
-/// call reads the status, the body, `Content-Type`, `WWW-Authenticate` and `Retry-After`, so a
-/// middleware that writes one of these must still run.
+/// marked request on at once: a tool's result takes nothing of them. Of its route's answer a call
+/// uses at most the status, the body, `Content-Type`, a refusal's `WWW-Authenticate` and a 429's or
+/// 503's `Retry-After`, so a middleware that writes one of these must still run, as must one that
+/// does anything else (a log, a count, a value the handler reads).
 ///
 /// An [`App::layer`](crate::App::layer) runs around the app's routes, not inside them: it saw the
 /// MCP request, `POST` to the endpoint's path, and does not see the call, so a check by path or
@@ -3666,8 +3667,8 @@ mod tests {
     }
 
     /// Writes a caching header and a request id on every answer or, with `.0`, passes a route
-    /// tool's call on without them.
-    struct AddsHeaders(bool);
+    /// tool's call on without them, and counts the answers it wrote them on.
+    struct AddsHeaders(bool, Arc<std::sync::atomic::AtomicUsize>);
 
     impl crate::Middleware for AddsHeaders {
         async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
@@ -3677,6 +3678,7 @@ mod tests {
             let mut res = next.run(req).await;
             res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=60"));
             res.headers_mut().insert("x-request-id", HeaderValue::from_static("r-1"));
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             res
         }
     }
@@ -3684,16 +3686,17 @@ mod tests {
     /// A tool's result takes nothing of the headers a middleware adds to its route's answer, so one
     /// that only adds them may pass the call on, as [`ToolCall`] says: a call that answers and one
     /// its route refuses give the same head and body either way, with the headers the middleware
-    /// put on the MCP request's own answer.
+    /// put on the MCP request's own answer. Passed on, a call runs it once, not twice.
     #[tokio::test]
     async fn a_middleware_that_only_adds_headers_may_pass_a_route_tool_s_call_on() {
         let mut answers = Vec::new();
-        for passes in [false, true] {
+        for (passes, runs) in [(false, 2), (true, 1)] {
+            let wrote = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let tools = Tools::<()>::new("derived", "1.0")
                 .from_route::<derived_routes::DerivedItem>()
                 .from_route::<derived_routes::DerivedFeed>();
             let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
-                .middleware(AddsHeaders(passes))
+                .middleware(AddsHeaders(passes, wrote.clone()))
                 .area(|area| derived_routes::area(area, DerivedState("kept")))
                 .router();
             for (name, arguments) in [("derived.feed", json!({ "name": "news" })), ("derived.get", json!({ "id": "1" }))] {
@@ -3703,6 +3706,7 @@ mod tests {
                     .unwrap();
                 let (status, headers, body) = send(&router, req).await;
                 assert_eq!(headers["x-request-id"], "r-1", "{name}: {body}");
+                assert_eq!(wrote.swap(0, std::sync::atomic::Ordering::Relaxed), runs, "{name}: passes {passes}");
                 answers.push((name, status, headers, body));
             }
         }

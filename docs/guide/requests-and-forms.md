@@ -418,8 +418,10 @@ through too:
 
 A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
 request on at once, which saves the call that work: a tool's result takes nothing of them. Of its
-route's answer the call reads the status, the body, `Content-Type`, `WWW-Authenticate` and
-`Retry-After`, so a middleware that writes one of these must still run for it.
+route's answer a call uses at most the status, the body, `Content-Type`, a refusal's
+`WWW-Authenticate` and a 429's or 503's `Retry-After`, so a middleware that writes one of these
+must still run for it, as must one that does anything else (a log, a count, a value the handler
+reads).
 
 ```rust,ignore
 impl Middleware for Limits {
