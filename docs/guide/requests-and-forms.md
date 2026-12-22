@@ -2619,7 +2619,9 @@ element the swap left in place (outside `<main>`). The runtime then scrolls to t
 when it is shown, but without the browser's steps that first reveal a target inside a hidden
 ancestor (`hidden="until-found"`), focus it and start the next Tab from it, which a full load at
 that address takes: such a target stays hidden. A section that must show when linked to does not
-rely on `:target` or `hidden="until-found"` alone there. The runtime fetches the page again even
+rely on `:target` or `hidden="until-found"` alone there.
+Chromium before 149 leaves a page whose address has no `#fragment`, or one that names nothing,
+where the last page was scrolled; the runtime scrolls it to the top. The runtime fetches the page again even
 when only the `#id` differs from the address, since the write may have changed it, and asks the
 server for it rather than take a copy the browser kept ([Back and forward](#request-modes)).
 A client navigation the server sends to a place gets `corten-location` instead of a 303,
