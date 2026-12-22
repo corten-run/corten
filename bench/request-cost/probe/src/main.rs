@@ -9,7 +9,6 @@
 //   prose: GET /prose renders four item descriptions as a page.
 //          GET /json-prose returns the same descriptions as JSON.
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
-//   caller-page: GET /page renders the same document for the caller its cookie names.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
@@ -56,12 +55,6 @@ mod public_pages {
     pub struct Text;
 }
 
-#[corten::routes]
-mod caller_pages {
-    #[route("/page", get = crate::caller_page)]
-    pub struct Page;
-}
-
 /// The sum of the query values, plus the number in the body when there is one.
 async fn baseline(Params(at): Params<url::Baseline>, body: String) -> String {
     let number = body.trim().parse::<i64>().unwrap_or(0);
@@ -99,21 +92,6 @@ async fn page(req: Req) -> HtmlResult {
 
 async fn public_page(req: Req) -> Public<HtmlResult> {
     Public::new(std::time::Duration::from_secs(60), items(&req))
-}
-
-/// Who a page is for: what the request's cookie says.
-#[derive(Clone, Hash)]
-struct Visitor(String);
-
-impl<S: Sync> corten::Identify<S> for Visitor {
-    async fn identify(parts: &corten::http::request::Parts, _: &S) -> std::result::Result<Self, corten::Refused> {
-        let cookie = parts.headers.get("cookie").and_then(|value| value.to_str().ok());
-        Ok(Visitor(cookie.unwrap_or_default().to_owned()))
-    }
-}
-
-async fn caller_page(corten::Caller(_visitor): corten::Caller<Visitor>, req: Req) -> HtmlResult {
-    items(&req)
 }
 
 fn items<For>(req: &Req) -> corten::Result<corten::HtmlResponse<For>> {
@@ -328,6 +306,29 @@ impl Middleware for Pass {
     async fn call(&self, req: corten::http::Request, next: impl corten::Next) -> corten::http::Response {
         next.run(req).await
     }
+}
+
+// caller-page: GET /page renders the pages' document for the caller its cookie names. It is down here so
+// the markup above keeps its lines, which are in a page's id.
+#[corten::routes]
+mod caller_pages {
+    #[route("/page", get = crate::caller_page)]
+    pub struct Page;
+}
+
+/// Who a page is for: what the request's cookie says.
+#[derive(Clone, Hash)]
+struct Visitor(String);
+
+impl<S: Sync> corten::Identify<S> for Visitor {
+    async fn identify(parts: &corten::http::request::Parts, _: &S) -> std::result::Result<Self, corten::Refused> {
+        let cookie = parts.headers.get("cookie").and_then(|value| value.to_str().ok());
+        Ok(Visitor(cookie.unwrap_or_default().to_owned()))
+    }
+}
+
+async fn caller_page(corten::Caller(_visitor): corten::Caller<Visitor>, req: Req) -> HtmlResult {
+    items(&req)
 }
 
 #[tokio::main(flavor = "current_thread")]
