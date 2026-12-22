@@ -498,7 +498,7 @@ pub(crate) async fn embed_item(req: Req, State(source): State<Source>, Params(at
     )
 }
 
-/// The cached item, serialized where it is.
+/// What [`item_json`] answers, for its route's `tool_output`, which takes a path.
 pub(crate) type ItemJsonOutput = Arc<ItemView>;
 
 /// The cached item, serialized where it is.
