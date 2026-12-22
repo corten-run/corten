@@ -187,7 +187,8 @@ function showLoad({ rate, seconds, clients, rows }) {
       + table(["Adapter", "KiB per connection"], rows.map(({ app, passes }) => [app, spread(passes, perConnection, 1)])) : "")
     + "\n\n### Every client reconnects at once\n\nAll " + last.toLocaleString("en-US") + " connections close together while messages continue, as when a"
     + " deploy replaces the server. The process itself does not restart. A client is back when it has a message published after it went."
-    + " Missed counts the messages each client never got: a plain stream has no way to ask for them, and Corten's feed resumes from where it stopped.\n\n"
+    + " Missed counts the messages each client never got: a plain stream has no way to ask for them, and Corten's feed resumes from where it stopped."
+      + " An app that could not keep up with this many clients above starts this test already behind, so its time includes catching up.\n\n"
     + table(["Adapter", "Clients back", "Half back ms", "All back ms", "Missed per client"],
       rows.map(({ app, passes }) => [app, spread(passes, (p) => p.reconnect.back), time(passes, "halfMs"), time(passes, "allMs"),
         spread(passes, (p) => p.reconnect.missed / p.reconnect.clients, 1)]));

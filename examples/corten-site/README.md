@@ -82,7 +82,7 @@ Tests tie what the page says to where it comes from, so one cannot change withou
 - the certificate's workload groups to `bench/results/README.md` and each group's report
   (`src/cert.rs`): every group of the index in its order, its commit, day and host, every number
   and count said of it, who is first where the page says Corten is, and every
-  column where another app did better than Corten in the live groups and Localized Marketplace,
+  column where another app did better than Corten in Live Delivery and Localized Marketplace,
   each worked out from the reports;
 - the current release to the newest heading of `CHANGELOG.md`, which the page reads at its build,
   so a release recorded on `main` shows at the site's next deploy;

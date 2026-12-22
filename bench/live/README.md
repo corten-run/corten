@@ -36,7 +36,8 @@ app. In a pass, at 1,000 connected clients and then at 10,000:
 3. **Delay** is from just before a message is published until a client has it, for every message
    and every client. A message held up by the one before counts from when it was due, so an app
    that falls behind shows it.
-4. **CPU** is what the app's whole container used, as a share of one core and per delivery.
+4. **CPU** is what the app's whole container used, as a share of one core and per delivery. A full
+   core does not mean an app fell behind: Delivered/s and delay say that.
 5. **Memory** is the container's, without page cache. Memory per connection is the growth from
    1,000 to 10,000 clients, divided by the 9,000 added.
 6. **Missed** counts messages a client never got, **repeated** those it got twice, which are not

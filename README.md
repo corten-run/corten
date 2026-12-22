@@ -298,7 +298,7 @@ with every table, and in the [workload guide](bench/workloads/README.md) and the
 
 The latest [workload results](bench/results/README.md) ran on 2026-12-22 (UTC) at
 `bc3997308abcc15c3f71d0b6d03ec332fd167975`, and Live Delivery and Recoverable Live the same day
-at `8d0802448f58d2934a09f6a17482f6b4a23cc89b`. Fullstack Browser runs weekly and last ran on
+at `ba28a7d6c1c4fb02175d79f06b747e97a969ad1f`. Fullstack Browser runs weekly and last ran on
 2026-12-13 at `12de6b2574ff49873b0ce25ebfdee0931e84972d`.
 
 | Group | Host | Corten's result |
@@ -310,8 +310,8 @@ at `8d0802448f58d2934a09f6a17482f6b4a23cc89b`. Fullstack Browser runs weekly and
 | [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
 | [Client Heavy](bench/results/client-heavy/report.md) | c-8 | Corten had the lowest mount-ready time at 42.5 ms vs. React's 46.6 ms and created 1000 rows in 66.0 ms vs. Solid's 70.7 ms. Three samples per adapter, not a ranking. |
-| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, 196 µs of server CPU for each update delivered vs. Gin's 265, with Leptos's 204 within the spread. The median update reached the page in 2.4 ms, level with Gin's 2.3 and behind Drogon's 1.6. Medians of five passes. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, with each required recovery within 10 seconds. At four clients, 194 µs of server CPU for each update delivered and a median arrival of 2.3 ms, both level with Leptos's 194 and 2.3; no app was ahead beyond the spread. Medians of five passes; Laravel completed the four-client level in three of them. |
+| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | With 10,000 clients on one core, 99,949 updates delivered a second of the 100,000 sent, a p99 delay of 254.5 ms vs. Leptos's 290.8 and Gin's 591.3, and 91 MiB vs. Drogon's 99. When every client dropped at once, all were back in 2,107 ms with nothing missed; Leptos's 2,387 ms is within the spread. At 1,000 clients Drogon had a shorter delay and used less CPU. Medians of five passes. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | Passed all six journeys, as did the other six apps: normal updates, a disconnect, missed updates, expired history, a gap and a slow reader. Pass or fail, not timings. |
 
 ### Earlier measurements
 
