@@ -2081,9 +2081,12 @@ impl Applied {
         if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
             return None;
         }
-        let mut fields = res.headers().iter();
-        if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
-            || !fields.all(|(name, _)| {
+        // One type: a second would be the next line, as the map gives a name's lines together. The
+        // rest are read by name, once each, so a page's cookies cost the same however many they are.
+        let mut lines = res.headers().iter();
+        if !lines.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
+            || lines.next().is_some_and(|(name, _)| name == header::CONTENT_TYPE)
+            || !res.headers().keys().skip(1).all(|name| {
                 matches!(*name, header::VARY | header::CONTENT_LANGUAGE | header::SET_COOKIE) || name == crate::page::SHELL_HEADER
             })
             || !res.body_mut().defer_policy(run)

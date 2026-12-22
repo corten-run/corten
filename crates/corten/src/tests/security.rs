@@ -3466,7 +3466,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         let taken = NonceSlot::new(7, false);
         taken.get();
         type Change = fn(&mut Response);
-        let changes: [(&str, Change); 8] = [
+        let changes: [(&str, Change); 11] = [
             ("JSON", |res| {
                 res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
             }),
@@ -3475,6 +3475,19 @@ fn only_a_page_s_own_document_defers_its_lines() {
             }),
             ("a line of its own", |res| {
                 res.headers_mut().insert("x-own", http::HeaderValue::from_static("1"));
+            }),
+            ("a line of its own after cookies", |res| {
+                for cookie in ["a=1", "b=2"] {
+                    res.headers_mut().append(header::SET_COOKIE, http::HeaderValue::from_static(cookie));
+                }
+                res.headers_mut().insert("x-own", http::HeaderValue::from_static("1"));
+            }),
+            ("its type twice", |res| {
+                let kind = res.headers()[header::CONTENT_TYPE].clone();
+                res.headers_mut().append(header::CONTENT_TYPE, kind);
+            }),
+            ("a second type", |res| {
+                res.headers_mut().append(header::CONTENT_TYPE, http::HeaderValue::from_static("text/plain"));
             }),
             ("a Cache-Control", |res| {
                 res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
