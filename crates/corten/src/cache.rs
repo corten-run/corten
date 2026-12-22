@@ -1247,6 +1247,21 @@ pub(crate) fn mentions_private(line: &[u8]) -> bool {
     memchr::memchr2_iter(b'p', b'P', line).any(|at| line.get(at..at + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"private")))
 }
 
+/// Whether a failed answer's headers keep the page in its place out of every shared cache, and then
+/// whether out of the browser's too: its `Cache-Control`, or a caching header a CDN reads first
+/// ([`CDN_CACHING`]), names `private` or `no-store` on any of its lines, however a reader could find
+/// it (`private="set-cookie"` and a `private` beside `public` included).
+pub(crate) fn kept_from_shared(headers: &HeaderMap) -> Option<bool> {
+    let (mut private, mut no_store) = (false, false);
+    for (name, line) in headers {
+        if *name == header::CACHE_CONTROL || CDN_CACHING.contains(&name.as_str()) {
+            no_store |= mentions_no_store(line.as_bytes());
+            private |= mentions_private(line.as_bytes());
+        }
+    }
+    (private || no_store).then_some(no_store)
+}
+
 const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
 
 /// Whether a `Cache-Control` line says `no-store` and `private`, each as a directive without a
