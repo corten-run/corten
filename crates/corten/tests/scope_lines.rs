@@ -312,6 +312,20 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
 async fn a_file_s_answers_are_sent_the_same_whoever_writes_the_scopes_lines() {
     let ((direct, serving), (eager, reference)) = (serve(false, false).await, serve(true, false).await);
     let file = "/assets/000000000000/notes.txt";
+    // A thread codes a file the first time a coding is asked for, and its tag and the order of its
+    // lines are other ones until then: compare only once both apps have both forms.
+    for addr in [direct, eager] {
+        for coding in ["gzip", "br"] {
+            let request =
+                format!("GET {file} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: {coding}\r\n\r\n");
+            let mut waits = 0;
+            while lines(&split(&exchange(addr, &request).await).0, "etag")[0].starts_with("W/") {
+                waits += 1;
+                assert!(waits < 1000, "{coding}: the file's coded form is never ready");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    }
     let mut statuses = std::collections::BTreeSet::new();
     for offer in OFFERS {
         for method in ["GET", "HEAD"] {
