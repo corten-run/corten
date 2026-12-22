@@ -2656,9 +2656,7 @@ async fn an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_li
                 if used == 1 && !taken.contains(&edit) {
                     taken.push(edit);
                 }
-                if lines.contains("gzip") {
-                    assert_eq!(used, 0, "{path}: {edit}: a coding offered leaves the answer to the stages");
-                } else {
+                if !lines.contains("gzip") {
                     let read = find(&actual, b"\r\n\r\ntype ").is_some() && find(&actual, b"; cache none; long ").is_some();
                     assert!(read, "{path}: {edit}: the middleware reads the handler's answer, before the scope's lines");
                 }
@@ -2773,6 +2771,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     let uncoded = "GET /closed/uncoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let events_coded = "GET /closed/events-held HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: gzip\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2790,7 +2789,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
         ("alternating scopes", format!("{first11}{nested}{}", get("/closed/text")), &[200, 200, 200], 3),
-        ("coding offer", coding.into(), ok, 0),
+        ("coding offer", coding.into(), ok, 1),
         // A route without compression reads no offer: its answer takes the block, as if none came.
         ("coding offer, route without compression", uncoded.into(), ok, 1),
         ("CORS scope", get("/open/text"), ok, 0),
@@ -2801,13 +2800,14 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("a screen's data", get("/closed/screen"), ok, 1),
         ("held bytes of an event stream's type", get("/closed/events-held"), ok, 1),
         ("a type compression leaves alone", get("/closed/png"), ok, 1),
+        ("held bytes of an event stream's type, a coding offered", events_coded.into(), ok, 1),
         ("a long text, no coding offered", get("/closed/long"), ok, 1),
         ("no content", get("/closed/no-content"), &[204], 0),
         ("Problem Details", get("/closed/problem"), &[404], 0),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
-        ("Caller read", caller.into(), ok, 0),
+        ("Caller read", caller.into(), ok, 1),
     ];
     for (policy, access_log, cases) in [
         (Policy::new().hsts(), false, &hsts_cases[..]),
@@ -2956,7 +2956,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("HEAD", "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), Some(ok), 0),
             ("If-None-Match: *", get("/", "If-None-Match: *\r\n"), Some(&[304]), 0),
             ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
-            ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), 0),
+            ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), page),
             ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
@@ -3076,7 +3076,7 @@ async fn a_page_scope_s_answer_is_identical_with_its_lines_as_one_block() {
             ("POST", "POST /a/text HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), ok, 0),
             ("If-None-Match: *", get("/a/text", "If-None-Match: *\r\n"), &[304], 0),
             ("a stale If-None-Match", get("/a/text", "If-None-Match: \"stale\"\r\n"), ok, 0),
-            ("a coding offered", get("/a/long", "Accept-Encoding: gzip\r\n"), ok, 0),
+            ("a coding offered", get("/a/long", "Accept-Encoding: gzip\r\n"), ok, block),
             ("a line of its own", get("/a/no-referrer", ""), ok, 0),
             ("another status", get("/a/created", ""), &[201], 0),
             ("a stream", get("/a/stream", ""), ok, 0),

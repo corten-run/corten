@@ -6020,13 +6020,10 @@ impl<S: Steps> Layer<S> {
         use crate::stage::Words;
         let req = pending.get();
         // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
-        let wire = wire.filter(|wire| {
-            !accepts_coding
-                && match *req.method() {
-                    http::Method::GET => true,
-                    http::Method::POST => wire.api().is_some(),
-                    _ => false,
-                }
+        let wire = wire.filter(|wire| match *req.method() {
+            http::Method::GET => true,
+            http::Method::POST => wire.api().is_some(),
+            _ => false,
         });
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -6219,12 +6216,18 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
+        // A caller's answer is `private, no-cache`, as the scope's own default says.
+        let wire = wire.filter(|_| {
+            !drew_key && (!caller || self.policy.cache_default()) && asset.is_none() && res.status() == http::StatusCode::OK
+        });
         // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
         // caller or drew a submit key needs `private`: the stages settle it.
         // A page scope's answer takes its block only where no tag stage follows, as its document
         // does (below): a `304` in its place is made from the whole map. The block is made in
         // the call, so the future holds nothing more across the tag stage's wait.
+        // Only a request that names a tag can be answered by a `304`, made from the whole map: one
+        // that offers a coding and names none is tagged, and its lines are no part of the tag.
+        let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
         let ready = (!(caller || drew_key) || self.policy.cache_default())
             && self.policy.ready(
                 &mut res,
@@ -6232,7 +6235,7 @@ impl<S: Steps> Layer<S> {
                 page.nonce.as_ref(),
                 csp,
                 caller,
-                wire.and_then(|wire| wire.ready(&scope.lines, has.is_some())),
+                wire.and_then(|wire| wire.ready(&scope.lines, named)),
             );
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
@@ -6240,7 +6243,7 @@ impl<S: Steps> Layer<S> {
         // An answer with a mark of any kind (a public or kept page's) is told apart here, without
         // a call.
         let deferred = !ready
-            && has.is_none()
+            && !named
             && mode == Mode::Document
             && res.extensions().is_empty()
             && wire

@@ -1999,7 +1999,7 @@ impl Applied {
         // goes after them, so there the map's `Cache-Control` says where the block goes.
         let block = block.map(|(run, cache)| if varied { (run, Some(cache)) } else { (run.settled(), None) });
         if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
-            debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()) && !caller);
+            debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()));
             #[cfg(any(debug_assertions, test))]
             res.extensions_mut().insert(PolicyOwed(run));
             if let Some(cache) = cache {
