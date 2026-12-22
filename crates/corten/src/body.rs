@@ -85,11 +85,17 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
     }
 
     fn framing(&self) -> Framing<'_> {
-        use crate::h1::head::Known;
-        let known =
-            if self.is_end_stream() { Known::Nothing } else { self.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
-        Framing::Ordinary(known, None)
+        ordinary(self, None)
     }
+}
+
+/// The framing of a body by what it says of itself, with the policy its head is owed.
+#[inline]
+fn ordinary(body: &(impl http_body::Body + ?Sized), policy: Option<PolicyIndex>) -> Framing<'static> {
+    use crate::h1::head::Known;
+    let known =
+        if body.is_end_stream() { Known::Nothing } else { body.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+    Framing::Ordinary(known, policy)
 }
 
 /// The body supplies its framing and any deferred response fields in one virtual call.
@@ -206,7 +212,11 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        Body::empty()
+        let mut body = Body::empty();
+        if let Some(policy) = self.1 {
+            body.keep_policy(policy);
+        }
+        body
     }
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
@@ -221,6 +231,68 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
         Framing::Ordinary(known, self.1)
+    }
+}
+
+/// A body in place of the one that took its head's policy, with that policy: one with no room of
+/// its own for it, such as a coded event stream ([`Body::keep_policy`]). Only its framing differs
+/// from the body's: it is an ordinary one's, whatever the body is.
+struct Carried {
+    body: Body,
+    policy: PolicyIndex,
+}
+
+impl http_body::Body for Carried {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Piece for Carried {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        let Carried { mut body, policy } = *Pin::into_inner(self);
+        body.empty_for_head();
+        body.keep_policy(policy);
+        body
+    }
+
+    fn stream_state(&self) -> StreamState {
+        self.body.stream_state()
+    }
+
+    fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
+        self.get_mut().body.0.as_mut()?.as_mut().whole_mut(include_received)
+    }
+
+    fn held(&self) -> Option<&Bytes> {
+        self.body.held()
+    }
+
+    #[cfg(feature = "compress-rust")]
+    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
+        let policy = &mut self.get_mut().policy;
+        *policy = policy.varied();
+        Some(*policy)
+    }
+
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        self.body.is_live_feed()
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        ordinary(self, Some(self.policy))
     }
 }
 
@@ -481,11 +553,36 @@ impl Body {
         self.0.as_mut()?.as_mut().vary_policy()
     }
 
-    #[cfg(test)]
     pub(crate) fn policy(&self) -> Option<PolicyIndex> {
         match self.framing() {
             Framing::Ordinary(_, policy) => policy,
             Framing::Planned(_) | Framing::RelayedHead => None,
+        }
+    }
+
+    /// Whatever body this is, its head's policy is with it: the one it took, or `policy`, which a
+    /// body it was put in place of took.
+    #[inline]
+    pub(crate) fn keep_policy(&mut self, policy: PolicyIndex) {
+        if self.policy().is_none() {
+            self.carry(policy);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn carry(&mut self, policy: PolicyIndex) {
+        if !self.defer_policy(policy) {
+            *self = Body::piece(Carried { body: std::mem::take(self), policy });
+        }
+    }
+
+    /// Puts `body` in place of this one, with the policy this one took for its head.
+    pub(crate) fn replace(&mut self, body: Body) {
+        let policy = self.policy();
+        *self = body;
+        if let Some(policy) = policy {
+            self.keep_policy(policy);
         }
     }
 

@@ -5751,6 +5751,7 @@ where
                 !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
+                owed,
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
@@ -5772,7 +5773,7 @@ where
                 }
                 res
             };
-            res
+            owed.on(res)
         })
     }
 }
@@ -5984,6 +5985,8 @@ struct Layer<S> {
 /// answer's lines say of buffered coding when they are its scope's alone.
 struct Secured {
     res: Response,
+    /// Given to `res` once no stage is left to give it another body.
+    owed: crate::security::Owed,
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
@@ -5994,6 +5997,7 @@ impl Secured {
     fn early(res: Response) -> Self {
         Self {
             res,
+            owed: crate::security::Owed::NOTHING,
             asset: None,
             #[cfg(feature = "compress-rust")]
             given: None,
@@ -6216,46 +6220,43 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        // A caller's answer is `private, no-cache`, as the scope's own default says.
+        // The scope's lines were compiled at startup, so a block holds nothing of who asked. An
+        // answer that read a caller may take one where the scope's `Cache-Control` is the default,
+        // `private, no-cache`, which is what `settle` gives a caller's answer too.
         let wire = wire.filter(|_| {
             !drew_key && (!caller || self.policy.cache_default()) && asset.is_none() && res.status() == http::StatusCode::OK
         });
+        // A page scope's answer takes a block only where the request names no tag: a `304` in its
+        // place is made from the whole map. One that offers a coding and names none is only
+        // tagged, and its scope's lines are no part of the tag.
+        let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
         // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
         // caller or drew a submit key needs `private`: the stages settle it.
-        // A page scope's answer takes its block only where no tag stage follows, as its document
-        // does (below): a `304` in its place is made from the whole map. The block is made in
-        // the call, so the future holds nothing more across the tag stage's wait.
-        // Only a request that names a tag can be answered by a `304`, made from the whole map: one
-        // that offers a coding and names none is tagged, and its lines are no part of the tag.
-        let named = has.as_ref().is_some_and(|tags| !tags.is_empty());
-        let ready = (!(caller || drew_key) || self.policy.cache_default())
-            && self.policy.ready(
-                &mut res,
-                &scope.lines,
-                page.nonce.as_ref(),
-                csp,
-                caller,
-                wire.and_then(|wire| wire.ready(&scope.lines, named)),
-            );
+        let given = if !(caller || drew_key) || self.policy.cache_default() {
+            let block = wire.and_then(|wire| wire.ready(&scope.lines, named));
+            self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, block)
+        } else {
+            None
+        };
+        let ready = given.is_some();
         // A page's document, to a request for one, can leave its scope's document lines to the
-        // native writer when no tag stage follows: a request that names no tag, so its answer is
-        // not replaced by a `304`.
+        // native writer, on the same terms.
         // An answer with a mark of any kind (a public or kept page's) is told apart here, without
         // a call.
-        let deferred = !ready
-            && !named
-            && mode == Mode::Document
-            && res.extensions().is_empty()
-            && wire
+        let given = match given {
+            None if !named && mode == Mode::Document && res.extensions().is_empty() => wire
                 .and_then(crate::security::Deferral::document)
-                .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
-        if !ready && !deferred {
+                .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
+            given => given,
+        };
+        let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut res, csp, mode.swaps());
             }
-        }
+            crate::security::Owed::NOTHING
+        });
         let nonced = page.nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
         let seen = Seen {
             credentials: personal,
@@ -6301,6 +6302,7 @@ impl<S: Steps> Layer<S> {
         }
         Secured {
             res,
+            owed,
             asset,
             #[cfg(feature = "compress-rust")]
             given,

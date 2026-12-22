@@ -2373,7 +2373,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 // Without a default `Cache-Control`, the app leaves an answer that read a caller
                 // to the stages, which make it private.
                 let skipped = !cache_default && seen.caller;
-                if skipped || !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
+                if skipped || applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None).is_none() {
                     assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}: left as it was");
                     left += 1;
                     return false;
@@ -2504,7 +2504,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
             assert_eq!(res.body().boxed_size(), if cfg!(debug_assertions) { 48 } else { 40 });
             assert_eq!(std::mem::size_of::<Body>(), 16);
         }
-        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)));
+        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)).is_some());
         assert_eq!(std::ptr::from_ref(res.body().held().unwrap()), before);
         res.into_body()
     };
@@ -3292,7 +3292,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert_eq!(policies.get(run).as_bytes(), added, "{name}");
         let mut res = page();
         res.headers_mut().insert(header::CONTENT_LANGUAGE, http::HeaderValue::from_static("fr"));
-        assert!(applied.defer_document(&mut res, Some(&slot), run), "{name}");
+        assert!(applied.defer_document(&mut res, Some(&slot), run).is_some(), "{name}");
         assert_eq!(res.body().policy(), Some(run), "{name}");
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
         let taken = NonceSlot::new(7, false);
@@ -3328,7 +3328,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         ];
         let mut check = |said: &str, res: &mut Response, nonce: Option<&NonceSlot>| {
             let (lines, marks) = (lines_of(res.headers()), res.extensions().len());
-            assert!(!applied.defer_document(res, nonce, run), "{name}: {said}");
+            assert!(applied.defer_document(res, nonce, run).is_none(), "{name}: {said}");
             assert_eq!(lines_of(res.headers()), lines, "{name}: {said}");
             assert_eq!(res.extensions().len(), marks, "{name}: {said}");
             assert!(res.body().policy().is_none(), "{name}: {said}");
@@ -3593,7 +3593,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                     let one = || {
                         let mut res = lines_answer(kind);
                         let skipped = caller && !applied.cache_default();
-                        (!skipped && applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None)).then_some(res)
+                        (!skipped && applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None).is_some()).then_some(res)
                     };
                     // The same answer with each line inserted by the stages.
                     let each = || {
@@ -3663,7 +3663,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
         let lines = crate::security::Lines::from(lines);
-        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None), "{kind}: given its lines in one pass");
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None).is_some(), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.

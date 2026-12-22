@@ -2522,7 +2522,7 @@ async fn the_native_writer_rejects_a_missing_deferred_policy() {
             let lines = Lines::from(&applied.lines(&applied.csp, false));
             let wire = Deferral::Api(Wire::of(&lines, &mut Default::default()).unwrap());
             let mut res = "original".into_response();
-            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)));
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)).is_some());
             assert!(res.body().policy().is_some());
             *res.body_mut() = Body::from("replacement");
             Ok::<_, std::convert::Infallible>(res)

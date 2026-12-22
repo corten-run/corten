@@ -1016,9 +1016,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     };
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let ((tag, _opted_out), body, collected) = if let Some(bytes) = body.held() {
-        // An empty body its scope's lines were left to keeps them.
-        let empty = bytes.is_empty() && !matches!(body.framing(), crate::body::Framing::Ordinary(_, Some(_)));
-        (validator(&parts, bytes), if empty { Body::empty() } else { body }, None)
+        (validator(&parts, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
     {
