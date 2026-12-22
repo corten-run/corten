@@ -1,2 +1,0 @@
-- `Authorization::new` and `::server` refuse a host ending in a number that is no IPv4 address (`https://cards.123`), and write IPv4 as browsers do: `http://127.1:8080` becomes `http://127.0.0.1:8080` in `resource()`.
-  [#3538 Ui::view checks the app's origin with its own parser, so a plain-HTTP public origin or a port past 65535 starts, and the view's links then open over HTTP or throw](https://github.com/corten-run/corten/issues/3538)
