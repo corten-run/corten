@@ -19017,8 +19017,8 @@ rules something out.
     and 90 allocations per call; the route before the optimization was 405,875 and 108; and the
     optimized route was 283,403 and 107. The old route's inclusive `IgnoredAny::ignore_value`
     validity parse was 147,445,200 instructions over 1,200 calls (122,871 per call); it was absent
-    from the optimized profile. The mark sits beside the policy index only in the marked body's
-    metadata, so the ordinary whole body keeps its existing box size. `String::from_utf8` stayed at about 6,137,300 instructions per
+    from the optimized profile. The mark is a reserved value in the existing policy slot, so the
+    ordinary whole body keeps its existing box size. `String::from_utf8` stayed at about 6,137,300 instructions per
     1,200 calls, and the route stages, middleware, JSON writer and `reply_raw` remained. The
     `Bytes` from a whole body is taken into a `Vec` without a copy, and `String::from_utf8` takes
     that allocation without another copy. This saves about 122,475 instructions, or 91.3% of the

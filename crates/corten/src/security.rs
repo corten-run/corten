@@ -1442,12 +1442,49 @@ pub(crate) struct PolicyIndex {
 }
 
 impl PolicyIndex {
+    const JSON_MARK: usize = 1 << (usize::BITS - 1);
+
+    /// A private marker in a body policy slot, before the response has taken a real policy.
+    #[inline]
+    pub(crate) fn json_mark() -> Self {
+        PolicyIndex {
+            slot: std::num::NonZeroUsize::new(Self::JSON_MARK).expect("the JSON marker is nonzero"),
+            #[cfg(debug_assertions)]
+            issuer: 0,
+            #[cfg(debug_assertions)]
+            settled: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_json_mark(self) -> bool {
+        self.slot.get() & Self::JSON_MARK != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_json_marker(self) -> bool {
+        self.slot.get() == Self::JSON_MARK
+    }
+
+    #[inline]
+    pub(crate) fn with_json_mark(mut self) -> Self {
+        self.slot = std::num::NonZeroUsize::new(self.slot.get() | Self::JSON_MARK).unwrap();
+        self
+    }
+
+    #[inline]
+    fn slot(self) -> usize {
+        self.slot.get() & !Self::JSON_MARK
+    }
+
     /// The settled block of these lines ([`DeferredPolicy::settled`]), which [`Wire::of`] adds to
     /// the table right after them.
     #[inline]
     fn settled(self) -> Self {
+        let marked = self.is_json_mark();
+        let slot = self.slot().saturating_add(1) | if marked { Self::JSON_MARK } else { 0 };
         PolicyIndex {
-            slot: self.slot.saturating_add(1),
+            slot: std::num::NonZeroUsize::new(slot).expect("a policy slot is nonzero"),
             #[cfg(debug_assertions)]
             settled: true,
             ..self
@@ -1461,8 +1498,10 @@ impl PolicyIndex {
     pub(crate) fn varied(self) -> Self {
         #[cfg(debug_assertions)]
         assert!(self.settled, "only a settled block is followed by the same lines with a Vary");
+        let marked = self.is_json_mark();
+        let slot = self.slot().saturating_add(1) | if marked { Self::JSON_MARK } else { 0 };
         PolicyIndex {
-            slot: self.slot.saturating_add(1),
+            slot: std::num::NonZeroUsize::new(slot).expect("a policy slot is nonzero"),
             #[cfg(debug_assertions)]
             settled: false,
             ..self
@@ -1499,7 +1538,7 @@ impl WirePolicies {
     pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
         #[cfg(debug_assertions)]
         assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
-        &self.entries[index.slot.get() - 1]
+        &self.entries[index.slot() - 1]
     }
 
     /// `lines` as one block the native writer adds to an answer that brings at most its

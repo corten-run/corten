@@ -198,60 +198,19 @@ impl Piece for Whole<true> {
 impl Piece for Whole<false, Option<PolicyIndex>> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
         let slot = &mut self.get_mut().1;
-        if slot.is_some() {
+        if slot.is_some_and(|policy| !policy.is_json_marker()) {
             return false;
         }
-        *slot = Some(policy);
+        *slot = Some(if slot.is_some_and(PolicyIndex::is_json_mark) { policy.with_json_mark() } else { policy });
         true
     }
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
         let slot = &mut self.get_mut().1;
-        *slot = slot.map(PolicyIndex::varied);
-        *slot
-    }
-
-    fn for_head(self: Pin<Box<Self>>) -> Body {
-        Body::empty()
-    }
-
-    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
-    }
-
-    fn held(&self) -> Option<&Bytes> {
-        Some(&self.0)
-    }
-
-    fn framing(&self) -> Framing<'_> {
-        use crate::h1::head::Known;
-        let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1)
-    }
-}
-
-/// A whole JSON body Corten wrote from a type whose `ToJson` promised well-formed output. The
-/// policy slot stays the same size as an ordinary whole body; only this marked body carries the
-/// provenance bit, so ordinary responses pay no box-size cost.
-struct JsonOutput {
-    policy: Option<PolicyIndex>,
-    json_well_formed: bool,
-}
-
-impl Piece for Whole<false, JsonOutput> {
-    fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        let slot = &mut self.get_mut().1.policy;
-        if slot.is_some() {
-            return false;
+        if slot.is_some_and(PolicyIndex::is_json_marker) {
+            return None;
         }
-        *slot = Some(policy);
-        true
-    }
-
-    #[cfg(feature = "compress-rust")]
-    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let slot = &mut self.get_mut().1.policy;
         *slot = slot.map(PolicyIndex::varied);
         *slot
     }
@@ -262,7 +221,7 @@ impl Piece for Whole<false, JsonOutput> {
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         let this = self.get_mut();
-        this.1.json_well_formed = false;
+        this.1 = None;
         Some(&mut this.0)
     }
 
@@ -273,11 +232,11 @@ impl Piece for Whole<false, JsonOutput> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1.policy)
+        Framing::Ordinary(known, self.1.filter(|policy| !policy.is_json_marker()))
     }
 
     fn json_well_formed(&self) -> bool {
-        self.1.json_well_formed
+        self.1.is_some_and(PolicyIndex::is_json_mark)
     }
 }
 
@@ -506,7 +465,7 @@ impl Body {
         if bytes.is_empty() {
             Body::empty()
         } else {
-            Body::piece(Whole::<false, JsonOutput>(bytes, JsonOutput { policy: None, json_well_formed: true }))
+            Body::piece(Whole::<false, _>(bytes, Some(PolicyIndex::json_mark())))
         }
     }
 
