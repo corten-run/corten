@@ -1277,7 +1277,7 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     // name the write declines on, put in the map only where the plan does not answer it.
     let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let held = !matches!(label, "expect" | "unknown field" | "HTTP/1.0");
+        let held = !matches!(label, "coding offer" | "coding offers repeated" | "coding offer empty" | "expect" | "unknown field" | "HTTP/1.0");
         for behind in [false, true] {
             let mut replies = Vec::new();
             for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
@@ -1332,7 +1332,7 @@ async fn planned_json_write_coding_offer_codes_a_long_answer() {
         true,
     )
     .await;
-    let request = b"POST /api/write/2 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\nContent-Length: 2\r\n\r\n20";
+    let request = b"POST /api/write/2 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\nContent-Length: 2\r\nConnection: close\r\n\r\n20";
     let before = PLANNED_WRITE_RUNS.get();
     let planned = native.closed_bytes(request).await;
     assert_eq!(PLANNED_WRITE_RUNS.get() - before, 1);
