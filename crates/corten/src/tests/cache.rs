@@ -9739,7 +9739,9 @@ mod cost_derived_routes {
 /// which an endpoint with a route tool still has the router look for the client's headers a call
 /// to one would forward, and drops what it kept. Each message sends only `Content-Type` and
 /// `Accept`, which no call forwards; with `MCP_FORWARD` set it also sends `X-Request-Id`, one a
-/// call forwards, as a client's `Host`, `Authorization` or `Cookie` would be. With
+/// call forwards, as a client's `Host`, `Authorization` or `Cookie` would be. With `MCP_ACCESS`
+/// set (and feature `log`), the app has its access log on, each event formatted into a sink
+/// (`formatted`) or taken and dropped (`none`), as in `log::tests::what_an_access_request_costs`. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9815,45 +9817,54 @@ fn what_an_mcp_call_costs() {
     };
     // A route-derived tool's call reaches its route through the app's routes, so they are mounted.
     let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
-    let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route));
+    let access = std::env::var("MCP_ACCESS").ok();
+    let app = App::new(routes).api::<CostMcp>(|api| api.route::<CostMcp>(route)).access_log(access.is_some());
     let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        for _ in 0..requests {
-            let mut req = Request::post("/mcp")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ACCEPT, "application/json, text/event-stream")
-                .body(Body::from(message))
-                .unwrap();
-            if checked {
-                req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
-            }
-            if forward {
-                req.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
-            }
-            let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
-            let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
-            assert_eq!(parts.status, StatusCode::OK, "{body}");
-            match case.as_str() {
-                "call" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}"),
-                "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
-                "route" => assert_eq!(body, r#"{"id":"7"}"#),
-                "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
-                "derived-get" | "derived-json" | "derived-form" => {
-                    assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
+    let run = || {
+        runtime.block_on(async {
+            for _ in 0..requests {
+                let mut req = Request::post("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json, text/event-stream")
+                    .body(Body::from(message))
+                    .unwrap();
+                if checked {
+                    req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
                 }
-                "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
-                "list" => assert!(body.contains(r#""name":"find""#), "{body}"),
-                "derived-list" => assert!(body.contains(r#""name":"derived.get""#), "{body}"),
-                _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
-            }
-            if let Some(kept) = kept {
-                for name in CDN_OVERRIDES {
-                    assert_eq!(parts.headers.contains_key(name), kept, "{name}: {body}");
+                if forward {
+                    req.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+                }
+                let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
+                let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                assert_eq!(parts.status, StatusCode::OK, "{body}");
+                match case.as_str() {
+                    "call" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}"),
+                    "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
+                    "route" => assert_eq!(body, r#"{"id":"7"}"#),
+                    "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
+                    "derived-get" | "derived-json" | "derived-form" => {
+                        assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
+                    }
+                    "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
+                    "list" => assert!(body.contains(r#""name":"find""#), "{body}"),
+                    "derived-list" => assert!(body.contains(r#""name":"derived.get""#), "{body}"),
+                    _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
+                }
+                if let Some(kept) = kept {
+                    for name in CDN_OVERRIDES {
+                        assert_eq!(parts.headers.contains_key(name), kept, "{name}: {body}");
+                    }
                 }
             }
-        }
-    });
+        })
+    };
+    match access.as_deref() {
+        None => run(),
+        #[cfg(feature = "log")]
+        Some(sink @ ("formatted" | "none")) => crate::log::tests::counted(sink == "formatted", run),
+        Some(other) => panic!("MCP_ACCESS is formatted or none, with feature log, not {other:?}"),
+    }
 }
 
 /// What a plain route costs a request: `ROUTE_REQUESTS` (200) `GET`s in process, one at a time.

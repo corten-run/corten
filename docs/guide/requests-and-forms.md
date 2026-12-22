@@ -431,9 +431,11 @@ impl Middleware for Limits {
 ```
 
 The call runs inside the app's tower layers and access log, which saw the MCP request, not
-through them again. A layer (`App::layer`) that decides by path or method saw only a `POST` to the
-endpoint's path and never decides for the call: put a check that guards a route or a method (a
-`DELETE`, an admin prefix) in middleware, which does. What those layers or a middleware put in the
+through them again; with `App::access_log` on, it writes an event of its own, naming the tool and
+the method, path and status it reached ([Access logs](app.md#access-logs)). A layer
+(`App::layer`) that decides by path or method saw only a `POST` to the endpoint's path and never
+decides for the call: put a check that guards a route or a method (a `DELETE`, an admin prefix) in
+middleware, which does. What those layers or a middleware put in the
 MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
 and the connection's value (`ConnectionInfo`) go with the call, as the router found them before
 any middleware ran, so one a middleware sets on the MCP request does not reach the route. Nor does

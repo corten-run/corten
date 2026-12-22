@@ -653,8 +653,8 @@ impl Reading {
             }
             // The names whose values a planned read reads, as its list says.
             header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
+            // Any offer is in a planned read's list (`PlannedRead::names`).
             header::ACCEPT_ENCODING => {
-                self.names |= PlannedRead::names(&header::ACCEPT_ENCODING);
                 // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
                 // The exact bytes first, as `PlannedRead::accepts_values` reads them.
                 if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {

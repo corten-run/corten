@@ -167,8 +167,6 @@ async fn planned_text_matches_staged_wire_answers() {
             true,
         )
         .await;
-        // An offer is planned when compression is built in; this body is too short to encode.
-        let offered = usize::from(cfg!(feature = "compress-rust"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
@@ -182,7 +180,8 @@ async fn planned_text_matches_staged_wire_answers() {
             ("GET", "text/x", "localhost", "", 400, 0, None),
             ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
             ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
-            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
+            // An offer is planned, with compression built in or not; this body is too short to encode.
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 1, Some(&b"7"[..])),
             // Credentials are planned: the plan's fields are the stages' for every caller.
             ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "Authorization: Bearer a\r\n", 200, 1, Some(&b""[..])),
@@ -197,8 +196,8 @@ async fn planned_text_matches_staged_wire_answers() {
             ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
             ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
             ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
-            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
-            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 1, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, 1, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
@@ -537,7 +536,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("many fields", get, many.as_str(), "", 0),
     ];
     // With compression the stages negotiate any offer and the plan answers with its winner,
-    // here identity for a body under the minimum size. Without it, only identity is planned.
+    // here identity for a body under the minimum size. Without it every answer is identity.
     let offers = [
         "Accept-Encoding: gzip, deflate, br, zstd\r\n",
         "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
@@ -550,9 +549,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     // whether the connection told the stages of the field or the plan's scan found it.
     let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
-    let offers = offers
-        .into_iter()
-        .map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress-rust"))));
+    let offers = offers.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 1));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
     // More admitted names than a staged answer's map has room for: the reply leaves that map with
@@ -564,8 +561,8 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
     );
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    // A declined read does not decline the next one on its connection: one with an offer alone
-    // (planned with compression), or `Host` alone (planned in both builds).
+    // A declined read does not decline the next one on its connection: one with an offer alone,
+    // or `Host` alone.
     let after_key = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
     // Nor does a read with credentials leave them for the next one, which has none.
     let signed = "Cookie: session=test\r\nAuthorization: Bearer test\r\n";
@@ -573,13 +570,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
         ("wide GET with credentials, then another", get, format!("{host}{wide}{signed}"), next, 2),
-        (
-            "a key, then an offer alone",
-            get,
-            format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"),
-            after_key,
-            usize::from(cfg!(feature = "compress-rust")),
-        ),
+        ("a key, then an offer alone", get, format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), after_key, 1),
         ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
     // Heads the native connection holds outside their map behind a read the plan answered

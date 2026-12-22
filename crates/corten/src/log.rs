@@ -339,7 +339,7 @@ impl<W: fmt::Write> fmt::Write for Escaped<'_, W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -1110,6 +1110,12 @@ mod tests {
                 }
             })
         };
+        counted(formatted, run);
+    }
+
+    /// `run` under Corten's own subscriber writing to a sink, or, without `formatted`, under one
+    /// that takes each event and formats none.
+    pub(crate) fn counted(formatted: bool, run: impl FnOnce()) {
         if formatted {
             let write = Box::new(|line: &[u8]| {
                 std::hint::black_box(line);

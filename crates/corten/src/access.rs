@@ -105,6 +105,73 @@ pub(crate) fn answer(
     })
 }
 
+/// The event of the request a route tool's call sends its route (`corten::agent::Tools::from_route`),
+/// which reaches the route inside the access log, so no access line names it. A target of its own,
+/// under the access log's, so counting `corten::access` events still counts client requests.
+#[cfg(feature = "agent")]
+pub(crate) struct ToolLine {
+    access: Access,
+    tool: &'static str,
+    /// The route as written, where it answers: `None` where an API does in its place.
+    route: Option<&'static str>,
+}
+
+/// A [`ToolLine`] whose request was sent, written as this drops: with the route's status, or with
+/// none when the call ended first (the endpoint's own deadline, a client that left), since the
+/// route may have done its work by then.
+#[cfg(feature = "agent")]
+struct Sent(ToolLine, Option<u16>);
+
+#[cfg(feature = "agent")]
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let Sent(line, status) = self;
+        let duration = line.access.started.elapsed();
+        tracing::info!(
+            target: "corten::access::tool",
+            tool = line.tool,
+            method = %line.access.method,
+            path = line.access.path,
+            route = line.route,
+            status = *status,
+            ?duration,
+            "corten: tool call"
+        );
+    }
+}
+
+#[cfg(feature = "agent")]
+impl ToolLine {
+    /// `None` when no subscriber takes the event, by a check that names its fields as
+    /// [`answer`]'s does.
+    pub(crate) fn start(req: &Request, tool: &'static str, route: Option<&'static str>) -> Option<Self> {
+        tracing::event_enabled!(
+            target: "corten::access::tool",
+            tracing::Level::INFO,
+            message,
+            tool,
+            method,
+            path,
+            route,
+            status,
+            duration
+        )
+        .then(|| Self { access: Access::start(req), tool, route })
+    }
+
+    /// `answering`, the route's answer, with the event written once it is ready, or once it is
+    /// dropped before that. It gives no size: this answer is read into the tool's result, not sent.
+    pub(crate) fn around(self, answering: crate::router::Answering) -> crate::router::Answering {
+        Box::pin(async move {
+            // Made at the first poll, so a request never sent writes none.
+            let mut sent = Sent(self, None);
+            let res = answering.await;
+            sent.1 = Some(res.status().as_u16());
+            res
+        })
+    }
+}
+
 impl Access {
     pub(crate) fn start(req: &Request) -> Self {
         Self { started: Instant::now(), method: req.method().clone(), path: req.uri().path().to_owned() }

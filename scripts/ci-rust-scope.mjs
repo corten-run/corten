@@ -24,7 +24,7 @@ const checksSteps = [
   "Run cargo test --workspace --all-features",
   "Run cargo test -p corten-run --no-default-features",
   "Run cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log",
-  "Run cargo check -p corten-run --no-default-features --features json --all-targets",
+  "Run cargo test -p corten-run --no-default-features --features json --tests",
   "Run cargo check -p corten-run --no-default-features --features agent,feed",
   "Run npm ci",
   "Minimum supported TypeScript checks the runtime and kit scripts",
