@@ -12724,8 +12724,11 @@ rules something out.
     which the first two runs' diagnostics suggested and the fourth run's exact and two near-base
     unpadded builds did not reproduce, though head's sat above its own pads, above;
     [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
-    asks it and stays open, its controls not run, and that run's head offset less base's, with
-    zero inside from eight pads, settles it neither way);
+    asked it and is closed as not planned, its controls not run: the fourth run's unpadded base
+    cost more than 98 of 200 padded placements, which does not reproduce the 15 of 16 and does not
+    settle whether a pad moves cost as well as spreading it. That run's head offset less base's,
+    with zero inside from eight pads, settles the entry's own question neither way, so that pads
+    stand for real builds stays a bet, above);
     rustc stops emitting a section per function or aligns one beyond 16 bytes, the gate's
     linker is not LLD, or LLD stops placing an ordering file's sections first or laying each
     section at the first multiple of its alignment at or after the end of the one before (the
@@ -12814,7 +12817,14 @@ rules something out.
     side a pull request needs read has code aligned beyond 16 bytes often enough that the
     pads-only classes, which such a side keeps, decide readings the shuffled ones would not.
 
-    Last checked: 2026-12-16, reopened by
+    Last checked: 2026-12-22, that the unpadded build's rank among the fourth run's 200 padded
+    placements (98 cheaper, from the archive that
+    [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
+    names by SHA-256) neither shows nor rules out a bias of the pads: the bet that they stand for
+    real builds stands as one, a single-build reading inside its band is still not decided, and
+    no rule here changes. The figure is read from that issue, not recomputed, and the rules at
+    `4ea1ab94bc`;
+    2026-12-16, reopened by
     [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)'s
     `pipelined` reading, a +3.96% cost across a pad-only placement set that relinks in shuffled
     orders did not reproduce: added the shuffled classes, their K worked out by the normal model at
