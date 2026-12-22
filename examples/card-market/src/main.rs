@@ -98,7 +98,8 @@ mod api {
         "/api/items/{id}",
         get = app::item_json,
         tool = "items.get",
-        tool_description = "Item detail: title, market summary, listings sorted by price, and buy offers."
+        tool_description = "Item detail: title, market summary, listings sorted by price, and buy offers.",
+        tool_output = crate::model::ItemView
     )]
     pub struct ItemJson<'a> {
         /// Item id, like item_17.
