@@ -551,7 +551,10 @@ fn marked_document(read: String, req: &Req, mark: &str) -> impl corten::Document
             </head>
             <body>
                 <header>{corten::later::<Visits>()}</header>
-                <main><p>{read}</p>if let Some(date) = date { <p>{date}</p> }</main>
+                <main>
+                    <p>{read}</p>
+                    if let Some(date) = date { <p>{date}</p> }
+                </main>
             </body>
         </html>
     }
