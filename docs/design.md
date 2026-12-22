@@ -18910,8 +18910,9 @@ rules something out.
     `Json` then asks the type and has the body say yes (`Body::json`), until anything takes its
     bytes to change them; a body a middleware made, replaced or wrapped says no, and so does one
     made on another thread or kept (`Public`). The answer to any other request is the body it was
-    before, its type not asked. A screen's document is always parsed, to take out its `data`. Of the route's headers only
-    `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
+    before, its type not asked. A screen's document is always parsed, to take out its `data`. Of
+    the route's headers only `Content-Type`, `WWW-Authenticate` and a 429's or 503's
+    `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
     in) is no tool. A call's result, and a tool failure its route answered, is personal
@@ -18968,8 +18969,8 @@ rules something out.
     bytes need not be (what the body says is of its own bytes); asking the type for every answer,
     whose walk of its fields every `Json<T>` route paid, or keeping the function that answers in
     every JSON body, 8 bytes more in each (both below); a route's 401 as the
-    endpoint's 401 on an endpoint that found the caller, even without `error="invalid_token"`, which sends a client to authorize again, then to the same
-    refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
+    endpoint's 401 on an endpoint that found the caller, even without `error="invalid_token"`,
+    which sends a client to authorize again, then to the same refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;
     passing a route's `Set-Cookie` on in the endpoint's answer (above); and a write tool's
     handler answering `Json<T>` or `Screen<T>` instead of `Mixed<T>`: `Json<T>` answers the
@@ -19040,16 +19041,23 @@ rules something out.
     instructions needs no cycle reading, applied here on 2026-12-21, a call's at most 0.504% more,
     with no allocation more, and those `POST`s' about 211 are accepted on the counts, so what
     they cost in cycles is not known.
-    The framework optimization that removes the route answer's release validity parse was then
-    measured in card-market's `tool_cost`, at the merged optimization head: three alternating
-    Callgrind runs with jemalloc, each 1,200 calls less 200. The closure was 271,700 instructions
-    and 90 allocations per call; the route before the optimization was 405,875 and 108; and the
-    optimized route was 284,337 and 107. The old route's inclusive `IgnoredAny::ignore_value`
-    validity parse was 147,445,200 instructions over 1,200 calls (122,871 per call); it was absent
-    from the optimized profile. The mark is a reserved value in the existing policy slot, so the
-    ordinary whole body keeps its existing box size; the route stages, middleware, JSON writer
-    and `reply_raw` remained. This saves about 121,539 instructions, or 90.6% of the former
-    overhead, and leaves the route 4.65% and 17 allocations dearer than the closure. `Raw` carries the same mark because `Raw::new` validates its JSON before accepting it.
+    Without the parse of JSON Corten wrote (above), card-market's `items.get` (`tool_cost`) was
+    counted at `717941ed2a` against main at `bc3997308a` on 2026-12-22, release with jemalloc, 1,200
+    calls less 200, the middle of three runs, which are within 1.3 instructions of each other. The
+    closure tool it was is 271,704.4 instructions and 90 allocations a call; the same read as a
+    route tool is 405,928.3 and 108 with the parse, and 283,418.0 and 107 without: 122,510.3 fewer,
+    91.3% of what the route cost over the closure. The other 11,713.6 (4.3%) and 17 allocations are
+    the route's own stages, the app's middleware and the answer's head. An ordinary `GET` of a
+    `Json<T>` route in the same builds (`what_a_json_route_call_costs`) is 10,067.7 instructions
+    against 10,074.6 for a type of one field and 10,673.9 against 10,681.9 for one that holds three
+    others, with 19 allocations for the first and a body's box of 40 bytes in both builds: what it
+    pays, in a build with `agent`, is one read of a flag of its thread. The two forms not chosen:
+    asking the type for every answer was 39 instructions more for one field and 426 more (3.7%) for
+    a type that holds others (a review's count, at `6f6d58fbeb`), and keeping the function that
+    answers made each JSON body's box 48 bytes (at `4a6fd6c891`). No case of the Request Cost kit
+    sends a tool's call or builds with `agent`; the call is far fewer instructions and the flag's
+    read a tiny change, so by the same rule both are accepted on the counts, and their cycles are
+    not known.
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
@@ -19075,8 +19083,11 @@ rules something out.
     or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-22, at `ffe526f499`, the route-tool tests in
+    Last checked: 2026-12-22, at `717941ed2a`, the counts of `items.get` and of a `Json<T>` route
+    above, `Body::json` in `crates/corten/src/body.rs` with
+    `only_json_corten_wrote_whole_is_known_well_formed`, and the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
+    `a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed`,
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,
     `a_limit_that_skips_a_tool_call_counts_each_call_once`,
