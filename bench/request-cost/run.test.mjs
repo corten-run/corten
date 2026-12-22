@@ -674,12 +674,17 @@ test("separate byte windows read the probe's counter file; their failure leaves 
   assert.ok(seconds > 0);
 });
 
+// The longest a run with a stalled window may take: its 15 s deadline, then every other case's own
+// reading, which took 5 to 9 s more on the machines it was seen on.
+const STALLED = 60_000;
+
 /** @param {import("node:test").TestContext} t */
 function stalledByteWindow(t) {
   const stand = standIns();
   t.after(stand.remove);
   writeFileSync(`${stand.probe}.own-http1`, "with\n");
-  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails.
+  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails,
+  // past STALLED: a helper that ended by itself would read as one the deadline killed.
   writeFileSync(join(stand.directory, "taskset"), `#!/bin/sh
 if [ ! -e "$STAND_IN/first" ]; then
   : > "$STAND_IN/first"
@@ -691,7 +696,7 @@ exec "$@"
   writeFileSync(join(stand.directory, "term-resistant.mjs"), `
 import { writeFileSync } from "node:fs";
 process.on("SIGTERM", () => {});
-setTimeout(() => process.exit(0), 30_000);
+setTimeout(() => process.exit(0), ${STALLED + 30_000});
 writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
 `);
   return { ...stand, env: { ...stand.env, FIXTURE_NODE: process.execPath }, helperPid: join(stand.directory, "helper-pid") };
@@ -720,7 +725,7 @@ function assertHelperStopped(file) {
 test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
   const stand = stalledByteWindow(t);
   const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
-    env: stand.env, encoding: "utf8", timeout: 25_000,
+    env: stand.env, encoding: "utf8", timeout: STALLED,
   });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stderr);
@@ -1073,7 +1078,7 @@ test("interrupting the byte report kills the active group without starting anoth
   assert.equal(python.status, 0, python.stderr);
   symlinkSync(python.stdout.trim(), join(stand.directory, "python3"));
   const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
-    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: 25_000,
+    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: STALLED,
   });
   const ended = once(run, "close");
   let stdout = "";
