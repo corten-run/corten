@@ -3466,7 +3466,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         let taken = NonceSlot::new(7, false);
         taken.get();
         type Change = fn(&mut Response);
-        let changes: [(&str, Change); 11] = [
+        let changes: [(&str, Change); 12] = [
             ("JSON", |res| {
                 res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
             }),
@@ -3491,6 +3491,12 @@ fn only_a_page_s_own_document_defers_its_lines() {
             }),
             ("a Cache-Control", |res| {
                 res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+            }),
+            // `remove` moves the map's last line into the place it empties.
+            ("a Cache-Control right after its type", |res| {
+                res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+                res.headers_mut().remove(header::VARY);
+                assert_eq!(res.headers().keys().nth(1), Some(&header::CACHE_CONTROL));
             }),
             ("a style block", |res| {
                 res.extensions_mut().insert(StyleBlock("'sha256-c3R5bGU='".to_string()));

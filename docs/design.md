@@ -2817,9 +2817,9 @@ rules something out.
     dearer. The settled block saves 309 on `get` at `ed6b20cebf`, 311 on JSON, 299 on
     text and 298 on close, with the largest rise 0.17%. The coding-offer and caller block saves
     2,874 on `page-browser`, 2,162 on `text-browser`, 1,747 on `get-browser` and
-    3,059 on a signed-in page at `3c31079f59`. A page that sets a cookie takes its block too, and
-    a signed-in one saves 2,825 at `d18f1f32ab` (3,156 where a coding is offered). Compression's `Vary` block
-    saves 375 on `get`, 385 on text, 373 on JSON and 391 on close at `c20f3f19c5`, with
+    3,059 on a signed-in page at `3c31079f59`. A page that sets a cookie takes its block too:
+    at `d18f1f32ab` a signed-in one saves 2,825 with no coding offered and 3,156 for a browser.
+    Compression's `Vary` block saves 375 on `get`, 385 on text, 373 on JSON and 391 on close at `c20f3f19c5`, with
     a 0.16% maximum rise and no allocation change. These blocks were retained instead of a second
     policy path because their native and staged bytes, order, marks and nonce behavior are checked
     by the named wire tests; the lifted-exclusions prototype at `f6a9b9fd37` failed on a held
@@ -3249,9 +3249,9 @@ rules something out.
     a signed-in page, 3,059 fewer. An answer that took its block before pays for `Owing` and the
     last step: `get` 41 more (0.35%), `text` 39, `json` 38 and `page` 52 (0.19%). `page-304-browser`
     pays 51 (0.07%) and `page-public` 21; planned and unstaged answers none. In cases the kit
-    does not have (tags named, `HEAD`, errors, held event streams, callers' text) none rises by
-    more than 0.5%, medians of five windows. Every `GET` and `POST` answer was the same but for the build's shell key. The stage's future is
-    1,992 bytes and the handler's 664, as before);
+    does not have (tags named, `HEAD`, errors, held event streams, callers' text), one
+    window each, the largest rise is 0.36% (API text with no offer, 41 more). Every `GET` and
+    `POST` answer was the same but for the build's shell key. The stage's future is 1,992 bytes and the handler's 664, as before);
     measured (a page with a `Set-Cookie` given its document's block, `bench/request-cost`, a local
     count, medians of five windows of 1,000, `d18f1f32ab` against `f47deb8bff`, Callgrind 3.26.0,
     rustc 1.100.1, native HTTP/1.1: with one cookie and no coding offered 31,655 to 28,831
