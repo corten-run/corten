@@ -460,7 +460,7 @@ pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
     match scanned.method {
         _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
         Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES,
-        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES,
         _ => 0,
     }
 }
@@ -655,7 +655,7 @@ impl Reading {
             header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
             // Any offer is in a planned read's list (`PlannedRead::names`).
             header::ACCEPT_ENCODING => {
-                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
+                // Mark a coding offer so the planned read can hold it outside the map.
                 // The exact bytes first, as `PlannedRead::accepts_values` reads them.
                 if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
                     self.names |= PlannedRead::CODED;
@@ -1832,7 +1832,7 @@ mod tests {
             ("a write's origin", format!("POST /w HTTP/1.1\r\n{ANY}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), Some(true)),
             ("a write's fetch site", format!("POST /w HTTP/1.1\r\n{ANY}Sec-Fetch-Site: none\r\n\r\n"), Some(true)),
             ("a write that waits", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"), Some(false)),
-            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(false)),
+            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(true)),
             ("a write's identity offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: identity\r\n\r\n"), Some(true)),
             ("both framings", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
             ("framing behind a coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n"), None),

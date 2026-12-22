@@ -5569,8 +5569,6 @@ trait Offered {
     fn none() -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
-    /// Whether the offer names a coding the stages would choose: the planned writer applies it.
-    fn coded(held: Self::Held) -> bool;
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
@@ -5590,10 +5588,6 @@ impl Offered for Offer<false> {
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         ReadOffer::default()
-    }
-    #[inline(always)]
-    fn coded((): ()) -> bool {
-        false
     }
     #[cfg(feature = "compress-rust")]
     #[inline(always)]
@@ -5651,10 +5645,6 @@ impl Offered for Offer<true> {
         held.and_then(crate::compress::Accepts::winner)
     }
     #[inline(always)]
-    fn coded(held: Self::Held) -> bool {
-        held.is_some_and(crate::compress::Accepts::any)
-    }
-    #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| staged_offer(req))
     }
@@ -5681,10 +5671,6 @@ impl Offered for Offer<true> {
         None
     }
     #[inline(always)]
-    fn coded((): ()) -> bool {
-        false
-    }
-    #[inline(always)]
     fn negotiated((): ()) {}
 }
 
@@ -5709,14 +5695,14 @@ where
             return Err((route, crate::router::UNREAD));
         }
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
-        // an API `Layer::secure` still reads it for the page's tag). Nor is one read that Corten's
-        // connection found no coding in as it read the head (`PlannedRead::CODED`, set for every
-        // `Accept-Encoding` line but `identity`): its answer is identity whatever the stages
-        // negotiate, and a declined plan leaves the offer to them unread.
+        // an API `Layer::secure` still reads it for the page's tag). A coded GET or HEAD has its
+        // offer in the connection's held lines. A POST reads it too: write plans admit every
+        // Accept-Encoding field and apply the stages' winner to their answer.
         let names = crate::h1::names();
-        let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION)
+            || (names != 0 && names & PlannedRead::CODED == 0 && !matches!(*req.method(), http::Method::POST));
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
-        match route.planned(req, names, <Offer<PLANNED> as Offered>::coded(offered)) {
+        match route.planned(req, names) {
             Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
             Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
         }

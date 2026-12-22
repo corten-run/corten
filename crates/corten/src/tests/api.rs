@@ -2134,6 +2134,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{body}"),
                 }
             }))
@@ -2142,6 +2143,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{}", body.len()),
                 }
             }))

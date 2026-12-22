@@ -1279,14 +1279,11 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     ];
     // Each case alone, and behind a write the plan answers on the same connection, which has the
     // native connection hold a head the plan may answer outside its map
-    // (`crate::h1::head::Fields`): every HTTP/1.1 head here with `Host` and no coding offered or
-    // name the write declines on, put in the map only where the plan does not answer it.
+    // (`crate::h1::head::Fields`): every HTTP/1.1 head here with `Host` and no name the write
+    // declines on stays held, including coding offers whose winner the plan applies.
     let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let held = !matches!(
-            label,
-            "coding offer" | "coding offers repeated" | "coding offer empty" | "expect" | "unknown field" | "HTTP/1.0"
-        );
+        let held = !matches!(label, "expect" | "unknown field" | "HTTP/1.0");
         for behind in [false, true] {
             let mut replies = Vec::new();
             for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
@@ -1351,6 +1348,44 @@ async fn planned_json_write_coding_offer_codes_a_long_answer() {
         .to_ascii_lowercase();
     assert!(head.contains("\r\ncontent-encoding: gzip\r\n"), "{head}");
     assert!(head.contains("\r\nvary: accept-encoding\r\n"), "{head}");
+}
+
+/// Planned text writers apply the same threshold-selected coding as the stages to long `String`
+/// and `Bytes` answers. An identity-only offer remains byte-for-byte equal too, including the
+/// stages' response when identity is explicitly forbidden without an acceptable coding.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn planned_text_write_coding_offers_code_long_string_and_bytes_answers() {
+    use super::api::planned_text_write_app;
+    let policy = || crate::security::Policy::new().host("localhost");
+    let native = Served::start(planned_text_write_app(Arc::new(AtomicUsize::new(0)), policy()), true).await;
+    let eager = Served::start(
+        planned_text_write_app(Arc::new(AtomicUsize::new(0)), policy())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for route in ["text", "bytes"] {
+        for (offer, coding) in [("gzip", Some("gzip")), ("br", Some("br")), ("identity;q=0", None)] {
+            let request = format!(
+                "POST /api/{route}/2 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n20"
+            );
+            let planned = native.closed_bytes(request.as_bytes()).await;
+            let staged = eager.closed_bytes(request.as_bytes()).await;
+            assert_eq!(undated(&planned), undated(&staged), "{route}, {offer}");
+            assert!(planned.len() > 100, "{route}, {offer}: long answer");
+            let head_end = planned.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4;
+            let head = String::from_utf8_lossy(&planned[..head_end]).to_ascii_lowercase();
+            match coding {
+                Some(coding) => {
+                    assert!(head.contains(&format!("\r\ncontent-encoding: {coding}\r\n")), "{route}, {offer}: {head}")
+                }
+                None => assert!(!head.contains("\r\ncontent-encoding:"), "{route}, {offer}: {head}"),
+            }
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
 }
 
 /// The text write plan against the same app behind an outer layer, which takes the stages, for a
@@ -1441,6 +1476,14 @@ async fn planned_text_write_wire_matches_the_layered_service() {
             ("handler past its deadline", fixed(&at("0"), "", b"20"), 503, refused(503), true, true),
             ("handler panics", fixed(&at("1"), "", b"20"), 500, refused(500), true, true),
             ("cross-site origin", fixed(&post, cross, b"20"), 403, refused(403), false, false),
+            (
+                "cross-site coding offer",
+                fixed(&post, &format!("{cross}Accept-Encoding: gzip\r\n"), b"20"),
+                403,
+                refused(403),
+                false,
+                false,
+            ),
             ("cross-site chunked", chunked(cross, "2\r\n20\r\n0\r\n\r\n"), 403, refused(403), false, false),
             (
                 "cross-site with a cookie",
