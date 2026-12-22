@@ -160,11 +160,20 @@ impl Middleware for Edits {
         res
     }
 }
+
+struct Static;
+
+impl corten::assets::Embed for Static {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "scope_lines::Static";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[("notes.txt", &[b'n'; 4000])];
+}
+
 /// The app served, whether each line is in the map of its answers (`eager`), and its address.
 async fn serve(eager: bool, per_core: bool) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = App::new(pages::router()).api(api::api).dev(false).middleware(Edits);
+    let app = App::new(pages::router()).api(api::api).assets(Static).dev(false).middleware(Edits);
     let app = if per_core { app.per_core() } else { app };
     let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
     (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
@@ -302,9 +311,7 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
 #[tokio::test]
 async fn a_file_s_answers_are_sent_the_same_whoever_writes_the_scopes_lines() {
     let ((direct, serving), (eager, reference)) = (serve(false, false).await, serve(true, false).await);
-    let page = exchange(direct, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
-    let page = String::from_utf8(page).unwrap();
-    let file = page.split("src=\"").nth(1).unwrap().split('"').next().unwrap();
+    let file = "/assets/000000000000/notes.txt";
     let mut statuses = std::collections::BTreeSet::new();
     for offer in OFFERS {
         for method in ["GET", "HEAD"] {
