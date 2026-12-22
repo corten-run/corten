@@ -968,7 +968,11 @@ pub(crate) fn finish(
     {
         return finish_unencoded(res, pending.as_deref());
     }
-    vary(res.headers_mut());
+    // An answer given its scope's lines whose map holds its type at most has them in a settled
+    // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
+    if !(given.is_some() && headers.len() <= 1 && vary_deferred(&mut res)) {
+        vary(res.headers_mut());
+    }
     // A size hint promises neither held bytes nor the absence of trailers. Choose the actual
     // representation before settling the asset condition, not just what the client accepts.
     // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
@@ -993,6 +997,16 @@ pub(crate) fn finish(
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+/// Names the coding in the `Vary` of the settled block `res` left its scope's lines to, in place
+/// of [`vary`]. Whether it left them to one.
+#[inline]
+fn vary_deferred(res: &mut Response) -> bool {
+    let Some(_block) = res.body_mut().vary_policy() else { return false };
+    #[cfg(any(debug_assertions, test))]
+    res.extensions_mut().insert(crate::security::PolicyOwed(_block));
+    true
 }
 
 /// These fields describe the original content or representation data, not a new coding (RFC 9530).
