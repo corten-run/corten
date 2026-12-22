@@ -606,9 +606,14 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 /// renders MCP Apps shows `items.get`'s result in the item view (`views::ITEM_APP`), which sets an
 /// alert with `alerts.create`; its links open from `origin`, the app's own.
 fn tools(origin: &str) -> Tools<Caller<Agent>> {
-    Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION"))
-        .from_route::<api::ItemJson>()
-        .ui(Ui::view("item", origin, views::ITEM_APP, views::item_app_document(Msg::default())).title("Item").shows("items.get"))
+    Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION")).from_route::<api::ItemJson>().ui(Ui::view(
+        "item",
+        origin,
+        views::ITEM_APP,
+        views::item_app_document(Msg::default()),
+    )
+    .title("Item")
+    .shows("items.get"))
 }
 
 #[cfg(test)]
