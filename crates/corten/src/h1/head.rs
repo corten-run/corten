@@ -656,7 +656,7 @@ impl Reading {
             // Any offer is in a planned read's list (`PlannedRead::names`).
             header::ACCEPT_ENCODING => {
                 // An offer of a coding, which the stages negotiate before either plan (`PlannedRead::CODED`).
-                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                // The exact bytes first: a case-blind match alone costs a read that sends them more.
                 if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
                     self.names |= PlannedRead::CODED;
                 }

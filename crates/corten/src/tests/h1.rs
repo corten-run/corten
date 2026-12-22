@@ -1397,6 +1397,79 @@ async fn planned_text_write_coding_offers_code_long_string_and_bytes_answers() {
     eager.stop().await;
 }
 
+/// A long answer, a long 400 and a long same-origin refusal take the stages' coding, whether the
+/// offer is read from the map (a connection's first head) or from the lines kept outside it (one
+/// behind a planned answer): each coding built in, and gzip tied with brotli on each side of 16 KiB.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn planned_write_codes_answers_failures_and_refusals_from_held_lines() {
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    #[derive(crate::Route)]
+    #[route("/api/long/{size}")]
+    struct Long {
+        size: u32,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+            api.errors(|status, _| format!("{status}{}", " failed".repeat(300))).route::<Long>(crate::route::post(
+                |crate::Params(at): crate::Params<Long>, _: String| async move { "x".repeat(at.size as usize) },
+            ))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager = Served::start(
+        app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let zstd = cfg!(feature = "compress").then_some("zstd");
+    // The offer, and its coding up to 16 KiB and past it.
+    let offers = [
+        ("gzip", Some("gzip"), Some("gzip")),
+        ("br", Some("br"), Some("br")),
+        ("zstd", zstd, zstd),
+        ("gzip, br", Some("gzip"), Some("br")),
+        ("gzip, deflate, br, zstd", zstd.or(Some("gzip")), zstd.or(Some("br"))),
+        ("identity", None, None),
+    ];
+    let cases = [
+        ("16384", "", 200, false),
+        ("16385", "", 200, true),
+        ("x", "", 400, false),
+        ("16384", "Origin: https://elsewhere.test\r\n", 403, false),
+    ];
+    let first = "POST /api/long/1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+    for (offer, short, long) in offers {
+        for (size, origin, status, past) in cases {
+            let request = format!(
+                "POST /api/long/{size} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\n{origin}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            for behind in [false, true] {
+                let case = format!("{offer}, {size}, {status}, behind: {behind}");
+                let sent = if behind { format!("{first}{request}") } else { request.clone() };
+                let (runs, refusals) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get());
+                let (held, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
+                let planned = native.closed_bytes(&sent).await;
+                let refused = usize::from(status == 403);
+                assert_eq!(PLANNED_WRITE_RUNS.get() - runs, usize::from(behind) + 1 - refused, "{case}");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, refused, "{case}");
+                let heads = (crate::h1::DEFERRED_HEADS.get() - held, crate::h1::FILLED_HEADS.get() - filled);
+                assert_eq!(heads, (usize::from(behind), 0), "{case}: held and filled");
+                let staged = eager.closed_bytes(&sent).await;
+                assert_eq!(undated(&planned), undated(&staged), "{case}");
+                let reply = String::from_utf8_lossy(&planned).to_ascii_lowercase();
+                assert!(reply.contains(&format!("http/1.1 {status} ")), "{case}: {reply}");
+                match if past { long } else { short } {
+                    Some(coding) => assert!(reply.contains(&format!("\r\ncontent-encoding: {coding}\r\n")), "{case}: {reply}"),
+                    None => assert!(!reply.contains("content-encoding"), "{case}: {reply}"),
+                }
+            }
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
 /// The text write plan against the same app behind an outer layer, which takes the stages, for a
 /// `String` and a `Bytes` reader: every reply equal but `Date`, the handler run as often, and the
 /// plan taken only past the host and same-origin checks, with the body's limit, deadline, panic

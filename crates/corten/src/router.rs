@@ -1309,9 +1309,9 @@ where
         self.ordinary.call(req)
     }
 
-    // The stages negotiate a coding offer once and pass its winner to the planned writer. A field
-    // outside the write's list still declines before that negotiation, so the ordinary stages
-    // retain ownership of it.
+    // The stages negotiate a coding offer once and pass its winner to the planned writer. Where
+    // Corten's connection noted the head's names, one outside the write's list declines before
+    // that negotiation (`plans`); a head it did not read declines here, after it.
     fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
         match self.plan.admits(req, names) {
             Some(true) => Ok(&self.planned),

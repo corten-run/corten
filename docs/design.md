@@ -2827,10 +2827,14 @@ rules something out.
     `7fc75134ba`; each answer the same bytes but the page's shell key, which the build sets), with
     the offer admitted a browser's write went from 24,718 instructions and 15 allocations to 16,676
     and 6, and `post` with a client's offer (`post-coding`) from 16,821 and 10 to 10,426 and 5. The
-    writes that offer nothing or are declined on another name, `json-write`, its `Origin`, cookie,
-    cross-site and `X-Api-Key` rows and the other `post` rows, moved by 5 instructions at most,
-    the read, `page`, `get`, `text`, `json` and `unstaged` rows counted beside them by 8, fewer,
-    and none allocates more. No cycles were read. A handler neither plan can bind compiles
+    writes that offer nothing or are declined on another name (`json-write`, its `Origin`, cookie,
+    cross-site and `X-Api-Key` rows and the other `post` rows) moved by 5 instructions at most, and
+    the read, `page`, `get`, `text`, `json` and `unstaged` rows counted beside them by 8 at most.
+    None allocates more. No cycles were read. One path loses: Corten's connection now holds such a
+    write's lines outside its map, as it does those of a write that offers nothing, so one to a
+    route with no plan fills the map, and the connection then holds no later head (below). In an
+    app with a planned write, a browser's reads behind such a write lose what holding saves them.
+    A handler neither plan can bind compiles
     neither planned future: each binding hangs on a constant of the handler's own
     (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
     planned write, and the release build of the crate's tests no longer fit the hosted runner's
@@ -2936,8 +2940,8 @@ rules something out.
     write) out of the request's map. It reads every line as before, with each limit, framing
     check and refusal, and classes each name, but keeps the name and where its value lies in the
     head's own bytes in a thread-local beside the note (`h1::head::Fields`), for the plan's checks
-    to read there: the host check, the write plan's same-origin check (`Fields::first`) and a
-    coded read's negotiation (`compress::negotiate_lines`). Anything else that reads the request
+    to read there: the host check, the write plan's same-origin check (`Fields::first`) and the
+    negotiation of a coding offer (`compress::negotiate_lines`). Anything else that reads the request
     finds the map filled first, with the names, values and order the connection would have given
     it, each value sharing the head's bytes as before: the router fills it before a declined
     plan's stages, another route's stages or handler, or its own answers (`Dispatch::fill`), and a
@@ -2951,7 +2955,8 @@ rules something out.
     beside the note that a plan answered, and the connection keeps it as a bit in place of the
     methods it holds heads for (`h1::MIXES`), set only behind a held head, so a request behind
     an unplanned one does the work it did before and the connection is no larger. A client that
-    alternates a planned read with a page pays one fill, then has every head put in its map as it is
+    alternates a planned read with a page, or with a write to a route no plan answers, pays one fill,
+    then has every head put in its map as it is
     read, as on a service that plans nothing, while one whose requests a plan answers keeps holding
     each head behind the first. The guard that clears the note clears the lines with it. At
     `5c931ffa3b` against `2f2f139a92`, with `main` merged in, the kit's count (median of three
