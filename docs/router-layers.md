@@ -513,7 +513,7 @@ Where each row is held today:
    [design Limit 14](design.md#limit-http1).
 3. Row 3: `h1/head.rs:492`; `docs/guide/app.md:295`.
 4. Row 4: `h1.rs:2016-2019`, `h1.rs:2038-2044`, `app.rs:921-936`;
-   [design Choice 78](design.md#choice-own-http1) (`docs/design.md:13358-13362`). Tests:
+   [design Choice 78](design.md#choice-own-http1). Tests:
    `a_101_with_another_requests_marker_of_either_kind_is_refused_on_both_connections`,
    `public_server_refuses_a_service_switch_after_reading_a_body`.
 5. Row 5: `h1/head.rs:484-491`, `security.rs:2560-2570`, `app.rs:1090-1105`,
@@ -926,8 +926,7 @@ to the issue that stays open for them.
    rewritten here, and `Server::serve_on`'s documentation says that handed-off sockets
    outlive the future it returns and are outside the `max_connections` of a server started
    after it. The one rule for a `101` rewrites what says an `App` sends a bare `101` as its
-   head and closes: [design Choice 78](design.md#choice-own-http1)
-   (`docs/design.md:13358-13360`), the guide's protocol-switch paragraph
+   head and closes: [design Choice 78](design.md#choice-own-http1), the guide's protocol-switch paragraph
    (`docs/guide/app.md:3403-3404`), its access-log paragraph, where "a `101` sent as such"
    is then only a committed switch (`docs/guide/app.md:571-575`), and the comment on the
    commit's arm (`h1.rs:2038-2039`).
@@ -989,7 +988,7 @@ to the issue that stays open for them.
    tunnel section and example ([CONNECT tunnels](guide/app.md#connect-tunnels)) and its line on moving from
    raw hyper upgrades ([Corten's own connection](guide/app.md#cortens-own-connection));
    [design Choice 78](design.md#choice-own-http1), where a success with no acceptance is
-   "the handler never called `upgrade::tunnel`" (`docs/design.md:13386-13387`); and the
+   "the handler never called `upgrade::tunnel`"; and the
    documentation of `App::connect` (`app.rs:1090-1095`), of `Switch`, which says it is a
    `101` from an `Upgrade` (`upgrade.rs:884-899`), of `SwitchOr`, whose other arm is "the
    request did not ask to switch" (`upgrade.rs:970-971`), and of `Stream`, which names

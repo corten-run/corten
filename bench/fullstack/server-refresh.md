@@ -5,6 +5,63 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Weekly refresh, 2026-12-22
+
+This weekly batch takes only versions and image indexes that cleared the
+repository's 72-hour waiting period at 2026-12-22 14:15:10 UTC. Earlier results
+keep their measured inputs. These are future build inputs only and make no
+performance claim.
+
+### Moves
+
+- Bun moves from 1.4.5 to 1.5.0, released at 2026-12-18T22:02:22Z, with
+  Docker Hub index `sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8`,
+  pushed at 2026-12-18T22:09Z. Bun 1.5's breaking defaults do not reach this
+  Express adapter, which does not use `Bun.serve()`, `bun build` or `bun test`.
+- Vue moves 3.5.47 to 3.5.48 in Nuxt and Client Heavy. Vue was published at
+  2026-12-18T06:47:08Z. Nuxt 4.7.1 is held because its resolved graph adds
+  post-cutoff packages, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
+- Svelte moves from 5.61.1 to 5.62.0 in `bench/browser` and from 5.61.0 to 5.62.0
+  in SvelteKit. npm published it at 2026-12-19T14:05:13Z. The latest-stable
+  registry record and its assertion test were refreshed with the exact
+  2026-12-22T14:06:23.000Z response identity.
+- Next.js moves 16.5.2 to 16.5.3, published at 2026-12-17T05:48:56Z. Its
+  lock changed only the Next package family required by that release.
+- The Fullstack and Live Gin builders move to Go index
+  `sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa`,
+  pushed at 2026-12-17T19:23Z. The Go version and module locks are unchanged.
+- Spring's two Maven build stages move to index
+  `sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4`,
+  pushed at 2026-12-17T04:37Z. Spring Boot moves 4.2.0 to 4.2.1 in the
+  production, mixed and transport-proof POMs; Maven Central published 4.2.1 at
+  2026-12-17T14:37Z.
+- FastAPI moves to 0.168.3 (uploaded 2026-12-17T21:44:05Z). Uvicorn moves from
+  0.56.0 to 0.58.0 (2026-12-16T10:15:26Z) in FastAPI and Django: what 0.57 and
+  0.58 add is off by default or needs a package neither app installs. FastAPI's
+  OpenTelemetry API moves to 1.46.2 (2026-12-17T10:10:55Z) and python-multipart
+  to 0.0.37 (2026-12-18T14:58:25Z).
+- ASP.NET's test parser moves AngleSharp 1.11.1 to 1.11.2, published at
+  2026-12-18T23:43Z. The test source is unchanged.
+- Fullstack and Live challenger locks use Cargo 1.100.1's three-day resolver.
+  Moved packages include smallvec 1.16.7 (2026-12-19T09:16:56Z), icu_locale
+  and icu_locale_data 2.4.1 (2026-12-18T02:38:50Z and 02:38:43Z),
+  block-buffer 0.12.3 (2026-12-18T16:01:48Z), and eligible ntex, cc,
+  generator and supporting patch releases. `ntex-h2` remains 4.9.0 because
+  4.10.0 is under the wait.
+
+### Held
+
+- Node 26.15.1 is held as a suite. The full `node:26.15.1-trixie` image clears
+  at 2026-12-22T17:40Z, so `.node-version`, all Node pin assertions, every
+  `node:26.15.0-*` reference and both Laravel full-trixie asset stages remain
+  unchanged. This avoids mixing Node versions within Fullstack, Live and shared
+  benchmark tooling.
+- Nuxt 4.7.1 is held because its dependency graph contains packages published
+  after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
+- Remix 3.5.0 remains held because the repeat-mount control required by
+  [#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)
+  was not available to run and pass in this checkout.
+
 ## Rust challenger locks, 2026-12-20
 
 The Live Leptos and Topcoat locks and the Fullstack axum + Maud, Leptos, ntex,
