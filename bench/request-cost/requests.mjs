@@ -274,6 +274,12 @@ const off = {
   // has it: `*` matches whatever tag the page has, which is keyed to the process.
   "page-caller-browser": { configuration: "caller-page", request: get("/page", [...BROWSER, "Cookie: session=1"]), body: PAGE, encoding: "zstd" },
   "page-304-browser": { configuration: "pages", request: get("/page", [...BROWSER, "If-None-Match: *"]), status: 304, body: "" },
+  // The signed-in page with a `Set-Cookie`, to a client that offers no coding: compression would
+  // hide what the head costs.
+  "page-caller-cookie": {
+    configuration: "caller-page", request: get("/page/cookie", ["Cookie: session=1"]), body: PAGE,
+    setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure",
+  },
   // `get` and `unstaged` to an app that answers to any host, which reads a `Host` by itself and
   // not against names: with `Host` first, and last of a browser's eight lines.
   "get-any": { configuration: "api", hosts: "*", request: get("/baseline11?a=1&b=2"), body: "3" },

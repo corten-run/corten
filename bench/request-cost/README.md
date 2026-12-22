@@ -142,6 +142,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `page-caller-browser` | `caller-page` | As `page-browser` with `Cookie: session=1`, to a page whose handler reads its `Caller` | The page compressed with zstd |
 | `page-304-browser` | `pages` | As `page-browser` with `If-None-Match: *`, which matches whatever tag the page has | An empty 304 |
+| `page-caller-cookie` | `caller-page` | `GET /page/cookie` with `Cookie: session=1` and no coding offered, to a page whose handler reads its `Caller` and sets a cookie | The page of `page`, with exactly one `Set-Cookie` |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
 | `get-any-last`, `unstaged-any-last` | `api`, `HOSTS=*` | As `get` and `unstaged` with the browser's seven lines before `Host`, which is the last of eight | `3` |
 | `unstaged-any-name` | `api`, `HOSTS=*` | As `unstaged` to `Host: shop-2.example-cdn.region-9.example.test` and the port, a name of 40 bytes | `3` |

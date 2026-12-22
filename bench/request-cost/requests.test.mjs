@@ -472,6 +472,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-caller-browser": ["caller-page", `GET /page HTTP/1.1\r\n${host}${browser}Cookie: session=1\r\n\r\n`],
     "page-304-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}If-None-Match: *\r\n\r\n`],
+    "page-caller-cookie": ["caller-page", `GET /page/cookie HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
     "get-any": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "unstaged-any": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "get-any-last": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${browser}${host}\r\n`, "*"],
