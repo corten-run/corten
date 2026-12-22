@@ -225,10 +225,16 @@ impl Says for Option<fn() -> bool> {
     }
 }
 
-/// With the policy its head is owed, if it took one.
-impl<S: Says> Piece for Whole<false, (Option<PolicyIndex>, S)> {
+/// What a whole outgoing body holds beside its bytes.
+struct Beside<S> {
+    /// The policy its head is owed, if it took one.
+    policy: Option<PolicyIndex>,
+    says: S,
+}
+
+impl<S: Says> Piece for Whole<false, Beside<S>> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        let slot = &mut self.get_mut().1.0;
+        let slot = &mut self.get_mut().1.policy;
         if slot.is_some() {
             return false;
         }
@@ -238,7 +244,7 @@ impl<S: Says> Piece for Whole<false, (Option<PolicyIndex>, S)> {
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let slot = &mut self.get_mut().1.0;
+        let slot = &mut self.get_mut().1.policy;
         *slot = slot.map(PolicyIndex::varied);
         *slot
     }
@@ -249,7 +255,7 @@ impl<S: Says> Piece for Whole<false, (Option<PolicyIndex>, S)> {
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         let this = self.get_mut();
-        this.1.1.unsay();
+        this.1.says.unsay();
         Some(&mut this.0)
     }
 
@@ -260,13 +266,13 @@ impl<S: Says> Piece for Whole<false, (Option<PolicyIndex>, S)> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1.0)
+        Framing::Ordinary(known, self.1.policy)
     }
 
     /// Not once its bytes were read from it: what is left is no value.
     #[cfg(feature = "agent")]
     fn json_well_formed(&self) -> bool {
-        !self.0.is_empty() && self.1.1.json_well_formed()
+        !self.0.is_empty() && self.1.says.json_well_formed()
     }
 }
 
@@ -509,7 +515,11 @@ impl Body {
 
     #[inline]
     fn whole(bytes: Bytes, says: impl Says) -> Self {
-        if bytes.is_empty() { Body::empty() } else { Body::piece(Whole::<false, _>(bytes, (None::<PolicyIndex>, says))) }
+        if bytes.is_empty() {
+            Body::empty()
+        } else {
+            Body::piece(Whole::<false, _>(bytes, Beside { policy: None, says }))
+        }
     }
 
     #[cfg(feature = "agent")]

@@ -18905,9 +18905,11 @@ rules something out.
     success is read whole, as a closure tool's output is, and parsed before it is sent, since a
     middleware may have put its own bytes in it. A release build skips that parse for one body:
     JSON Corten's own writer wrote, for a type whose `ToJson` promises a well-formed value
-    (`__well_formed`), which carries a mark (`BodySlot`). The mark goes when anything takes the
-    bytes to change them, and a body a middleware made, replaced or wrapped never has it. A
-    screen's document is always parsed, to take out its `data`. Of the route's headers only
+    (`__well_formed`). That body keeps the function that says so beside its bytes (`Body::json`),
+    and drops it when anything takes the bytes to change them; a body a middleware made, replaced
+    or wrapped has none. The call alone asks it, as the answer can take a walk of the type's
+    fields, which no other JSON answer pays for. A screen's document is always parsed, to take out
+    its `data`. Of the route's headers only
     `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
@@ -18960,10 +18962,11 @@ rules something out.
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
     needs); letting the route's deadline stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
-    limit on the route's successful answer, which no closure tool's output has; and splicing a
-    route's JSON in unparsed because its type writes well-formed JSON, which a middleware's bytes
-    need not be: the mark is on the body, not the type; a route's 401 as the endpoint's 401 on an endpoint that found the caller, even
-    without `error="invalid_token"`, which sends a client to authorize again, then to the same
+    limit on the route's successful answer, which no closure tool's output has; splicing a
+    route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
+    bytes need not be (what the body keeps is about its own bytes); asking whether the type does as
+    each answer is made, which cost every `Json<T>` route the walk (below); a route's 401 as the
+    endpoint's 401 on an endpoint that found the caller, even without `error="invalid_token"`, which sends a client to authorize again, then to the same
     refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;
     passing a route's `Set-Cookie` on in the endpoint's answer (above); and a write tool's
