@@ -10,7 +10,7 @@ import { k6Net } from "../fullstack/apps.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
-const node = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
+const node = "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e";
 const labels = ["--label", "agent.owner=codex", "--label", "agent.task=bench-live"];
 const sse = { transport: "sse", path: "/live/prices" };
 const connections = {
@@ -61,6 +61,7 @@ function measure(name) {
 
 mkdirSync(out, { recursive: true });
 const save = () => writeFileSync(`${out}summary.json`, JSON.stringify(summary, null, 1) + "\n");
+docker(["pull", "-q", node], 10 * 60_000); // so no pass waits for it
 for (const name of apps) {
   console.log(`building ${name}`);
   docker(["build", "-q", ...labels, "-t", `cb-live-${name}`,

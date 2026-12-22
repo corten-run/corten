@@ -1,14 +1,22 @@
 # Node runtime refresh
 
-## Node 26.15.1 held, 2026-12-22
+## Node 26.15.1 refresh, 2026-12-22
 
-The full `node:26.15.1-trixie` index was pushed at 2026-12-19T17:40Z and
-clears the wait at 2026-12-22T17:40Z. Fullstack and Live Laravel require this
-variant, so this batch leaves the entire Node suite consistently on 26.15.0
-rather than mixing versions. The slim, Alpine, helper, workflow, browser-tool,
-`.node-version` and assertion files are held with them. Earlier results keep
-their measured inputs; no Node input changes in this batch and no performance
-claim is made.
+`.node-version` and every Node image in `bench/` and `examples/` move together
+from 26.15.0 to [Node 26.15.1](https://github.com/nodejs/node/releases/tag/v26.15.1),
+released 2026-12-17. Its notes list no security fix. Docker Hub's three indexes
+all cleared the 72-hour wait by 2026-12-22T17:40Z:
+
+| Image | Previous index | New index | Pushed |
+|---|---|---|---|
+| `trixie-slim` | `sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818` | `sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e` | 2026-12-19T08:41Z |
+| `trixie` | `sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff` | `sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21` | 2026-12-19T17:40Z |
+| `alpine3.25` | `sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e` | `sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33` | 2026-12-17T20:40Z |
+
+The [remote launcher](../remote.mjs) reads `.node-version`, so the drivers and the
+upstreams move with the apps. A comparison across this boundary names both Node
+versions. Earlier results keep the inputs they were measured with, and this makes
+no performance claim. The Playwright image is not part of it.
 
 ## Bun 1.5.0, 2026-12-22
 
