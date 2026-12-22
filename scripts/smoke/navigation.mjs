@@ -1867,7 +1867,8 @@ export async function fragmentTargets(browser) {
       };
       const steps = [];
       for (const url of ["/news?mine=on", "/news?sector=energy#smoke-nothing"]) {
-        scrollTo(0, document.documentElement.scrollHeight);
+        // A place every one of these pages reaches: Firefox forgets one past the end of the next.
+        scrollTo(0, 500);
         await w.__drawn();
         const before = Math.round(scrollY);
         /** @type {Step} */
