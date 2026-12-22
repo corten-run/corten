@@ -336,18 +336,39 @@ test("a kept count prints no figure if the server sends extra bytes after the cl
   assert.match(extra.stderr, /bytes after the last answer/);
 });
 
+/**
+ * A module that ends a stalled capture's 10 s deadline early: half a second after the stand-in adds
+ * another `mark` to `file`, by which it says it got to the stalled case. A capture that adds none
+ * keeps its 10 s, so one that must succeed has them however slowly the stand-in starts.
+ * @param {string} file @param {string} mark
+ */
+function stalledClock(file, mark) {
+  return `data:text/javascript,${encodeURIComponent(`
+    import { existsSync, readFileSync } from "node:fs";
+    const marks = () => existsSync(${JSON.stringify(file)}) ? readFileSync(${JSON.stringify(file)}, "utf8").split(${JSON.stringify(mark)}).length : 1;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 10000) return timeout(ms);
+      const before = marks();
+      const early = new AbortController();
+      const watch = setInterval(() => {
+        if (marks() === before) return;
+        clearInterval(watch);
+        setTimeout(() => early.abort(), 500).unref();
+      }, 20).unref();
+      return AbortSignal.any([early.signal, timeout(ms)]);
+    };
+  `)}`;
+}
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const file = join(directory, "options-star.http");
   const fin = join(directory, "options.fin");
   writeFileSync(file, "stale");
-  const clock = `data:text/javascript,${encodeURIComponent(`
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = (ms) => timeout(ms === 10000 ? 1000 : ms);
-  `)}`;
   const run = await running("count.mjs", ["--answers", directory, "--cases", "options-star,get"],
-    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [clock], timeout: 8_000 });
+    { STAND_IN_OPTIONS: "stall", STAND_IN_OPTIONS_FIN: fin }, { imports: [stalledClock(fin, "FIN")], timeout: 60_000 });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /options-star: capture did not finish within 10 s/);
@@ -379,16 +400,13 @@ test("the answer batch captures kept cases first and bounds all four stalled tur
   const answers = join(directory, "answers");
   const log = join(directory, "starts");
   const turnover = ["switch", "close", "switch-own", "close-own"];
-  // Speed up just the case deadline and the old per-request wait. The text must still name 10 s,
-  // and the fixture's own outer timeout is a backstop if the startup or stop paths are unbounded.
-  const clock = `data:text/javascript,${encodeURIComponent(`
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = (ms) => timeout(ms === 10000 || ms === 30000 ? 800 : ms);
-  `)}`;
+  // The text must still name 10 s, and the outer timeout is a backstop if the startup or stop
+  // paths are unbounded.
+  const clock = stalledClock(log, "switch");
   for (const stall of ["eof", "startup", "stop"]) {
     writeFileSync(log, "");
     const run = await running("count.mjs", ["--answers", answers, "--cases", "switch,close,get,switch-own,close-own,get-handed-own"],
-      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 8_000 });
+      { STAND_IN_HUNG_TURNOVER: stall, STAND_IN_CAPTURE_LOG: log }, { imports: [clock], timeout: 60_000 });
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api off", "api on", "switch off", "switch off", "switch on", "switch on"], stall);
