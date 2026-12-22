@@ -235,7 +235,11 @@ that wait.
 The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
 the visit's abort only until the visit ends.
 
-Back and forward draw the page again and let the browser restore the scroll position. The runtime
+Back and forward draw the page again and scroll it to where it was left. The runtime notes that
+place as the address changes, since Firefox's own restore is off when the page in between was
+shorter, and Chromium's when the user had scrolled it. A page left before a full load (a reload,
+another site) is the browser's to restore, and so is one whose script sets
+`history.scrollRestoration = "manual"`, which then keeps its own scroll. The runtime
 asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
 request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
 [`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
