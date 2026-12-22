@@ -99,7 +99,7 @@ mod api {
         get = app::item_json,
         tool = "items.get",
         tool_description = "Item detail: title, market summary, listings sorted by price, and buy offers.",
-        tool_output = std::sync::Arc<crate::model::ItemView>
+        tool_output = crate::app::ItemJsonOutput
     )]
     pub struct ItemJson<'a> {
         /// Item id, like item_17.

@@ -499,6 +499,8 @@ pub(crate) async fn embed_item(req: Req, State(source): State<Source>, Params(at
 }
 
 /// The cached item, serialized where it is.
+pub(crate) type ItemJsonOutput = Arc<ItemView>;
+
 pub(crate) async fn item_json(State(source): State<Source>, Params(at): Params<api::ItemJson<'_>>) -> JsonResult<Arc<ItemView>> {
     item_view(&source, &at.id).await
 }
