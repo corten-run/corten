@@ -14,7 +14,7 @@ performance claim.
 
 ### Moves
 
-- Bun moves from 1.4.5, published at 2026-12-18T22:02:22Z, to 1.5.0, with
+- Bun moves from 1.4.5 to 1.5.0, released at 2026-12-18T22:02:22Z, with
   Docker Hub index `sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8`,
   pushed at 2026-12-18T22:09Z. Bun 1.5's breaking defaults do not reach this
   Express adapter, which does not use `Bun.serve()`, `bun build` or `bun test`.
