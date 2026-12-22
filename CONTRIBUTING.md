@@ -30,7 +30,7 @@ bench/fullstack/     Historical marketplace implementations and diagnostic scrip
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
 bench/catalog/       Optional locale-neutral record detail and JSON diagnostic, with a separate baseline
 bench/live/          One price feed pushed to many clients in the same frameworks
-bench/nodelay/       A burst of small live events through nginx, with and without TCP_NODELAY
+bench/nodelay/       Recorded results: a burst of small live events through nginx, with and without TCP_NODELAY
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
 
@@ -158,14 +158,13 @@ compromised:
 5. Record the timeline, what ran it and what was rotated in an issue once the fix has merged.
 
 A workspace `Cargo.lock` refresh also moves the standalone Corten benchmark locks
-(`bench/catalog/corten`, `bench/marketplace/corten`, `bench/live/apps/corten` and `bench/nodelay/app`),
+(`bench/catalog/corten`, `bench/marketplace/corten` and `bench/live/apps/corten`),
 so each uses the workspace's locked version of a registry crate their trees share where the app's
 own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
-[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+forced.
 The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
 benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 

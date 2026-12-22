@@ -1775,10 +1775,13 @@ rules something out.
        no frame parser. The 17 original combined controls passed in every round, including a
        paused TCP reader that only the socket watch closed, with h2 holding no DATA buffers. The
        steady reader control, the 18th, failed 1 of 7 rounds with a false close by the socket
-       watch, so the combined evidence is not complete; the remaining probe work stays in
-       [#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686).
-       Even complete, it is a probe, not `serve`: nothing ships before the checks that Revisit
-       when lists.
+       watch, so the combined evidence is not complete, and it is not being completed. HTTP/2 in
+       `serve` is not planned
+       ([#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)):
+       with hyper out of the server ([Choice 78](#choice-own-http1)) it would be a second
+       connection loop on the `h2` crate beside Corten's own, with bounds of its own for streams,
+       resets, header lists and shutdown, and each later change to the transport made twice, for
+       what the proxy that live streams need already gives browsers.
        Do not add a second frame parser or treat closing the whole connection as a substitute
        for detecting the stall.
        The auto builder's missing HTTP/1 `max_header_size` setter is also a prototype
@@ -1790,8 +1793,9 @@ rules something out.
        This weighs two reliability failures, not reliability against convenience alone:
        the no-proxy live app already fails at the fourth tab, and an opt-in feature would
        leave the default unchanged. The reason to defer is that a feature must not silently
-       weaken a security bound. Keep the proxy requirement (option 2) until the connection-level
-       design (option 1) holds both bounds on an opt-in `serve` path. One stream per page
+       weaken a security bound. Keep the proxy requirement (option 2); Revisit when says what
+       reopens the connection-level design (option 1), which must hold both bounds on an opt-in
+       `serve` path. One stream per page
        (option 3) still exhausts the cross-tab cap and adds a custom format where HTTP/2 is
        standard, against [Rule 10](#rule-standard-formats). HTTP/3 remains out: `quinn` and an
        unstable `h3`, TLS tied to QUIC, and no need for it merely to remove this connection cap.
@@ -2343,23 +2347,17 @@ rules something out.
     `tests::the_server_writes_an_answer_s_length_from_its_body` checks it): the router then sets
     the length again unless the sender is shown not to need it. When an app serves a `Router`
     with another library, that server writes the length ([the app guide](guide/app.md)). For
-    HTTP/2, an upstream active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
-    signal covering queued data after the body ends reopens the send design. The
-    [isolated controls](../bench/http2/README.md#follow-up-acceptance) qualify each detector
-    with the other disabled. The probe's combined mode held both bounds with the socket watch
-    under the 17 original [combined controls](../bench/http2/README.md#combined-results) in
-    every round, but the steady reader control failed 1 of 7 rounds, so that evidence is not
-    complete; the full combined suite, steady reader included, passing 10 consecutive rounds
-    with zero failures stays in
-    [#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686).
-    Reopen the proxy decision when an opt-in path in `serve` passes that suite to the same
-    bar and the shipping checks below
-    ([#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)).
-    A combined case failing on a rerun reopens the combined evidence in Stands on, not the
-    proxy decision. An upstream header-block timeout
+    HTTP/2, the proxy decision reopens when an app with live streams is shown that cannot put an
+    HTTP/2 proxy or CDN in front, or when that proxy is measured to cost an app more than a second
+    connection loop costs Corten. An opt-in path must then pass the 18
+    [combined controls](../bench/http2/README.md#combined-results), steady reader included, in 10
+    consecutive rounds with zero failures. The probe failed that reader in 1 of 7 rounds, and
+    later traces of the failure saw TCP accept no bytes during the wait that cut it
+    ([#1686 HTTP/2 in corten::serve: show the idle and send bounds together with the socket watch on one opt-in path](https://github.com/corten-run/corten/issues/1686)),
+    so its send timer needs a design before a rerun. An upstream header-block timeout
     ([hyperium/h2 #928 Proposal: enable an HTTP/2 header-block read timeout](https://github.com/hyperium/h2/issues/928))
-    reopens the header half only. The historical open-sibling case is a control, not a demand
-    for a stronger header guarantee. Shipping still needs shutdown with open streams,
+    settles the header half only. The historical open-sibling case is a control, not a demand
+    for a stronger header guarantee. Shipping then still needs shutdown with open streams,
     reset-flood and resource checks, decoded head limits, explicit h2 Upgrade refusal and
     HTTP/1 WebSocket fallback, full three-engine TLS smoke, and the enabled path's cost
     against HTTP/1.1.
@@ -2371,7 +2369,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    Last checked: 2026-12-22, at `0561029779`, `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only
+    as a dev-dependency of `corten`; 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
     `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
     extra values and collision state together on demand;
     2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`

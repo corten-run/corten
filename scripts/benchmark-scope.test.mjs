@@ -280,7 +280,7 @@ test("only the Catalog locks for Leptos and Topcoat select their Catalog adapter
   const refresh = ["Cargo.lock", "bench/catalog/corten/Cargo.lock", "bench/fullstack/apps/axum-maud/Cargo.lock",
     "bench/fullstack/apps/leptos/Cargo.lock", "bench/fullstack/apps/topcoat/Cargo.lock",
     "bench/fullstack/server-refresh.md", "bench/live/apps/corten/Cargo.lock", ...liveLocks,
-    "bench/marketplace/corten/Cargo.lock", "bench/nodelay/app/Cargo.lock",
+    "bench/marketplace/corten/Cargo.lock",
     "changelog.d/branch-pin-project-lock-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh),
     { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });

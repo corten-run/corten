@@ -1513,11 +1513,9 @@ puts a proxy or CDN in front even though it could end TLS itself (why Corten doe
 HTTP/2 itself: [design Limit 14](../design.md#limit-http1)).
 This requirement has an operational cost: a second server and ten proxy-specific concerns
 in the deployment guide (the other three rows concern optional caching, health and HTTPS).
-The [HTTP/2 prototype](../../bench/http2/README.md) allowed eight live tabs but missed a send
-timeout and, by inspection, never returned its h2 watch to idle. Its partial-header probe kept
-a response open, when HTTP/1.1's watch is busy too; an idle h2 connection was not tested.
-A stream-counting idle watch and a body-stall detector that closes the connection remain
-untried. There is no supported `http2` feature yet.
+HTTP/2 in `serve` is not planned, and there is no `http2` feature: a
+[prototype](../../bench/http2/README.md) kept eight live tabs open but did not hold the send
+timeout or, by inspection, the idle one, and the proxy already gives browsers HTTP/2.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.

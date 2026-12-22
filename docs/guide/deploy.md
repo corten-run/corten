@@ -13,12 +13,9 @@ For live streams this is a requirement, not just a choice of where to end TLS: a
 to configure, update and operate. Ten of the thirteen rows below are proxy-specific concerns;
 row 5 is conditional on a shared cache, while health checks (9) and HTTPS policy (12) also apply
 without a proxy. Not every row is a new cost caused by the HTTP/2 requirement.
-An opt-in prototype passed an eight-tab h2 check but missed a flow-controlled send timeout;
-its idle watch also remained permanently busy by inspection. The partial-header probe kept
-a response open, which leaves the HTTP/1.1 watch busy too, so it did not establish a lost
-header-timeout guarantee. The idle h2 case and a connection-level body-stall detector remain
-untried. [Choice 25](../design.md#choice-axum-router) and the
-[partial weighing](../../bench/http2/README.md) record the evidence and reopening tests.
+HTTP/2 in `corten::serve` is not planned: a prototype kept eight live tabs open but did not hold
+the send timeout or, by inspection, the idle one. [Choice 25](../design.md#choice-axum-router) and the
+[weighing](../../bench/http2/README.md) record the evidence and what would reopen it.
 
 ## Connection budget
 
