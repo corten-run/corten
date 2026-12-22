@@ -1,0 +1,15 @@
+Tue Dec 22 13:41:40 UTC 2026
+6.8.0-155-generic
+CPU(s):                                  16
+Model name:                              Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz
+BIOS Model name:                         pc-i440fx-6.1  CPU @ 2.0GHz
+Thread(s) per core:                      1
+Docker version 29.10.2, build 57d3ebd
+wrk debian/4.1.0-4build2 [epoll] Copyright (C) 2012 Will Glozer
+perf version 6.8.12
+4e74435725f1948f9f54b149aa2efa0d0ea34aa8df4100b95b2f7cb19309161e  /root/server.bin
+sha256:271f9b8f21ba14970570c44cde56aeda4dbaf17b2413989dca9f056b28827f09 ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LD_PRELOAD=libjemalloc.so.2","MALLOC_CONF=background_thread:true,tcache_max:524288","HOST=0.0.0.0","PORT=8080"]
+libc6:amd64	2.41-12+deb13u6
+libjemalloc2:amd64	5.3.0-3
+928ec03291fb177c41103ba9617edd229735cccc
+0.09 0.41 0.30
