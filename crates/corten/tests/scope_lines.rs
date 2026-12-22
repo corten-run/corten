@@ -478,7 +478,7 @@ impl<S: Send + Sync> corten::extract::FromRequestParts<S> for Marks {
                 parts.extensions.insert(signal);
                 read
             }
-            "client-zone" => format!(
+            "client-zone" | "no-client-zone" => format!(
                 "{:?}",
                 <corten::ClientZone as OptionalFromRequestParts<S>>::from_request_parts(parts, state)
                     .await
@@ -640,7 +640,7 @@ async fn an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines
         (addr, tokio::spawn(async move { corten::serve_wrapped_with(vec![listener], wrap, app).await.unwrap() }))
     };
     // What marks an answer whichever handler reads it, what a `Req` reads, and what only a page draws.
-    let anywhere = ["nothing", "caller", "client-ip", "connection", "client-zone", "no-signal", "after"];
+    let anywhere = ["nothing", "caller", "client-ip", "connection", "client-zone", "no-client-zone", "no-signal", "after"];
     let (mut req, mut drawn) = (vec!["provided", "unprovided", "notice", "no-notice"], vec!["waiting", "layout"]);
     if cfg!(feature = "zones") {
         req.extend(["zone", "no-zone"]);

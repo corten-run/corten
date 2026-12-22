@@ -3348,7 +3348,8 @@ rules something out.
     `Vary` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the writer's check for a lost deferred policy runs only in debug and test
-    builds, and in every build the last stage puts the block on the body it sends (below).
+    builds, and in every build the answer leaves the stages through a step that puts the block on
+    the body it then has (`security::Owing`, below).
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
     `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
@@ -3363,9 +3364,10 @@ rules something out.
     `Applied::document` give that answer, compiled once from a representative of it by
     `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
     stages put theirs, or before a `Connection` it adds itself, so the order holds. A request that names a tag is left to the stages, so
-    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
-    answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
-    a caller or the runtime's request says of it is read as before. A public or kept page is not
+    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, which
+    takes no block in any scope. `Cache-Control` is still settled in the map, so what a cookie,
+    anything else read from who asks (below) or the runtime's request says of it is read as before.
+    A page that sets a header of its own, a `Set-Cookie` or a notice's among them, is left to the stages. A public or kept page is not
     deferred: a kept copy holds its map, and what deferral would save there against cache hits
     and invalidation is not measured.
     `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
@@ -3439,20 +3441,27 @@ rules something out.
     `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
     it in the block.
     Until 2026-12-22 no answer to a request that offers a coding took a block, so almost no
-    browser's did, and none read from who asks: a `Caller`, `ClientIp`, `ConnectionInfo` or
-    `ClientZone` taken, `req.zone()` where the visitor's is known, `req.provided()`, `req.notice()`,
-    a date drawn in the visitor's zone (`App::zoned_dates`), and a layout read that looked up who
-    asks. Nothing recorded why; the code gave
+    browser's did, and none read from who asks, which is what sets the request's personal mark
+    (`Signal::is_personal`): a `Caller` looked up, whoever it finds or no one, a `ClientIp` or
+    `ConnectionInfo` that is there, `ClientZone` taken and `req.provided()` called, whether or not
+    there is a value, `req.zone()` and a date drawn under `App::zoned_dates` where the visitor's
+    zone is known, `req.notice()` where there is one, and a layout read drawn that looked up any of
+    the first three. Nothing recorded why; the code gave
     three reasons, and one of them held. An event stream's held answer that is coded is sent as a
     new body, the coded stream, and the block was in the old one: the answer would have gone out
     without its scope's CSP, `nosniff` and `private, no-cache`, with only a debug build to notice.
-    So the block an answer takes is now kept beside it as well (`security::Owed`), and the one
-    way out of the stages puts it on whatever body the answer has by then (`Owed::on`,
-    `Body::keep_policy`): a stage can replace or empty a body and need know nothing of the
-    block, and one added later is covered as well. `Owed` is `#[must_use]`, so dropping it
-    unread is a warning, which CI refuses. The two places after the stages that empty a body (a
-    `HEAD` or `CONNECT` in the router's last step, a switched connection's) pass the block on
-    too (`Body::replace`). The other two reasons did not hold. Any other answer is coded in
+    So the block an answer takes is now kept beside it as well (`security::Owed`). `Layer::secure`
+    returns the two as one value (`security::Owing`) whose fields are private to that module, and
+    the answer comes out of it only through the last stage, compression, after which it is given
+    the block on whatever body it then has (`Owing::through`, `Body::keep_policy`): the stage can
+    put another body on the answer and need know nothing of the block, and sending the answer
+    without that step does not compile. Two things are held by tests and not by the type. Inside
+    `Layer::secure` the answer is still loose, where a forgotten `Owed` is a warning only if
+    nothing names it. And the block kept beside the answer is the one without compression's `Vary`,
+    so a step that put another body on it after compression had named itself in the block would
+    lose that line; none does. A `HEAD`, a `CONNECT` and a switched
+    connection's answer, whose bodies are emptied after the stages, take no block.
+    The other two reasons did not hold. Any other answer is coded in
     place, in the body that has the block, and compression reads what the scope's lines say of
     coding from startup, as above; a page scope's answer to such a request is given a tag, which
     none of the scope's lines is part of, and can become a `304` only where the request names
@@ -3481,9 +3490,9 @@ rules something out.
     what is sent, so it holds in a release build too, where the writer's check is not compiled,
     and it fails on the lost block above.
     `an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines` there does the same
-    for each of those reads, on text and pages, with the default `Cache-Control` and without it,
-    on answers that say nothing, that say `public` by a middleware and that are `Public`, and
-    holds each `private`.
+    for each of those reads, on text, pages and held event streams (a layout's read on a page a
+    middleware sends as one), with the default `Cache-Control` and without it, and on text and
+    pages that say `public` by a middleware or are `Public`, and holds each `private`.
     The other tests there compare a file's answers (`200`,
     `206`, `304`, `412` and `416`) and send two callers' requests on one connection and on two
     workers, and
@@ -4469,8 +4478,9 @@ rules something out.
     Revisit the block of an answer to a coding offer or of one read from who asks if a scope's
     lines come to say anything of the request or of who asked, if a scope can have a
     `Cache-Control` other than Corten's default, if the app's code comes to run for a whole answer
-    after `Layer::secure` reads that mark, if a stage comes to send an answer by a way out of
-    `At::run_offered` other than its last line, or if `page-browser` saves fewer than about 1,000
+    after `Layer::secure` reads that mark, if anything after compression comes to put another body
+    on an answer (it would lose the `Vary` compression named in the block), if a `HEAD`, a
+    `CONNECT` or a switched answer comes to take one, or if `page-browser` saves fewer than about 1,000
     instructions a request by it (2,808 at `901a58f8c7`, Stands on).
     Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
     `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
