@@ -1919,6 +1919,9 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
+    /// apart from the stages, so it finds its route's deadline here and in `scopes`.
+    pub untimed: Box<[String]>,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2191,6 +2194,7 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            untimed: Box::default(),
         }
     }
 }

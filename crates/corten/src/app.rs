@@ -1768,6 +1768,13 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    /// The work shutdown waits for ([`crate::Signal::finish`], a kept answer made again), for a
+    /// test that sees it end.
+    #[cfg(test)]
+    pub(crate) fn finishing(&self) -> Arc<Finishing> {
+        self.finishing.clone()
+    }
+
     /// How long a connection may go on once shutdown begins: the longer of the grace and the
     /// deadline of the request it is answering (the app's, or its area's or API's), so a request
     /// that started before shutdown has its deadline, an answer still being written is closed by
@@ -2473,6 +2480,8 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        let untimed = table.named().filter(|(_, words)| words.has(crate::stage::Words::DEADLINE));
+        shared.untimed = untimed.map(|(path, _)| path.to_owned()).collect();
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -4686,6 +4695,13 @@ pub(crate) struct Scope {
     /// Its middleware, after the app's: each area's around it, outermost first, then its API's
     /// (with the APIs' around it).
     middleware: crate::middleware::Stack,
+}
+
+impl Scope {
+    /// The deadline of its routes, but for one that says `without(deadline)`.
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        self.deadline
+    }
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

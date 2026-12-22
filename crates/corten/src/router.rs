@@ -367,11 +367,22 @@ impl<const TELL: bool> Endpoint for Keeping<TELL> {
         }
         // Any other request (a navigation, one with a cookie, a write) is the handler's as before.
         let Some(asked) = crate::kept::Asked::of(&req, self.shape, data) else { return self.inner.call(req) };
-        if let Some(kept) = asked.find() {
-            if let Some(route) = &self.unkept {
-                route.found();
+        match asked.find() {
+            Ok(kept) => {
+                if let Some(route) = &self.unkept {
+                    route.found();
+                }
+                return Box::pin(std::future::ready(kept));
             }
-            return Box::pin(std::future::ready(kept));
+            Err(None) => {}
+            // A HEAD has nothing made again, and its handler's failure is its own.
+            Err(Some(expired)) => {
+                let get = *req.method() == Method::GET;
+                if get || expired.revalidates() {
+                    let missed = get.then(|| asked.missing(&req, self.unkept.clone()));
+                    return past(&self.inner, self.unkept.as_deref(), req, missed, expired);
+                }
+            }
         }
         // The handler and layout can answer HEAD differently. A miss neither admits that
         // answer for a GET nor leaves a full-store mark or a body-route miss.
@@ -427,6 +438,47 @@ impl<const TELL: bool> Endpoint for Keeping<TELL> {
     fn telling(&self) -> Option<Route> {
         let (shape, unkept, inner) = (self.shape, self.unkept.clone(), self.inner.clone());
         Some(Arc::new(Keeping::<true> { shape, unkept, inner }))
+    }
+}
+
+/// The answer to `req` when the one kept for it is past its lifetime: that one at once, with a run
+/// of the handler to make it again unless `req` is a `HEAD` (which has no `missed`), or the
+/// handler's own with the kept one behind it ([`crate::kept::Again`]).
+#[cold]
+#[inline(never)]
+fn past(
+    inner: &Route,
+    route: Option<&crate::kept::Unkept>,
+    mut req: Request,
+    missed: Option<crate::kept::Missed>,
+    expired: crate::kept::Expired,
+) -> Answering {
+    match missed {
+        Some(missed) if !expired.revalidates() => {
+            let held = expired.held(&req, &missed);
+            return Box::pin(held.hold(missed, made(inner.clone(), req)));
+        }
+        Some(mut missed) => {
+            if let Some(again) = expired.again(&mut req, &mut missed) {
+                again.refresh(missed, made(inner.clone(), req));
+            }
+        }
+        None => {}
+    }
+    if let Some(route) = route {
+        route.found();
+    }
+    Box::pin(std::future::ready(expired.given()))
+}
+
+/// The answer the route's handler makes for `req`, filled as [`Keeping`] fills a miss's. The handler
+/// is called as this is polled, so a panic in its call is its run's too.
+async fn made(inner: Route, req: Request) -> Response {
+    let here = req.extensions().get::<crate::layout::StartHere>().cloned();
+    let res = inner.call(req).await;
+    match here {
+        Some(here) => here.fill(res).await,
+        None => res,
     }
 }
 
