@@ -1,6 +1,6 @@
 //! Every answer has its scope's security lines, `nosniff` and `private` caching, byte for byte the
 //! same whether Corten's own connection writes them from bytes compiled at startup or the stages
-//! insert each one (docs/design.md#choice-own-http1). The library is built here as an app builds
+//! insert each one (docs/design.md#choice-fixed-stages). The library is built here as an app builds
 //! it, without `cfg(test)`, so in release nothing checks an answer but these tests, which read
 //! the bytes sent.
 //!
@@ -59,6 +59,8 @@ mod pages {
     pub struct MineCookie;
     #[route("/greeting", get = crate::greeting)]
     pub struct Greeting;
+    #[route("/failing", get = crate::failing)]
+    pub struct Failing;
 }
 
 #[corten::routes(api = Api)]
@@ -73,6 +75,8 @@ mod api {
     pub struct Emptied;
     #[route("/api/events", get = crate::events)]
     pub struct Events;
+    #[route("/api/failing", get = crate::failing)]
+    pub struct Failing;
     #[route("/api/mine/text", get = crate::mine_text)]
     pub struct MineText;
     #[route("/api/mine/events", get = crate::mine_events)]
@@ -105,6 +109,10 @@ async fn text() -> String {
 
 async fn short() -> &'static str {
     "ok"
+}
+
+async fn failing() -> corten::Result<&'static str> {
+    Err(corten::Error::status(corten::http::StatusCode::CONFLICT))
 }
 
 /// Held bytes of an event stream's type: compression sends them as a coded stream, another body.
@@ -205,7 +213,8 @@ const OFFERS: [&str; 9] =
     ["", "gzip", "br", "zstd", "gzip, deflate, br, zstd", "gzip;q=0", "identity", "deflate", "gzip;q=0.5, *;q=0"];
 
 /// A coding used, offered and not used, or refused; from a page scope and an API; over HTTP/1.1 and
-/// 1.0; to a request that names no tag, a stale one or any; whoever asks; and on a body compression
+/// 1.0; to a request that names no tag, a stale one or any; whoever asks; a failure, as a page or
+/// Problem Details, an unknown URL and a method the route does not have; and on a body compression
 /// replaces (an event stream's), one it changes in place and one with nothing left in it.
 #[tokio::test]
 async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
@@ -234,9 +243,13 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
         ("/api/mine/events", "banned"),
         ("/api/mine/events", "expired"),
         ("/api/mine/cookie", "ann"),
+        ("/failing", ""),
+        ("/missing", ""),
+        ("/api/failing", ""),
+        ("/api/missing", ""),
     ] {
         for offer in OFFERS {
-            for asked in ["GET 1.1", "GET 1.0", "HEAD 1.1", "HEAD 1.0"] {
+            for asked in ["GET 1.1", "GET 1.0", "HEAD 1.1", "HEAD 1.0", "POST 1.1"] {
                 for tag in ["", "W/\"0000000000000000\"", "*"] {
                     let (method, version) = asked.split_once(' ').unwrap();
                     let mut request = format!("{method} {path} HTTP/{version}\r\nHost: localhost\r\nConnection: close\r\n");
@@ -244,6 +257,9 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
                         if !value.is_empty() {
                             request.push_str(&format!("{name}: {value}\r\n"));
                         }
+                    }
+                    if method == "POST" {
+                        request.push_str("Content-Length: 0\r\n");
                     }
                     if !session.is_empty() {
                         request.push_str(&format!("Cookie: session={session}\r\n"));
@@ -274,7 +290,40 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
     }
     // An event stream is never sent as brotli, so an offer of that alone leaves its bytes held.
     assert!(coded.contains("/text br") && !coded.contains("/events br"), "{coded:?}");
-    for status in ["200", "303", "304", "401", "403"] {
+    for status in ["200", "303", "304", "401", "403", "404", "405", "409"] {
+        assert!(statuses.contains(status), "{status}: {statuses:?}");
+    }
+    serving.abort();
+    reference.abort();
+}
+
+/// A file's answers are made late, from the coding compression chose, and hold every line of
+/// theirs: whole, a part, a part out of range, a stale condition and a `304`.
+#[tokio::test]
+async fn a_file_s_answers_are_sent_the_same_whoever_writes_the_scopes_lines() {
+    let ((direct, serving), (eager, reference)) = (serve(false, false).await, serve(true, false).await);
+    let page = exchange(direct, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await;
+    let page = String::from_utf8(page).unwrap();
+    let file = page.split("src=\"").nth(1).unwrap().split('"').next().unwrap();
+    let mut statuses = std::collections::BTreeSet::new();
+    for offer in OFFERS {
+        for method in ["GET", "HEAD"] {
+            for asked in ["", "Range: bytes=0-9", "Range: bytes=99999999-", "If-Match: \"stale\"", "If-None-Match: *"] {
+                let mut request = format!("{method} {file} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+                if !offer.is_empty() {
+                    request.push_str(&format!("Accept-Encoding: {offer}\r\n"));
+                }
+                if !asked.is_empty() {
+                    request.push_str(&format!("{asked}\r\n"));
+                }
+                request.push_str("\r\n");
+                let (sent, expected) = tokio::join!(exchange(direct, &request), exchange(eager, &request));
+                assert_eq!(split(&sent), split(&expected), "{}", request.replace("\r\n", " | "));
+                statuses.insert(split(&sent).0[9..12].to_owned());
+            }
+        }
+    }
+    for status in ["200", "206", "304", "412", "416"] {
         assert!(statuses.contains(status), "{status}: {statuses:?}");
     }
     serving.abort();
