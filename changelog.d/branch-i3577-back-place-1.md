@@ -1,0 +1,1 @@
+- Back and forward return to where each page was left when the page between was shorter (Firefox) or had been scrolled (Chromium), as full page loads do. [#3577 Back in Firefox returns to the wrong place after a link to a shorter page](https://github.com/corten-run/corten/issues/3577)
