@@ -77,7 +77,7 @@ test("unrelated Rust app images never share a target cache id", () => {
 
 test("server recipes use the refreshed production toolchain", () => {
   const python = "python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d";
-  const maven = "maven:3.10-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8";
+  const maven = "maven:3.10-eclipse-temurin-27@sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4";
   for (const [name, expected] of Object.entries({ spring: maven, django: python, fastapi: python })) {
     const dockerfile = readFileSync(join(repo, "bench/fullstack/apps", name, "Dockerfile"), "utf8");
     const image = /^FROM (\S+)/m.exec(dockerfile)?.[1];
