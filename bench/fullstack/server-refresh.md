@@ -42,6 +42,8 @@ performance claim.
   to 0.0.37 (2026-12-18T14:58:25Z).
 - ASP.NET's test parser moves AngleSharp 1.11.1 to 1.11.2, published at
   2026-12-18T23:43Z. The test source is unchanged.
+- Node moves from 26.15.0 to 26.15.1 in every app, tool and upstream
+  ([Node runtime refresh](refresh-node-runtime.md#node-26151-refresh-2026-12-22)).
 - Fullstack and Live challenger locks use Cargo 1.100.1's three-day resolver.
   Moved packages include smallvec 1.16.7 (2026-12-19T09:16:56Z), icu_locale
   and icu_locale_data 2.4.1 (2026-12-18T02:38:50Z and 02:38:43Z),
@@ -51,11 +53,6 @@ performance claim.
 
 ### Held
 
-- Node 26.15.1 is held as a suite. The full `node:26.15.1-trixie` image clears
-  at 2026-12-22T17:40Z, so `.node-version`, all Node pin assertions, every
-  `node:26.15.0-*` reference and both Laravel full-trixie asset stages remain
-  unchanged. This avoids mixing Node versions within Fullstack, Live and shared
-  benchmark tooling.
 - Nuxt 4.7.1 is held because its dependency graph contains packages published
   after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
 - Remix 3.5.0 remains held because the repeat-mount control required by

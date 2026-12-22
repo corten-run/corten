@@ -16,7 +16,7 @@ test("actual OS cgroup boundaries, restart observations and sampler process clos
   };
   const runId = `mixed-os-resources-${randomBytes(4).toString("hex")}`, labels = ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`,
     "--label", `run.corten.mixed-production=${runId}`], ids = [], participants = {}, repo = resolve(".");
-  const image = JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0].Id;
+  const image = JSON.parse(await docker(["image", "inspect", "node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e"]))[0].Id;
   const inspect = async (id) => JSON.parse(await docker(["inspect", id]))[0];
   let sampler;
   try {
