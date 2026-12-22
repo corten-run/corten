@@ -1,0 +1,1 @@
+- A native API `POST` that offers a coding now stays planned and applies the negotiated response coding, including its threshold and `Vary` fields. [#3571 A browser's JSON write takes every stage because it offers a coding](https://github.com/corten-run/corten/issues/3571)
