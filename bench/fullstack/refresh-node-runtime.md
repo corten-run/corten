@@ -2,8 +2,8 @@
 
 ## Node 26.15.1 held, 2026-12-22
 
-The full `node:26.15.1-trixie` index was pushed at 2026-12-19T17:39Z and
-clears the wait at 2026-12-22T17:39Z. Fullstack and Live Laravel require this
+The full `node:26.15.1-trixie` index was pushed at 2026-12-19T17:40Z and
+clears the wait at 2026-12-22T17:40Z. Fullstack and Live Laravel require this
 variant, so this batch leaves the entire Node suite consistently on 26.15.0
 rather than mixing versions. The slim, Alpine, helper, workflow, browser-tool,
 `.node-version` and assertion files are held with them. Earlier results keep

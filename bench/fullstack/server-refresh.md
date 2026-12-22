@@ -32,12 +32,14 @@ performance claim.
   pushed at 2026-12-17T19:23Z. The Go version and module locks are unchanged.
 - Spring's two Maven build stages move to index
   `sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4`,
-  pushed at 2026-12-17T04:39Z. Spring Boot moves 4.2.0 to 4.2.1 in the
+  pushed at 2026-12-17T04:37Z. Spring Boot moves 4.2.0 to 4.2.1 in the
   production, mixed and transport-proof POMs; Maven Central published 4.2.1 at
   2026-12-17T14:37Z.
-- FastAPI moves to 0.168.3 (uploaded 2026-12-17T21:44:05Z), Uvicorn to 0.58.0
-  (2026-12-16T10:15:26Z), OpenTelemetry API to 1.46.2 (2026-12-17T10:10:55Z)
-  and python-multipart to 0.0.37 (2026-12-18T14:58:25Z).
+- FastAPI moves to 0.168.3 (uploaded 2026-12-17T21:44:05Z). Uvicorn moves from
+  0.56.0 to 0.58.0 (2026-12-16T10:15:26Z) in FastAPI and Django: what 0.57 and
+  0.58 add is off by default or needs a package neither app installs. FastAPI's
+  OpenTelemetry API moves to 1.46.2 (2026-12-17T10:10:55Z) and python-multipart
+  to 0.0.37 (2026-12-18T14:58:25Z).
 - ASP.NET's test parser moves AngleSharp 1.11.1 to 1.11.2, published at
   2026-12-18T23:43Z. The test source is unchanged.
 - Fullstack and Live challenger locks use Cargo 1.100.1's three-day resolver.
@@ -50,7 +52,7 @@ performance claim.
 ### Held
 
 - Node 26.15.1 is held as a suite. The full `node:26.15.1-trixie` image clears
-  at 2026-12-22T17:39Z, so `.node-version`, all Node pin assertions, every
+  at 2026-12-22T17:40Z, so `.node-version`, all Node pin assertions, every
   `node:26.15.0-*` reference and both Laravel full-trixie asset stages remain
   unchanged. This avoids mixing Node versions within Fullstack, Live and shared
   benchmark tooling.
