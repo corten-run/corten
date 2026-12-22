@@ -7827,6 +7827,9 @@ enum Does {
 /// A gate a run of a handler or the reading of a body waits at until it has a permit.
 type Gate = std::sync::Arc<tokio::sync::Semaphore>;
 
+/// What a run does, and the gate it waits at first, if any.
+type Turn = (Does, Option<Gate>);
+
 /// A page's handler for the tests of a page past its lifetime, run by run: each run counts itself
 /// and takes the next step set for it (what it does, and a gate it waits at first), or answers
 /// when none is set. A run with a gate adds a permit to `started` as it starts, so a test knows
@@ -7835,7 +7838,7 @@ type Gate = std::sync::Arc<tokio::sync::Semaphore>;
 #[derive(Clone)]
 struct Steps {
     runs: Runs,
-    next: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<(Does, Option<Gate>)>>>,
+    next: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Turn>>>,
     started: Gate,
     signals: std::sync::Arc<std::sync::Mutex<Vec<crate::Signal>>>,
 }
@@ -8417,7 +8420,7 @@ async fn a_page_made_again_that_ends_past_its_deadline_or_at_shutdown_leaves_the
 /// How a page's body is read, for the tests of a page made again: whole at once, once its gate has
 /// a permit (which may never come), not at all, with an error (after its handler waited for the
 /// time given), or with a panic, its handler's signal kept in the slot first; or its handler panics
-/// before it answers.
+/// before it answers, or its answer sets a cookie.
 #[derive(Clone)]
 enum ReadAs {
     Whole,
@@ -8426,6 +8429,7 @@ enum ReadAs {
     LateFails(Duration),
     Panics(Slot),
     HandlerPanics,
+    SetsCookie,
 }
 
 /// Where a run of [`read_as_routes`]' handler whose body panics keeps its signal.
@@ -8444,14 +8448,18 @@ impl crate::response::IntoResponse for ReadAsPage {
     fn into_response(self) -> crate::response::Response {
         let wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> = match self.read.clone() {
             ReadAs::Gated(gate) => Some(Box::pin(async move { gate.acquire().await.unwrap().forget() })),
-            ReadAs::Whole | ReadAs::Fails | ReadAs::LateFails(_) | ReadAs::Panics(_) | ReadAs::HandlerPanics => None,
+            _ => None,
         };
         let length = self.text.len() as u64;
+        let cookie = matches!(self.read, ReadAs::SetsCookie);
         let (fails, panics) = (matches!(self.read, ReadAs::Fails | ReadAs::LateFails(_)), matches!(self.read, ReadAs::Panics(_)));
         let body = ReadAsBody { text: Some(self.text), length, wait, fails, panics };
         let mut res = crate::response::Response::new(Body::new(body));
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
         res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("public, max-age=60"));
+        if cookie {
+            res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("seen=1"));
+        }
         res
     }
 }
@@ -8722,11 +8730,12 @@ async fn a_page_made_again_whose_body_panics_aborts_its_signal_and_leaves_the_pa
     assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 3), "{headers:?}");
 }
 
-/// A page made again stops, its whole work with it, at its deadline or at shutdown, however long
-/// its body takes to read: shutdown is not kept waiting for it, the old page is not replaced, and
-/// the next request may have the page made again. Once shutdown has begun none is started.
+/// A page made again stops, its whole work with it, at its deadline, at the end of the window or at
+/// shutdown, however long its body takes to read: shutdown is not kept waiting for it, the old page
+/// is not replaced, and the next request may have the page made again. Once shutdown has begun none
+/// is started.
 #[tokio::test(start_paused = true)]
-async fn a_page_made_again_ends_at_its_deadline_or_shutdown_however_long_its_body_takes() {
+async fn a_page_made_again_ends_at_its_deadline_its_window_s_end_or_shutdown() {
     let (runs, reads) = (Runs::default(), std::sync::Arc::default());
     let windows = |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(2));
     let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_millis(500));
@@ -8763,6 +8772,18 @@ async fn a_page_made_again_ends_at_its_deadline_or_shutdown_however_long_its_bod
         assert_eq!((age_of(&headers), made_by(&body)), (Some(1), 3), "{headers:?}");
         assert_eq!((settled(&finishing).await, runs.count()), (0, 6), "not made again");
     }
+
+    // The window's end, before a deadline that is later: a second after it was asked for.
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_secs(600));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    reads.lock().unwrap().push_back(ReadAs::Gated(never.clone()));
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(2));
+    let began = tokio::time::Instant::now();
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 8), "ended with its window");
+    assert_eq!(began.elapsed().as_secs(), 1);
 }
 
 /// A whole-body route that keeps answering from the store has not stopped benefiting from it,
@@ -8889,6 +8910,27 @@ async fn a_page_made_again_that_may_not_be_kept_ends_the_old_one() {
         assert_eq!((settled(&finishing).await, steps.runs.count()), (0, 2), "{end:?}");
         let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
         assert_eq!((age_of(&headers), made_by(&body)), (None, 3), "{end:?}: {headers:?}");
+    }
+}
+
+/// A page made again whose answer sets a cookie is not kept, and nobody is given the cookie: the page
+/// it was made for ends, and the next request waits for its handler.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_that_sets_a_cookie_ends_the_old_one_and_is_given_to_nobody() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(60));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows)));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    reads.lock().unwrap().push_back(ReadAs::SetsCookie);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1));
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 2));
+    for (age, run) in [(None, 3), (Some(0), 3)] {
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (age, run), "{headers:?}");
+        assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
     }
 }
 
