@@ -3208,10 +3208,10 @@ whoever is asking, since the tag is the hash of the answer this request would be
 carries the answer's headers and cookies. The runtime's headers count because a cache keeps a
 stored header the `304` leaves out: a copy that came with a notice must not stand in for an
 answer without one. The
-tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
-and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
-`If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: on a fresh page the
-hash would cost about a third of the render. A proxy in front of the app must pass the browser's `Accept-Encoding` on
+tag costs about 1.3 instructions a byte of a page or file of many KiB and 3 of one under 1 KiB, and a
+`304` saves the compression and the body. A `GET` that does not explicitly accept a non-identity
+coding and sends no `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: it
+would pay for a hash it does not use. A proxy in front of the app must pass the browser's `Accept-Encoding` on
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
