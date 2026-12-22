@@ -27,9 +27,8 @@ async fn only_json_corten_wrote_whole_is_known_well_formed() {
         in_a_tool_s_call(|| answer.into_response().into_body())
     }
     let derived = || sent(crate::Json(Derived { n: 1 }));
-    let elsewhere = in_a_tool_s_call(|| {
-        std::thread::spawn(|| crate::Json(Derived { n: 1 }).into_response().into_body()).join().unwrap()
-    });
+    let elsewhere =
+        in_a_tool_s_call(|| std::thread::spawn(|| crate::Json(Derived { n: 1 }).into_response().into_body()).join().unwrap());
     for (name, body, known) in [
         ("derived", derived(), true),
         ("a list of them", sent(crate::Json(vec![Derived { n: 1 }])), true),
