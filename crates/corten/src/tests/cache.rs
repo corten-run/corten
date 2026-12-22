@@ -4729,9 +4729,11 @@ async fn the_error_page_in_place_of_a_failure_that_says_private_is_private() {
     assert!(wrong.is_empty(), "{} error pages not as the failure said: {wrong:#?}", wrong.len());
 }
 
-/// A caching header a CDN reads first counts as the failure's `Cache-Control` does: one that names
-/// `private` or `no-store` keeps the error page from every shared cache, whatever lifetime the page
-/// gives a CDN. One that names neither is sent as it was, or as the page set it (the controls).
+/// A caching header a CDN reads first that names `private` or `no-store` on a failure keeps the
+/// error page from every shared cache, whatever lifetime the page gives a CDN. It says nothing to
+/// the browser, whose cache only a `no-store` in the failure's or the page's `Cache-Control` closes:
+/// an app whose middleware writes `CDN-Cache-Control: no-store` on every answer keeps `no-cache` on
+/// its error pages. One that names neither is sent as it was, or as the page set it (the controls).
 #[tokio::test]
 async fn a_failure_whose_cdn_header_keeps_it_out_keeps_the_error_page_out() {
     let mut wrong = Vec::new();
@@ -4739,7 +4741,7 @@ async fn a_failure_whose_cdn_header_keeps_it_out_keeps_the_error_page_out() {
         for (line, sent) in [
             ("private", Some("private, no-cache")),
             ("max-age=60, Private", Some("private, no-cache")),
-            ("no-store", Some("private, no-store")),
+            ("no-store", Some("private, no-cache")),
             ("max-age=60", None),
         ] {
             let fails = move || async move {
@@ -4763,6 +4765,44 @@ async fn a_failure_whose_cdn_header_keeps_it_out_keeps_the_error_page_out() {
                     assert_eq!(headers["cdn-cache-control"], "max-age=7", "{name}: {line}");
                     assert!(name == "cdn-cache-control" || headers[name] == line, "{name}: {line}: {headers:?}");
                 }
+            }
+        }
+    }
+    // A middleware that keeps every answer from a CDN, and says nothing else.
+    struct NoCdn;
+    impl crate::Middleware for NoCdn {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("no-store"));
+            res
+        }
+    }
+    for opted_out in [false, true] {
+        for (failure, page, sent) in [
+            (None, None, "private, no-cache"),
+            (None, Some("public, max-age=60"), "private, no-cache"),
+            (None, Some("private, max-age=60"), "private, no-cache"),
+            (None, Some("no-store"), "private, no-store"),
+            (Some("private"), None, "private, no-cache"),
+            (Some("no-store"), None, "private, no-store"),
+        ] {
+            let fails = move || async move {
+                let mut res = (StatusCode::NOT_FOUND, "for ann").into_response();
+                if let Some(says) = failure {
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+                }
+                AnyFailure(res)
+            };
+            let policy = crate::security::Policy::new();
+            let router = App::new(Routes::from(Table::new().route("/", get(fails))))
+                .policy(if opted_out { policy.without_default_cache_control() } else { policy })
+                .error_page(error_page_with, (page, None))
+                .middleware(NoCdn)
+                .router();
+            let (_, headers, body) = from_ann(&router, "GET", "/", &[("accept", "text/html")]).await;
+            assert!(body.contains("sorry"), "{body}");
+            if headers[header::CACHE_CONTROL] != sent || headers.contains_key("cdn-cache-control") {
+                wrong.push(format!("opted out {opted_out}, failure {failure:?}, page {page:?}: {headers:?}"));
             }
         }
     }

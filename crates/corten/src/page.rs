@@ -4801,11 +4801,12 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// `corten-` headers); a header `res` has already wins, but for `Vary`, whose names are added to
 /// its own (each one it does not name already, in any case), since what the failed answer varied
 /// on still decides this one. A failed answer that names `private` or `no-store`
-/// ([`crate::cache::kept_from_shared`]) makes `res` `private, no-cache`, or `private, no-store`
-/// where either of them names that, whatever `res` says, with none of the caching headers a CDN
-/// reads first, its own or the failed answer's: whoever set it said no shared cache may keep the
-/// answer, a failure included. The other directives in the failed answer's `Cache-Control`
-/// described that answer, so they are not carried. `res` gets the failed answer's `marks`
+/// ([`crate::cache::kept_from_shared`]) makes `res` `private, no-cache`, whatever `res` says, with
+/// none of the caching headers a CDN reads first, its own or the failed answer's: whoever set it
+/// said no shared cache may keep the answer, a failure included. It is `private, no-store` where
+/// the `Cache-Control` of either names `no-store`; a CDN's header says nothing to the browser. The
+/// other directives in the failed answer's `Cache-Control` described that answer, so they are not
+/// carried. `res` gets the failed answer's `marks`
 /// ([`crate::cache::Marks`]): the page that replaces a `NoStore` answer is `NoStore` too, whatever
 /// a middleware made of the answer's header, and the page in place of an answer that is no
 /// handler's own (a refusal, a failure no handler answered), or that another Corten app this one
