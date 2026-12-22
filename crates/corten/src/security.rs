@@ -1968,10 +1968,10 @@ impl Applied {
     /// request that took no nonce and drew no style block, and without a [`crate::cache::Cache`]
     /// mark (one whose header a middleware took out is settled by its mark). `nonce` and `csp`
     /// are what [`Applied::headers`] is given, and `caller` whether anything read who asks
-    /// (`Signal::is_personal`): such an answer is marked [`crate::cache::Personal`], as `settle` marks it, the one thing `settle`
-    /// does differently for who asked to an answer this takes; one that takes the block, which only
-    /// the native writer sends, needs no mark. Returns what the answer is then owed, or `None`,
-    /// `res` untouched.
+    /// (`Signal::is_personal`): such an answer is marked [`crate::cache::Personal`], as `settle`
+    /// marks it, the one thing `settle` does differently for who asked to an answer this takes; one
+    /// that takes the block, which only the native writer sends, needs no mark. Returns what the
+    /// answer is then owed, or `None`, `res` untouched.
     #[inline]
     pub(crate) fn ready(
         &self,
