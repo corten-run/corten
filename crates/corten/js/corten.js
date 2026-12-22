@@ -3225,11 +3225,12 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     // after it, shows a focus whatever the page did next. Then the page's own code ran in it, and
     // what it did stands: a scroll or a focus of its own, or a change to the address, which ends
     // this navigation (its fragment is read before). `scroll()` may throw (a handler of the page's
-    // called it first), and the listener goes either way.
+    // called it first), and the listener goes either way. Chromium before 149 leaves a page whose
+    // address names no element where the last one was scrolled, so one still there goes to the top.
     const after = () => {
       if (event.signal.aborted) return;
       const fragment = location.hash.slice(1);
-      const [was, focused] = [document.querySelector(":target"), document.activeElement];
+      const [was, focused, x, y] = [document.querySelector(":target"), document.activeElement, scrollX, scrollY];
       let moved = false;
       const move = () => (moved = true);
       addEventListener("focus", move, true);
@@ -3238,9 +3239,11 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       } finally {
         removeEventListener("focus", move, true);
       }
-      if (event.signal.aborted || !fragment || moved || focused !== document.activeElement) return;
+      if (event.signal.aborted || moved || focused !== document.activeElement) return;
       const at = fragmentOf(fragment);
-      if (at && (at === was || document.querySelector(":target") !== at)) elementOwn.scrollIntoView.call(at);
+      if (!at) {
+        if (scrollX === x && scrollY === y) scrollTo(0, 0);
+      } else if (at === was || document.querySelector(":target") !== at) elementOwn.scrollIntoView.call(at);
     };
     interceptVisit(event, (precommit) => visit(url, event.signal, redirected, false, undefined, startedBy(event), wrote, through, precommit), after, { scroll: "manual" });
     return;

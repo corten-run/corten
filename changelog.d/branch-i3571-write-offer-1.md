@@ -1,0 +1,1 @@
+- A write to an `Api` route that offers a compression coding, as every browser's `fetch` does, now takes the planned path a write without an offer takes, with the same answer. [#3571 A browser's JSON write takes every stage because it offers a coding: 24,700 instructions and 15 allocations, against 12,600 and 6 without the offer](https://github.com/corten-run/corten/issues/3571)

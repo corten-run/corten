@@ -2099,7 +2099,8 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
-                    id => crate::Json(i64::from(id) + n),
+                    2 => crate::Json(serde_json::Value::String("x".repeat(4096))),
+                    id => crate::Json(serde_json::Value::from(i64::from(id) + n)),
                 }
             },
         ))
@@ -2133,6 +2134,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{body}"),
                 }
             }))
@@ -2141,6 +2143,7 @@ pub(super) fn planned_text_write_app(
                 match at.id {
                     0 => std::future::pending().await,
                     1 => panic!("write failed"),
+                    2 => "x".repeat(4096),
                     id => format!("{id}:{}", body.len()),
                 }
             }))
@@ -2229,6 +2232,7 @@ async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
             .uri(path)
             .header(header::HOST, "localhost")
             .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT_ENCODING, "gzip, deflate")
             .body(Body::from("20"))
             .unwrap()
     };
@@ -2391,7 +2395,7 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
     let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
     // Fields, whether the write plan admits it, and whether the stages it declines to defer the
     // scope's fixed API policy (docs/design.md#choice-fixed-stages): a write the plan declines is
-    // the stages' and keeps their deferral; a coding offer is outside that gate, as for any answer.
+    // the stages' and keeps their deferral; a coding offer is admitted and negotiated once.
     type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
     let cases: &[Case] = &[
         (&[], true, false),
@@ -2399,7 +2403,7 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
         (&[("authorization", "Bearer t")], true, false),
         (&[("x-api-key", "probe")], false, true),
         (&[("cookie", "session=1"), ("x-api-key", "probe")], false, true),
-        (&[("accept-encoding", "gzip")], false, false),
+        (&[("accept-encoding", "gzip")], true, false),
     ];
     for (fields, planned, deferred) in cases {
         let label = format!("{fields:?}");
@@ -2457,7 +2461,8 @@ async fn planned_json_write_failures_match_the_stages() {
                     .method("POST")
                     .uri(path)
                     .header(header::HOST, "localhost")
-                    .header(header::CONTENT_TYPE, "application/json");
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT_ENCODING, "gzip");
                 if let Some(origin) = origin {
                     req = req.header(header::ORIGIN, origin);
                 }

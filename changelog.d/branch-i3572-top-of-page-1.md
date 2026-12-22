@@ -1,0 +1,1 @@
+- A page opened from a link starts at its top in Chromium before 149 too, where it stayed scrolled as far down as the page left, and Back could then miss that page's place. [#3572 A page opened from a link stays scrolled down in Chromium 148 and older, and Back can then miss its place](https://github.com/corten-run/corten/issues/3572)

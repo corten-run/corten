@@ -1835,7 +1835,9 @@ runs. The body is read with the scope's limit and deadline, so a body over the l
 that is not UTF-8 a 400 for `String`, answered as on the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. None of the three
 readers can read the credentials, and a cross-site write that carries them is refused before the
-handler like any other. `Expect` and coding offers take the stages.
+handler like any other. A write that offers a compression coding, as a browser's `fetch` does, is
+planned too, and answered with the coding, threshold and `Vary` the stages would use. `Expect`
+takes the stages.
 An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.

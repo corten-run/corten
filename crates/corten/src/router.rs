@@ -61,9 +61,8 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     /// Select the compiled writer, or name the original handler for the ordinary stages.
     /// The writer takes the coding the stages already negotiated. `names` is what the connection
     /// found of the field names as it read the head ([`crate::h1::names`]), so the plan does not
-    /// read them again, or 0 for a request it did not read. `coded` says that negotiation found
-    /// a coding the stages would choose.
-    fn planned(&self, _: &Request, _names: u8, _coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+    /// read them again, or 0 for a request it did not read.
+    fn planned(&self, _: &Request, _names: u8) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
@@ -231,9 +230,8 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             plan,
             ordinary: self,
             again: Box::new(move |plan| again.clone().write_method(plan)),
-            refused: move |req, _, _| refusing.refuse(req),
-            // Admitted only without a coding to apply (`WriteMethod::planned`).
-            planned: move |mut req: Request, matched, _| {
+            refused: move |req, _, offer| refusing.refuse(req, offer),
+            planned: move |mut req: Request, matched, offer| {
                 // A head's lines outside its map (`crate::h1::fill`) stay there: of them, the
                 // reader reads its `Content-Type` alone, if any. Read here, not in the future
                 // below: the lines are the connection's only until this call returns.
@@ -247,7 +245,7 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                 Box::pin(async move {
                     bound
                         .1
-                        .run(crate::app::Inbound::new(&mut held), |req, fields, limit| {
+                        .run(crate::app::Inbound::new(&mut held), offer, |req, fields, limit| {
                             let matched = matched.take().expect("a planned handler is called once");
                             bound.0.handler.clone().write(req, matched, bound.0.state.clone(), fields, limit)
                         })
@@ -1272,7 +1270,7 @@ impl<F: Fn(Request, MatchedPath, crate::app::ReadOffer) -> Answering + Send + Sy
         self.ordinary.call(req)
     }
 
-    fn planned(&self, req: &Request, names: u8, _: bool) -> Result<&ReadWriter, Option<&Route>> {
+    fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
         if self.plan.accepts(req, names) {
             Ok(&self.planned)
         } else {
@@ -1311,11 +1309,11 @@ where
         self.ordinary.call(req)
     }
 
-    // A coding the stages would choose declines the write: the write plan never compresses. On
-    // Corten's connection that offer, like every field off the write's list, has already declined
-    // in `plans`, and the fields it admitted are not read again.
-    fn planned(&self, req: &Request, names: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
-        match (!coded).then(|| self.plan.admits(req, names)).flatten() {
+    // The stages negotiate a coding offer once and pass its winner to the planned writer. Where
+    // Corten's connection noted the head's names, one outside the write's list declines before
+    // that negotiation (`plans`); a head it did not read declines here, after it.
+    fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
+        match self.plan.admits(req, names) {
             Some(true) => Ok(&self.planned),
             Some(false) => Ok(&self.refused),
             None => Err(Some(&self.ordinary)),
