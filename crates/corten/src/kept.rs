@@ -230,6 +230,7 @@ static DIGITS: &str = {
 /// number is two allocations for every answer given again: about 900 instructions of the 39,000
 /// a kept file's request took (docs/design.md#choice-kept-pages). An older answer's is made
 /// from the number.
+#[inline(always)]
 fn age_value(seconds: u64) -> HeaderValue {
     // Where the numbers of this many digits begin in `DIGITS`, and the first of them.
     let (digits, from, first) = match seconds {
@@ -261,6 +262,7 @@ fn head_of(headers: &HeaderMap) -> Head {
 /// where it was, with room for [`ADDED`] more names: a map made just large enough grows on the
 /// first name a stage adds, and moves its lines. The room is for names and not lines, since a
 /// name's second and later values are held beside the map's table.
+#[inline(always)]
 fn with_room(head: &[(header::HeaderName, HeaderValue)], names: usize) -> HeaderMap {
     let mut copy = HeaderMap::with_capacity(names + ADDED);
     for (name, value) in head {
@@ -1265,18 +1267,27 @@ impl Answers {
         let inner = self.0.inner.read().unwrap_or_else(PoisonError::into_inner);
         let now = now();
         let copies = inner.at.get(&hash)?;
-        let asked = |entry: &Entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data);
         // The copy that stands: one that no longer does is in no other's way until it goes.
-        let entry = copies
+        let stands = copies
             .iter()
-            .find(|entry| asked(entry) && entry.stands(&self.0, now))
-            .or_else(|| copies.iter().rev().find(|entry| asked(entry) && entry.lasts(&self.0, now)))?;
+            .find(|entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data) && entry.stands(&self.0, now));
+        let entry = match stands {
+            Some(entry) => entry,
+            None => self.lasting(copies, now, |entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data))?,
+        };
         let age = entry.age(now);
         // Stored only when it changes: a page read often is marked once for each pass of the hand.
         if !entry.used.load(Ordering::Relaxed) {
             entry.used.store(true, Ordering::Relaxed);
         }
         Some((entry.clone(), age))
+    }
+
+    /// The newest of `copies` that lasts past its lifetime, of those `asked` for.
+    #[cold]
+    #[inline(never)]
+    fn lasting<'a>(&self, copies: &'a [Arc<Entry>], now: Instant, asked: impl Fn(&Entry) -> bool) -> Option<&'a Arc<Entry>> {
+        copies.iter().rev().find(|entry| asked(entry) && entry.lasts(&self.0, now))
     }
 
     #[cfg(test)]
@@ -1642,7 +1653,9 @@ impl Expired {
         missed.signal = Some(again.signal.clone());
         *req.body_mut() = Body::empty();
         let extensions = req.extensions_mut();
-        extensions.insert(again.signal.clone());
+        if let Some(signal) = extensions.get_mut::<crate::Signal>() {
+            *signal = again.signal.clone();
+        }
         if let Some(slot) = extensions.get_mut::<crate::security::NonceSlot>() {
             *slot = crate::security::NonceSlot::new(slot.1, slot.2);
             missed.nonce = Some(slot.clone());
