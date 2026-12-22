@@ -16,7 +16,7 @@ use std::{
 
 use corten::{
     ClientIp, Error, ForAll, HtmlResponse,
-    agent::{ToolError, Tools, Ui},
+    agent::{Tools, Ui},
     answer::XRobotsTag,
     caller,
     http::{HeaderMap, HeaderValue, IntoResponse, Method, Request, Response, StatusCode, request::Parts},
@@ -100,7 +100,7 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     // The origin visitors reach the app at (`PUBLIC_ORIGIN`): an agent's host opens the item view's
     // links from it.
     let public = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| "http://localhost:8080".into());
-    let tools = tools(source.clone(), &public).route::<Agents>().with_state(Agents(tokens));
+    let tools = tools(&public).route::<Agents>().with_state(Agents(tokens));
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -557,13 +557,6 @@ pub(crate) async fn create_alert(
     .await
 }
 
-/// Which item, for `items.get`.
-#[derive(FromJson)]
-struct ItemId {
-    /// Item id, like item_17.
-    id: String,
-}
-
 /// A price alert as an agent or a partner asks for it: the form's fields (same names, same
 /// rules) plus the item.
 #[derive(FromJson)]
@@ -612,22 +605,9 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 /// [`Agent`] that sent it. Input and output schemas come from the structs above. A host that
 /// renders MCP Apps shows `items.get`'s result in the item view (`views::ITEM_APP`), which sets an
 /// alert with `alerts.create`; its links open from `origin`, the app's own.
-fn tools(source: Source, origin: &str) -> Tools<Caller<Agent>> {
-    let read_source = source.clone();
+fn tools(origin: &str) -> Tools<Caller<Agent>> {
     Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION"))
-        .read_tool(
-            "items.get",
-            "Item detail: title, market summary, listings sorted by price, and buy offers.",
-            move |_: Caller<Agent>, input: ItemId| {
-                let source = read_source.clone();
-                async move {
-                    let item = source.item(&input.id).await.map_err(ToolError::internal)?;
-                    // The cached item, written where it is: no copy.
-                    item.ok_or_else(|| ToolError::Invalid(format!("no item {}", input.id)))
-                }
-            },
-        )
-        .from_route::<items::Item>()
+        .from_route::<api::ItemJson>()
         .ui(Ui::view("item", origin, views::ITEM_APP, views::item_app_document(Msg::default())).title("Item").shows("items.get"))
 }
 
@@ -1025,7 +1005,7 @@ mod tests {
         corten::types::Types::new()
             .components(views::COMPONENTS)
             .components(views::ITEM_APP)
-            .tools(&tools(Source::demo(), "https://cards.example"))
+            .tools(&tools("https://cards.example"))
             .sync(concat!(env!("CARGO_MANIFEST_DIR"), "/types/app.d.ts"));
     }
 
