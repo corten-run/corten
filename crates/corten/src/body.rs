@@ -249,6 +249,13 @@ impl Piece for Whole<false, JsonOutput> {
         true
     }
 
+    #[cfg(feature = "compress-rust")]
+    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
+        let slot = &mut self.get_mut().1.policy;
+        *slot = slot.map(PolicyIndex::varied);
+        *slot
+    }
+
     fn for_head(self: Pin<Box<Self>>) -> Body {
         Body::empty()
     }
