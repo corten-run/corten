@@ -619,7 +619,6 @@ async function placesLeft(browser) {
 
 export async function history(swaps, browser, noSwaps, errors) {
   await detachedScreens(browser);
-  await placesLeft(browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the
   // browser does without the script; the page is still drawn again from the server.
   if (swaps) {
@@ -958,6 +957,7 @@ export async function history(swaps, browser, noSwaps, errors) {
     ])
       skip(name, noSwaps);
   }
+  await placesLeft(browser);
   // The submit failed on purpose above; the browser logs that request.
   const unexpected = errors.filter((e) => !e.includes("ERR_INTERNET_DISCONNECTED"));
   check("no console errors", unexpected.length === 0, unexpected.join(" | "));
