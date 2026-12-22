@@ -1631,7 +1631,7 @@ mod tests {
         assert_eq!(get["name"], "items.get");
         assert_eq!(
             get["inputSchema"],
-            json!({ "description": "Which item, for `items.get`.", "properties": { "id": { "description": "Item id, like item_17.", "type": "string" } }, "required": ["id"], "type": "object" })
+            json!({ "additionalProperties": false, "properties": { "id": { "description": "Item id, like item_17.", "type": "string" } }, "required": ["id"], "type": "object" })
         );
         assert_eq!(
             get["outputSchema"],
