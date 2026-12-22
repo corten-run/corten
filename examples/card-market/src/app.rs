@@ -1737,7 +1737,7 @@ mod tests {
         let missing = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "items.get", "arguments": {} } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), missing)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
-        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: missing required argument `id`", "{res}");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: missing argument `id`", "{res}");
     }
 
     #[tokio::test]
