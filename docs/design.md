@@ -2800,24 +2800,52 @@ rules something out.
     lines under the separate gate below, from the same router dispatch
     (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
 
-    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
-    base that already carries the deferred API policy below and the planned reads that take a
-    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
-    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
-    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
-    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
-    the planned stages' entry; compression recognizing an exact `application/json` response type
-    without rescanning it, as it already did for plain text, pays that back. Curl's fields
-    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
-    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
-    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
-    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163; the read plan has admitted
-    credentials since). Before that shortcut the late
-    decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
-    write through the ordinary stages instance instead, which asks the plan without negotiating a
-    coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
-    count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
-    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    The preceding hosted count of Request Cost's `json-write` rows (before coding offers were
+    admitted) put an admitted write from 15,853 to 12,600 instructions with no `Origin`, from
+    18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session cookie,
+    each with 10 allocations instead of 15; a refused cross-site write went from 21,018 to
+    20,440. Curl's fields followed by `X-Api-Key`, which the scan declined on its last name,
+    stayed at 18,063. A browser fetch declined on its coding offer before the scan and went from
+    25,781 to 25,692 (-89), so that path did not establish the planned-write coding cost.
+    The current three-window measurement for this Choice is below.
+
+    | case | base instructions | head instructions | base allocations | head allocations |
+    | --- | ---: | ---: | ---: | ---: |
+    | `json-write` | 10,148 | 10,153 | 6,000 | 6,000 |
+    | `json-write-origin` | 12,561 | 12,566 | 6,000 | 6,000 |
+    | `json-write-cookie` | 10,485 | 10,490 | 6,000 | 6,000 |
+    | `json-write-cross-site` | 18,053 | 18,051 | 13,000 | 13,000 |
+    | `json-write-api-key` | 17,150 | 17,150 | 12,000 | 12,000 |
+    | `json-write-browser` | 24,718 | 16,676 | 15,000 | 6,000 |
+    | `post` | 9,819 | 9,824 | 5,000 | 5,000 |
+    | `post-coding` | 16,821 | 10,426 | 10,000 | 5,000 |
+    | `post-fields` | 16,965 | 16,965 | 12,000 | 12,000 |
+    | `post-api-key` | 17,212 | 17,212 | 11,000 | 11,000 |
+    | `post-chunked` | 18,987 | 18,992 | 9,000 | 9,000 |
+    | `json-read-browser` | 12,041 | 12,033 | 3,000 | 3,000 |
+    | `json-read-host` | 7,603 | 7,599 | 3,000 | 3,000 |
+    | `json-read-node-apikey` | 18,235 | 18,231 | 9,000 | 9,000 |
+    | `get` | 12,434 | 12,434 | 8,000 | 8,000 |
+    | `get-browser` | 19,262 | 19,262 | 8,000 | 8,000 |
+    | `text` | 11,788 | 11,788 | 10,000 | 10,000 |
+    | `json` | 12,041 | 12,041 | 12,000 | 12,000 |
+    | `page` | 26,809 | 26,809 | 14,000 | 14,000 |
+    | `unstaged` | 9,629 | 9,629 | 6,000 | 6,000 |
+
+    These are native HTTP/1.1 Callgrind medians of three alternating one-request windows per
+    case, with matching allocator windows, on the mini PC's glibc build. The base is
+    `7fc75134ba` and the head is `b5239b7d57`; both used rustc 1.100.1 and Valgrind 3.26.0.
+    Answer captures were byte-for-byte equal for every row except `page`, whose expected build
+    shell key differs between binaries. The browser write moved from the staged path to the
+    planned path, reducing 8,042 instructions and 9,000 allocations; its remaining difference
+    from `json-write-origin` is the browser's additional admitted fields, not a second coding
+    negotiation. The ordinary non-coding rows stayed within 8 instructions and no allocation
+    rose. The coding rows are the intended admission change: `post-coding` fell by 6,395
+    instructions and 5,000 allocations.
+
+    The earlier write-plan measurement also found that readers declined on a trailing credential
+    kept the same stages, while a write declined on an unknown field paid only the admission scan
+    and the stages' entry. Those controls remain in the table above. A handler neither plan can bind compiles
     neither planned future: each binding hangs on a constant of the handler's own
     (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
     planned write, and the release build of the crate's tests no longer fit the hosted runner's
@@ -2875,15 +2903,14 @@ rules something out.
     serves the request.
 
     With compression enabled, a multi-field candidate reads the ordinary encoding offer once,
-    before checking the other admission rules, and that one negotiation serves both paths, unless
-    Corten's connection read the head and found no coding offered in it: no `Accept-Encoding`
-    line, or only `identity` (the note's `PlannedRead::CODED` mark is clear). Such a head reads no
-    offer, as its planned answer is identity whatever the stages would negotiate, and a declined
-    one leaves the offer to the ordinary stages, which negotiate it as they answer. A declined
-    read that did read the offer hands it to the ordinary stages, not through a second lookup;
-    only the planned stages hold it, so the ordinary stages' future keeps its size. An admitted
-    read or write takes the winning coding from it, and admission does not read the
-    `Accept-Encoding` values again.
+    before checking the other admission rules, and that one negotiation serves both paths. A
+    coded `GET` or `HEAD` takes its offer from the connection's held lines. A planned `POST` does
+    the same, and its writer applies the winner to the answer; an `Accept-Encoding` field is not a
+    write-plan decline. A head with no coding offer, no `Accept-Encoding` line or only `identity`
+    (the note's `PlannedRead::CODED` mark is clear), remains identity. A route that declines on a
+    different name hands its held offer to the ordinary stages, not through a second lookup; only
+    the planned stages hold it, so the ordinary stages' future keeps its size. Admission does not
+    read the `Accept-Encoding` values again.
     The winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
     the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
     settles once the handler has answered, as on the ordinary path
@@ -4107,6 +4134,13 @@ rules something out.
     stages);
     measured (a coding offer planned in a build without `compress`, given with the admission rules
     above);
+    measured (the planned writer applying the stages' negotiated coding to writes, including
+    failures and the short-answer threshold: `bench/request-cost`, native HTTP/1.1, Callgrind
+    3.26.0, rustc 1.100.1, three alternating windows and matching allocation windows at
+    `b5239b7d57` against the branch-start `7fc75134ba`; `json-write-browser` 24,718 to 16,676
+    instructions and 15,000 to 6,000 allocations, `post-coding` 16,821 to 10,426 and 10,000 to
+    5,000, all other listed rows within 8 instructions and with no allocation rise, and every
+    captured answer byte-for-byte equal except the expected page build shell key);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
@@ -4315,7 +4349,10 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, a page scope's other answers given its lines as one block, at
+    Last checked: 2026-12-22, planned writes with coding offers at `b5239b7d57` against
+    `7fc75134ba`, with the Request Cost results above and all listed answer captures equal
+    except the expected page build shell key;
+    2026-12-21, a page scope's other answers given its lines as one block, at
     `7e24a4b13c` against `1f5d4287cd`:
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
     `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and its
