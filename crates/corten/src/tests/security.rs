@@ -2229,7 +2229,7 @@ async fn lines_cookie_page(req: Req) -> HtmlResult {
 /// A page that renews its caller's session.
 async fn lines_renewed_page(Caller(viewer): Caller<Viewer>, req: Req) -> HtmlResult {
     let page = req.test_page("Renewed", html! { <p>{viewer.0.repeat(400)}</p> })?;
-    Ok(page.with_cookie(crate::security::cookie::SetCookie::new("session", &viewer.0)))
+    Ok(page.with_cookie(crate::security::cookie::SetCookie::new("session", viewer.0)))
 }
 
 async fn lines_moved(req: Req) -> HtmlResult {
