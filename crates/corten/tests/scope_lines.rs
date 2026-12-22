@@ -57,6 +57,8 @@ mod pages {
     pub struct MineEvents;
     #[route("/mine/cookie", get = crate::mine_cookie)]
     pub struct MineCookie;
+    #[route("/mine/page/cookie", get = crate::mine)]
+    pub struct MinePageCookie;
     #[route("/greeting", get = crate::greeting)]
     pub struct Greeting;
     #[route("/failing", get = crate::failing)]
@@ -83,6 +85,27 @@ mod api {
     pub struct MineEvents;
     #[route("/api/mine/cookie", get = crate::mine_cookie)]
     pub struct MineCookie;
+}
+
+#[cfg(feature = "json")]
+#[corten::routes(api = Data)]
+mod data {
+    #[route("/data")]
+    pub struct Data;
+    #[route("/data/prices", get = crate::prices)]
+    pub struct Prices;
+    #[route("/data/mine", get = crate::mine_prices)]
+    pub struct Mine;
+}
+
+#[cfg(feature = "json")]
+async fn prices() -> corten::Json<Vec<u32>> {
+    corten::Json((0..500).collect())
+}
+
+#[cfg(feature = "json")]
+async fn mine_prices(Caller(visitor): Caller<Visitor>) -> corten::Json<Vec<String>> {
+    corten::Json(vec![visitor.0; 200])
 }
 
 fn document(text: String) -> impl corten::Document {
@@ -173,7 +196,10 @@ impl corten::assets::Embed for Static {
 async fn serve(eager: bool, per_core: bool) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = App::new(pages::router()).api(api::api).assets(Static).dev(false).middleware(Edits);
+    let app = App::new(pages::router()).api(api::api);
+    #[cfg(feature = "json")]
+    let app = app.api(data::api);
+    let app = app.assets(Static).dev(false).middleware(Edits);
     let app = if per_core { app.per_core() } else { app };
     let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
     (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
@@ -246,6 +272,7 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
         ("/mine/events", "ann"),
         ("/mine/cookie", "ann"),
         ("/mine/cookie", "expired"),
+        ("/mine/page/cookie", "ann"),
         ("/greeting", "ann"),
         ("/greeting", "expired"),
         ("/api/mine/events", "ann"),
@@ -256,7 +283,13 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
         ("/missing", ""),
         ("/api/failing", ""),
         ("/api/missing", ""),
+        ("/data/prices", ""),
+        ("/data/mine", "ann"),
+        ("/data/mine", "banned"),
     ] {
+        if path.starts_with("/data/") && !cfg!(feature = "json") {
+            continue;
+        }
         for offer in OFFERS {
             for asked in ["GET 1.1", "GET 1.0", "HEAD 1.1", "HEAD 1.0", "POST 1.1"] {
                 for tag in ["", "W/\"0000000000000000\"", "*"] {
@@ -295,6 +328,9 @@ async fn an_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
     for coding in codings {
         for path in ["/", "/text", "/events", "/api/text", "/api/events", "/mine", "/mine/events", "/api/mine/events"] {
             assert!(coded.contains(&format!("{path} {coding}")), "{path} {coding}: {coded:?}");
+        }
+        for path in ["/data/prices", "/data/mine"] {
+            assert_eq!(coded.contains(&format!("{path} {coding}")), cfg!(feature = "json"), "{path} {coding}: {coded:?}");
         }
     }
     // An event stream is never sent as brotli, so an offer of that alone leaves its bytes held.
@@ -349,6 +385,326 @@ async fn a_file_s_answers_are_sent_the_same_whoever_writes_the_scopes_lines() {
     }
     serving.abort();
     reference.abort();
+}
+
+/// Every read that makes an answer one visitor's ([`Marks`]), in the scopes and answers where a
+/// lost `private` would do harm: under Corten's default `Cache-Control` and with none, on an answer
+/// that says `public` itself and one a middleware says it on, from a page scope and an API.
+#[corten::routes]
+mod marks {
+    #[route("/marked/text", get = crate::req_text)]
+    pub struct Text;
+    #[route("/marked/page", get = crate::marked_page)]
+    pub struct Page;
+    #[route("/marked/events", get = crate::marked_events)]
+    pub struct Events;
+    #[route("/marked/sent-as/events", get = crate::marked_page)]
+    pub struct SentAsEvents;
+    #[route("/marked/says-public/text", get = crate::req_text)]
+    pub struct SaysText;
+    #[route("/marked/says-public/page", get = crate::marked_page)]
+    pub struct SaysPage;
+    #[route("/marked/public/text", get = crate::public_req_text)]
+    pub struct PublicText;
+    #[route("/marked/public/page", get = crate::public_page)]
+    pub struct PublicPage;
+}
+
+#[corten::routes(api = MarksApi)]
+mod marks_api {
+    #[route("/api")]
+    pub struct MarksApi;
+    #[route("/api/marked/text", get = crate::marked_text)]
+    pub struct Text;
+    #[route("/api/marked/events", get = crate::api_events)]
+    pub struct Events;
+    #[route("/api/marked/says-public/text", get = crate::marked_text)]
+    pub struct SaysText;
+    #[route("/api/marked/public/text", get = crate::public_text)]
+    pub struct PublicText;
+}
+
+/// Who asks, by a header: a cookie or `Authorization` makes an answer private by itself.
+#[derive(Clone, Hash)]
+struct Named(String);
+
+impl<S: Sync> Identify<S> for Named {
+    async fn identify(parts: &Parts, _: &S) -> Result<Self, Refused> {
+        Ok(Named(parts.headers.get("name").and_then(|value| value.to_str().ok()).unwrap_or("no one").to_owned()))
+    }
+}
+
+/// The query: what a request's answer is read from.
+fn mark_of(parts: &Parts) -> String {
+    parts.uri.query().unwrap_or_default().to_owned()
+}
+
+/// Reads what the query names of who is asking, as a handler that takes that extractor does.
+struct Marks {
+    mark: String,
+    read: String,
+}
+
+/// Untrue, so a `Public` handler can take it: Corten's own reads of who asks do not compile there, and an
+/// extractor of an app's own that promises this wrongly must still not have its answer shared.
+impl corten::answer::Anonymous for Marks {}
+
+impl<S: Send + Sync> corten::extract::FromRequestParts<S> for Marks {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        use corten::{
+            extract::{FromRequestParts, OptionalFromRequestParts},
+            http::IntoResponse,
+        };
+        let mark = mark_of(parts);
+        let read = match &*mark {
+            "caller" => {
+                let Caller(Named(name)) = <Caller<Named> as FromRequestParts<S>>::from_request_parts(parts, state)
+                    .await
+                    .map_err(IntoResponse::into_response)?;
+                name
+            }
+            "client-ip" => {
+                let corten::ClientIp(ip) = <corten::ClientIp as FromRequestParts<S>>::from_request_parts(parts, state)
+                    .await
+                    .map_err(IntoResponse::into_response)?;
+                ip.to_string()
+            }
+            "connection" => corten::ConnectionInfo::<u8>::of(parts).unwrap().0.to_string(),
+            "no-signal" => {
+                let signal = parts.extensions.remove::<corten::Signal>().unwrap();
+                let read = corten::ConnectionInfo::<u8>::of(parts).unwrap().0.to_string();
+                parts.extensions.insert(signal);
+                read
+            }
+            "client-zone" => format!(
+                "{:?}",
+                <corten::ClientZone as OptionalFromRequestParts<S>>::from_request_parts(parts, state)
+                    .await
+                    .map_err(IntoResponse::into_response)?
+            ),
+            _ => String::new(),
+        };
+        Ok(Marks { mark, read })
+    }
+}
+
+/// A value a middleware provides for the request.
+#[derive(Clone)]
+struct Theme(&'static str);
+
+/// A value only the layout draws, read from who is asking.
+struct Visits;
+
+impl corten::LayoutRead for Visits {
+    type Value = String;
+
+    fn start(&self, parts: &Parts) -> Option<impl std::future::Future<Output = String> + Send + 'static> {
+        if mark_of(parts) != "layout" {
+            return None;
+        }
+        let parts = parts.clone();
+        Some(async move { Caller::<Named>::find(&parts, &()).await.map(|Caller(Named(name))| name).unwrap_or_default() })
+    }
+
+    fn view(value: &String) -> impl corten::Render + '_ {
+        html! { <span>{value}</span> }
+    }
+}
+
+#[cfg(feature = "zones")]
+corten::i18n::messages! { struct Dates { "en" => "src/i18n/en.json" } }
+
+/// What the page reads through its `Req`.
+fn req_reads(req: &Req, mark: &str) -> String {
+    match mark {
+        "provided" => req.provided::<Theme>().map_or("no theme", |theme| theme.0).to_owned(),
+        "unprovided" => format!("{}", req.provided::<u8>().is_some()),
+        "notice" | "no-notice" => format!("{}", req.notice().is_some()),
+        #[cfg(feature = "zones")]
+        "zone" | "no-zone" => corten::i18n::Zone::offset(&req.zone(), std::time::UNIX_EPOCH).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A date the page writes in the visitor's zone as it is drawn.
+#[cfg(feature = "zones")]
+fn date(req: &Req, mark: &str) -> Option<impl corten::Render> {
+    use corten::i18n::{DateStyle, TimeStyle};
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_774_191_845);
+    (mark == "date").then(|| req.t::<Dates>().date_time(at, DateStyle::Medium, TimeStyle::Short))
+}
+
+#[cfg(not(feature = "zones"))]
+fn date(_: &Req, _: &str) -> Option<&'static str> {
+    None
+}
+
+fn marked_document(read: String, req: &Req, mark: &str) -> impl corten::Document {
+    let (read, date) = (format!("{read}{} ", req_reads(req, mark)).repeat(100), date(req, mark));
+    html! {
+        <html lang="en">
+            <head>
+                <title>"Marked"</title>
+                <Corten />
+            </head>
+            <body>
+                <header>{corten::later::<Visits>()}</header>
+                <main><p>{read}</p>if let Some(date) = date { <p>{date}</p> }</main>
+            </body>
+        </html>
+    }
+}
+
+async fn marked_text(Marks { read, .. }: Marks) -> String {
+    format!("read {read} ").repeat(100)
+}
+
+async fn marked_page(Marks { mark, read }: Marks, req: Req) -> HtmlResult {
+    req.page(marked_document(read, &req, &mark))
+}
+
+/// Held bytes of an event stream's type, which compression sends as a coded stream: the one
+/// answer whose lines go with its body when a stage forgets them.
+fn stream(read: String) -> Media {
+    Media::new("text/event-stream", format!("data: read {read}\n\n").repeat(200))
+}
+
+async fn api_events(Marks { read, .. }: Marks) -> Media {
+    stream(read)
+}
+
+async fn marked_events(Marks { mark, read }: Marks, req: Req) -> Media {
+    stream(read + &req_reads(&req, &mark))
+}
+
+async fn req_text(Marks { mark, read }: Marks, req: Req) -> String {
+    format!("read {read}{} ", req_reads(&req, &mark)).repeat(100)
+}
+
+async fn public_req_text(marks: Marks, req: Req) -> corten::Public<String> {
+    corten::Public::new(std::time::Duration::from_secs(60), req_text(marks, req).await)
+}
+
+async fn public_text(Marks { read, .. }: Marks) -> corten::Public<String> {
+    corten::Public::new(std::time::Duration::from_secs(60), format!("read {read} ").repeat(100))
+}
+
+async fn public_page(Marks { mark, read }: Marks, req: Req) -> corten::Public<HtmlResult> {
+    corten::Public::new(std::time::Duration::from_secs(60), req.page(marked_document(read, &req, &mark)))
+}
+
+/// Provides [`Theme`], says `public` on a `/says-public/` answer, sends a held event stream in
+/// place of a `/sent-as/events` page (the one way what only a page draws, a layout's read, comes to
+/// one), and reads who asks after the route has answered where the query says so, which is as late
+/// as a request's own work reads it.
+struct Around;
+
+impl Middleware for Around {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let (parts, body) = req.into_parts();
+        let (path, late) = (parts.uri.path().to_owned(), parts.clone());
+        if let Some(signal) = parts.extensions.get::<corten::Signal>() {
+            signal.provide(Theme("dark"));
+        }
+        let mut res = next.run(Request::from_parts(parts, body)).await;
+        if path.ends_with("/sent-as/events") {
+            res = corten::http::IntoResponse::into_response(stream(res.status().to_string()));
+        }
+        if path.contains("/says-public/") {
+            res.headers_mut().insert(header::CACHE_CONTROL, "public, max-age=60".parse().unwrap());
+        }
+        if mark_of(&late) == "after" {
+            corten::ConnectionInfo::<u8>::of(&late).unwrap();
+        }
+        res
+    }
+}
+
+/// An answer read from who asks is `private` and sent the same whoever writes its lines, whatever
+/// read it, in a scope with Corten's `Cache-Control` or none and on an answer that says `public`.
+#[tokio::test]
+async fn an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines() {
+    let serve = |eager: bool, default: bool| async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let policy = corten::security::Policy::new();
+        let policy = if default { policy } else { policy.without_default_cache_control() };
+        let app = App::new(marks::router()).api(marks_api::api).dev(false).policy(policy).client_zone().layout_read(Visits);
+        #[cfg(feature = "zones")]
+        let app = app.zoned_dates();
+        let app = app.middleware(Around);
+        let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
+        let wrap = |stream| std::future::ready(Ok::<_, std::io::Error>((stream, 7u8)));
+        (addr, tokio::spawn(async move { corten::serve_wrapped_with(vec![listener], wrap, app).await.unwrap() }))
+    };
+    // What marks an answer whichever handler reads it, what a `Req` reads, and what only a page draws.
+    let anywhere = ["nothing", "caller", "client-ip", "connection", "client-zone", "no-signal", "after"];
+    let (mut req, mut drawn) = (vec!["provided", "unprovided", "notice", "no-notice"], vec!["waiting", "layout"]);
+    if cfg!(feature = "zones") {
+        req.extend(["zone", "no-zone"]);
+        drawn.push("date");
+    }
+    for default in [true, false] {
+        let ((direct, serving), (eager, reference)) = (serve(false, default).await, serve(true, default).await);
+        for shape in [
+            "/marked/text",
+            "/marked/page",
+            "/marked/events",
+            "/marked/sent-as/events",
+            "/marked/says-public/text",
+            "/marked/says-public/page",
+            "/marked/public/text",
+            "/marked/public/page",
+            "/api/marked/text",
+            "/api/marked/events",
+            "/api/marked/says-public/text",
+            "/api/marked/public/text",
+        ] {
+            let page = shape.ends_with("/page") || shape.ends_with("/sent-as/events");
+            let api = shape.starts_with("/api/");
+            for mark in anywhere.iter().chain(req.iter().filter(|_| !api)).chain(drawn.iter().filter(|_| page)) {
+                for offer in ["", "gzip"] {
+                    let mut request =
+                        format!("GET {shape}?{mark} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nName: ann\r\n");
+                    if !offer.is_empty() {
+                        request.push_str(&format!("Accept-Encoding: {offer}\r\n"));
+                    }
+                    match *mark {
+                        "client-zone" | "zone" | "date" => request.push_str("Cookie: corten-zone=America/Chicago\r\n"),
+                        "notice" | "waiting" => request.push_str(&format!("corten-notice: p={shape}&m=saved\r\n")),
+                        _ => {}
+                    }
+                    request.push_str("\r\n");
+                    let (sent, expected) = tokio::join!(exchange(direct, &request), exchange(eager, &request));
+                    let said = format!("default {default}: {}", request.replace("\r\n", " | "));
+                    let ((head, body), (expected_head, expected_body)) = (split(&sent), split(&expected));
+                    assert_eq!(head, expected_head, "{said}");
+                    assert_eq!(body, expected_body, "{said}");
+                    assert_eq!(&head[9..12], "200", "{said}: {head}");
+                    assert_eq!(lines(&head, "x-content-type-options"), ["nosniff"], "{said}: {head}");
+                    let cache = lines(&head, "cache-control").join(", ");
+                    if shape.ends_with("/events") {
+                        assert_eq!(lines(&head, "content-encoding").is_empty(), offer.is_empty(), "{said}: {head}");
+                    }
+                    // A zone not known and a notice not there say nothing of who asks. A `Public` page
+                    // is drawn for no one: its zone is UTC, and its layout reads nothing.
+                    let read = !["nothing", "no-notice", "no-zone"].contains(mark)
+                        && !(shape.contains("/public/") && ["zone", "date", "layout"].contains(mark));
+                    if read {
+                        assert!(cache.starts_with("private") && !cache.contains("public"), "{said}: {head}");
+                    } else if shape.contains("public") {
+                        assert!(cache.starts_with("public"), "{said}: {head}");
+                    } else {
+                        assert_eq!(cache.is_empty(), !default, "{said}: {head}");
+                    }
+                }
+            }
+        }
+        serving.abort();
+        reference.abort();
+    }
 }
 
 /// Requests from two callers, one behind the other on one connection, with a refused one between:

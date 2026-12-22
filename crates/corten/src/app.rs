@@ -5750,8 +5750,7 @@ where
             let accepts_coding =
                 !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
-                res,
-                owed,
+                answer,
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
@@ -5760,21 +5759,21 @@ where
                 .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
-                res
-            } else {
-                crate::compress::finish(res, coding, asset, given)
+            let last = |res| {
+                if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+                    res
+                } else {
+                    crate::compress::finish(res, coding, asset, given)
+                }
             };
             #[cfg(not(feature = "compress-rust"))]
-            let res = {
-                let mut res = res;
+            let last = |mut res| {
                 if let Some(pending) = asset {
                     crate::assets::finish_match(&pending, &mut res, false);
                 }
                 res
             };
-            // Whatever a stage did with its body.
-            owed.on(res)
+            answer.through(last)
         })
     }
 }
@@ -5985,9 +5984,8 @@ struct Layer<S> {
 /// What [`Layer::secure`] hands compression: the answer, an asset's pending match, and what the
 /// answer's lines say of buffered coding when they are its scope's alone.
 struct Secured {
-    res: Response,
-    /// Given to `res` once no stage is left to give it another body.
-    owed: crate::security::Owed,
+    /// Out of reach but through the last stage, which gives it the lines it is owed.
+    answer: crate::security::Owing,
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
@@ -5997,8 +5995,7 @@ impl Secured {
     /// An answer refused before any stage: compression checks its headers.
     fn early(res: Response) -> Self {
         Self {
-            res,
-            owed: crate::security::Owed::NOTHING,
+            answer: crate::security::Owed::NOTHING.hold(res),
             asset: None,
             #[cfg(feature = "compress-rust")]
             given: None,
@@ -6024,7 +6021,7 @@ impl<S: Steps> Layer<S> {
         // reads it where it is used, so nothing worked out from it is held as well.
         use crate::stage::Words;
         let req = pending.get();
-        // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
+        // An API's answer to a GET or a POST; a page's to a GET. No other method's takes a block.
         let wire = wire.filter(|wire| match *req.method() {
             http::Method::GET => true,
             http::Method::POST => wire.api().is_some(),
@@ -6222,8 +6219,11 @@ impl<S: Steps> Layer<S> {
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
         // The scope's lines were compiled at startup, so a block holds nothing of who asked. An
-        // answer that read a caller may take one where the scope's `Cache-Control` is the default,
-        // `private, no-cache`, which is what `settle` gives a caller's answer too.
+        // answer read from who asks (`caller`: whatever set `Signal::mark_personal` or
+        // `mark_caller`) may take one where the scope's `Cache-Control` is the default,
+        // `private, no-cache`, which is what `settle` gives such an answer too, and only there has
+        // a scope one (`Wire::of`, `Wire::document`). The mark was read after the last of the
+        // app's code that runs for the answer, a layout's reads included.
         let wire = wire.filter(|_| {
             !drew_key && (!caller || self.policy.cache_default()) && asset.is_none() && res.status() == http::StatusCode::OK
         });
@@ -6302,8 +6302,7 @@ impl<S: Steps> Layer<S> {
             mount.cors(cors, &mut res);
         }
         Secured {
-            res,
-            owed,
+            answer: owed.hold(res),
             asset,
             #[cfg(feature = "compress-rust")]
             given,

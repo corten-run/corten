@@ -1978,8 +1978,13 @@ does every answer the eligibility gate in [design Choice 28](../design.md#choice
 excludes: among others, a status other than `200`, a request that drew a form's submit key, and
 an answer with any header but one `Content-Type`, or one
 `Content-Type` and then one `Vary`, before the policy is added. The lines are made when the app
-starts and say nothing of who asked, so an answer whose handler read a `Caller` can leave them to
-the head as well, and so can one the request lets Corten compress. A page's own document takes
+starts and say nothing of who asked, so an answer read from who asks can leave them to the head as
+well, and so can one the request lets Corten compress. Such an answer took a `Caller`,
+`ClientIp`, `ConnectionInfo` or `ClientZone`, called `req.zone()` where the visitor's is known,
+`req.provided()` or `req.notice()`, drew a date in the visitor's zone (`App::zoned_dates`) or drew
+a layout read that looked up who asks. It stays private: the lines say so, and an app without the
+default `Cache-Control` (`Policy::without_default_cache_control`) has none compiled, so every
+answer keeps the ordinary path there. A page's own document takes
 the same deferral when served directly: the page
 `Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
 `If-None-Match`, outside `corten dev`. Its security lines are what the

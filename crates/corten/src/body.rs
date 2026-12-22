@@ -223,11 +223,7 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        let mut body = Body::empty();
-        if let Some(policy) = self.1 {
-            body.keep_policy(policy);
-        }
-        body
+        Body::empty()
     }
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
@@ -271,13 +267,6 @@ impl http_body::Body for Carried {
 }
 
 impl Piece for Carried {
-    fn for_head(self: Pin<Box<Self>>) -> Body {
-        let Carried { mut body, policy } = *Pin::into_inner(self);
-        body.empty_for_head();
-        body.keep_policy(policy);
-        body
-    }
-
     fn keep_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
         true
     }
@@ -292,13 +281,6 @@ impl Piece for Carried {
 
     fn held(&self) -> Option<&Bytes> {
         self.body.held()
-    }
-
-    #[cfg(feature = "compress-rust")]
-    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let policy = &mut self.get_mut().policy;
-        *policy = policy.varied();
-        Some(*policy)
     }
 
     #[cfg(feature = "feed")]
@@ -568,6 +550,7 @@ impl Body {
         self.0.as_mut()?.as_mut().vary_policy()
     }
 
+    #[cfg(test)]
     pub(crate) fn policy(&self) -> Option<PolicyIndex> {
         match self.framing() {
             Framing::Ordinary(_, policy) => policy,
@@ -588,15 +571,6 @@ impl Body {
     #[inline(never)]
     fn carry(&mut self, policy: PolicyIndex) {
         *self = Body::piece(Carried { body: std::mem::take(self), policy });
-    }
-
-    /// Puts `body` in place of this one, with the policy this one took for its head.
-    pub(crate) fn replace(&mut self, body: Body) {
-        let policy = self.policy();
-        *self = body;
-        if let Some(policy) = policy {
-            self.keep_policy(policy);
-        }
     }
 
     /// A CONNECT acceptance carries no HTTP content, only the proof for its connection.

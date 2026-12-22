@@ -2536,10 +2536,6 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
         for mut none in [Body::empty(), Body::from("no policy"), Body::received("incoming".into())] {
             assert!(none.vary_policy().is_none() && none.policy().is_none());
         }
-        // The same of one kept on a body with no room for it.
-        let mut stream = Body::new(http_body_util::Empty::new());
-        stream.keep_policy(original);
-        assert_eq!((stream.vary_policy(), stream.policy()), (Some(varied), Some(varied)));
     }
 }
 
@@ -3183,12 +3179,12 @@ async fn an_answer_to_a_coding_offer_is_identical_with_and_without_a_block() {
 }
 
 /// Whatever body goes out in place of one that took its scope's block has that block, and is
-/// framed as it would be without it: a body with room for it, one with none (a stream), an empty
-/// one, and what a `HEAD` leaves of each.
+/// framed as it would be without it: a body with room for it, one with none (a stream) and an
+/// empty one.
 #[test]
 fn a_body_put_in_place_of_one_that_took_a_policy_has_that_policy() {
     use crate::body::Framing;
-    use crate::security::{Applied, Lines, Policy, Wire, WirePolicies};
+    use crate::security::{Applied, Lines, Owed, Policy, Wire, WirePolicies};
     use http_body::Body as _;
     let applied = Applied::new(Policy::new(), &[]);
     let lines = Lines::from(&applied.lines(&applied.csp, false));
@@ -3208,10 +3204,12 @@ fn a_body_put_in_place_of_one_that_took_a_policy_has_that_policy() {
         ("an app's own", Box::new(|| Body::new(http_body_util::Full::new(crate::http::Bytes::from_static(b"own"))))),
     ];
     for (name, make) in &bodies {
-        let mut body = Body::from("original");
-        assert!(body.defer_policy(run), "{name}");
-        body.replace(make());
-        assert_eq!(body.policy(), Some(run), "{name}");
+        let mut res = crate::http::Response::new(Body::from("original"));
+        let owed = applied.ready(&mut res, &lines, None, &applied.csp, false, Some((run, &crate::cache::PRIVATE))).unwrap();
+        let block = res.body().policy();
+        assert!(block.is_some(), "{name}");
+        let mut body = owed.hold(res).through(|res| res.map(|_| make())).into_body();
+        assert_eq!(body.policy(), block, "{name}");
         let plain = make();
         assert!(framed(&body) == framed(&plain), "{name}: framed as it was");
         assert_eq!(body.size_hint().exact(), plain.size_hint().exact(), "{name}");
@@ -3221,13 +3219,9 @@ fn a_body_put_in_place_of_one_that_took_a_policy_has_that_policy() {
         let size = body.boxed_size();
         body.keep_policy(run);
         assert_eq!(body.boxed_size(), size, "{name}");
-        body.empty_for_head();
-        assert_eq!(body.policy(), Some(run), "{name}: for a HEAD");
-        assert!(body.is_end_stream(), "{name}: for a HEAD");
         // One that took none leaves none.
-        let mut none = Body::from("original");
-        none.replace(make());
-        assert!(none.policy().is_none(), "{name}");
+        let none = Owed::NOTHING.hold(crate::http::Response::new(Body::from("original"))).through(|res| res.map(|_| make()));
+        assert!(none.body().policy().is_none(), "{name}");
     }
 }
 

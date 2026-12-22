@@ -1548,19 +1548,36 @@ impl DeferredPolicy {
 /// ([`Applied::ready`], [`Applied::defer_document`]). Its body holds it for the writer, but the
 /// stages behind that point may send another body (an event stream's is its coded stream), and an
 /// answer that lost the block would go out without its scope's CSP, `nosniff` and `private`
-/// caching. So the block is kept beside the answer too, and the last stage gives the answer its
-/// body's back ([`Owed::on`]), whatever the stages between them did.
-#[must_use = "the answer may have lost its scope's lines with its body: `Owed::on` gives them back"]
+/// caching. So the block is kept beside the answer too ([`Owed::hold`]).
+#[must_use = "the answer may lose its scope's lines with its body: `Owed::hold` keeps them with it"]
 pub(crate) struct Owed(Option<PolicyIndex>);
 
 impl Owed {
     /// An answer whose lines are all in its map.
     pub(crate) const NOTHING: Owed = Owed(None);
 
-    /// `res` with the block it is owed on the body it now has.
+    /// `res` with the block it is owed.
     #[inline]
-    pub(crate) fn on(self, mut res: Response) -> Response {
-        if let Some(block) = self.0 {
+    pub(crate) fn hold(self, res: Response) -> Owing {
+        Owing { res, owed: self }
+    }
+}
+
+/// An answer and the block it is owed. Its fields are private, so the answer is had in one way,
+/// [`Owing::through`] the last stage, which cannot leave the block behind.
+pub(crate) struct Owing {
+    res: Response,
+    owed: Owed,
+}
+
+impl Owing {
+    /// The answer after `stage`, with the block it is owed on the body it then has. A block the
+    /// body still has stays as `stage` left it (compression names itself in it); one put on another
+    /// body is the scope's own, without that name.
+    #[inline]
+    pub(crate) fn through(self, stage: impl FnOnce(Response) -> Response) -> Response {
+        let mut res = stage(self.res);
+        if let Some(block) = self.owed.0 {
             res.body_mut().keep_policy(block);
         }
         res
@@ -1950,8 +1967,8 @@ impl Applied {
     /// document or a worker's script those give lines of its own, on a
     /// request that took no nonce and drew no style block, and without a [`crate::cache::Cache`]
     /// mark (one whose header a middleware took out is settled by its mark). `nonce` and `csp`
-    /// are what [`Applied::headers`] is given, and `caller` whether something read a [`crate::Caller`]: such
-    /// an answer is marked [`crate::cache::Personal`], as `settle` marks it, the one thing `settle`
+    /// are what [`Applied::headers`] is given, and `caller` whether anything read who asks
+    /// (`Signal::is_personal`): such an answer is marked [`crate::cache::Personal`], as `settle` marks it, the one thing `settle`
     /// does differently for who asked to an answer this takes; one that takes the block, which only
     /// the native writer sends, needs no mark. Returns what the answer is then owed, or `None`,
     /// `res` untouched.

@@ -639,7 +639,7 @@ impl Answered {
     }
 
     pub(crate) fn discard(&mut self) {
-        self.body.replace(Body::empty());
+        self.body = Body::empty();
     }
 }
 

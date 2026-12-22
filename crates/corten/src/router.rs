@@ -1884,7 +1884,7 @@ impl Fix {
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
             if res.body().tunnel_commit().is_none() {
-                res.body_mut().replace(Body::empty());
+                *res.body_mut() = Body::empty();
             }
             return res;
         }

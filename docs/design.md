@@ -3339,8 +3339,7 @@ rules something out.
     `Stack::of` and `Stack::staged` (a scope's stack, and the ordinary stages a declined planned
     read or write takes) and
     `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
-    `Layer::secure`, which `At::run` calls (method, status, submit key, and a caller read where the
-    scope has no default `Cache-Control`),
+    `Layer::secure`, which `At::run` calls (method, status and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
     `GET` or `POST`, a status other than `200`, a request that drew a
@@ -3440,7 +3439,10 @@ rules something out.
     `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
     it in the block.
     Until 2026-12-22 no answer to a request that offers a coding took a block, so almost no
-    browser's did, and none whose handler read a `Caller`. Nothing recorded why; the code gave
+    browser's did, and none read from who asks: a `Caller`, `ClientIp`, `ConnectionInfo` or
+    `ClientZone` taken, `req.zone()` where the visitor's is known, `req.provided()`, `req.notice()`,
+    a date drawn in the visitor's zone (`App::zoned_dates`), and a layout read that looked up who
+    asks. Nothing recorded why; the code gave
     three reasons, and one of them held. An event stream's held answer that is coded is sent as a
     new body, the coded stream, and the block was in the old one: the answer would have gone out
     without its scope's CSP, `nosniff` and `private, no-cache`, with only a debug build to notice.
@@ -3455,11 +3457,21 @@ rules something out.
     coding from startup, as above; a page scope's answer to such a request is given a tag, which
     none of the scope's lines is part of, and can become a `304` only where the request names
     one, which still leaves it to the stages. And a block holds nothing of who asked: it is
-    compiled at startup, its `Cache-Control` is the `private, no-cache` a caller's answer has to
-    have, and a scope without that default (`Policy::without_default_cache_control`) still leaves
-    a caller's answer to the stages, which make it private. The mark `cache::Personal` such an
+    compiled at startup, and its `Cache-Control` is the `private, no-cache` such an answer has to
+    have. A scope without that default (`Policy::without_default_cache_control`) has no block
+    (`Wire::of`, `Wire::document`), and an answer that says a `Cache-Control` of its own, is
+    `Public` or is a page with a notice takes none, so the stages make each of those private as
+    before; they give a page's document its `Cache-Control` too, whose block has only the lines
+    before it. The mark `cache::Personal` such an
     answer had in its extensions is for an app that relays it inline, which the native server's
     router never is.
+    Each of those reads sets one mark on the request's signal, and `Layer::secure` reads it once,
+    before it chooses the block and after everything the app runs for the answer: the handler,
+    the middleware, the error page and the layout's reads, which are drawn into the page
+    (`StartHere::fill`) inside `page::render_errors`. Nothing after that runs the app's code for
+    an answer that can take a block, whose body is whole. Work the app left running can still set
+    the mark late, and that has no part in the block: one is there only with the default
+    `Cache-Control`, whose lines are the same with the mark and without.
     `an_answer_is_sent_the_same_whoever_writes_its_scopes_lines` (`crates/corten/tests/scope_lines.rs`)
     compares the bytes an app sends with those it sends behind a layer, which turns every block
     off: text, JSON, pages and held event streams, on an API and on page scopes, held empty
@@ -3467,7 +3479,12 @@ rules something out.
     values, `GET` and `HEAD` over HTTP/1.1 and HTTP/1.0 and `POST` over HTTP/1.1, with and
     without a tag named, and failures, unknown URLs and a refused method too. It reads only
     what is sent, so it holds in a release build too, where the writer's check is not compiled,
-    and it fails on the lost block above. The other tests there compare a file's answers (`200`,
+    and it fails on the lost block above.
+    `an_answer_read_from_who_asks_is_private_whoever_writes_its_scopes_lines` there does the same
+    for each of those reads, on text and pages, with the default `Cache-Control` and without it,
+    on answers that say nothing, that say `public` by a middleware and that are `Public`, and
+    holds each `private`.
+    The other tests there compare a file's answers (`200`,
     `206`, `304`, `412` and `416`) and send two callers' requests on one connection and on two
     workers, and
     `an_answer_to_a_coding_offer_is_identical_with_and_without_a_block` holds which coded answers
@@ -4209,12 +4226,12 @@ rules something out.
     measured (a coding offer's answer and a caller's given their scope's block, `bench/request-cost`,
     a local count of one window of 1,000, `901a58f8c7` against `b0083ac19a`, Callgrind 3.26.0,
     native HTTP/1.1: `page-browser` 208,573 to 205,765 instructions a request, 2,808 fewer,
-    `text-browser` 2,174 fewer (9.9%), `get-browser` 1,759 fewer (9.1%) and `page-caller-browser`,
-    a signed-in page, 2,978 fewer. An answer that took its block before pays for `Owed` and the
-    last step: `get` 31 more (0.26%), `text` 26, `json` 26 and `page` 41 (0.15%). `page-304-browser`
-    pays 39 (0.06%) and `page-public` 9; planned and unstaged answers none. In 32 cases the kit does
+    `text-browser` 2,173 fewer (9.9%), `get-browser` 1,759 fewer (9.1%) and `page-caller-browser`,
+    a signed-in page, 2,979 fewer. An answer that took its block before pays for `Owed` and the
+    last step: `get` 29 more (0.25%), `text` 25, `json` 26 and `page` 41 (0.15%). `page-304-browser`
+    pays 39 (0.06%) and `page-public` 8; planned and unstaged answers none. In 32 cases the kit does
     not have (tags named, `HEAD`, errors, held event streams, callers' text) the largest rise is
-    0.25%, 29 instructions of an API's short text, and the most instructions are 86, 0.04% of a
+    0.25%, 29 instructions of an API's short text, and the most instructions are 88, 0.04% of a
     `HEAD` of a page that offers a coding; every answer was the same but
     for the build's shell key. The stage's future is 1,992 bytes and the handler's 664, as before);
     measured (a prototype that only lifted the exclusions, at `f6a9b9fd37`, release build:
@@ -4449,9 +4466,10 @@ rules something out.
     scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
     that says `no-transform` would have to stay in the map for compression), or if `get` saves
     fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
-    Revisit the block of an answer to a coding offer or of a caller's if a scope's lines come to
-    say anything of the request or of who asked, if a scope can have a `Cache-Control` other than
-    Corten's default, if a stage comes to send an answer by a way out of
+    Revisit the block of an answer to a coding offer or of one read from who asks if a scope's
+    lines come to say anything of the request or of who asked, if a scope can have a
+    `Cache-Control` other than Corten's default, if the app's code comes to run for a whole answer
+    after `Layer::secure` reads that mark, if a stage comes to send an answer by a way out of
     `At::run_offered` other than its last line, or if `page-browser` saves fewer than about 1,000
     instructions a request by it (2,808 at `901a58f8c7`, Stands on).
     Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
@@ -4475,7 +4493,7 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-22, a coding offer's answer and a caller's given their scope's block, at
+    Last checked: 2026-12-22, a coding offer's answer and one read from who asks given their scope's block, at
     `901a58f8c7` against `b0083ac19a`: the local counts above, the comparisons of what is
     sent with and without blocks named there, in debug and release builds, and the same
     comparison passing on `b0083ac19a` and on the release before, `7ac04ffbc3`;
