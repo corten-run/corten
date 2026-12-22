@@ -1198,6 +1198,7 @@ test("a recorded difference is kept as the bytes the check sealed, a header byte
 // a writer; each has one, a process that waits to open it to write, which succeeds only once
 // something reads. It leaves `<file>.opened` before it closes, so before that read can end. The
 // run ends either way, and how long it took says nothing: a slow machine takes as long as a wait.
+// An open that does not wait (O_NONBLOCK) may leave no mark, and cannot hold a run.
 const FIFOS = { skip: process.platform === "linux" && spawnSync("sh", ["-c", "command -v mkfifo"]).status === 0 ? false : "needs Linux with mkfifo" };
 const openers = [];
 function fifo(file) {

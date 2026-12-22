@@ -800,7 +800,7 @@ function liveState(pid) {
 
 // Supervisor death must stop its window promptly. The grace runs from the
 // supervisor's recorded exit and ends long before the stalled helper's own
-// 30-second exit. Termination counts only when it is seen before the grace ends,
+// exit. Termination counts only when it is seen before the grace ends,
 // so a late poll cannot accept a window that merely outlived the supervisor.
 /** @param {string[]} pids @param {number} died wall-clock exit time @param {number} grace */
 async function assertTerminatedWithin(pids, died, grace) {
