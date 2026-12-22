@@ -3124,6 +3124,11 @@ const sourceIn = (event, selector) => event.sourceElement instanceof Element && 
 /** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
 const followed = new WeakMap();
 const pageLinks = () => document.querySelectorAll("main a[href]");
+// Where each history entry's own page was scrolled as the entry was left. Firefox's own `scroll()`
+// goes back to where the page after it left it (a shorter one clamps it), and Chromium's leaves a
+// page where the user had scrolled the one after it.
+/** @type {WeakMap<NavigationHistoryEntry, [x: number, y: number]>} */
+const places = new WeakMap();
 
 // Only this module has these symbol keys; another script's info has none of them.
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
@@ -3185,12 +3190,14 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     event.intercept({ handler: async () => void (left ? followed.set(entry, left) : followed.delete(entry)) });
   }
   if (place === undefined) {
-    // Back or forward: once the page is drawn and its current links are in view, the browser
-    // restores the entry's scroll (`scroll()`), then the link followed from it takes focus, all
-    // before the navigation ends, so its `finished` sees the page as it stays. A page loaded in
-    // full instead is the browser's own load to restore. A different result in the same slot
-    // must not receive focus, nor does one once anything took focus since back or forward began
-    // (the user in the page still shown, the page's own code), even an element the swap removed.
+    // Back or forward: once the page is drawn and its current links are in view, it goes to where
+    // the entry was left (`places`), then the link followed from it takes focus, all before the
+    // navigation ends, so its `finished` sees the page as it stays. The browser's own `scroll()`
+    // does it for an entry left before this document loaded, and for one the page's code keeps the
+    // scroll of (`history.scrollRestoration`). A page loaded in full instead is the browser's own
+    // load to restore. A different result in the same slot must not receive focus, nor does one
+    // once anything took focus since back or forward began (the user in the page still shown, the
+    // page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
       let moved = false;
       const move = () => (moved = true);
@@ -3201,7 +3208,9 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
         const back = navigation?.currentEntry;
         const drew = await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through, undefined, true).finally(stop);
         if (!drew || event.signal.aborted) return;
-        event.scroll();
+        const left = back && places.get(back);
+        if (left && history.scrollRestoration === "auto") scrollTo({ left: left[0], top: left[1], behavior: "instant" });
+        else event.scroll();
         const saved = back && followed.get(back);
         if (!saved || event.signal.aborted) return;
         followed.delete(back);
@@ -3402,8 +3411,9 @@ let pageTurn = { n: 0 };
 let drawingPresses = null;
 // An entry the runtime did not go to (a link to a fragment, a script's `pushState` or
 // `replaceState`, as a sort in place does) shows the page that was there, at that address: a read
-// of it again is not a turn.
-if (FULL && ALONE) navigation?.addEventListener("currententrychange", () => {
+// of it again is not a turn. An entry left with its own page on screen keeps that page's place.
+if (FULL && ALONE) navigation?.addEventListener("currententrychange", ({ from }) => {
+  if (from.key === drawnFor) places.set(from, [scrollX, scrollY]);
   if (!navigation?.transition) (drawnFor = navigation?.currentEntry?.key ?? drawnFor), (shownAt = pageKey(new URL(location.href)));
 });
 
