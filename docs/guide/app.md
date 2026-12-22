@@ -1835,7 +1835,9 @@ runs. The body is read with the scope's limit and deadline, so a body over the l
 that is not UTF-8 a 400 for `String`, answered as on the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. None of the three
 readers can read the credentials, and a cross-site write that carries them is refused before the
-handler like any other. `Expect` and coding offers take the stages.
+handler like any other. A write that offers a compression coding, as a browser's `fetch` does, is
+planned too, and answered with the coding, threshold and `Vary` the stages would use. `Expect`
+takes the stages.
 An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.
@@ -1965,7 +1967,8 @@ stages would treat differently (one whose request took a nonce, for example), ha
 inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map, and the scope's
-`Cache-Control` with them unless the answer has a `Vary` of its own. The plain buffered body has
+`Cache-Control` and compression's `Vary: accept-encoding` with them unless the answer has a
+`Vary` of its own. The plain buffered body has
 room for a policy index, so deferring the lines needs no second box. The wire order and bytes
 are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path

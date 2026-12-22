@@ -1418,10 +1418,11 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control,
-/// or `run` alone with that line (`cache`) in the map, for an answer with a Vary of its own. A
-/// different order or any field that needs special HTTP framing makes the scope ineligible,
-/// rather than skipping a field.
+/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control
+/// (and with [`PolicyIndex::varied`] compression's Vary after them), or `run` alone with that
+/// Cache-Control (`cache`) in the map, for an answer with a Vary of its own. A different order or
+/// any field that needs special HTTP framing makes the scope ineligible, rather than skipping a
+/// field.
 #[derive(Clone)]
 pub(crate) struct Wire {
     run: PolicyIndex,
@@ -1434,7 +1435,10 @@ pub(crate) struct Wire {
 pub(crate) struct PolicyIndex {
     slot: std::num::NonZeroUsize,
     #[cfg(debug_assertions)]
-    issuer: u64,
+    issuer: u32,
+    /// Whether its block is a settled one that names no `Vary`, the one [`Self::varied`] follows.
+    #[cfg(debug_assertions)]
+    settled: bool,
 }
 
 impl PolicyIndex {
@@ -1442,7 +1446,27 @@ impl PolicyIndex {
     /// the table right after them.
     #[inline]
     fn settled(self) -> Self {
-        PolicyIndex { slot: self.slot.saturating_add(1), ..self }
+        PolicyIndex {
+            slot: self.slot.saturating_add(1),
+            #[cfg(debug_assertions)]
+            settled: true,
+            ..self
+        }
+    }
+
+    /// The settled block of these lines with compression's `Vary` at its end, which [`Wire::of`]
+    /// adds to the table right after the one without it.
+    #[cfg(feature = "compress-rust")]
+    #[inline]
+    pub(crate) fn varied(self) -> Self {
+        #[cfg(debug_assertions)]
+        assert!(self.settled, "only a settled block is followed by the same lines with a Vary");
+        PolicyIndex {
+            slot: self.slot.saturating_add(1),
+            #[cfg(debug_assertions)]
+            settled: false,
+            ..self
+        }
     }
 }
 
@@ -1450,7 +1474,7 @@ impl PolicyIndex {
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
     #[cfg(debug_assertions)]
-    issuer: u64,
+    issuer: u32,
 }
 
 impl WirePolicies {
@@ -1458,8 +1482,8 @@ impl WirePolicies {
         // Tag the table once at startup. A slot can be in bounds in two different apps.
         #[cfg(debug_assertions)]
         if self.entries.is_empty() {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(1);
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(1);
             self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
         }
         self.entries.push(DeferredPolicy::new(bytes, settled));
@@ -1467,6 +1491,8 @@ impl WirePolicies {
             slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
             #[cfg(debug_assertions)]
             issuer: self.issuer,
+            #[cfg(debug_assertions)]
+            settled: false,
         }
     }
 
@@ -1508,9 +1534,10 @@ impl DeferredPolicy {
         self.0.split_last().map_or(&[], |(_, lines)| lines)
     }
 
-    /// Whether the lines end with the scope's `Cache-Control`, which the answer's map then lacks:
-    /// for an answer that brought its type at most. No line of its map says where the block goes,
-    /// so the writer puts it straight after the type.
+    /// Whether the lines hold the scope's `Cache-Control`, which the answer's map then lacks: for
+    /// an answer that brought its type at most. It is their last line, or the one before
+    /// compression's `Vary` ([`PolicyIndex::varied`]). No line of its map says where the block
+    /// goes, so the writer puts it straight after the type.
     #[inline]
     pub(crate) fn settled(&self) -> bool {
         self.0.last() == Some(&1)
@@ -1603,8 +1630,14 @@ impl Wire {
                 wire.extend_from_slice(b"cache-control: ");
                 wire.extend_from_slice(value.as_bytes());
                 wire.extend_from_slice(b"\r\n");
-                let settled = policies.push(wire, true);
-                debug_assert_eq!(run.settled(), settled);
+                let settled = policies.push(wire.clone(), true);
+                debug_assert_eq!(run.settled().slot, settled.slot);
+                #[cfg(feature = "compress-rust")]
+                {
+                    wire.extend_from_slice(b"vary: accept-encoding\r\n");
+                    let varied = policies.push(wire, true);
+                    debug_assert_eq!(run.settled().varied(), varied);
+                }
                 return Some(Self { run, cache: value.clone() });
             }
             if !matches!(

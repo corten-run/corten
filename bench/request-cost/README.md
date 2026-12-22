@@ -80,7 +80,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-fields` | `api` | `post` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: a `String` write whose request no planned write admits, so it counts the stages' body read whatever plan `post` takes | `23` |
 | `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on `X-Api-Key`, a name off its list, from the connection's note of the names, before the plan is asked | `23` |
-| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, noted as the head is read, answered by the stages below the compression threshold | `23` |
+| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write whose planned writer applies the stages' negotiated coding (the short answer remains below the compression threshold) | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
@@ -129,7 +129,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cross-site` | `json-read` API | The same POST with another site's `Origin`, which the same-origin check refuses before any handler; the write plan answers it with the stages' refusal | 403 problem JSON |
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
-| `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the planned stages negotiate the offer once, and the write plan answers (the body is below the compression threshold) | Same |
 | `json-value` | `json-value` API | `POST /value/count` with `Content-Type: application/json` and a fixed length: a 7,295-byte document, an array of 17 records eight levels deep, read whole as `Json<serde_json::Value>` by a handler that reads nothing else: the write plan, behind the host and same-origin checks | `application/json`, exactly `17` |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
@@ -303,11 +303,12 @@ is fixed, so every request reads the same bytes. The case adds one capture, thre
 instruction windows and one allocation window per build to the hosted job, with no added idle or
 hosted depth-16 runs.
 
-`post-fields`, `post-api-key` and `post-coding` are `post` as the write plan declines it: on a
-name off its list sent first, on one sent last, and on a coding offer. Each takes the ordinary
-stages on `post`'s route, so the three count what a declined `String` write pays beside `post`'s
-planned one. Each adds one capture, three depth-one instruction windows and one allocation window
-per build to the hosted job, with no added idle or hosted depth-16 runs.
+`post-fields` and `post-api-key` are `post` as the write plan declines it: on a name off its list
+sent first and on one sent last. Each takes the ordinary stages on `post`'s route. `post-coding`
+is different: the native connection notes the offer, the stages negotiate it once, and the
+planned writer applies that result without rereading the field. Each adds one capture, three
+depth-one instruction windows and one allocation window per build to the hosted job, with no
+added idle or hosted depth-16 runs.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.

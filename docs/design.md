@@ -2760,9 +2760,11 @@ rules something out.
     stages count a write against them). The text readers read the body alone, as `Json<T>` does,
     with the scope's limit; they read no field, so `Content-Type` is theirs to ignore. Admission adds
     `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
-    has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
-    `identity`: a write that offers a coding the stages can apply goes to them before its fields
-    are read, so the plan never compresses; the parser has already checked the framing. Credentials
+    has `Cookie` and `Authorization` already, and takes any `Accept-Encoding`, as the read's does:
+    the offer is negotiated once, before the plan, and the planned answer takes the winner under
+    the stages' threshold and with their `Vary`
+    ([#3571 A browser's JSON write takes every stage because it offers a coding: 24,700 instructions and 15 allocations, against 12,600 and 6 without the offer](https://github.com/corten-run/corten/issues/3571));
+    the parser has already checked the framing. Credentials
     do not make this answer personal, as they would a page's or a `Cache` answer's: none of the
     three readers can read them, and no stage answers this shape differently for them. With no CORS origins the
     same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
@@ -2817,7 +2819,22 @@ rules something out.
     write through the ordinary stages instance instead, which asks the plan without negotiating a
     coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
     count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
-    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    no cycle, time or throughput change on any path.
+
+    Until 2026-12-22 the plan declined a write that offered a coding, as every browser's `fetch`
+    does, so those writes took every stage. Counted by Request Cost's rows (callgrind medians of
+    three windows a request, rustc 1.100.1, Valgrind 3.26.0, not hosted, `b5239b7d57` against
+    `7fc75134ba`; each answer the same bytes but the page's shell key, which the build sets), with
+    the offer admitted a browser's write went from 24,718 instructions and 15 allocations to 16,676
+    and 6, and `post` with a client's offer (`post-coding`) from 16,821 and 10 to 10,426 and 5. The
+    writes that offer nothing or are declined on another name (`json-write`, its `Origin`, cookie,
+    cross-site and `X-Api-Key` rows and the other `post` rows) moved by 5 instructions at most, and
+    the read, `page`, `get`, `text`, `json` and `unstaged` rows counted beside them by 8 at most.
+    None allocates more. No cycles were read. One path loses: Corten's connection now holds such a
+    write's lines outside its map, as it does those of a write that offers nothing, so one to a
+    route with no plan fills the map, and the connection then holds no later head (below). In an
+    app with a planned write, a browser's reads behind such a write lose what holding saves them.
+    A handler neither plan can bind compiles
     neither planned future: each binding hangs on a constant of the handler's own
     (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
     planned write, and the release build of the crate's tests no longer fit the hosted runner's
@@ -2882,8 +2899,8 @@ rules something out.
     one leaves the offer to the ordinary stages, which negotiate it as they answer. A declined
     read that did read the offer hands it to the ordinary stages, not through a second lookup;
     only the planned stages hold it, so the ordinary stages' future keeps its size. An admitted
-    read takes the winning coding from it, and admission does not read the `Accept-Encoding`
-    values again.
+    read or write takes the winning coding from it, and admission does not read the
+    `Accept-Encoding` values again.
     The winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
     the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
     settles once the handler has answered, as on the ordinary path
@@ -2923,13 +2940,13 @@ rules something out.
     write) out of the request's map. It reads every line as before, with each limit, framing
     check and refusal, and classes each name, but keeps the name and where its value lies in the
     head's own bytes in a thread-local beside the note (`h1::head::Fields`), for the plan's checks
-    to read there: the host check, the write plan's same-origin check (`Fields::first`) and a
-    coded read's negotiation (`compress::negotiate_lines`). Anything else that reads the request
+    to read there: the host check, the write plan's same-origin check (`Fields::first`) and the
+    negotiation of a coding offer (`compress::negotiate_lines`). Anything else that reads the request
     finds the map filled first, with the names, values and order the connection would have given
     it, each value sharing the head's bytes as before: the router fills it before a declined
     plan's stages, another route's stages or handler, or its own answers (`Dispatch::fill`), and a
     planned write puts in only `Content-Type`, for a handler that reads its body. A head with a
-    name the note declines on (for a `POST`, a coding offered too), or with no `Host`, goes in its
+    name the note declines on, or with no `Host`, goes in its
     map before its read ends, from the lines it was read into; a connection's first head and every
     head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
     requests a plan declines does not pay to keep the lines and fill them later. A connection
@@ -2938,7 +2955,8 @@ rules something out.
     beside the note that a plan answered, and the connection keeps it as a bit in place of the
     methods it holds heads for (`h1::MIXES`), set only behind a held head, so a request behind
     an unplanned one does the work it did before and the connection is no larger. A client that
-    alternates a planned read with a page pays one fill, then has every head put in its map as it is
+    alternates a planned read with a page, or with a write to a route no plan answers, pays one fill,
+    then has every head put in its map as it is
     read, as on a service that plans nothing, while one whose requests a plan answers keeps holding
     each head behind the first. The guard that clears the note clears the lines with it. At
     `5c931ffa3b` against `2f2f139a92`, with `main` merged in, the kit's count (median of three
@@ -3312,7 +3330,8 @@ rules something out.
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice, and a page scope's
     answer's too, where no tag stage follows (below); `Cache-Control` is in those bytes as well
-    for an answer that brings its type at most, and stays in the map otherwise (below). Public
+    for an answer that brings its type at most, and stays in the map otherwise (below), and so
+    is the `Vary` compression gives such an answer. Public
     routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
@@ -3405,7 +3424,22 @@ rules something out.
     from the start, where a handler that wraps it, a middleware and compression each read it.
     `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted` has a
     middleware read, replace, remove and add each of the two lines, and an outer layer be given
-    both. The pass leaves to the stages every answer they would treat differently (one with a header that
+    both.
+    Compression then still inserted its `Vary: accept-encoding` into such an answer's map, for
+    the writer to write out again. That line is the same for each of them, and the last one a
+    stage gives. So each settled block is followed in the router's table by the same lines
+    with that one at their end, and compression, where it would insert the line, moves the
+    body's index to that block (`PolicyIndex::varied`, `compress::vary_deferred`). Whether an
+    answer has the line, and where it goes, is decided as before: a type compression leaves
+    alone and a route without compression keep the settled block, and an answer with a `Vary` of
+    its own has the coding added to that one in the map. An event stream's held answer has the line
+    inserted, which the writer puts after the block. A debug build asserts that the index moved
+    is a settled block's. Nothing that runs after compression reads an answer's `Vary` there:
+    the router's last step adds a `HEAD`'s length, a `HEAD` has no block, and a route tool's call
+    reads its route's status, type, challenges and `Retry-After`.
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
+    it in the block.
+    The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -4138,11 +4172,39 @@ rules something out.
     reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
     and tag stages do not run for it, a scope that names origins has no block, compression is given
     `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
+    measured (compression's `Vary` in the block, `bench/request-cost`, `c20f3f19c5` against
+    `9419d17454`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50944770637/job/157289159332),
+    Callgrind, median of three counts: `get` 12,127 to 11,752 instructions a request, 375 fewer,
+    `text` 385, `json` 373 and `close` 391, `get` and `text` sixteen at a time 377 and 375; the
+    largest rise in 131 rows 0.16% (`post-long-method-byte-own`, 68 more on a connection of two
+    requests), `get-browser` 18 more and `screen-json` 11; no allocation total changed in 126
+    rows, and five of six idle readings are equal, the sixth 64 bytes more over 5,000
+    connections);
+    measured (the same, a local count of one window of 1,000, `a1706e0758` against `143d508b24`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 376 fewer, `text` 385, `json` 373 and `close`,
+    median of seven, 267; `screen-json`, whose own `Vary` keeps the line in its map, 10 more; in
+    the kit's 126 cases the allocations a request the same, and every answer but for the build's
+    shell key);
+    measured (the same count of the answers the kit has no case for: the largest rise 25
+    instructions, 0.22%, a short text from an app without security headers or a default
+    `Cache-Control`, which has no block to take the line; 10 for an answer with a `Vary` of its
+    own; and 2 for a page scope's short text with gzip offered and for its long text, which is
+    compressed. The kit's `get-browser`, an API's short text with a coding offered, rises by 19,
+    the same in five counts: an API has no tag stage, so its answer reaches compression as one
+    given its scope's lines and the length of its map is read, 12 instructions in
+    `compress::finish`, where the page scope's stops at the test before; the other 6 are the
+    allocator's own periodic work, 55 calls against 53 in the 1,000 requests);
+    reasoned (nothing after `compress::finish` reads such an answer's `Vary`: the router's last
+    step adds only a `HEAD`'s length, the connection reads its `Connection`, length and framing,
+    `route_output` its status, type, challenges and `Retry-After`, and an outer layer, access
+    logging or `corten dev` turns every block off);
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
     measured (a coding offer planned in a build without `compress`, given with the admission rules
     above);
+    measured (a write that offers a coding planned, given with the write plan's counts above);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
@@ -4339,6 +4401,10 @@ rules something out.
     scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
     that says `no-transform` would have to stay in the map for compression), or if `get` saves
     fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
+    Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
+    `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
+    to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
+    `get` saves fewer than about 80 instructions a request by it (375 at `c20f3f19c5`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4356,7 +4422,19 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
+    Last checked: 2026-12-22, a write that offers a coding, at `c1a4a3c0c6`, by
+    `planned_json_write_wire_matches_the_layered_service`,
+    `planned_json_write_coding_offer_codes_a_long_answer`,
+    `planned_text_write_coding_offers_code_long_string_and_bytes_answers` and
+    `planned_write_codes_answers_failures_and_refusals_from_held_lines`, and its counts, at
+    `b5239b7d57` against `7fc75134ba` as above;
+    2026-12-21, compression's `Vary` in that block, at `c20f3f19c5` against
+    `9419d17454`: the hosted counts above, the local counts and every answer of the kit's cases
+    compared at `a1706e0758`, and
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map`,
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` and
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`;
+    2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
     against `c597889dd2`: the hosted and local counts above, and
     `a_native_api_s_policy_is_identical_with_and_without_deferral`,
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and

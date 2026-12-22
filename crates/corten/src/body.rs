@@ -69,6 +69,12 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         false
     }
 
+    /// Only a body that took its head's settled policy has one to vary.
+    #[cfg(feature = "compress-rust")]
+    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
+        None
+    }
+
     fn tunnel_commit(&self) -> Option<&TunnelCommit> {
         None
     }
@@ -190,6 +196,13 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
         }
         *slot = Some(policy);
         true
+    }
+
+    #[cfg(feature = "compress-rust")]
+    fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
+        let slot = &mut self.get_mut().1;
+        *slot = slot.map(PolicyIndex::varied);
+        *slot
     }
 
     fn for_head(self: Pin<Box<Self>>) -> Body {
@@ -459,6 +472,13 @@ impl Body {
     /// No change to a stream, incoming frame, asset or unboxed empty body.
     pub(crate) fn defer_policy(&mut self, policy: PolicyIndex) -> bool {
         self.0.as_mut().is_some_and(|body| body.as_mut().defer_policy(policy))
+    }
+
+    /// Turns the settled policy this body took into the same one with compression's `Vary`
+    /// ([`PolicyIndex::varied`]), and returns it. `None` for a body that took none.
+    #[cfg(feature = "compress-rust")]
+    pub(crate) fn vary_policy(&mut self) -> Option<PolicyIndex> {
+        self.0.as_mut()?.as_mut().vary_policy()
     }
 
     #[cfg(test)]
