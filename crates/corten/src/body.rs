@@ -196,8 +196,8 @@ impl Piece for Whole<true> {
     }
 }
 
-/// What a whole outgoing body says of its bytes: nothing, or that Corten wrote them as JSON
-/// ([`Body::json`]).
+/// What a whole outgoing body says of its bytes: nothing, or that they are JSON Corten wrote for a
+/// tool's call ([`Body::json`]).
 trait Says: Send + Unpin + 'static {
     /// The bytes may be anyone's from here on.
     #[inline]
@@ -211,17 +211,19 @@ trait Says: Send + Unpin + 'static {
 
 impl Says for () {}
 
-/// The `ToJson::__well_formed` of the type written. A route tool's call alone asks it: the answer
-/// can take a walk of the type's fields, which no other answer should pay for.
+/// One well-formed JSON value, until its bytes are handed out to change.
 #[cfg(feature = "agent")]
-impl Says for Option<fn() -> bool> {
+struct WellFormed(bool);
+
+#[cfg(feature = "agent")]
+impl Says for WellFormed {
     #[inline]
     fn unsay(&mut self) {
-        *self = None;
+        self.0 = false;
     }
 
     fn json_well_formed(&self) -> bool {
-        self.is_some_and(|well_formed| well_formed())
+        self.0
     }
 }
 
@@ -496,21 +498,19 @@ impl Body {
         Body(Some(Box::pin(piece)))
     }
 
-    /// JSON Corten's writer wrote whole, with the `__well_formed` of its type's `ToJson`, kept and
-    /// not asked here: where it says yes, a route tool's call splices the bytes in without parsing
-    /// them. A body made any other way, or whose bytes were handed out to change, is parsed.
+    /// JSON Corten's writer wrote whole for a `T`. In the answer of a route a tool's call reaches,
+    /// the body of a type whose `ToJson` promises a well-formed value (`__well_formed`) says so, and
+    /// the call splices it in without a parse; one made any other way, or whose bytes were handed
+    /// out to change, is parsed. Every other answer is the body its bytes alone make: the promise
+    /// can take a walk of the type's fields, and only a tool's call reads it.
     #[cfg(feature = "json")]
-    pub(crate) fn json(
-        bytes: impl Into<Bytes>,
-        #[cfg_attr(not(feature = "agent"), allow(unused_variables))] well_formed: fn() -> bool,
-    ) -> Self {
-        Body::whole(
-            bytes.into(),
-            #[cfg(feature = "agent")]
-            Some(well_formed),
-            #[cfg(not(feature = "agent"))]
-            (),
-        )
+    #[inline]
+    pub(crate) fn json<T: crate::json::ToJson>(bytes: impl Into<Bytes>) -> Self {
+        #[cfg(feature = "agent")]
+        if crate::client::for_tool() && T::__well_formed() {
+            return Body::whole(bytes.into(), WellFormed(true));
+        }
+        Body::whole(bytes.into(), ())
     }
 
     #[inline]

@@ -5970,7 +5970,7 @@ rules something out.
     `a2898ad280`, its three alternating callgrind pairs on `smoke.json` measured 405,875
     instructions and 108 allocations per call, against 271,694 and 90 before, an increase of
     134,180 instructions (49.39%) and 18 allocations (20.00%), with jemalloc preloaded; the
-    route tool parses the JSON answer before writing it again, while the old closure wrote the
+    route tool then parsed the JSON answer before writing it again, while the closure wrote the
     cached item directly ([Choice 95](#choice-route-tools) has what it costs since); tests compare a
     tool answer's bytes with serde's for the item, and each std type's with serde's, and check
     which outputs are parsed); reasoned (serde_json writes well-formed JSON for a `Serialize`
@@ -6010,7 +6010,8 @@ rules something out.
     `6d8947857a`; 2026-11-22, integer counts on `52b25c556` and `6b1442504`; 2026-12-16, string
     counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
     (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
-    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0).
+    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0);
+    2026-12-21, the `tool_cost` count of `items.get` as a route tool, at `a2898ad280`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -18905,11 +18906,11 @@ rules something out.
     success is read whole, as a closure tool's output is, and parsed before it is sent, since a
     middleware may have put its own bytes in it. A release build skips that parse for one body:
     JSON Corten's own writer wrote, for a type whose `ToJson` promises a well-formed value
-    (`__well_formed`). That body keeps the function that says so beside its bytes (`Body::json`),
-    and drops it when anything takes the bytes to change them; a body a middleware made, replaced
-    or wrapped has none. The call alone asks it, as the answer can take a walk of the type's
-    fields, which no other JSON answer pays for. A screen's document is always parsed, to take out
-    its `data`. Of the route's headers only
+    (`__well_formed`). While the call polls its route the thread says so (`client::for_tool`), and
+    `Json` then asks the type and has the body say yes (`Body::json`), until anything takes its
+    bytes to change them; a body a middleware made, replaced or wrapped says no, and so does one
+    made on another thread or kept (`Public`). The answer to any other request is the body it was
+    before, its type not asked. A screen's document is always parsed, to take out its `data`. Of the route's headers only
     `Content-Type`, `WWW-Authenticate` and a 429's or 503's `Retry-After` are read; a `Set-Cookie`
     is dropped, since an MCP client is not the browser the route sets it for and the endpoint's
     answer would scope it to the endpoint's path, so an action whose result is a cookie (signing
@@ -18964,8 +18965,9 @@ rules something out.
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; splicing a
     route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
-    bytes need not be (what the body keeps is about its own bytes); asking whether the type does as
-    each answer is made, which cost every `Json<T>` route the walk (below); a route's 401 as the
+    bytes need not be (what the body says is of its own bytes); asking the type for every answer,
+    whose walk of its fields every `Json<T>` route paid, or keeping the function that answers in
+    every JSON body, 8 bytes more in each (both below); a route's 401 as the
     endpoint's 401 on an endpoint that found the caller, even without `error="invalid_token"`, which sends a client to authorize again, then to the same
     refusal; keeping a route's own `resource_metadata` in the endpoint's 401, which names another
     resource's metadata, which the client refuses;

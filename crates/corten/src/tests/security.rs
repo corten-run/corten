@@ -2521,7 +2521,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     // is known as JSON no more, and the policy stays.
     #[cfg(feature = "agent")]
     {
-        let mut json = Body::json("{}", || true);
+        let mut json = in_a_tool_s_call(|| Body::json::<u8>("1"));
         assert!(json.json_well_formed() && json.policy().is_none());
         #[cfg(feature = "compress-rust")]
         assert!(json.vary_policy().is_none());
