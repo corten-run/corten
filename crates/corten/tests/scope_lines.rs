@@ -861,8 +861,10 @@ async fn a_page_that_sets_a_cookie_is_private_whoever_writes_its_scopes_lines() 
                             assert!(lines(head, cdn).is_empty(), "{said}: {head}");
                         }
                         // The block's place: after each line of the page's own and before the
-                        // `Cache-Control` the stages add, where the page brought none.
-                        let own = ["public", "s-maxage", "no-store"].iter().any(|says| format!("{path}{query}").contains(says));
+                        // `Cache-Control` the stages add. A page that brought a line about caching
+                        // takes no block, and has its `Cache-Control` where that line leaves it.
+                        let caching = ["public", "s-maxage", "no-store", "cdn", "surrogate"];
+                        let own = caching.iter().any(|says| format!("{path}{query}").contains(says));
                         let at = |name: &str| head.rfind(&format!("\r\n{name}: ")).unwrap();
                         assert!(at("set-cookie") < at("content-security-policy"), "{said}: {head}");
                         assert!(own || at("content-security-policy") < at("cache-control"), "{said}: {head}");
