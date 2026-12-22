@@ -2664,10 +2664,11 @@ changed in place, its cookie taken off included) sends it the same way, though t
 request read no caller. For consistency, Corten also keeps the in-process mark on an already
 unshareable failure when its request was marked personal, and on an early HTML refusal when
 rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
-date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
-answer that middleware makes in place of a relayed answer, or one that nothing
-made personal, keeps what it writes. An answer relayed over HTTP carries only its
-headers. A `no-store` on it goes out
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. When the
+relayed answer is a failure and the relaying app's error page takes its place (or the PWA's offline
+page does), that page is sent the same way too, whatever it says of caching itself. An answer that
+middleware makes in place of a relayed answer, or one that nothing made personal, keeps what it
+writes. An answer relayed over HTTP carries only its headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
 error page, the error page for a failure Corten made rather than a handler, and a refusal or the router's own

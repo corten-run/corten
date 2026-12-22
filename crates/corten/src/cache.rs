@@ -663,8 +663,9 @@ fn settle_typed_no_store(res: &mut Response, seen: Seen, typed: Typed, drew_key:
 /// [`Unshared`] does: another Corten app whose staged middleware relays it inline, as it is or
 /// changed in place (its cookie taken off included), settles it as personal too ([`settle`]),
 /// though that app's own request read no caller, so a middleware there cannot give it a CDN's
-/// lifetime. An answer made in its place is its own, and an answer nothing made personal is not
-/// marked. Only in process: an app that relays it over HTTP sees its headers alone.
+/// lifetime. The answer Corten makes in its place there (the error page, for a failure) takes the
+/// mark ([`Marks`]); one a middleware makes in its place is its own, and an answer nothing made
+/// personal is not marked. Only in process: an app that relays it over HTTP sees its headers alone.
 #[derive(Clone, Copy)]
 pub(crate) struct Personal;
 
@@ -772,34 +773,50 @@ pub(crate) fn unshared_in_place_of(answer: &http::Extensions, mut failed: Respon
 }
 
 /// What an answer's replacement keeps of it, read from the answer it replaces: that it is no
-/// handler's own ([`Unshared`]) and that it is a [`crate::NoStore`] answer. The error page in a
-/// failure's place, the plain text in a failed error page's, and a debug build's diagnostic in an
-/// answer's each read them with [`Marks::of`] and put them on what they send ([`Marks::put`]), so
-/// [`settle`] holds the replacement to what held the answer, whatever a middleware made of its
-/// headers.
-#[derive(Clone, Copy)]
+/// handler's own ([`Unshared`]), that it is a [`crate::NoStore`] answer, and that it is one
+/// visitor's ([`Personal`]) or drew a form's new submit key ([`Unrepeatable`]), as another Corten
+/// app this one relays inline marked it. The error page in a failure's place, the plain text in a
+/// failed error page's, and a debug build's diagnostic in an answer's each read them with
+/// [`Marks::of`] and put them on what they send ([`Marks::put`]), so [`settle`] holds the
+/// replacement to what held the answer, whatever a middleware made of its headers. A replacement
+/// has no key of the answer's, but what is sent for a request that drew one is settled alike
+/// whether this app drew it (its signal says so, `middleware::Keyed`) or one it relays.
+#[derive(Clone, Copy, Default)]
 #[must_use = "put the marks on the answer that replaces the one they were read from"]
 pub(crate) struct Marks {
     pub(crate) unshared: bool,
     pub(crate) no_store: bool,
+    pub(crate) personal: bool,
+    pub(crate) keyed: bool,
 }
 
 impl Marks {
-    /// The marks of the answer whose extensions are `answer`.
+    /// The marks of the answer whose extensions are `answer`. One that is [`Unshared`] is not
+    /// looked up for what makes it a visitor's: that mark alone keeps it from every shared cache.
     #[inline]
     pub(crate) fn of(answer: &http::Extensions) -> Self {
+        let unshared = answer.get::<Unshared>().is_some();
         Marks {
-            unshared: answer.get::<Unshared>().is_some(),
+            unshared,
             no_store: answer.get::<Typed>().is_some_and(|typed| typed.no_store),
+            personal: !unshared && answer.get::<Personal>().is_some(),
+            keyed: !unshared && answer.get::<Unrepeatable>().is_some(),
         }
     }
 
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
-    /// and a `NoStore` one's storage restriction and mark, not its compression policy.
+    /// [`Personal`], [`Unrepeatable`], and a `NoStore` one's storage restriction and mark, not its
+    /// compression policy.
     #[inline]
     pub(crate) fn put(self, res: &mut Response) {
         if self.unshared {
             res.extensions_mut().insert(Unshared);
+        }
+        if self.personal {
+            res.extensions_mut().insert(Personal);
+        }
+        if self.keyed {
+            unrepeatable(res);
         }
         if self.no_store {
             Cache::no_store().apply(res);
@@ -874,7 +891,7 @@ fn unread(mut parts: http::response::Parts) -> Response {
     // stream), and this answer replaces a body that was never the app's to hand over whole.
     let mut res = Response::from_parts(parts, Body::received(bytes::Bytes::new()));
     drop_cdn_caching(res.headers_mut());
-    Marks { unshared: true, no_store: true }.put(&mut res);
+    Marks { unshared: true, no_store: true, ..Marks::default() }.put(&mut res);
     res
 }
 
@@ -935,7 +952,8 @@ pub(crate) fn unrepeatable(res: &mut Response) {
 /// the answer alone. The route's answer, with the mark, marks the signal the stages hold as it
 /// comes back past the app's middleware (`middleware::Keyed`, on whatever thread polled it), which
 /// they read before [`settle`]: so a middleware that rebuilds the response, and the request it
-/// gives `next` too, does not take the mark away.
+/// gives `next` too, does not take the mark away. The error page in place of a relayed failure that
+/// has the mark takes it too ([`Marks`]), though it holds no such value.
 #[derive(Clone, Copy)]
 pub(crate) struct Unrepeatable;
 
