@@ -2520,6 +2520,56 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     // An answer with its type alone takes the block its `Cache-Control` ends.
     let block = policies.get(original);
     assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
+    // Compression's `Vary` turns it into the same lines with that one after them, in the same box.
+    #[cfg(feature = "compress-rust")]
+    {
+        let before = std::ptr::from_ref(first.held().unwrap());
+        let varied = first.vary_policy().unwrap();
+        assert_eq!((first.policy(), std::ptr::from_ref(first.held().unwrap())), (Some(varied), before));
+        assert_eq!(policies.get(varied).as_bytes(), [block.as_bytes(), b"vary: accept-encoding\r\n"].concat());
+        assert!(policies.get(varied).settled());
+        for mut none in [Body::empty(), Body::from("no policy"), Body::received("incoming".into())] {
+            assert!(none.vary_policy().is_none() && none.policy().is_none());
+        }
+    }
+}
+
+/// Compression names the coding in the block an answer that brought its type at most left its
+/// scope's lines to, and nowhere in its map. It names it in the map of an answer with a `Vary` of
+/// its own, after that one, and of an event stream, and nowhere for a type it leaves alone or a
+/// route without it. The bytes each is sent as are compared below
+/// (`a_native_api_s_policy_is_identical_with_and_without_deferral`,
+/// `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`).
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map() {
+    let router = lines_app(crate::security::Policy::new(), false).access_log(false).build_router(true);
+    const CACHE: &[u8] = b"\r\ncache-control: private, no-cache\r\n";
+    const VARIED: &[u8] = b"\r\ncache-control: private, no-cache\r\nvary: accept-encoding\r\n";
+    for (path, end, in_map) in [
+        ("/closed/text", Some(VARIED), 0),
+        ("/closed/long", Some(VARIED), 0),
+        ("/closed/untyped-buffer", Some(CACHE), 0),
+        ("/closed/png", Some(CACHE), 0),
+        ("/closed/uncoded", Some(CACHE), 0),
+        ("/closed/events-held", Some(CACHE), 1),
+        ("/closed/vary", None, 2),
+        ("/a/text", Some(VARIED), 0),
+        ("/a/json", Some(VARIED), 0),
+        ("/a/png", Some(CACHE), 0),
+        ("/a/vary", None, 2),
+    ] {
+        let req = Request::get(path).header(header::HOST, "localhost").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        let block = router.wire_policy(res.body().policy().expect("a deferred answer"));
+        assert_eq!(block.settled(), end.is_some(), "{path}");
+        assert!(
+            end.is_none_or(|end| block.as_bytes().ends_with(end)),
+            "{path}: {block}",
+            block = block.as_bytes().escape_ascii()
+        );
+        assert_eq!(res.headers().get_all(header::VARY).iter().count(), in_map, "{path}: {:?}", res.headers());
+    }
 }
 
 /// Edits an answer's own `Content-Type` or `Cache-Control` as the request asks (`x-edit`), and

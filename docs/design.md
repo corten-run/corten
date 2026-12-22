@@ -3312,7 +3312,8 @@ rules something out.
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice, and a page scope's
     answer's too, where no tag stage follows (below); `Cache-Control` is in those bytes as well
-    for an answer that brings its type at most, and stays in the map otherwise (below). Public
+    for an answer that brings its type at most, and stays in the map otherwise (below), and so
+    is the `Vary` compression gives such an answer. Public
     routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
@@ -3405,7 +3406,22 @@ rules something out.
     from the start, where a handler that wraps it, a middleware and compression each read it.
     `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted` has a
     middleware read, replace, remove and add each of the two lines, and an outer layer be given
-    both. The pass leaves to the stages every answer they would treat differently (one with a header that
+    both.
+    Compression then still inserted its `Vary: accept-encoding` into such an answer's map, for
+    the writer to write out again. That line is the same for each of them, and the last one a
+    stage gives. So each settled block is followed in the router's table by the same lines
+    with that one at their end, and compression, where it would insert the line, moves the
+    body's index to that block (`PolicyIndex::varied`, `compress::vary_deferred`). Whether an
+    answer has the line, and where it goes, is decided as before: a type compression leaves
+    alone and a route without compression keep the settled block, and an answer with a `Vary` of
+    its own has the coding added to that one in the map. An event stream's held answer has the line
+    inserted, which the writer puts after the block. A debug build asserts that the index moved
+    is a settled block's. Nothing that runs after compression reads an answer's `Vary` there:
+    the router's last step adds a `HEAD`'s length, a `HEAD` has no block, and a route tool's call
+    reads its route's status, type, challenges and `Retry-After`.
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map` holds which answers have
+    it in the block.
+    The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -4138,6 +4154,33 @@ rules something out.
     reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
     and tag stages do not run for it, a scope that names origins has no block, compression is given
     `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
+    measured (compression's `Vary` in the block, `bench/request-cost`, `c20f3f19c5` against
+    `9419d17454`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50944770637/job/157289159332),
+    Callgrind, median of three counts: `get` 12,127 to 11,752 instructions a request, 375 fewer,
+    `text` 385, `json` 373 and `close` 391, `get` and `text` sixteen at a time 377 and 375; the
+    largest rise in 131 rows 0.16% (`post-long-method-byte-own`, 68 more on a connection of two
+    requests), `get-browser` 18 more and `screen-json` 11; no allocation total changed in 126
+    rows, and five of six idle readings are equal, the sixth 64 bytes more over 5,000
+    connections);
+    measured (the same, a local count of one window of 1,000, `a1706e0758` against `143d508b24`,
+    Callgrind 3.26.0, native HTTP/1.1: `get` 376 fewer, `text` 385, `json` 373 and `close`,
+    median of seven, 267; `screen-json`, whose own `Vary` keeps the line in its map, 10 more; in
+    the kit's 126 cases the allocations a request the same, and every answer but for the build's
+    shell key);
+    measured (the same count of the answers the kit has no case for: the largest rise 25
+    instructions, 0.22%, a short text from an app without security headers or a default
+    `Cache-Control`, which has no block to take the line; 10 for an answer with a `Vary` of its
+    own; and 2 for a page scope's short text with gzip offered and for its long text, which is
+    compressed. The kit's `get-browser`, an API's short text with a coding offered, rises by 19,
+    the same in five counts: an API has no tag stage, so its answer reaches compression as one
+    given its scope's lines and the length of its map is read, 12 instructions in
+    `compress::finish`, where the page scope's stops at the test before; the other 6 are the
+    allocator's own periodic work, 55 calls against 53 in the 1,000 requests);
+    reasoned (nothing after `compress::finish` reads such an answer's `Vary`: the router's last
+    step adds only a `HEAD`'s length, the connection reads its `Connection`, length and framing,
+    `route_output` its status, type, challenges and `Retry-After`, and an outer layer, access
+    logging or `corten dev` turns every block off);
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
@@ -4339,6 +4382,10 @@ rules something out.
     scope's, if a scope can set a `Cache-Control` of its own (`Wire::of` asserts it cannot: one
     that says `no-transform` would have to stay in the map for compression), or if `get` saves
     fewer than about 80 instructions a request by it (309 at `ed6b20cebf`, Stands on).
+    Revisit compression's `Vary` in that block if anything after `compress::finish` comes to read
+    `Vary` from such an answer's map or to add a line that belongs before it, if compression comes
+    to give a buffered answer another line or value (`Wire::of` holds the one it gives), or if
+    `get` saves fewer than about 80 instructions a request by it (375 at `c20f3f19c5`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4356,7 +4403,13 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
+    Last checked: 2026-12-21, compression's `Vary` in that block, at `c20f3f19c5` against
+    `9419d17454`: the hosted counts above, the local counts and every answer of the kit's cases
+    compared at `a1706e0758`, and
+    `compression_s_vary_is_in_a_staged_answer_s_block_and_not_its_map`,
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` and
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block`;
+    2026-12-21, an answer's `Cache-Control` in its scope's block, at `ed6b20cebf`
     against `c597889dd2`: the hosted and local counts above, and
     `a_native_api_s_policy_is_identical_with_and_without_deferral`,
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
@@ -18943,8 +18996,15 @@ rules something out.
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`, fails on `326691ad30`
     (run there with the mark's column taken out of what its middleware records, as that commit
     has no `ToolCall`): the app's middleware saw `POST /derived/mcp` twice and never the routes'
-    `GET /derived/items/1` or `DELETE /derived-api/things/2`. That cost is followed in
-    [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
+    `GET /derived/items/1` or `DELETE /derived-api/things/2`. A middleware that only adds headers
+    to its answer decides nothing for the call, and the tool's result takes nothing of them, so it
+    may pass a marked call on, as `ToolCall` says
+    ([#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547)).
+    With the six-header middleware doing so (`MCP_CDN=passed`), at `289563bd2b` on 2026-12-21, a
+    `GET`'s call is 44,946.8 instructions and 71 allocations against 50,656.2 and 78 without, and a
+    JSON `POST`'s 50,125.6 and 86 against 55,838.0 and 93 (medians of three counts, within 1.1):
+    5,709.4 and 5,712.4 fewer, and the 7 allocations of its second run. Corten cannot do this for
+    the app: it cannot tell a middleware that only adds headers from one that decides.
     An endpoint without a route tool, which main has, is of the kind whose cycles CONTRIBUTING asks
     for, since no case of the Request Cost kit sends an MCP message, and so are the `POST`s above
     that carry the way to copy a connection's value: by the maintainer's rule that a tiny change in
@@ -18986,7 +19046,9 @@ rules something out.
     per-call idempotency key or a status-specific error the table cannot say; a plan should answer
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
     unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
-    a middleware needs more than the mark to tell a tool's call from its MCP request; or a route
+    a middleware needs more than the mark to tell a tool's call from its MCP request; a tool's result
+    takes a header of its route's answer that it drops now (then a middleware that adds it must run);
+    or a route
     tool's call costs more over a closure tool's than measured above.
 
     Last checked: 2026-12-22, at `9419d17454`, the route-tool tests in
@@ -18995,6 +19057,7 @@ rules something out.
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,
     `a_limit_that_skips_a_tool_call_counts_each_call_once`,
     `a_limit_of_one_place_that_admits_a_tool_call_answers_it`,
+    `a_middleware_that_only_adds_headers_may_pass_a_route_tool_s_call_on`,
     `a_per_route_limit_counts_and_refuses_a_route_tool_s_call`,
     `an_endpoint_that_refuses_a_bad_token_answers_it_with_its_own_401`,
     `a_header_the_endpoint_s_middleware_adds_does_not_reach_the_route`,
