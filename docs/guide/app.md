@@ -5136,9 +5136,11 @@ failure still reaches the client. The ones that described the old body (`Content
 wins, except where the failure names `private` or `no-store`: in its `Cache-Control` or a [CDN caching
 header](#caching), on any line and however a cache could find it (`private="set-cookie"`, and a
 `private` beside `public`, included). Whoever wrote that said no shared cache may keep the failure,
-so the error page goes out `private, no-cache`, or `private, no-store` where either of them names
-that, whatever the page says of caching itself (a lifetime for the browser alone, as in
-`private, max-age=60`, goes too), with no CDN caching header, the page's own or a middleware's. A
+so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime
+for the browser alone, as in `private, max-age=60`, goes too), with no CDN caching header, the
+page's own or a middleware's. It is `private, no-store` where the failure's `Cache-Control` or the
+page's names `no-store`; a CDN caching header speaks to shared caches alone, so a
+`CDN-Cache-Control: no-store` that a middleware writes on everything leaves the browser's out. A
 failure another Corten app sent, relayed inline, usually names `private`: that app's default does.
 Only those two words carry over: a failure's `no-cache`, `max-age=0` or `s-maxage=0` says nothing of
 the page, so an error page that sets a lifetime of its own is kept for that long.

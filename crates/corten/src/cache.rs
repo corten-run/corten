@@ -1306,13 +1306,17 @@ pub(crate) fn mentions_private(line: &[u8]) -> bool {
 /// Whether a failed answer's headers keep the page in its place out of every shared cache, and then
 /// whether out of the browser's too: its `Cache-Control`, or a caching header a CDN reads first
 /// ([`CDN_CACHING`]), names `private` or `no-store` on any of its lines, however a reader could find
-/// it (`private="set-cookie"` and a `private` beside `public` included).
+/// it (`private="set-cookie"` and a `private` beside `public` included). A CDN's header speaks to
+/// shared caches alone, so only a `no-store` in `Cache-Control` is the browser's too.
 pub(crate) fn kept_from_shared(headers: &HeaderMap) -> Option<bool> {
     let (mut private, mut no_store) = (false, false);
     for (name, line) in headers {
-        if *name == header::CACHE_CONTROL || CDN_CACHING.contains(&name.as_str()) {
-            no_store |= mentions_no_store(line.as_bytes());
-            private |= mentions_private(line.as_bytes());
+        let line = line.as_bytes();
+        if *name == header::CACHE_CONTROL {
+            no_store |= mentions_no_store(line);
+            private |= mentions_private(line);
+        } else if CDN_CACHING.contains(&name.as_str()) {
+            private |= mentions_no_store(line) || mentions_private(line);
         }
     }
     (private || no_store).then_some(no_store)
