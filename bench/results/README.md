@@ -8,8 +8,7 @@ native verdicts; publication does not requalify a run.
 The host line includes the guest CPU model and architecture. The same size and region can
 land on different CPUs. The remote job records these fields when it logs the Node version
 and returns them with its exit status. Marketplace and Client Heavy also record a CPU
-model in their results, and the Live groups record the architecture in their plans.
-The first pass's plan must match the group and commit and start within the guest run. The publisher
+model in their results. The publisher
 uses those observations, never its own machine. Node's `x64` and `arm64` appear as `x86_64`
 and `aarch64`. Missing, conflicting or unrecognized values appear as `unknown`, including
 when regenerating older reports.

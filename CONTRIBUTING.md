@@ -29,7 +29,7 @@ skills/corten/     The agent skill for building apps on Corten
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
 bench/catalog/       Optional locale-neutral record detail and JSON diagnostic, with a separate baseline
-bench/live/          One price feed pushed to many clients in the same frameworks
+bench/live/          Live updates to 10,000 clients in six frameworks, and the recovery journeys' apps
 bench/nodelay/       A burst of small live events through nginx, with and without TCP_NODELAY
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
@@ -788,10 +788,8 @@ publication, not collection, validation, or any other benchmark's publishing pro
 
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
 `bench/fullstack` ignores historical packed archives but not loose counter output.
-The standalone round packer is retired. `bench/live` and
-`bench/recoverable-live` ignore the gzip files `parity.mjs` writes under their `results/`,
-leaving its `coverage.json`, `plan.json` and other JSON visible. Catalog and Marketplace ignore
-their results directories. An output path given explicitly is used as given.
+The standalone round packer is retired. Catalog, Marketplace, Live Delivery and Recoverable Live
+ignore their results directories. An output path given explicitly is used as given.
 
 `npm run check` runs `scripts/bench-size.mjs`, which keeps raw data out of what a pull request
 merges. It does not publish, fetch or verify an archive.

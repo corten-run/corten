@@ -6,8 +6,8 @@ import {
 
 // Synthetic application observations for unit tests, NOT framework adapters or qualification.
 const fixture = () => createLiveWorkload({ seed: 17, rowCount: 3, eventCount: 9 });
-const settingsFor = (scenario = "normal", group = "recoverable-live", slowOutcome = "resnapshot") => ({
-  group, scenario, slowOutcome, queueLimit: 2, historyLimit: 8,
+const settingsFor = (scenario = "normal", slowOutcome = "resnapshot") => ({
+  group: "recoverable-live", scenario, slowOutcome, queueLimit: 2, historyLimit: 8,
   maxRecoveryMs: 100, maxCleanupMs: 20, cleanupObservationMs: 5, maxSlowMs: 50, maxPublishLagMs: 5,
 });
 
@@ -98,15 +98,13 @@ test("versioned deterministic keyed fixture includes deletion, reinsertion, vers
   assert.notEqual(w.initial[0].priceCents, -1, "snapshots do not mutate workload");
 });
 
-test("normal delivery requires equal initial work, all visible effects and observed cleanup in both groups", () => {
-  for (const group of Object.keys(liveContracts)) {
-    const j = journey(settingsFor("normal", group)), before = structuredClone(j);
-    const result = validate(j);
-    assert.equal(result.through, 9); assert.equal(result.appliedEffects, 9);
-    assert.equal(result.coveredBySnapshot, 0); assert.equal(result.duplicatesSuppressed, 1);
-    assert.deepEqual(result.initialWork, { reads: 1, rows: 3 }); assert.deepEqual(j, before);
-    assert.ok(result.initialStateMs >= 0 && result.steadyStateMs > 0);
-  }
+test("normal delivery requires equal initial work, all visible effects and observed cleanup", () => {
+  const j = journey(settingsFor("normal")), before = structuredClone(j);
+  const result = validate(j);
+  assert.equal(result.through, 9); assert.equal(result.appliedEffects, 9);
+  assert.equal(result.coveredBySnapshot, 0); assert.equal(result.duplicatesSuppressed, 1);
+  assert.deepEqual(result.initialWork, { reads: 1, rows: 3 }); assert.deepEqual(j, before);
+  assert.ok(result.initialStateMs >= 0 && result.steadyStateMs > 0);
 });
 
 for (const scenario of ["disconnect", "missed-updates", "gap"]) {
@@ -123,8 +121,8 @@ for (const scenario of ["disconnect", "missed-updates", "gap"]) {
 
 test("expired cursor resnapshots and both explicit bounded slow-reader outcomes recover", () => {
   assert.deepEqual(validate(journey(settingsFor("expired-cursor"))).recoveryStrategies, ["resnapshot"]);
-  for (const group of Object.keys(liveContracts)) for (const outcome of ["disconnect", "resnapshot"]) {
-    const result = validate(journey(settingsFor("slow-reader", group, outcome)));
+  for (const outcome of ["disconnect", "resnapshot"]) {
+    const result = validate(journey(settingsFor("slow-reader", outcome)));
     assert.equal(result.through, 9); assert.equal(result.appliedEffects + result.coveredBySnapshot, 9);
   }
 });
@@ -293,7 +291,7 @@ test("invalid versions, missing reviewed settings and mutated fixtures fail clos
     (j) => { j.workload.schema = "live-keyed-state/v0"; },
     (j) => { j.workload.events[0].row.quantity += 1; },
     (j) => { j.capture.schema = "old-transport-messages"; },
-    (j) => { j.capture.contract = liveContracts["live-delivery"]; },
+    (j) => { j.capture.contract = "live-delivery/v1"; },
     (j) => { j.settings.group = "distributed-durability"; },
     (j) => { j.settings.scenario = "process-restart"; },
     (j) => { delete j.settings.historyLimit; },

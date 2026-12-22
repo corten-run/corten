@@ -1,25 +1,16 @@
-# Native live application ports
+# Recoverable Live application ports
 
-Use `node bench/remote.mjs --group live-delivery` or
-`node bench/remote.mjs --group recoverable-live`. Both groups build every
-selected application and use the native-feed profile: 1,044 events and
-queue/history limits of 1,024/1,025. The history budget includes Corten's
-transient insert-before-evict entry; its steady replay retains 1,024.
-The driver measures an app only after it passes every required journey.
-It then measures 60 native publications at 20/s
-to 1, 2 and 4 real browser clients on the SAME native instance, with raw wire,
-visible-frame opportunities and cgroup CPU/memory counters. Support up to 16
-independent native readers; aggregate pending queue entries must not exceed
-reader count times the configured per-reader limit. These are bounded local
-observations, not saturation or comparative rankings. No failed admission is timed.
+What an app under `apps/` must provide for [Recoverable Live](../recoverable-live/README.md)'s
+browser journeys. Each runs the native-feed profile: 1,044 events and queue/history limits of
+1,024/1,025. The history budget includes Corten's transient insert-before-evict entry; its
+steady replay retains 1,024. [Live Delivery](README.md)'s load test does not use this interface.
 
-Each directory is independently owned and built. Phoenix, Rails, Laravel, Drogon,
-Leptos and Topcoat can be implemented independently of Corten and one another. Do
+Each directory is independently owned and built. Do
 not edit another app, the registry, or the shared oracle to make a port pass.
 
 Read `native.mjs` (deployment registration), `parity.mjs` (browser driver and raw
 evidence verification), and the independent
-`apps/aspnet`, `apps/express`, and `apps/gin` implementations. The application trace
+`apps/aspnet` implementation. The application trace
 contract is documented in `../workloads/live.mjs`; that module is an OFFLINE oracle,
 not application code. No app may import it to manufacture state or observations.
 
@@ -46,7 +37,7 @@ not application code. No app may import it to manufacture state or observations.
   `liveApp.publishBatch(events)` with one acknowledgement barrier, recording each
   actual write acknowledgement/resources before releasing queued native effects.
   This avoids 1,025-plus network round trips merely constructing a recovery fault;
-  it does not reduce native writes, change 10-second gates or batch measurements.
+  it does not reduce native writes or change the 10-second gates.
 - `POST /parity/control` accepts `{action:"hold"}`, `{action:"drop",seq}`, and
   `{action:"duplicate"}`. Hold the actual native server consumer until overflow;
   drop one actual delivery to exercise a gap; repeat one actual wire delivery.
@@ -99,33 +90,11 @@ publication acknowledgements before application effects (the existing clients us
 an acknowledgement barrier, retaining actual receive times separately). After
 detach, the runner publishes a cleanup probe and observes unchanged DOM/effects
 and zero owned resources for at least 150 ms after its acknowledgement, aligning
-each reader's `performance.timeOrigin`. All qualification scenarios and measured
-levels must retain the same complete build/container/topology provenance.
+each reader's `performance.timeOrigin`. All of an app's journeys
+must retain the same complete build/container/topology provenance.
 Disconnect, missed-updates and expired-cursor journeys require exactly 1, 3 and
 historyLimit+2 native writes while disconnected, respectively, and a native cursor
 acknowledgement consistent with the observed resume. Negative controls retain the
 exact distinct malformed requests, not merely repeated HTTP 400 responses.
 A passing subset does not qualify the full registry.
 Missing ports stay visible; no transport-only placeholders count as implemented.
-
-## Measurement receipts
-
-`native-live-fanout/v4` artifacts retain CDP target/context receipts and native
-transport request IDs for each independent reader. They bind kernel observations
-to exact container/image/PID/started-at/port inspection receipts and unique measured
-intervals; raw host resource requests/responses to attached/delivered/released
-counters; and host RPC intervals to actual browser publication starts using both
-time origins. Clock rounding allowance is 2 ms, not a relaxed offered-rate gate.
-The first zero-resource observation and cleanup probe acknowledgement must each
-meet the 5-second detach deadline; the 150-ms post-ack observation is additional.
-EventSource frames must match a retained CDP `Network.requestWillBeSent` GET and
-WebSocket frames a retained `Network.webSocketCreated`, on the inspected HTTP/WS
-origin. No browser request/response may borrow another instance's origin.
-Every resource observation/acknowledgement must obey reader, queue/history and
-peak bounds, with monotone peaks and no resurrection after post-detach zero.
-Publication acknowledgements count all attached readers. Every sampled paint
-must follow the observed application state, which must follow the event's
-recorded native arrival (`receivedAt`, required), with distinct ordered frame callbacks. No event, including a duplicate, may be
-processed after the detach record; equal timestamps do not erase record order.
-Reusing another build, container, reader or measured interval is rejected.
-The runner supplies these receipts; app ports must not manufacture them.

@@ -10,8 +10,7 @@ const nodeStages = (file) => [...source(file).matchAll(/^FROM (node:\S+)/gm)].ma
 
 test("CI and refreshed application stages use the verified Node runtime", () => {
   assert.equal(source(".node-version").trim(), "26.15.0");
-  for (const file of ["bench/fullstack/apps/express/Dockerfile", "bench/live/apps/express/Dockerfile",
-    "bench/live/apps/laravel/Dockerfile"]) {
+  for (const file of ["bench/fullstack/apps/express/Dockerfile", "bench/live/apps/laravel/Dockerfile"]) {
     assert.deepEqual(nodeStages(file), [trixie], file);
   }
 });
