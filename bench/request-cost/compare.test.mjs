@@ -963,32 +963,34 @@ test("release comparisons normalize only build markers proved by each side's pag
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser"]) {
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser"]) {
         const file = join(paths[side], "answers", `${name}.http`);
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
         const head = raw.latin1Slice(0, end);
-        const coded = name === "page-browser";
+        const coded = name === "page-browser" || name === "page-caller-browser";
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
         const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
         const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
         const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
         const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${body}`;
+        // A revalidated page has the same two lines and no document.
+        const sent = name === "page-304-browser" ? "" : body;
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
         writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
       }
     }
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.equal(report.importMap, undefined);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
