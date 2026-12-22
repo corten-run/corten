@@ -4320,6 +4320,224 @@ async fn another_app_s_unstaged_answer_that_sets_a_cookie_stays_personal_without
     );
 }
 
+/// Another Corten app's routes that fail as the query says ([`AnyFailure`]): each but the last is
+/// one visitor's for a reason of its own (it read a caller, in middleware as [`CdnWrites`] does; it
+/// sets a cookie; it is a `Public` answer to a request with credentials; it drew a form's new
+/// submit key), and the last is no one's.
+#[crate::routes]
+mod failing_url {
+    #[route("/caller", get = fails, without(error_pages))]
+    pub struct ByCaller;
+    #[route("/cookie", get = fails_with_a_cookie, without(error_pages))]
+    pub struct ByCookie;
+    #[route("/public", get = fails_marked_public, without(error_pages))]
+    pub struct ByCredentials;
+    #[route("/key", get = fails_with_a_key, without(error_pages))]
+    pub struct ByKey;
+    #[route("/nobody", get = fails, without(error_pages))]
+    pub struct NoOnes;
+}
+
+/// The ways a failure can be made that the error page replaces, as [`failing_url`]'s queries.
+const FAILURES: [&str; 4] = ["empty", "text", "error", "status"];
+
+/// A `404` as `uri`'s query says: with no body, as plain text, or an [`Error`] with a message or
+/// with its status alone.
+struct AnyFailure(crate::response::Response);
+
+impl AnyFailure {
+    fn of(uri: &http::Uri) -> Self {
+        let status = StatusCode::NOT_FOUND;
+        let mut res = match uri.query() {
+            Some("empty") => status.into_response(),
+            Some("text") => (status, "for ann").into_response(),
+            Some("error") => Error::new("for ann").with_status(status).into_response(),
+            Some("status") => Error::status(status).into_response(),
+            other => panic!("{other:?}"),
+        };
+        res.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+        AnyFailure(res)
+    }
+}
+
+impl IntoResponse for AnyFailure {
+    fn into_response(self) -> crate::response::Response {
+        self.0
+    }
+}
+
+impl crate::answer::Answer for AnyFailure {
+    const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    const KEEPS_STAGES: bool = false;
+    type Inputs = crate::answer::AnyInputs;
+    type Rows = crate::answer::NotAFeed;
+    type Kind = crate::answer::AnyAnswer;
+}
+
+async fn fails(uri: http::Uri) -> AnyFailure {
+    AnyFailure::of(&uri)
+}
+
+async fn fails_with_a_cookie(uri: http::Uri) -> AnyFailure {
+    AnyFailure(([(header::SET_COOKIE, "session=ann")], AnyFailure::of(&uri)).into_response())
+}
+
+async fn fails_marked_public(uri: http::Uri) -> AnyFailure {
+    AnyFailure((Cache::public(Duration::from_secs(60)), AnyFailure::of(&uri)).into_response())
+}
+
+async fn fails_with_a_key(uri: http::Uri) -> AnyFailure {
+    let _ = crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html();
+    AnyFailure::of(&uri)
+}
+
+/// The app whose failures [`FailsAsAnother`] relays.
+pub(super) fn failing_app() -> Router {
+    App::new(failing_url::router()).middleware(CdnWrites).router()
+}
+
+/// `other`'s failure for `req`, whose `x-fails` names the route that makes it, without the cookie it
+/// sets. The caller or the credentials that make it one visitor's are on the request to `other`
+/// alone, so nothing but the answer's own mark says so here.
+fn failure_of(other: &Router, req: &Request) -> impl std::future::Future<Output = Response> + Send + use<> {
+    let uri = req.headers()["x-fails"].to_str().unwrap();
+    let mut asked = Request::builder().method(req.method().clone()).uri(uri);
+    if uri.starts_with("/caller") {
+        asked = asked.header("viewer", "ann");
+    } else if uri.starts_with("/public") {
+        asked = asked.header(header::COOKIE, "session=ann");
+    }
+    let answer = other.clone().oneshot(asked.body(Body::empty()).unwrap());
+    async move {
+        let mut res = answer.await.unwrap();
+        res.headers_mut().remove(header::SET_COOKIE);
+        res
+    }
+}
+
+/// Staged middleware that answers with another Corten app's failure ([`failure_of`]), but for a
+/// request to `/handler`, whose route relays it itself.
+pub(super) struct FailsAsAnother(pub(super) Router);
+
+impl crate::Middleware for FailsAsAnother {
+    async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+        if req.uri().path() == "/handler" {
+            return next.run(req).await;
+        }
+        let answer = failure_of(&self.0, &req);
+        drop(req);
+        answer.await
+    }
+}
+
+/// An error page whose own `Cache-Control` is the state's.
+async fn error_page_that_says(
+    _: Failure,
+    req: Req,
+    crate::extract::State(says): crate::extract::State<Option<&'static str>>,
+) -> HtmlResult {
+    req.test_page("Sorry", html! { <p>"sorry"</p> }).map(|mut page| {
+        if let Some(says) = says {
+            page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+        }
+        page
+    })
+}
+
+/// Another Corten app's failure that is one visitor's, relayed inline by a staged middleware or a
+/// route's handler, is that visitor's too once the relaying app's error page takes its place: the
+/// page (or the PWA's offline page, a `200`) goes out `private`, whatever it says of caching itself
+/// and with no default `Cache-Control` too, with none of the caching headers a CDN reads first,
+/// which a middleware wrote on the failure. In place of one that drew a form's new submit key it has
+/// no lifetime of its own either, as when no app relays it. A third app that relays the page inline
+/// settles it the same way. The page in place of a failure nothing made personal keeps what it says
+/// and what the middleware wrote (the controls).
+#[tokio::test]
+async fn the_error_page_in_place_of_another_app_s_personal_failure_is_not_shared() {
+    let other = failing_app();
+    let mut wrong = Vec::new();
+    for says in [None, Some("public, max-age=60"), Some("private, max-age=60"), Some("no-store")] {
+        for opted_out in [false, true] {
+            let policy = || match opted_out {
+                true => crate::security::Policy::new().without_default_cache_control(),
+                false => crate::security::Policy::new(),
+            };
+            let theirs = other.clone();
+            let handler = get(move |req: Request| failure_of(&theirs, &req));
+            let router = App::new(Routes::from(Table::new().route("/handler", handler)))
+                .policy(policy())
+                .pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+                .error_page(error_page_that_says, says)
+                .middleware((CdnRecaches(None), FailsAsAnother(other.clone())))
+                .router();
+            let third = App::new(Routes::from(Table::new()))
+                .policy(policy())
+                .middleware((CdnRecaches(says), RelaysAnotherApp(router.clone())))
+                .router();
+            for (at, from) in ["/", "/handler", "/offline"]
+                .into_iter()
+                .flat_map(|at| ["/caller", "/cookie", "/public", "/key", "/nobody"].map(|from| (at, from)))
+            {
+                for asked in [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")] {
+                    for got in error_pages_open_to_a_cache(&router, at, from, asked, says, opted_out).await {
+                        wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}: {got}"));
+                    }
+                    // The page's own answer to a `HEAD` has no body, so the third app draws its page
+                    // in place of it, which keeps its `no-store` and nothing else it said.
+                    let says = says.filter(|says| asked.0 == "GET" || *says == "no-store");
+                    for got in error_pages_open_to_a_cache(&third, at, from, asked, says, opted_out).await {
+                        wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}, relayed again: {got}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "error pages in place of another app's failures, open to a cache: {wrong:#?}");
+}
+
+/// What is wrong with the error page `router` sends at `at` in place of each kind of failure
+/// ([`FAILURES`]) that `from`, a route of [`failing_url`]'s, makes, when the page's own
+/// `Cache-Control` is `says`: one visitor's kept from every shared cache, no one's sent as it was.
+async fn error_pages_open_to_a_cache(
+    router: &Router,
+    at: &str,
+    from: &str,
+    (method, name, value): (&str, &str, &str),
+    says: Option<&str>,
+    opted_out: bool,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for kind in FAILURES {
+        let fails = format!("{from}?{kind}");
+        let req = Request::builder().method(method).uri(at).header("x-fails", &fails).header(name, value);
+        let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let status = if at == "/offline" && method == "GET" { StatusCode::OK } else { StatusCode::NOT_FOUND };
+        assert_eq!(parts.status, status, "{method} {at} {fails}");
+        assert!(method == "HEAD" || body.contains("sorry"), "{method} {at} {fails}: the error page: {body}");
+        assert!(!body.contains("for ann"), "{method} {at} {fails}: none of the failure's text: {body}");
+        assert_eq!(parts.headers["x-request-id"], "7", "{method} {at} {fails}: the failure's own header");
+        let cache = parts.headers.get(header::CACHE_CONTROL).map(|cache| cache.to_str().unwrap());
+        if from == "/nobody" {
+            let sent = says.or((!opted_out).then_some("private, no-cache"));
+            let kept = |name: &&str| parts.headers.get(*name).is_some_and(|value| value == "public, max-age=60");
+            if cache != sent || !CDN_OVERRIDES.iter().all(kept) {
+                wrong.push(format!("{fails}: nothing made it personal, and it was sent {:?}", parts.headers));
+            }
+        } else if cache.is_none() {
+            wrong.push(format!("{fails}: no Cache-Control"));
+        } else {
+            let sent = match says {
+                Some("no-store") => "private, no-store",
+                // The browser's own lifetime is no shared cache's.
+                Some("private, max-age=60") if from != "/key" => "private, max-age=60",
+                _ => "private, no-cache",
+            };
+            wrong.extend(kept_from_cdns(&parts.headers, sent).into_iter().map(|got| format!("{fails}: {got}")));
+        }
+    }
+    wrong
+}
 /// Staged middleware that answers with a typed refusal turned into a `200`, made before the request's
 /// stages ran (when the app was built, held here) or, with `x-spawned`, on another thread.
 struct AnswersAMadeRefusal(std::sync::Mutex<Vec<crate::response::Response>>);
