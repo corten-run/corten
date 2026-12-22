@@ -251,6 +251,9 @@ jobs:
         # Fail on Cargo's unused dependency lints too, without adding lint keys the MSRV doesn't know.
         env:
           CARGO_BUILD_WARNINGS: deny
+      # Check the published crate's default feature set on its own, including its test targets.
+      - name: Clippy corten-run with default features
+        run: cargo clippy --locked -p corten-run --all-targets -- -D warnings
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"

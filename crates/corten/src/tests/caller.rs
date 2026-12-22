@@ -536,9 +536,11 @@ async fn a_caller_type_over_another_shares_its_lookup() {
 }
 
 /// A key check that says why it refused, and locks out a client with too many failed attempts.
+#[cfg(feature = "json")]
 #[derive(Clone, Hash, Debug)]
 struct Keyed;
 
+#[cfg(feature = "json")]
 impl<S: Sync> crate::Identify<S> for Keyed {
     async fn identify(parts: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
         match parts.headers.get("authorization").map(|v| v.as_bytes()) {
@@ -550,6 +552,7 @@ impl<S: Sync> crate::Identify<S> for Keyed {
     }
 }
 
+#[cfg(feature = "json")]
 #[derive(crate::Route)]
 #[route("/api/keyed")]
 struct ApiKeyed;
@@ -592,6 +595,7 @@ async fn a_refusal_tells_the_client_why_and_when_to_try_again() {
     assert_eq!(body, r#"{"type":"error","error":{"code":429,"message":"Too many failed attempts; try again later"}}"#);
 }
 
+#[cfg(feature = "json")]
 #[derive(crate::Route)]
 #[route("/api/refuses")]
 struct ApiRefuses;

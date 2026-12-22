@@ -7195,8 +7195,10 @@ async fn corten_dev_says_whether_a_public_answer_is_kept_and_why_not() {
 }
 
 /// A body of a known size that fails when read.
+#[cfg(feature = "log")]
 struct Failing(u64);
 
+#[cfg(feature = "log")]
 impl http_body::Body for Failing {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
@@ -7601,6 +7603,7 @@ const UNREAD: &str = "is Public, and its body, of a known size, failed as corten
 
 /// A body of a known size: `piece`, then `piece` again once `wait` ends, or, if `signal` is
 /// given, `piece` while it has not ended and a failure once it has.
+#[cfg(feature = "log")]
 struct Late {
     piece: Option<bytes::Bytes>,
     rest: u8,
@@ -7608,6 +7611,7 @@ struct Late {
     signal: Option<crate::Signal>,
 }
 
+#[cfg(feature = "log")]
 impl http_body::Body for Late {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
