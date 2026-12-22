@@ -571,14 +571,18 @@ export async function backToLink(swaps, browser, noSwaps) {
  * Back and forward go to where each page was left, with a shorter page between them that was left
  * at its top or scrolled (Firefox and Chromium each restore one of these wrong on their own,
  * #3577), and leave the scroll to a page that keeps its own.
- * @param {boolean} swaps @param {import("@playwright/test").Browser} browser
+ * @param {import("@playwright/test").Browser} browser
  */
-async function placesLeft(swaps, browser) {
+async function placesLeft(browser) {
   const name = "back and forward return to the place each page was left, a shorter page between them";
   await reportChecksAfter((record) => withPage(browser, name, async (page) => {
     await page.setViewportSize({ width: 360, height: 200 });
     await page.goto(`${base}/news`);
-    await page.evaluate(() => void (/** @type {any} */ (window).__marker = 1));
+    // Without the Navigation API each page is a full load, whose place is the browser's to restore.
+    const swaps = await page.evaluate(() => {
+      /** @type {any} */ (window).__marker = 1;
+      return "navigation" in window;
+    });
     /** Scrolls the page to `y` as far as it goes, and lets the browser note it. @param {number} y */
     const leaveAt = async (y) => {
       const at = await page.evaluate(async (y) => {
@@ -615,7 +619,7 @@ async function placesLeft(swaps, browser) {
 
 export async function history(swaps, browser, noSwaps, errors) {
   await detachedScreens(browser);
-  await placesLeft(swaps, browser);
+  await placesLeft(browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the
   // browser does without the script; the page is still drawn again from the server.
   if (swaps) {
