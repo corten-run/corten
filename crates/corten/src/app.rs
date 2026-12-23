@@ -2484,8 +2484,9 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
-        let untimed = table.named().filter(|(_, words)| words.has(crate::stage::Words::DEADLINE));
-        shared.untimed = untimed.map(|(path, _)| path.to_owned()).collect();
+        let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
+        shared.untimed = saying(crate::stage::Words::DEADLINE);
+        shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {

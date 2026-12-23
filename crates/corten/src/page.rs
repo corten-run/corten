@@ -1919,6 +1919,10 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// The routes that say `without(allowed_origins)`: a protocol switch's origin is checked where
+    /// its handler takes it, after the stages, so it finds here that its API's origins are not its
+    /// route's ([`crate::upgrade::Upgrade`]).
+    pub own_origin: Box<[String]>,
     /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
     /// apart from the stages, so it finds its route's deadline here and in `scopes`.
     pub untimed: Box<[String]>,
@@ -2194,6 +2198,7 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            own_origin: Box::default(),
             untimed: Box::default(),
         }
     }

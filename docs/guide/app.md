@@ -2429,7 +2429,8 @@ it alone measured fewer cycles a request than the same route keeping it
 4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
    route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
    the route's 405), so only a page of the app's own origin, or a client that is not a browser,
-   reads it. Such a route can take the API's planned read
+   reads it. The WebSocket it answers opens for those and for the sites `Policy::allow_origin`
+   names, not for the API's. Such a route can take the API's planned read
    ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
    otherwise gives none of its routes.
 
