@@ -16420,20 +16420,26 @@ rules something out.
 
 95. <a id="choice-route-tools"></a>**A route can be an MCP tool, and a call to it is a request to the route through the app's own routes and stages.**
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
-    (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint;
-    a route with a `get` and a write (a form's page and its submit) makes its tool of the write.
+    (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint.
+    A route with a `get` and a write (a form's page and its submit) may name the write with
+    `tool = "name"` and the read with `tool(get) = "name"`; one call adds both. The read's input is
+    the route's complete path and query, including optional query parameters, and has no body. Its
+    output is the `get` handler's data-client answer, named by `data = T` or `tool_output(get) = T`.
+    A route with only a `get` uses `tool = "name"`, not `tool(get)`, so one route does not say one
+    thing twice.
     A write's tool is marked `idempotentHint` by the rule `Tools::tool` follows: when its input
     requires a `SubmitKey`, or when the route says `tool(idempotent) = "name"`, a write a repeated
     call leaves as one would. The input is the route's path and query parameters (a
     `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]` family, whose names
     are data, is left out) with each field's doc comment, then the fields of the handler's last
     argument, a `Json<T>` or a `Form<T>`, or nothing more for a handler whose arguments read no
-    body (`Params`, a `Caller`, `State`, `Req`). The write of a route that also has a `get`
+    body (`Params`, a `Caller`, `State`, `Req`). The read has no body. The write of a route that also has a `get`
     leaves out a query parameter a request may leave out: it says what the page shows (card-market's
     `offers`), which would be an argument that does nothing, and a write's own option belongs in
     its body, where every client's submit carries it. One the route requires stays, since a request
     without it is refused. The tool's description is the route's doc comment, or
-    `tool_description = ".."` where that describes the page. The output is what the handler answers a data
+    `tool_description = ".."` where that describes the write. A read beside a write uses the route
+    comment unless `tool_description(get) = ".."` gives it its own description. The output is what the handler answers a data
     client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`, each
     also inside `Public` or `NoStore`. Only `Req::patch_or_with_data`, whose page, patch and data
     sides are each written (its data side a `Screen<T>` from `req.screen`), makes a `Mixed<T>`
@@ -16753,7 +16759,8 @@ rules something out.
     a middleware needs more than the mark to tell a tool's call from its MCP request; a tool's result
     takes a header of its route's answer that it drops now (then a middleware that adds it must run);
     or a route
-    tool's call costs more over a closure tool's than measured above.
+    tool's call costs more over a closure tool's than measured above; or a route needs a body or a
+    second read direction that this `GET`-only read tool cannot express.
 
     Last checked: 2026-12-22, at `446be34a89`, which types' answers a release build parses, flattened
     fields included ([Choice 38](#choice-json-derives)); 2026-12-22, at `717941ed2a`, the counts of
@@ -16784,7 +16791,8 @@ rules something out.
     loop inserts and of an app with a layer; 2026-12-21, the
     counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
-    `fef01d5a32`.
+    `fef01d5a32`; 2026-12-23, the paired read and write route tools, their schemas, GET and POST
+    dispatch, optional query handling and method middleware refusal, at `a7e74747a0`.
 
 96. <a id="choice-patch-address"></a>**A patch never changes the address; the app does, from the part the patch draws.**
     A GET `data-patch` filter whose part is the page at another address puts that address in the
