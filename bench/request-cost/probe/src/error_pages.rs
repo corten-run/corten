@@ -1,4 +1,5 @@
 use corten::prelude::*;
+use corten::http::IntoResponse;
 use tower::ServiceExt;
 
 #[corten::routes]
@@ -36,7 +37,7 @@ async fn failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-async fn private_failure() -> corten::http::Response {
+async fn private_failure() -> PrivateFailure {
     PrivateFailure((
         corten::http::StatusCode::INTERNAL_SERVER_ERROR,
         [(corten::http::header::CACHE_CONTROL, "private")],
