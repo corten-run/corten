@@ -1866,11 +1866,14 @@ impl Again {
     }
 
     /// [`Again::given`] for a handler that gave no answer at all, a panic or a passed deadline:
-    /// for this request alone, since the failure is the app's and not one it answered with.
+    /// for this request alone, since the failure is the app's and not one it answered with. It has
+    /// a `NoStore` answer's mark, as an error page in such an answer's place has
+    /// ([`crate::cache::Marks`]), so it leaves as `private, no-store` whatever caching headers a
+    /// middleware writes on it.
     fn alone(&self, why: &dyn std::fmt::Display) -> Option<Response> {
         let mut res = self.given(why)?;
-        res.headers_mut().insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
         crate::cache::drop_cdn_caching(res.headers_mut());
+        crate::cache::Marks { no_store: true, ..Default::default() }.put(&mut res);
         Some(res)
     }
 

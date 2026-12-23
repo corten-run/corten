@@ -2976,8 +2976,9 @@ it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to 
 - After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
   answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
   that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
-  with none of the caching headers a CDN reads first. A failure in your own middleware is sent as
-  the failure it is. A handler's failure is also sent as it is once another request has made the
+  with none of the caching headers a CDN reads first, whatever a middleware writes on it. A failure
+  in your own middleware is sent as the failure it is. A handler's failure is also sent as it is
+  once another request has made the
   page again and ended the old answer; if the new page was kept, the next request is given it. Where
   a middleware polls the rest of the request in a `FuturesUnordered`, a passed deadline is answered
   `503` even within the window, since the deadline cannot reach the handler through it.

@@ -8607,6 +8607,38 @@ async fn a_kept_page_stands_in_for_a_failure_within_stale_if_error() {
     assert_eq!(age_of(&fetch(&router, "GET", "/?late", &[]).await.1), Some(0), "and kept");
 }
 
+/// The kept page given for a handler that panicked or passed its deadline is for that request alone,
+/// whatever a middleware then makes of its caching headers; one given for a failure the handler
+/// answered with keeps what the middleware wrote, as the handler's answer would.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_given_for_a_panic_is_never_shared_whatever_a_middleware_writes() {
+    struct Shares;
+    impl crate::Middleware for Shares {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=600"));
+            res
+        }
+    }
+    let steps = Steps::new();
+    let routes = steps.routes(|page| page.stale_if_error(Duration::from_secs(60)));
+    let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(300)).middleware(Shares).router();
+    let (_, _, made) = fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (own, cdn) = ("public, max-age=600", Some("max-age=600"));
+    for (failure, says, cdn) in
+        [(Does::Fails, own, cdn), (Does::Panics, "private, no-store", None), (Does::Waits, "private, no-store", None)]
+    {
+        steps.then(failure);
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert!(status == StatusCode::OK && age_of(&headers).is_some() && body == made, "{failure:?}: {headers:?}");
+        let said =
+            (headers[header::CACHE_CONTROL].to_str().unwrap(), headers.get("cdn-cache-control").map(|v| v.to_str().unwrap()));
+        assert_eq!(said, (says, cdn), "{failure:?}");
+    }
+}
+
 /// A failure that drew a key for its request, as its answer's own mark says, or that read who asks
 /// is that request's: the kept page does not take its place, and stays for the next plain failure.
 #[tokio::test(start_paused = true)]
