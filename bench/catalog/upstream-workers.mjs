@@ -101,9 +101,10 @@ export async function startWorkers(catalogServer) {
   });
   process.on("disconnect", () => { observe.stop(); server.close(); server.closeAllConnections(); process.exit(pending.size ? 1 : 0); });
   server.on("error", fatal);
-  // The coordinator accepts the real port and hands each connection over. This listener gets none;
-  // without one, Node never starts the check behind this server's request and header timeouts.
-  server.listen({ port: 0, host: "127.0.0.1", exclusive: true }, () => process.send({ type: "listening", identity: id }));
+  // The coordinator accepts connections and hands them over, so this server never listens. Node
+  // starts the check behind its request and header timeouts on this event.
+  server.emit("listening");
+  process.send({ type: "listening", identity: id });
 }
 
 function coordinator() {
