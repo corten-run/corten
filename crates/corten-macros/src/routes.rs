@@ -1884,16 +1884,16 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
         let writes: Vec<_> = serves.handlers.iter().filter(|(method, _)| method.to_string() != "get").collect();
         if let Some((_, at, _)) = &serves.tool {
             if writes.len() > 1 {
-                return err(at, "a route tool calls one handler: give a route with several writes no tool, or split it");
+                return err(*at, "a route tool calls one handler: give a route with several writes no tool, or split it");
             }
             if writes.len() == 1 {
                 if serves.tool_output.is_none() {
-                    return err(at, "a route tool that writes names its output: tool_output = T");
+                    return err(*at, "a route tool that writes names its output: tool_output = T");
                 }
             } else if !serves.handlers.iter().any(|(method, _)| method.to_string() == "get") {
-                return err(at, "a route tool calls the route's get or its one write, and this route has neither");
+                return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
             } else if serves.data.is_none() && serves.tool_output.is_none() {
-                return err(at, "a get route tool names its output: data = T, or tool_output = T");
+                return err(*at, "a get route tool names its output: data = T, or tool_output = T");
             }
         }
         if let Some((_, at)) = &serves.read_tool {
