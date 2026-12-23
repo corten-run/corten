@@ -2811,7 +2811,7 @@ or `no-store` on a failure also holds for [the error page in its place](#error-p
 so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
 stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
-`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
+`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. A `Public` text or JSON answer whose handler reads `req.mode` does not name the headers that choose it, as a page does: have a middleware add `Vary: corten, accept`. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
 `NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
@@ -2969,8 +2969,8 @@ it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to 
 - Within `.stale_while_revalidate(..)` a request is given the kept answer at once, and the handler
   makes it again in the background, once at a time for each copy. That run has the request as your
   middleware left it, on a `Signal` of its own, and your middleware does not run for it, so a
-  handler that reads a task-local your middleware sets should not use this directive. It ends at
-  the route's deadline, at the window's end, at shutdown or when the copy leaves the store,
+  task-local your middleware sets is not there for the handler. It ends at the route's deadline,
+  at the window's end, at shutdown or when the copy leaves the store,
   whichever is first. When it fails, the kept answer stays, and the next run for that copy starts a
   second later at the earliest.
 - After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
@@ -2998,6 +2998,11 @@ coding's bytes are made once and stay with the page. On the catalog benchmark's 
 `Public` for a minute, a kept page took 14.5% fewer CPU cycles a request where nothing is compressed
 and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 ([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
+
+What a middleware does to the answer after the handler is for that request alone: a `private` it
+writes there does not keep the page out of the store, so an answer that is one visitor's must not
+be `Public`. A task-local your middleware sets is not part of what a page is kept for, so what a
+`Public` handler reads from one is given to everyone.
 
 A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
 request rules, for pages, JSON, text and files. Its handler does not run on a hit. It sends
