@@ -725,7 +725,7 @@ test("each idle feed waits after writing, reads FIN and closes before descriptor
   const finished = "SYSCALL[7,1](1) ... [async] --> Success(0x8)";
   const later = (/** @type {string[]} */ ...rows) => [...head, parked, ...rows, write(), park, wake, park, wake, eof, close];
   await checkFeedClose(later(finished), 37, 1);
-  for (const rows of [[], [finished.replace("(1)", "(999)")], [finished.replace("7,1", "7,2")], [finished.replace("0x8", "0x4")]]) {
+  for (const rows of [[], [finished.replace("(1)", "(999)")], [finished.replace("7,1", "7,2")], [finished.replace("0x8", "0x4")], [notify.replace("sys_write", "sys_read")]]) {
     await assert.rejects(checkFeedClose(later(...rows), 37, 1), /idle feed/);
   }
   // A second write that is not the answer's fails, whichever call makes it.

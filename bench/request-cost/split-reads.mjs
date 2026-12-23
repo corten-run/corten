@@ -170,10 +170,11 @@ function feedTrace(requestBytes) {
       const bytes = read(line);
       received += bytes;
       if (close.wakePending) {
-        if (line.startsWith(close.wakePending + " ") && /-->/.test(line)) {
+        if (/^SYSCALL\[\d+,1\]\(\d+\) sys_/.test(line)) fail(); // The thread went on without its result.
+        if (line.startsWith(close.wakePending + " ")) {
           if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
           close.wakePending = undefined;
-        } else if (/^SYSCALL\[\d+,1\]\(\d+\) sys_/.test(line)) fail(); // The thread went on without its result.
+        }
       }
       const polled = /^SYSCALL\[\d+,1\]\(\d+\) sys_epoll_p?wait\s*\(\s*(\d+)\s*,/.exec(line);
       if (polled) reactor = Number(polled[1]);
