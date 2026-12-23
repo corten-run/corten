@@ -437,7 +437,8 @@ impl<'c, K> Call<'c, K> {
         self
     }
 
-    /// Opens a server-sent event stream. `next` waits five seconds by default; use
+    /// Opens a server-sent event stream, asking for one as a browser's `EventSource` does unless
+    /// the test set an `Accept`. `next` waits five seconds by default; use
     /// [`LiveStream::timeout`] to choose another limit.
     ///
     /// ```no_run
@@ -447,7 +448,10 @@ impl<'c, K> Call<'c, K> {
     /// assert_eq!(event.name(), "message");
     /// # }
     /// ```
-    pub async fn stream(self) -> LiveStream {
+    pub async fn stream(mut self) -> LiveStream {
+        if matches!(self.mode, Mode::Document) {
+            self.headers.entry(header::ACCEPT).or_insert(HeaderValue::from_static("text/event-stream"));
+        }
         let res = self.response().await;
         assert!(
             is_stream(&res),
@@ -622,6 +626,8 @@ impl LiveStream {
 
     async fn read(&mut self) -> Option<LiveEvent> {
         while self.parser.events.is_empty() && !self.body_ended {
+            // A body that is always ready still lets the timeout run.
+            tokio::task::coop::consume_budget().await;
             match self.body.next().await {
                 Some(Ok(bytes)) => self.parser.read(&bytes, false),
                 Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
@@ -1022,6 +1028,7 @@ mod tests {
                 "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r",
                 "\nid: cursor-8\ndata: next\n\n",
                 "data: cleared\n\nid:\ndata: no cursor\n\n",
+                "data: unfinished\n",
             ]
             .into_iter()
             .map(String::from)
@@ -1044,7 +1051,52 @@ mod tests {
         let event = stream.next().await.expect("the event after clearing the cursor");
         assert_eq!(event.id(), None);
         assert_eq!(event.text(), "no cursor");
-        assert!(stream.next().await.is_none(), "a finite stream reports its end");
+        assert!(stream.next().await.is_none(), "a finite stream reports its end, and an unfinished event is none");
+    }
+
+    #[test]
+    fn a_character_split_between_chunks_is_read_whole() {
+        let mut parser = Parser::default();
+        for byte in "event: prix\ndata: 5 \u{20ac}\n\n".as_bytes() {
+            parser.read(&[*byte], false);
+        }
+        let event = parser.events.pop_front().unwrap();
+        assert_eq!((event.name(), event.text()), ("prix", "5 \u{20ac}"));
+    }
+
+    /// One address that answers with a page or a stream by what the request accepts.
+    #[tokio::test]
+    async fn a_stream_is_asked_for_as_a_browser_asks() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|headers: HeaderMap| async move {
+                let accept = headers[header::ACCEPT].to_str().unwrap().to_owned();
+                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new().data(accept)]))
+            }),
+        );
+        let app = App::new(Routes::from(routes)).test();
+        let to = local("/events");
+        assert_eq!(app.get(&to).stream().await.next().await.unwrap().text(), "text/event-stream");
+        let chosen = app.get(&to).header(header::ACCEPT, "text/event-stream, text/html");
+        assert_eq!(chosen.stream().await.next().await.unwrap().text(), "text/event-stream, text/html");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream .next() timed out")]
+    async fn a_stream_of_comments_that_never_waits_still_times_out() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::repeat_with(|| Ok::<_, Infallible>(Bytes::from_static(b":\n\n")));
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
+            }),
+        );
+        let app = App::new(Routes::from(routes)).test();
+        let mut stream = app.get(&local("/events")).stream().await.timeout(Duration::from_millis(50));
+        let _ = stream.next().await;
     }
 
     #[tokio::test]

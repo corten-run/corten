@@ -1256,8 +1256,8 @@ assert!(event.text().contains("Hello"));
 `next()` waits five seconds for an event, or what `.timeout(duration)` says, and gives `None` when
 the stream ended. One that times out, breaks or is not an event stream fails the test and says why.
 The wait follows Tokio's clock, so under `#[tokio::test(start_paused = true)]` it takes no time.
-An event's `name()` is its type, and `json()` reads data that is JSON. Dropping `live` closes the
-stream, as leaving the page does. To connect again as a browser does, send the last id:
+An event's `name()` is its type, and with the `json` feature `json()` reads data that is JSON.
+Dropping `live` closes the stream, as leaving the page does. To connect again as a browser does, send the last id:
 `.header(HeaderName::from_static("last-event-id"), "1")`.
 
 The test client starts none of the app's tasks, so a test of a task runs its function itself with
