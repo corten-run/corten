@@ -1,4 +1,3 @@
-use corten::http::IntoResponse;
 use corten::prelude::*;
 use tower_service::Service;
 
@@ -18,6 +17,9 @@ mod outer {
 mod inner {
     #[route("/failure", get = crate::error_pages::inner_failure, without(error_pages))]
     pub struct Failure;
+
+    #[route("/private", get = crate::error_pages::inner_failure, without(error_pages))]
+    pub struct Private;
 }
 
 #[derive(Clone, Hash)]
@@ -37,12 +39,8 @@ async fn failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-async fn private_failure() -> PrivateFailure {
-    PrivateFailure((
-        corten::http::StatusCode::INTERNAL_SERVER_ERROR,
-        [(corten::http::header::CACHE_CONTROL, "private")],
-        "failed",
-    ).into_response())
+async fn private_failure(req: corten::http::Request) -> PrivateFailure {
+    call_inner(req, "/private", false).await
 }
 
 async fn inner_failure() -> Result<&'static str, corten::Error> {
@@ -50,9 +48,15 @@ async fn inner_failure() -> Result<&'static str, corten::Error> {
 }
 
 async fn relayed_failure(req: corten::http::Request) -> PrivateFailure {
+    call_inner(req, "/failure", true).await
+}
+
+async fn call_inner(req: corten::http::Request, path: &'static str, visitor: bool) -> PrivateFailure {
     let (mut parts, body) = req.into_parts();
-    parts.uri = "/failure".parse().unwrap();
-    parts.headers.insert("x-probe-visitor", corten::http::HeaderValue::from_static("one"));
+    parts.uri = path.parse().unwrap();
+    if visitor {
+        parts.headers.insert("x-probe-visitor", corten::http::HeaderValue::from_static("one"));
+    }
     let mut inner = inner_router().clone();
     std::future::poll_fn(|cx| inner.poll_ready(cx)).await.unwrap();
     PrivateFailure(inner.call(corten::http::Request::from_parts(parts, body)).await.unwrap())
@@ -83,6 +87,19 @@ impl Middleware for MarkVisitor {
     }
 }
 
+struct InnerFailureHeaders;
+
+impl Middleware for InnerFailureHeaders {
+    async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
+        let private = req.uri().path() == "/private";
+        let mut response = next.run(req).await;
+        if private {
+            response.headers_mut().insert(corten::http::header::CACHE_CONTROL, corten::http::HeaderValue::from_static("private"));
+        }
+        response
+    }
+}
+
 struct PrivateFailure(corten::http::Response);
 
 impl corten::http::IntoResponse for PrivateFailure {
@@ -102,7 +119,7 @@ impl corten::Answer for PrivateFailure {
 
 fn inner_router() -> &'static corten::Router {
     static INNER: std::sync::OnceLock<corten::Router> = std::sync::OnceLock::new();
-    INNER.get_or_init(|| App::new(inner::router()).middleware(MarkVisitor).router())
+    INNER.get_or_init(|| App::new(inner::router()).middleware((MarkVisitor, InnerFailureHeaders)).router())
 }
 
 pub fn app() -> App {
