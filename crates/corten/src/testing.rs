@@ -777,9 +777,7 @@ mod tests {
         let routes = crate::router::Table::new().route(
             "/events",
             crate::router::get(|| async {
-                let body = futures_util::stream::once(async {
-                    Ok::<_, Infallible>(Bytes::from_static(b"data: \xff\n\n"))
-                });
+                let body = futures_util::stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b"data: \xff\n\n")) });
                 crate::http::Response::builder()
                     .header(header::CONTENT_TYPE, "text/event-stream")
                     .body(Body::from_stream(body))
