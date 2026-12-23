@@ -34,16 +34,16 @@ const dependencyKinds = ["dependencies", "optionalDependencies", "peerDependenci
 // New observations require source review; this is not a network latest resolver.
 const observedAt = "2026-12-14T15:22:07.376Z";
 const reviewedSolid2 = Object.freeze({
-  metadata: "7741e372f237f67b81a7174ec4ab879f5053a41a6159c0eaa046d573294b08d8",
-  observedAt: "2026-12-14T15:22:07.358Z",
+  metadata: "38d598ea9f7a484115eb299a85ac409bd95937a2c5088b9002468e8869a08f2c",
+  observedAt: "2026-12-23T10:34:14.121Z",
   version: solidCompilerVersion,
 });
 const solid2Roots = Object.freeze(["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"]);
 // Transitive executable runtime of the Solid 2 adapter, not a new latest target.
 const solidSignals = {
-  version: "2.0.5",
-  resolved: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.5.tgz",
-  integrity: "sha512-oiqlo1pQYs6YjXqmdHv7Iw8K8LPUeez0JHrLCViZg7JfPGyF+0yTjPLoI9tsW6GIla6dPwFuVX+1ChSWpuGugQ==",
+  version: "2.0.6",
+  resolved: "https://registry.npmjs.org/@solidjs/signals/-/signals-2.0.6.tgz",
+  integrity: "sha512-AY8ZIcCPLAuS0MBX0QhDUtZmrah6rvfqIoUYoepDhugQG2IcCJ/qLpmwl+6uilF9K6Rn4ZT1OMqtq1ucgqJ2Dg==",
 };
 // Exact primary response identities, not eligible verdicts. Below we also parse
 // their bytes and recompute targets, dependency paths and native-consumer scope.
@@ -54,14 +54,14 @@ const reviewedRegistry = Object.freeze({
   "react": ["19.3.1", "ecf8c02b9096a7813842d87fae50a707a8809c5c3d0ec6b359ac51d40188ff6f"],
   "react-dom": ["19.3.1", "2d72d7d33a8b0fea5614e1b415d06470877efa8eebbdf638cee04e5b83c2c7a5"],
   "remix": ["3.4.0", "780d6858ff8b09575c82c95e79c5a7d82c2d1cee4f4dbeed97e9f95cfe039075"],
-  "solid-js": ["2.0.5", "161043dd62a01d68d4648b20da3f20ec73956ccb83edf708c525e47d9a743e5d"],
+  "solid-js": ["2.0.6", "769d2e2f1f66340956830b104b83a03086e6a2e3ed59293562f0bb61b22f0386", "2026-12-23T10:34:14.121Z"],
   // These framework responses were rechecked after the original batch. Bind their exact response times.
   "svelte": ["5.62.0", "e863a1e9ad1fadf4ba86c730cdb1d0fe9b3e728b821d120011b2c256713fea02", "2026-12-22T14:06:23.000Z"],
   "vue": ["3.5.48", "225e7b2b7149d877ba2d3787411599b0cc913d512f3f991ef572e26a63d3e42a", "2026-12-22T14:09:39.000Z"],
   "@vue/compiler-sfc": ["3.5.48", "2f24b63b3254a4540dc29f580e02da6e6ed6185fd76f8c7f8d900c8c16417981", "2026-12-22T14:09:39.000Z"],
   "@babel/parser": ["8.1.7", "f28d0d823c1f6a05e99b9adebb0ac89bdc22822382d59f1abb00031b99795cca"],
   "babel-plugin-jsx-dom-expressions": ["0.40.14", "5b401b6520332ddd9fac5dc2d285e31d8bffa6d14b2c6e02dbf81e5174ce3ed5"],
-  "@solidjs/web": ["2.0.5", "75678fc504965724c4fd53d210f4882fa1b867aa800c8b4b4efa99bf2af9176c"],
+  "@solidjs/web": ["2.0.6", "afa5333f94f03493db16a55af273d6ee9066aac5fc35438696b2e7fb0a7f3da6", "2026-12-23T10:34:14.121Z"],
   "@remix-run/test": ["1.2.1", "8fde009da5fa564ed6dce0fa21b54d4f5249059c5a27b3079a4545778daf04bf"],
 });
 // Reviewed version response at https://registry.npmjs.org/esbuild/0.27.2.

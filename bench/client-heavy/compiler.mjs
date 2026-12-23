@@ -6,30 +6,30 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, posix, win32, resolve } from "node:path";
 
-export const solidCompilerVersion = "2.0.4";
+export const solidCompilerVersion = "2.0.5";
 const compilerPackage = "@solidjs/compiler";
 const entry = `${compilerPackage}/index.js`;
 const entrySha256 = "5322fd7863ab1e4805583f912b7092d949f5a93ed66bdb974ec803bea9582c7d";
 // SHA-256 of package.json extracted from the integrity-verified npm archives.
 // esbuild doesn't include these resolution and tree-shaking inputs in its metafile.
 const manifests = {
-  "solid-js/package.json": "255f32289ee07734f601f84fead577b079e3234961e8e4f3f84ecf7ffb4c84f1",
-  "@solidjs/web/package.json": "b203d947b23dff98ac0f398358c774568484854fbcb5647a2e44d5e385360b8b",
-  "@solidjs/signals/package.json": "0a8704c3403c7ae87c735eb8d9f5934c23ac11e9bf2b8596810076e5513dc698",
-  [`${compilerPackage}/package.json`]: "7cd82571cd19553ef7f31aceb8a9ae3aab893a647481d7a73cd1254a3d1e05fb",
-  "@solidjs/compiler-darwin-arm64/package.json": "e686574ce25fedd820045537a54fa21de5c974bee314fea5bd566d9100d719e0",
-  "@solidjs/compiler-darwin-x64/package.json": "41e53cda20c79512bf01b0117f0ee1c9517c807e17615876cd2ea1851d4a7e75",
-  "@solidjs/compiler-linux-arm64-gnu/package.json": "0792a69bc49420df3b46a6ddc2847a418122a498ef6cab8a61f72e63bbed3f85",
-  "@solidjs/compiler-linux-x64-gnu/package.json": "768966fba71f6f11e043fb7748ffc57c3fbc8e829d5b573bac907d3652fe470f",
-  "@solidjs/compiler-win32-x64-msvc/package.json": "b8353ba9cb42126044c9f6de07e0ff61bce3baa15f9a3916c6781385767a0d9c",
+  "solid-js/package.json": "7183c4f7c66fbbce299f0f918e50ab79a38b2f1b08c4143ef83be886455ded0e",
+  "@solidjs/web/package.json": "22c391dbd433a6866462016ad796df3fc66e9d79bcd21b69e0ac7e1f513c50a0",
+  "@solidjs/signals/package.json": "e1aa31f87aad49988f89d6c870037b355ce19b4ca8bc60c0c3bb97a938b73fb4",
+  "@solidjs/compiler/package.json": "1274bafde1be4843d1d4b8d565dce99fe96227b98bee1da5d80a7d6f9452aa7d",
+  "@solidjs/compiler-darwin-arm64/package.json": "767f57c5ce2832c25e68e73efaa6d3fff4255507e850e63c507a28ed2af725d4",
+  "@solidjs/compiler-darwin-x64/package.json": "7ec1114dc974e20377e09c233f1bb6e1b8bac1f85331f8028fea76ddc50cb505",
+  "@solidjs/compiler-linux-arm64-gnu/package.json": "6626ca722f44242d768c572959ad272f9a22737b7e16148f14c7b5dd6b1ca9ef",
+  "@solidjs/compiler-linux-x64-gnu/package.json": "d869434da43056c7e016e6486bd2d2c0f560b6ab813df2dae2be160bc0fb370a",
+  "@solidjs/compiler-win32-x64-msvc/package.json": "ed99b05a921a5b3f4e7268ad4f27079e861ff24f196381c61565630a733e5d9a",
 };
 // Archive SRI (base64 SHA-512) and unpacked addon SHA-256.
 const bindings = {
-  "darwin-arm64": ["RRhqp7t0qA2kVfD9oPDSO/KJzc9H0hdJJbboxOrZj2GHrhrjd2+zCZertHrgikenQPZOX+TnjfF5nquRR1daQw==", "066c9b488c9379b4bd3b8edda91d192a45a0f0f9941e5f37d9aae3b03d03d19a"],
-  "darwin-x64": ["8Tc43slX3Nf7QeiXEPFJ3DMcJiQ3K89hVDl7YhHlmscUm3Qp7hKU3kLKOnEL4LyXa7YMnjCl3tZHRyjNWLDRSA==", "b6c1e5086f8b4a44788f54934ab504b88994054be08524c7a71454c98ccb2de3"],
-  "linux-arm64-gnu": ["ohCDPDuB/qcrGJ2QI9UfzcGn83HKaAxrOSq/3hrOVMEW/116ppg1xYYBw53U8Xtt9WYWXqDM2NHNp9pxy2aDnA==", "a3395d2fffcaf2c64e9012ac5fb90eb4860c2e974fb43994edc2cec5150f2146"],
-  "linux-x64-gnu": ["6YUyQNyhE16znihrhiHOTAf3yncnroasKtpioybbcpJxLQo7FlyVxYhL4ubk7Eabnra/NYLpQVut5Wrdp4GzzA==", "021c4924976a670afdfb00648c1aeb280b91c50d3fc6bf46cbceb79f4d287efe"],
-  "win32-x64-msvc": ["DLHeWcECySKAn7MQH2AOMUd4jNlqutiBRkCEKwt14lL+wzxwSnPsGZceA7VcTHapWr6pucouK96O3hifSOwCxw==", "30f124e04347499774a516273ba76d4f1141811a1ed13a263b40a881dba90b44"],
+  "darwin-arm64": ["tLgxHCOfuNcRqbxKyEKIlzKz5hHQajt3zhmQwgV+i4tMSYS/ZrYvToqn3lXC1NUy6jiXZnZeNvwr1b3MJ7Bokw==", "9d52fedeaec3ad9d1b2483ea84ff7ba3e8b67e41f496244364f1050060d5dea3"],
+  "darwin-x64": ["soGqg/6gBBlrJyu6E95RFPANth7j//sUZQJV5i/3GtRnecQVOLEd3BkcOrsLkoozrnPZPxBiU90vG7nwwvnIbA==", "2b67fb83184531c32fb205de28c917b386844d8d6fef681b7b5cc002f1b32e12"],
+  "linux-arm64-gnu": ["RD0mn/s7sZUiIr2eCTVlAlXsbtaWPQABimjMNiDvoATF1gAaTCKlIqyO8V8/6pwcGQID5hgL0gvOyIDuXXAErA==", "51515638f06d4959d43a15dd2f9938fefd1271b4ada3fc5f950eec4cceb94a2b"],
+  "linux-x64-gnu": ["qYiN1Vjh0HErPfRM/IvGoklM1sXTqc5F+s2d1sl97lKmc3K2osf2qiICRK3p6g89sMVRefmvqGnNUobJwHLVjg==", "b7bb1c80fa5b8b7d4e56b059418e9be0af2e133a0b915444530c3259cccf30b4"],
+  "win32-x64-msvc": ["E4YFGvCf62gy2l9N918RKFbOZKxIFU567gByGzNn5cxbj1trASiQXB7m6QL9LMhbO2rBANrTCvwi+FUTzfawOw==", "274a0c57c02779bb0e4529a1418f4dee0122361bbd8cc3644e1d26c6f618f9f0"],
 };
 export const solidCompilerArchives = Object.freeze(Object.fromEntries(Object.entries(bindings)
   .map(([target, [integrity]]) => {
@@ -39,55 +39,55 @@ export const solidCompilerArchives = Object.freeze(Object.fromEntries(Object.ent
       os: [os], cpu: [cpu], ...(abi === "gnu" ? { libc: ["glibc"] } : {}) }];
   })));
 // The dedicated adapter's esbuild production input inventory, hashed from the
-// verified npm archives of solid-js, @solidjs/web and @solidjs/signals (2.0.5).
+// verified npm archives of solid-js, @solidjs/web and @solidjs/signals (2.0.6).
 export const solidRuntimeFiles = Object.freeze({
   "@solidjs/signals/dist/prod/affects-marks.js": "53ee0a8dfdd70f42232683f54d6292d87a05e9643e236fc5a69cb6a7af5281df",
-  "@solidjs/signals/dist/prod/affects.js": "24f14e4c8627fe82858310fcf788267ca532416bf25bb1bd31524058b475380c",
-  "@solidjs/signals/dist/prod/boundaries.js": "dc012ce1d8729f68f890f5285bceb32720375b0e260ea0c55bef20242e47ce8e",
+  "@solidjs/signals/dist/prod/affects.js": "488aadb330d48f792f4838768aa0038f2bed33175cd50e83976d3244bfb1cb98",
+  "@solidjs/signals/dist/prod/boundaries.js": "9f1fad5155a2a070e580d4419672330e0ad1540ebf4016b540aa97d12d959f89",
   "@solidjs/signals/dist/prod/core/action.js": "4f8e72e95b119eca28dc2f2b16b43694b584d5960df03f542917f73b5f7142bd",
-  "@solidjs/signals/dist/prod/core/async.js": "4098ab800e3b13429e28f12077558d9591ff26c793a5972c84019752d42cd1b7",
+  "@solidjs/signals/dist/prod/core/async.js": "0de684c3a7a32fdb01533dbbbd00d5e4ad5d5c7af571d37d04247028d1c3ef3f",
   "@solidjs/signals/dist/prod/core/attribution-hooks.js": "4cd5ff261587479501967d9e51edfb3fb975973a581a5905b46ab3d9f0dd1149",
   "@solidjs/signals/dist/prod/core/constants.js": "28424557e81e46511fb5896808bafdc84ff5d7ffa6cd99a37b1082f78fa6af91",
   "@solidjs/signals/dist/prod/core/context.js": "966b4f6f56b294d0f22ed9893f935934600ebd749122e9696b8b01de0279b988",
   "@solidjs/signals/dist/prod/core/copies.js": "4d661dc0a656d3a716f16517187ef920806381dd6fb4644af5835ead8e7a8829",
-  "@solidjs/signals/dist/prod/core/core.js": "613c88a054880a1abd9e206a26d148b87c55039a8aff048cb466ee30a1584808",
+  "@solidjs/signals/dist/prod/core/core.js": "21a883fedb49432b2094db625250a445628dada6e7be23891ff7d6a7b609df91",
   "@solidjs/signals/dist/prod/core/dev.js": "0bb6aaaafa1575988b9d35772ba5fd9c21bf19fb86f3c52d4d2b8f533a4d3dc3",
-  "@solidjs/signals/dist/prod/core/effect.js": "3baac1eb07be402d5f505a937eb63986c5df2e908a468f7cd62c9f88c9b6d5ab",
+  "@solidjs/signals/dist/prod/core/effect.js": "33966e92db415564b4f889ba8752998940a703c5401024fafb4122ae7b6497df",
   "@solidjs/signals/dist/prod/core/error-hooks.js": "a75d38035570fc4f6e95dcb936f65aae5611e99b8c6b4cb5ae508af850e7b238",
   "@solidjs/signals/dist/prod/core/error.js": "ca7862a93512664562cc5995f3a52b221e66067c7d8b720fac8ff4405b266f44",
   "@solidjs/signals/dist/prod/core/external.js": "9a319ccc828ed81d0b8a85292abeaa6f561297c050612a673d9fb9e958ca985a",
   "@solidjs/signals/dist/prod/core/graph.js": "f9dd770967c7cc76c57a71dc7e9c6dc52e2d4b1d64c75d39b9189147d1c7c890",
-  "@solidjs/signals/dist/prod/core/guesses.js": "f3b384d9336f309f083f7cb117bf264a8fc042594aca9ea44954f802a1a71fd4",
-  "@solidjs/signals/dist/prod/core/heap.js": "bd58398eafa5ec737bbf0abe46ade55c8aec7b0af8c34e44999bb6411070d628",
+  "@solidjs/signals/dist/prod/core/guesses.js": "b2fcf415459b7f53b0506cfa30096cbde9b346d5562dab90346724803dc77271",
+  "@solidjs/signals/dist/prod/core/heap.js": "52f71dfbd86d6aa80e7dffccdb7bd5aae4b1e8c3b513643221a804ee8c41a440",
   "@solidjs/signals/dist/prod/core/identities.js": "9aa009af39ebcb038203bf37b55235a84f3160eb1312c04501c45ec161eae7b6",
   "@solidjs/signals/dist/prod/core/invariants.js": "7bdaa332c1eee52cd5c8a7f3f7f9e19bfcb99673af176ed38923adc6c85c53dd",
-  "@solidjs/signals/dist/prod/core/lanes.js": "0f93eab81ec95a2a601f5ba50aadd5bc017a2d9fd4ca1803dd3bd9ff5cc4d3b1",
-  "@solidjs/signals/dist/prod/core/owner.js": "66b190f2137f1dd357f36f2382ec4408793e225fb294149047d705c045a5398f",
-  "@solidjs/signals/dist/prod/core/scheduler.js": "cf2a9725d9ad9f639e0a458bc3732cb5c7ffb186aec4c1e51514680b2158d1ba",
+  "@solidjs/signals/dist/prod/core/lanes.js": "834cdc8e2ee0f2c069983d5a0c36a9ec0a46e59c89854ca9757c1f4d36abe0a2",
+  "@solidjs/signals/dist/prod/core/owner.js": "bb5b9cde8fc0e3814a741d6dd7f27e77d34715086f484c02ffe7071a61d03d31",
+  "@solidjs/signals/dist/prod/core/scheduler.js": "3a388382b13b783872ec3d07ce3e1be363833fe890d9289fabf567845dd72043",
   "@solidjs/signals/dist/prod/core/truth.js": "85ec33a67a271a355cf035a74ffa59992be0d0a8b7ed8840a50db3bf26cee044",
-  "@solidjs/signals/dist/prod/core/verdict.js": "3b9c0ab053477361b4129279abd40628c241ee6e75dc84215dbbb393a16a36f7",
+  "@solidjs/signals/dist/prod/core/verdict.js": "dfc66a914728c3d6024e5332de056d50f68c0d1f82f1828a52b5f5cb629d87dd",
   "@solidjs/signals/dist/prod/deferred.js": "ac38cee247f50d85372d674f2dd52370f0a4b5d5a25962022bdb36225419c67f",
   "@solidjs/signals/dist/prod/flatten.js": "906a0a68ebb9fe3dac2275fe150e65d24bf6f8b8a08442652a1589626cf7b5fc",
   "@solidjs/signals/dist/prod/from.js": "7f5e51e3f89f325aae8dbce5951cb3f53e0436635e88fa97e6d010a6807320c2",
   "@solidjs/signals/dist/prod/index.js": "aa0e6541e1491099332abc0f23a7ae117aeef49c714c6609fdce8151208390cf",
-  "@solidjs/signals/dist/prod/map.js": "08c40dd1d3a6b8599d78b6d26b86d2d6afc49221449e87b91f0eb6347bb4c73d",
+  "@solidjs/signals/dist/prod/map.js": "7a0d2b4e069ad17a95e177cddce37a9bba58925887e83b95abb81a444f3f42eb",
   "@solidjs/signals/dist/prod/reveal.js": "856d6ed338de4470624a42f86779fafef9dacc2229cfcafd479514aa6f09cea4",
-  "@solidjs/signals/dist/prod/signals.js": "dd9098278eccb208620d83962df8723616608b5fd58f5777224d4fc067eef1c1",
-  "@solidjs/signals/dist/prod/store/affects.js": "8bfe9d8e4500bf33e9d5b009ff8b15013325dc87c9174f2a8a318984b1a27dd3",
-  "@solidjs/signals/dist/prod/store/edges.js": "c6d3b02e483e1aad8c5e3c7658ce0ca2d7e4183bb8e9cfd48bf9ea520fffb3a4",
+  "@solidjs/signals/dist/prod/signals.js": "fc69b3ef154c2af2cf7d20d5ef33e5fff0f7a5dec6578b07e8e68bc7e7a62057",
+  "@solidjs/signals/dist/prod/store/affects.js": "3321274347ccfcfb5a74b4305ce536de88fdb786762fa2cd2e66d08de4d4cff3",
+  "@solidjs/signals/dist/prod/store/edges.js": "604e6d65038ae40efd477b551de583bf98f57511d4d96ec3d6cdc0ab8cf123b7",
   "@solidjs/signals/dist/prod/store/hooks.js": "1fcf26de1066cc72c9760350ec6d86ea447e58c117d3a414d8b0648fb8e8e7a1",
-  "@solidjs/signals/dist/prod/store/index.js": "b305466d1f788517f884f236909596bed0aa9531e2ee4d39f431787a43d0286c",
+  "@solidjs/signals/dist/prod/store/index.js": "da6afcb69f16ddacadd02685bca20f77fabb8617b976f9919e4b6aeef1b28016",
+  "@solidjs/signals/dist/prod/store/list.js": "b67340dac447ae84d7c1e13a22db9bb40ad582426c6299c2e3104ba0911f9df7",
+  "@solidjs/signals/dist/prod/store/optimistic.js": "39fd004235e564bed2b49ccbd13be675ac37129ae0ad6f22394cc7afefa71e1a",
+  "@solidjs/signals/dist/prod/store/parents.js": "0d51d42be7c325496b266fde3ec8fd14e0b392dec98b9d7ceef5df95526e5648",
+  "@solidjs/signals/dist/prod/store/projection.js": "140b1ede9608ff7d86691b451f1565537e6e35094dcdbda89719af53c6a8f5a8",
+  "@solidjs/signals/dist/prod/store/store.js": "12fcd03c111ed38d372c36ec5c8aade5db10b414c370035fcb743c11c6baf604",
   "@solidjs/signals/dist/prod/store/storePath.js": "f192c128b981602139ebfc8c0ec6bdd1e82ba52edfa0fbfb82f38dcafc56e597",
-  "@solidjs/signals/dist/prod/store/thin.js": "7069d9ca3a2158f2f30184905da46fb4c9e2e71f47c1f0b4ae6ee08163c34a67",
-  "@solidjs/signals/dist/prod/store/thinList.js": "2a8f08a7fd0232b5aa3cd4a4d61723393f09c7e15a84557530d83f3b10e7e91e",
-  "@solidjs/signals/dist/prod/store/thinOptimistic.js": "f6ccbc9c38a6a69f57fc3a63123e922296dcc85235d251ec52458ece612eb80f",
-  "@solidjs/signals/dist/prod/store/thinParents.js": "622d88e78fcf354d5fc565d818d16641e30b6c57fbd08387315b8bf1e5191f90",
-  "@solidjs/signals/dist/prod/store/thinProjection.js": "d66532e64c4d50263ee6842de138f5b1658e9224e2cacc32383e18da96ddd5e3",
-  "@solidjs/signals/dist/prod/store/types.js": "5dddfb98a3f2d0e972f451267aab22967fb8c11eea8b94ff067e1854a7d5e7bf",
-  "@solidjs/signals/dist/prod/store/utils.js": "7f4f8e960d68bb5249aeb42294f77303f27ea2c7e41621378c38763f1542db2d",
-  "@solidjs/web/dist/web.js": "d2350e594389fa78eb7670b969bc2894509e0b9c4c847935bac82710d85043d3",
+  "@solidjs/signals/dist/prod/store/types.js": "6c7944a5b08f8783d5c4c4c41c07291acf4924c579672fb3814532789c2d91f2",
+  "@solidjs/signals/dist/prod/store/utils.js": "2a6446a2eba4e50d312655145f462eb678ea10fc97f9b6c15a7047a4795715a9",
+  "@solidjs/web/dist/web.js": "6e125ae3a6b663dcf7ed87c6dad7fb7bed91f2018bf5f87180e663cf20354966",
   "solid-js/dist/internal.js": "8814561b49fc1d19207a74b0a04059da0aea02a731b3dbd5c6dcf9b810cfab2a",
-  "solid-js/dist/solid.js": "7a4f63d0b6f73bba8d1fe30297b5609804dea64d26842b719cdf5840246c72f3",
+  "solid-js/dist/solid.js": "2a756990d79e59012fb03586c1b5b909b9b64cc87381261f17319670e5149422",
 });
 export const solidRuntimePrefix = "bench/browser/node_modules/";
 export function matchesSolidRuntime(inputs) {
