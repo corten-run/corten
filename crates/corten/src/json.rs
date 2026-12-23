@@ -2757,6 +2757,23 @@ mod tests {
         assert_eq!(serde_field_name("missing field `secret` from application validation"), None);
     }
 
+    #[test]
+    fn a_custom_deserializer_message_is_not_treated_as_a_serde_field() {
+        #[derive(Debug)]
+        struct Custom;
+
+        impl<'de> serde::Deserialize<'de> for Custom {
+            fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+                use serde::de::Error as _;
+                Err(D::Error::custom("missing field `secret` from application validation"))
+            }
+        }
+
+        let mut json = serde_json::Deserializer::from_str("{}");
+        let error = serde_path_to_error::deserialize::<_, Custom>(&mut json).unwrap_err();
+        assert_eq!(field(error.path(), error.inner()), None);
+    }
+
     #[tokio::test]
     async fn json_body_problem_fields_are_identical_for_staged_and_planned_readers() {
         #[derive(Debug, FromJson)]
@@ -2769,10 +2786,30 @@ mod tests {
             street: String,
         }
 
+        #[derive(Debug, serde::Deserialize)]
+        struct SerdeOnlyInput {
+            ship_to: SerdeOnlyAddress,
+        }
+
+        #[derive(Debug, serde::Deserialize)]
+        struct SerdeOnlyAddress {
+            street: String,
+        }
+
+        impl FromJson for SerdeOnlyInput {}
+
         let body = br#"{"ship_to":{"street":7}}"#.to_vec();
         let direct = problem_body(from_bytes::<Input>(&body).map(|_| ()).unwrap_err()).await;
         let staged = read_problem::<Input>("application/json", body.clone(), usize::MAX, false).await;
         let planned = read_problem::<Input>("application/json", body, usize::MAX, true).await;
+        assert_eq!(staged, direct);
+        assert_eq!(planned, direct);
+        assert_eq!(staged, r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#);
+
+        let body = br#"{"ship_to":{"street":7}}"#.to_vec();
+        let direct = problem_body(from_bytes::<SerdeOnlyInput>(&body).map(|_| ()).unwrap_err()).await;
+        let staged = read_problem::<SerdeOnlyInput>("application/json", body.clone(), usize::MAX, false).await;
+        let planned = read_problem::<SerdeOnlyInput>("application/json", body, usize::MAX, true).await;
         assert_eq!(staged, direct);
         assert_eq!(planned, direct);
         assert_eq!(staged, r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#);
