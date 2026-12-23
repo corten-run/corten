@@ -3704,7 +3704,10 @@ Under the prefix:
    methods no route has (501), deadline and refusals all answer as its clients parse them. A `421` for a host the app does
    not answer, or the `400` for a request HTTP does not allow ([Host names](#host-names)), is not the API's (no route ran), and a URL outside the prefix is the pages' 404.
 5. `Api::allow_origin` lets one site's pages call these routes from the browser: Corten answers
-   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. The
+   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. Its script
+   can also read the `Location`, `Retry-After`, `WWW-Authenticate` and `Content-Disposition` an
+   answer has (`Access-Control-Expose-Headers` names those that are there); a handler that answers
+   with another header the script needs names it in that header itself. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
@@ -3848,10 +3851,16 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+An API whose routes are in several modules still has one document. The module above serves it, and
+each other module of the API names that route by its path,
+`#[corten::routes(api = crate::prices::ApiRoot, openapi = crate::prices::ApiDoc)]`, which adds its
+operations. A debug build says at startup which modules of the API name none.
+
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
 Schema for its body and the concrete media type without parameters. The document keeps the
-supplied schema, including its local references, and writes the type and subtype in
+supplied schema, with its references to itself (`#/$defs/Status`) pointed at where the document
+has it, and writes the type and subtype in
 lowercase. The sample compares them without regard to case and rejects parameters rather
 than silently ignoring them. These calls only describe the operation: the adapter still
 reads and writes the bytes.
