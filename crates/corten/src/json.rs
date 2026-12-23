@@ -2804,7 +2804,7 @@ mod tests {
         assert_eq!(planned, direct);
         assert_eq!(
             staged,
-            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
+            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 22","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
         );
 
         let body = br#"{"ship_to":{"street":7}}"#.to_vec();
@@ -2815,7 +2815,7 @@ mod tests {
         assert_eq!(planned, direct);
         assert_eq!(
             staged,
-            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
+            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 22","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
         );
     }
 
