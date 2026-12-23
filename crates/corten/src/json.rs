@@ -2731,7 +2731,7 @@ mod tests {
 
     #[test]
     fn an_unknown_serde_path_does_not_name_a_field() {
-        #[derive(serde::Deserialize)]
+        #[derive(Debug, serde::Deserialize)]
         struct Value {
             qty: u8,
         }
