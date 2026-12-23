@@ -75,7 +75,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
-| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, whose handler asks another Corten app in the process and hands on its answer: the failure of a route that read a caller | As `error-page` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, whose handler asks another Corten app in the process and hands on its answer: a failure of an app whose middleware read a `Caller` | As `error-page` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |

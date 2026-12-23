@@ -25,7 +25,7 @@ mod url {
 /// in front of it gets it.
 #[corten::routes]
 mod other {
-    #[route("/failure", get = crate::error_pages::fails_for_one, without(error_pages))]
+    #[route("/failure", get = crate::error_pages::fails, without(error_pages))]
     pub struct OneVisitors;
 }
 
@@ -33,7 +33,7 @@ fn failure() -> corten::Error {
     corten::Error::status(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn fails() -> Result<&'static str> {
+async fn fails() -> corten::Result<&'static str> {
     Err(failure())
 }
 
@@ -41,15 +41,21 @@ async fn fails_privately() -> Whole {
     Whole(([(header::CACHE_CONTROL, HeaderValue::from_static("private"))], failure()).into_response())
 }
 
-/// Read a caller, so Corten marks the failure as that visitor's.
-async fn fails_for_one(corten::Caller(_visitor): corten::Caller<crate::Visitor>) -> Result<&'static str> {
-    Err(failure())
+/// Reads who is asking, so the other app marks each of its answers as that visitor's.
+struct ReadsTheVisitor;
+
+impl Middleware for ReadsTheVisitor {
+    async fn call(&self, req: Request, next: impl corten::Next) -> Response {
+        let (parts, body) = req.into_parts();
+        let _visitor = corten::Caller::<crate::Visitor>::find(&parts, &()).await;
+        next.run(Request::from_parts(parts, body)).await
+    }
 }
 
 /// The visitor is on the request to the other app alone: only the mark on its answer says whose the
 /// failure is.
 async fn relays() -> Whole {
-    static OTHER: LazyLock<corten::Router> = LazyLock::new(|| App::new(other::router()).router());
+    static OTHER: LazyLock<corten::Router> = LazyLock::new(|| App::new(other::router()).middleware(ReadsTheVisitor).router());
     let asked = Request::builder().uri("/failure").header(header::COOKIE, "visitor=ann");
     match OTHER.clone().call(asked.body(Body::empty()).expect("a request")).await {
         Ok(answer) => Whole(answer),
