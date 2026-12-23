@@ -58,6 +58,35 @@ fn display_is_the_fallback_and_raw_is_not_escaped() {
     assert_eq!(view.to_html(), "<span>&lt;3&gt;</span><b>ok</b>");
 }
 
+/// HTML reads `value` as text, so a `bool` there is the word a form's `bool` field reads; in any
+/// other attribute it is the attribute or nothing.
+#[test]
+fn a_bool_in_value_is_written_as_the_word_a_form_reads() {
+    let (on, off) = (true, false);
+    let html = html! {
+        <input name="on" value={on} checked={on}>
+        <input name="on" value={&off} checked={off}>
+        <button value={Some(off)}>"Off"</button>
+        <button value={None::<bool>}>"None"</button>
+    };
+    assert_eq!(
+        html.to_html(),
+        r#"<input name="on" value="true" checked><input name="on" value="false"><button value="false">Off</button><button>None</button>"#
+    );
+    assert_eq!(html! { <option value={true}>"Yes"</option> }.to_html(), r#"<option value="true">Yes</option>"#);
+    #[derive(crate::Fields)]
+    struct Switch {
+        #[serde(default)]
+        on: bool,
+    }
+    for sent in [on, off] {
+        let drawn = html! { <input value={sent}> }.to_html();
+        let value = drawn.split('"').nth(1).unwrap();
+        let read: Switch = crate::form::de::from_bytes(format!("on={value}").as_bytes()).expect("the word reads");
+        assert_eq!(read.on, sent);
+    }
+}
+
 #[test]
 fn attributes_take_text_numbers_bools_options_and_display() {
     let id = "a\"b";

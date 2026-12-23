@@ -1099,9 +1099,14 @@ fn query_writes(fields: &[&Field]) -> TokenStream {
                 &[ident, string(&prefix).into()],
             ));
         } else {
+            let filled = matches!(serde_default(field), Ok(Some(Some(_))));
             body.extend(q(
-                "(&::corten::route::__private::Query(&self.__A0)).__query(__A1, __corten_first, __corten_html, __OUT);",
-                &[ident, string(&format!("{}=", field.key)).into()],
+                "(&::corten::route::__private::Query::<_, __A2>(&self.__A0)).__query(__A1, __corten_first, __corten_html, __OUT);",
+                &[
+                    ident,
+                    string(&format!("{}=", field.key)).into(),
+                    TokenTree::Ident(Ident::new(if filled { "true" } else { "false" }, Span::call_site())).into(),
+                ],
             ));
         }
     }

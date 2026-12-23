@@ -1744,6 +1744,56 @@ fn a_prefixed_entry_the_app_no_longer_has_is_left_out() {
     assert!(err.to_string().contains("n.due: "), "the error names the parameter: {err}");
 }
 
+#[crate::routes]
+mod flags_url {
+    #[route("/flagged", get = flagged)]
+    pub struct Flagged {
+        pub open: bool,
+        #[serde(default)]
+        pub mine: bool,
+        #[serde(default = "super::shown_unless_said")]
+        pub shown: bool,
+        pub seen: Option<bool>,
+    }
+}
+
+fn shown_unless_said() -> bool {
+    true
+}
+
+async fn flagged(at: crate::Params<flags_url::Flagged>) -> String {
+    format!("{}|{}|{}|{:?}", at.open, at.mine, at.shown, at.seen)
+}
+
+/// A `bool` the address leaves out is `false`, and a link leaves a `false` out, but where a function
+/// of the app's fills it, which may give `true`: every link reads back as it was written.
+#[tokio::test]
+async fn a_false_query_field_is_left_out_and_read_back() {
+    use flags_url::Flagged;
+    let app = App::new(flags_url::router()).test();
+    for (at, address, read) in [
+        (Flagged { open: false, mine: false, shown: true, seen: None }, "/flagged?shown=true", "false|false|true|None"),
+        (Flagged { open: false, mine: false, shown: false, seen: None }, "/flagged?shown=false", "false|false|false|None"),
+        (
+            Flagged { open: true, mine: true, shown: false, seen: Some(false) },
+            "/flagged?open=true&mine=true&shown=false&seen=false",
+            "true|true|false|Some(false)",
+        ),
+    ] {
+        assert_eq!(at.href(), address);
+        assert_eq!(app.get(&at).await.text(), read);
+    }
+    for (address, status, read) in [
+        ("/flagged", 200, "false|false|true|None"),
+        ("/flagged?open=false&mine=false", 200, "false|false|true|None"),
+        ("/flagged?open=maybe", 400, ""),
+    ] {
+        let answer = app.get(&crate::Local::parse(address).unwrap()).await;
+        assert_eq!(answer.status().as_u16(), status, "{address}");
+        assert!(answer.text().contains(read), "{address}: {}", answer.text());
+    }
+}
+
 /// Every kind of parameter a route has, which its handler reads back as the link wrote it.
 #[crate::routes]
 mod params_url {

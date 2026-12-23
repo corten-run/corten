@@ -36,7 +36,7 @@
 //! - Attributes: `class="x"`, `required`, `href={url::Item { id: &item.id }}` (a link is a route,
 //!   [`crate::route`]), `aria-label={("Remove ", &item.name)}` (a tuple prints its parts in order,
 //!   without building a string). A `bool` value prints the bare name when true and nothing when
-//!   false; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
+//!   false, but in `value`, which is text in HTML, the word `true` or `false`; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
 //!   (`<input {..e.aria(field)}>`, [`crate::Errors::within`]). A path in the app written as text in
 //!   a URL attribute (`href="/items"`) does not compile: see [`html!`].
 //! - `for`, `if`/`else`, `match` and `let` are written as in Rust, with markup in their braces.
@@ -2321,8 +2321,9 @@ fn push_float(value: impl zmij::Float, out: &mut String) {
     }
 }
 
-/// An attribute value. `true` prints the bare name and `false` nothing; `None` leaves the
-/// attribute out; text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
+/// An attribute value. `true` prints the bare name and `false` nothing, but in `value`, which HTML
+/// reads as text, they are the words `true` and `false`, as a form's `bool` field reads them;
+/// `None` leaves the attribute out; text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
 /// Types that implement only `Display` work in an `html!` attribute too, but not inside an
 /// `Option` (`Option<T>` needs `T: AttrValue`): write `.map(|v| v.to_string())` for one.
 pub trait AttrValue {
@@ -2338,8 +2339,12 @@ pub(crate) fn quoted(name: &str, value: &(impl Render + ?Sized), out: &mut Strin
 }
 
 impl AttrValue for bool {
+    #[inline]
     fn write_attr(&self, name: &str, out: &mut String) {
-        if *self {
+        if name.eq_ignore_ascii_case(" value") {
+            out.push_str(name);
+            out.push_str(if *self { "=\"true\"" } else { "=\"false\"" });
+        } else if *self {
             out.push_str(name)
         }
     }
