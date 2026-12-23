@@ -421,10 +421,6 @@ impl TimeOfDay {
     pub fn second(self) -> u32 {
         self.millis / 1000 % 60
     }
-
-    pub(crate) fn millis(self) -> u32 {
-        self.millis
-    }
 }
 
 /// What [`TimeOfDay`]'s `parse` refused: not `HH:MM`, or `HH:MM:SS` with up to three fraction
