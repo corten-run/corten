@@ -441,6 +441,53 @@ impl From<serde_json::Error> for ToolError {
     }
 }
 
+/// What a function shared with the app's handlers failed with (`load(&db, id).await?` in a tool, where
+/// `load` answers a [`corten::Result`](crate::Result)), by its status: a 409, 410, 412 or 429 is
+/// `Refused`, a 401 or 403 `Forbidden`, a 502, 503 or 504 `Upstream` and another 4xx `Invalid`, with
+/// the message a JSON client of a route would get: the error's own for a 4xx, which is written for
+/// the client, and the status's reason for the rest. Any other status is `Internal`: logged, and the
+/// agent only sees "internal error".
+///
+/// A route's own tool ([`Tools::from_route`]) fails by the same statuses, except that its 401 can be
+/// the endpoint's own 401, with the challenge that tells a client where to get a token. Here a 401 is
+/// always `Forbidden`, a result of the tool like any other. A tool that needs a caller takes a
+/// [`crate::Caller`], and the endpoint then answers the 401 before the tool runs.
+///
+/// ```
+/// use corten::{agent::{ToolError, Tools}, http::StatusCode, prelude::*, Error};
+///
+/// #[derive(FromJson)]
+/// struct Find { id: u32 }
+/// #[derive(ToJson)]
+/// struct Item { name: String }
+///
+/// /// What the item's page and its tool both read.
+/// async fn load(id: u32) -> corten::Result<Item> {
+///     Err(Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))
+/// }
+///
+/// let _ = Tools::new("shop", "1.0").read_tool("item", "An item", |(), find: Find| async move { Ok(load(find.id).await?) });
+/// # let error = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(load(7)).err().unwrap();
+/// # assert!(matches!(ToolError::from(error), ToolError::Invalid(message) if message == "no item 7"));
+/// ```
+impl From<crate::Error> for ToolError {
+    fn from(error: crate::Error) -> Self {
+        let status = error.status_code();
+        if !status.is_client_error() && !upstream(status) {
+            // Whole, so its log line names each cause under it.
+            return ToolError::Internal(error.into());
+        }
+        // The answer a handler would make of it: logged, with only what a client may be told.
+        let res = error.into_response();
+        let message = res.extensions().get::<crate::Failed>().map(|failed| &*failed.0);
+        let message = crate::api::shown(res.status(), message, false).to_owned();
+        if res.status() == StatusCode::UNAUTHORIZED {
+            return ToolError::Forbidden(message);
+        }
+        route_failure(res.status(), res.headers().get(header::RETRY_AFTER), Some(message))
+    }
+}
+
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
 /// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
@@ -1419,6 +1466,11 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
     }
 }
 
+/// A status that says a service the server calls failed.
+fn upstream(status: StatusCode) -> bool {
+    matches!(status, StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT)
+}
+
 /// A route's failure as its tool's, by its status (but a 401, and a 403 for a scope,
 /// [`route_refusal`]), with the Problem Details `detail` the route answered a data client with as the
 /// message, or the status's reason: 409, 410, 412 and 429 a state that moved on; 403 a caller the
@@ -1440,7 +1492,7 @@ fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: 
             ToolError::Refused(message)
         }
         StatusCode::FORBIDDEN => ToolError::Forbidden(message),
-        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => ToolError::Upstream(message),
+        status if upstream(status) => ToolError::Upstream(message),
         status if status.is_redirection() => ToolError::Invalid("its route answered a redirect, which is no tool result".into()),
         status if status.is_client_error() => ToolError::Invalid(message),
         status => ToolError::internal(format!("its route answered {status}: {message}")),
@@ -3136,6 +3188,35 @@ mod tests {
         assert!(matches!(refused(crate::Refusal::Conflict, "moved"), ToolError::Refused(m) if m == "moved"));
         assert!(matches!(refused(crate::Refusal::Gone, "gone"), ToolError::Refused(m) if m == "gone"));
         assert!(matches!(refused(crate::Refusal::Upstream, "no answer"), ToolError::Upstream(m) if m == "no answer"));
+    }
+
+    /// A function's `corten::Error` in a tool is a failure of the tool by its status, a 401 too, and
+    /// tells the agent what a JSON client of a route is told: never a 5xx's message.
+    #[test]
+    fn an_error_shared_with_a_handler_is_its_tool_s_failure_by_status() {
+        use crate::{Error, Refused};
+        let of = |status, message: &'static str| ToolError::from(Error::new(message).with_status(status));
+        assert!(matches!(of(StatusCode::NOT_FOUND, "no item 7"), ToolError::Invalid(m) if m == "no item 7"));
+        assert!(matches!(of(StatusCode::CONFLICT, "moved on"), ToolError::Refused(m) if m == "moved on"));
+        assert!(matches!(of(StatusCode::BAD_GATEWAY, "db7 refused"), ToolError::Upstream(m) if m == "Bad Gateway"));
+        assert!(matches!(ToolError::from(Error::not_found()), ToolError::Invalid(m) if m == "Not Found"));
+        assert!(matches!(ToolError::from(Error::new("db7 is down")), ToolError::Internal(e) if e.to_string() == "db7 is down"));
+        // A refusal keeps its message and its wait; hidden behind another status, only that status.
+        let refused = |refused: Refused| ToolError::from(Error::from(refused));
+        assert!(
+            matches!(refused(Refused::forbidden().message("not your order")), ToolError::Forbidden(m) if m == "not your order")
+        );
+        assert!(matches!(
+            refused(Refused::too_many(std::time::Duration::from_secs(9))),
+            ToolError::Refused(m) if m == "Too Many Requests; Retry-After: 9"
+        ));
+        assert!(matches!(
+            refused(Refused::unauthorized(crate::Challenge::bearer("items"))),
+            ToolError::Forbidden(m) if m == "Unauthorized"
+        ));
+        assert!(matches!(refused(Refused::unavailable("db7 is down")), ToolError::Upstream(m) if m == "Service Unavailable"));
+        let hidden = Error::from(Refused::forbidden()).with_status(StatusCode::NOT_FOUND);
+        assert!(matches!(ToolError::from(hidden), ToolError::Invalid(m) if m == "Not Found"));
     }
 
     #[derive(crate::json::ToJson)]
