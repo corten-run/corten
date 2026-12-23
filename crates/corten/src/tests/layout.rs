@@ -543,6 +543,70 @@ mod layout_reads {
         }
     }
 
+    /// The error page that takes the place of another Corten app's failure for one visitor, relayed
+    /// inline, is that visitor's also when its layout draws reads into it: `private`, with none of
+    /// the caching headers a CDN reads first, and so is one in place of a failure that says `private`
+    /// itself. One in place of any other failure keeps what the middleware wrote.
+    #[tokio::test]
+    async fn an_error_page_filled_with_reads_keeps_the_marks_of_another_app_s_failure() {
+        use crate::tests::cache::{failing_app, kept_from_cdns, CdnRecaches, FailsAsAnother};
+        let mut wrong = Vec::new();
+        for (from, says, personal) in [
+            ("/caller", None, true),
+            ("/cookie", None, true),
+            ("/public", None, true),
+            ("/key", None, true),
+            ("/nobody", None, false),
+            ("/nobody", Some("private"), true),
+        ] {
+            let count = CartCount::default();
+            let router = App::new(Routes::new())
+                .policy(crate::security::Policy::new().without_default_cache_control())
+                .error_page(
+                    |_: Failure, req: Req| async move {
+                        // The count alone: a read of who is asking would make the page theirs itself.
+                        req.page::<ForOne>(html! {
+                            <!DOCTYPE html>
+                            <html lang="en">
+                                <head>
+                                    <title>"Sorry"</title>
+                                    <Corten />
+                                </head>
+                                <body>
+                                    <header>{later::<CartCount>()}</header>
+                                    <main><p>"sorry"</p></main>
+                                </body>
+                            </html>
+                        })
+                    },
+                    (),
+                )
+                .layout_read(count.clone())
+                .middleware((CdnRecaches(says), FailsAsAnother(failing_app())))
+                .router();
+            for kind in ["empty", "text", "error", "status"] {
+                let req = Request::get("/").header("accept", "text/html").header("x-fails", format!("{from}?{kind}"));
+                let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+                let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                assert!(
+                    body.contains(r#"<span class="count">3</span>"#) && body.contains("<p>sorry</p>"),
+                    "{from}?{kind}: {body}"
+                );
+                if !personal {
+                    assert_eq!(parts.headers["cdn-cache-control"], "public, max-age=60", "{from}?{kind}");
+                    assert!(!parts.headers.contains_key("cache-control"), "{from}?{kind}: {:?}", parts.headers);
+                } else if !parts.headers.contains_key("cache-control") {
+                    wrong.push(format!("{from}?{kind}: no Cache-Control"));
+                } else {
+                    let got = kept_from_cdns(&parts.headers, "private, no-cache");
+                    wrong.extend(got.into_iter().map(|got| format!("{from}?{kind}: {got}")));
+                }
+            }
+            assert_eq!(count.started.load(Ordering::SeqCst), 4, "{from}");
+        }
+        assert!(wrong.is_empty(), "filled error pages in place of another app's failures, open to a cache: {wrong:#?}");
+    }
+
     #[tokio::test]
     async fn the_error_page_for_a_5xx_draws_a_read_that_is_in_and_starts_or_waits_for_none() {
         // The page's own reads failed after the count was in: drawn.

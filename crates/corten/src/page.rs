@@ -4682,7 +4682,9 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
         return crate::api::render_json_failure(res, shared.dev, None);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
-    // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
+    // refusal, the router's own failure, a panic, the deadline), which the page in its place is too;
+    // and one that is one visitor's in another app of Corten's that a middleware or the handler
+    // relayed.
     let marks = crate::cache::Marks::of(res.extensions());
     if let Some(crate::caller::SignIn(to)) = res.extensions().get::<crate::caller::SignIn>().cloned() {
         // A refusal, whoever made it: the redirect or page in its place is never shared either.
@@ -4778,7 +4780,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 fn carried_from(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response, answer: &mut http::Extensions) -> Response {
     if marks.unshared && !marks.no_store && answer.len() == 1 && res.extensions().is_empty() {
         *res.extensions_mut() = std::mem::take(answer);
-        return carried(kept, crate::cache::Marks { unshared: false, no_store: false }, res);
+        return carried(kept, crate::cache::Marks::default(), res);
     }
     carried(kept, marks, res)
 }
@@ -4798,17 +4800,21 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// described its body or that Corten sets for the answer it sends (`Cache-Control`, its own
 /// `corten-` headers); a header `res` has already wins, but for `Vary`, whose names are added to
 /// its own (each one it does not name already, in any case), since what the failed answer varied
-/// on still decides this one. A `Cache-Control` that names `no-store` (`NoStore`, or one written
-/// by hand, on any of its lines, however a reader could find it) makes `res` `no-store` too:
-/// whoever set it said nothing may keep the answer, a failure included. Its other directives
-/// described the failed answer, so they are not carried. `res` gets the failed answer's `marks`
+/// on still decides this one. A failed answer that names `private` or `no-store`
+/// ([`crate::cache::kept_from_shared`]) makes `res` `private, no-cache`, whatever `res` says, with
+/// none of the caching headers a CDN reads first, its own or the failed answer's: whoever set it
+/// said no shared cache may keep the answer, a failure included. It is `private, no-store` where
+/// the `Cache-Control` of either names `no-store`; a CDN's header says nothing to the browser. The
+/// other directives in the failed answer's `Cache-Control` described that answer, so they are not
+/// carried. `res` gets the failed answer's `marks`
 /// ([`crate::cache::Marks`]): the page that replaces a `NoStore` answer is `NoStore` too, whatever
 /// a middleware made of the answer's header, and the page in place of an answer that is no
-/// handler's own (a refusal, a failure no handler answered) is never shared, by the app's cache
-/// rule or another app's that relays it inline. A plain-text failure a browser gets the error page
-/// for (an extractor's rejection is marked where it was made) is only that: a handler's own is
-/// its answer. A 416's `Content-Range` describes the selected representation, not the error body.
-fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Response {
+/// handler's own (a refusal, a failure no handler answered), or that another Corten app this one
+/// relays marked as one visitor's, is never shared, by the app's cache rule or another app's that
+/// relays it inline. A plain-text failure a browser gets the error page for (an extractor's
+/// rejection is marked where it was made) is only that: a handler's own is its answer. A 416's
+/// `Content-Range` describes the selected representation, not the error body.
+fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Response {
     marks.put(&mut res);
     if kept.is_empty() {
         return res;
@@ -4816,9 +4822,13 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
     use http::header::Entry;
     let range_refusal = res.status() == StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = res.headers_mut();
-    if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
-    {
-        crate::cache::enforce_no_store(headers);
+    // A `NoStore` answer's page is `private, no-store` by its mark.
+    if !marks.no_store {
+        if let Some(no_store) = crate::cache::kept_from_shared(&kept) {
+            crate::cache::drop_cdn_caching(headers);
+            crate::cache::drop_cdn_caching(&mut kept);
+            crate::cache::restrict_private(headers, no_store);
+        }
     }
     // Allocates only for a failure that varied on something.
     let vary: Vec<HeaderValue> = kept.get_all(header::VARY).iter().cloned().collect();
@@ -5834,7 +5844,7 @@ mod carried_tests {
         kept.append(header::VARY, HeaderValue::from_bytes(b"caf\xe9").unwrap());
         let mut res = Response::new(Body::empty());
         res.headers_mut().append(header::VARY, HeaderValue::from_static("corten, accept"));
-        let res = carried(kept, crate::cache::Marks { unshared: false, no_store: false }, res);
+        let res = carried(kept, crate::cache::Marks::default(), res);
         let vary: Vec<_> = res.headers().get_all(header::VARY).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(vary, [&b"corten, accept"[..], b"Origin", b"cookie", b"caf\xe9"]);
     }

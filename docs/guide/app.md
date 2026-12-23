@@ -2664,13 +2664,15 @@ changed in place, its cookie taken off included) sends it the same way, though t
 request read no caller. For consistency, Corten also keeps the in-process mark on an already
 unshareable failure when its request was marked personal, and on an early HTML refusal when
 rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
-date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
-answer that middleware makes in place of a relayed answer, or one that nothing
-made personal, keeps what it writes. An answer relayed over HTTP carries only its
-headers. A `no-store` on it goes out
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. When the
+relayed answer is a failure and the relaying app's error page takes its place (or the PWA's offline
+page does), that page is sent the same way too, whatever it says of caching itself. An answer that
+middleware makes in place of a relayed answer, or one that nothing made personal, keeps what it
+writes. An answer relayed over HTTP carries only its headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
-error page, the error page for a failure Corten made rather than a handler, and a refusal or the router's own
+error page, the error page for a failure Corten made rather than a handler, the one in place of any failure that names
+`private` or `no-store` ([Error pages](#error-pages)), and a refusal or the router's own
 failure in any other form it goes out in (all below) lose those headers too,
 whatever a middleware made of their `Cache-Control` (a `NoStore` one still goes out
 `private, no-store`, below, and so does a `Public` one sent as the browser's alone whose header
@@ -2754,7 +2756,8 @@ wraps a page in `Public` takes `corten::Result<HtmlResponse<ForAll>>`. A `Set-Co
 written by hand is still caught when the answer is sent (the row above).
 
 A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written,
-except that the last row applies to it, and a caller read makes it private. An extractor of the app's own is not `Anonymous` until the app says
+except that the last row applies to it, and a caller read makes it private. One that says `private`
+or `no-store` on a failure also holds for [the error page in its place](#error-pages). An extractor of the app's own is not `Anonymous` until the app says
 so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
 stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
@@ -2829,7 +2832,8 @@ never shared either, so a failure of the handler's own is an `Error` of its own 
 itself (`FormRejection::new`) is its own, passed on or answered, and one that wraps a rejection
 (`Error::new(error)`) makes it its own, except an `Error` that holds a refusal (`Refused`), which `Error::new` keeps as the refusal it
 is (inside an error of another type, `io::Error::other(error)`, it is the handler's). A handler's own failure is its answer, a plain-text one too: the error
-page a browser gets in its place keeps what a middleware wrote, as for its own 404. An unstaged route's `NoStore`
+page a browser gets in its place keeps what a middleware wrote, as for its own 404, unless that names `private` or
+`no-store` ([Error pages](#error-pages)). An unstaged route's `NoStore`
 answer goes out `private, no-store` with none of them either
 ([a route outside the stages](#a-route-outside-the-stages)); its other answers, refusals
 included, go out as its handler made them, since no stage runs the cache rule there. A handler
@@ -4910,15 +4914,21 @@ The error page keeps the headers the failed response had (a request id, `Retry-A
 `WWW-Authenticate`, `Server-Timing`, `Allow`), so what a handler or a middleware said about a
 failure still reaches the client. The ones that described the old body (`Content-*`, `ETag`,
 `Last-Modified`) and `Cache-Control` are the error page's own, and a header the error page sets
-wins, except a `Cache-Control` that names `no-store` (`NoStore`, `no_store` on its route, or one written by hand, on any
-of its lines and however a cache could find it): the failure said nothing may keep it, so the
-error page goes out `no-store`. It is `private, no-store` for `NoStore` and `no_store`, whatever a
-middleware made of the failure's header, and on a page Corten never lets be shared
-([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
-404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
-CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-does not add `private` unless the page is personal. The replacement page keeps its own
-`no-transform` if it set one; it does not inherit that directive from the discarded body.
+wins, except where the failure names `private` or `no-store`: in its `Cache-Control` or a [CDN caching
+header](#caching), on any line and however a cache could find it (`private="set-cookie"`, and a
+`private` beside `public`, included). Whoever wrote that said no shared cache may keep the failure,
+so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime
+for the browser alone, as in `private, max-age=60`, goes too), with no CDN caching header, the
+page's own or a middleware's. It is `private, no-store` where the failure's `Cache-Control` or the
+page's names `no-store`. A CDN caching header speaks to shared caches alone, so a
+`CDN-Cache-Control: no-store` that a middleware writes on everything does not stop the browser from
+keeping the page. A
+failure another Corten app sent, relayed inline, usually names `private`: that app's default does.
+Only those two words carry over: a failure's `no-cache`, `max-age=0` or `s-maxage=0` says nothing of
+the page, so an error page that sets a lifetime of its own is kept for that long.
+A `NoStore` answer's page, or a `no_store` route's, is `private, no-store` whatever a middleware
+made of the failure's header. The page keeps its own `no-transform` if it set one; it does not
+inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or

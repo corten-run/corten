@@ -60,7 +60,8 @@
 //!
 //! A `Public` handler cannot read a cookie or a header through an extractor of the app's own unless
 //! the app marks it [`crate::answer::Anonymous`]. A `Cache-Control` written by hand is the app's
-//! own choice apart from the rules above. A cache in front must key on `Vary` (`corten`, `accept`,
+//! own choice apart from the rules above, and one that says `private` or `no-store` on a failure
+//! holds for the error page in its place. A cache in front must key on `Vary` (`corten`, `accept`,
 //! `accept-encoding`, `cookie` on an answer to a request without one, and `accept-language` with
 //! [`crate::App::messages`] unless the handler took the locale from the URL,
 //! [`crate::Req::set_locale`]); the deploy guide names the setting for nginx, Cloudflare and CloudFront.
@@ -275,7 +276,8 @@ pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("priva
 /// `CDN-Cache-Control`, Cloudflare's and Vercel's own, `Surrogate-Control`, Akamai's `Edge-Control`
 /// and nginx's `X-Accel-Expires`. [`settle`] removes them from a personal answer, a `NoStore` one
 /// and a `Public` one it sends as the browser's alone, a refused write's page and the error page
-/// for a failure no handler answered lose them, an unstaged route's answer that sets a cookie or is
+/// for a failure no handler answered lose them, the error page in place of any failure that names
+/// `private` or `no-store` does too ([`kept_from_shared`]), an unstaged route's answer that sets a cookie or is
 /// `NoStore` loses them and any other `*cache-control`, and a
 /// [`crate::Public`] answer may not set one. A name a deployment configures for itself (RFC 9213
 /// allows one) is the deployment's.
@@ -663,8 +665,9 @@ fn settle_typed_no_store(res: &mut Response, seen: Seen, typed: Typed, drew_key:
 /// [`Unshared`] does: another Corten app whose staged middleware relays it inline, as it is or
 /// changed in place (its cookie taken off included), settles it as personal too ([`settle`]),
 /// though that app's own request read no caller, so a middleware there cannot give it a CDN's
-/// lifetime. An answer made in its place is its own, and an answer nothing made personal is not
-/// marked. Only in process: an app that relays it over HTTP sees its headers alone.
+/// lifetime. The answer Corten makes in its place there (the error page, for a failure) takes the
+/// mark ([`Marks`]); one a middleware makes in its place is its own, and an answer nothing made
+/// personal is not marked. Only in process: an app that relays it over HTTP sees its headers alone.
 #[derive(Clone, Copy)]
 pub(crate) struct Personal;
 
@@ -772,34 +775,53 @@ pub(crate) fn unshared_in_place_of(answer: &http::Extensions, mut failed: Respon
 }
 
 /// What an answer's replacement keeps of it, read from the answer it replaces: that it is no
-/// handler's own ([`Unshared`]) and that it is a [`crate::NoStore`] answer. The error page in a
-/// failure's place, the plain text in a failed error page's, and a debug build's diagnostic in an
-/// answer's each read them with [`Marks::of`] and put them on what they send ([`Marks::put`]), so
-/// [`settle`] holds the replacement to what held the answer, whatever a middleware made of its
-/// headers.
-#[derive(Clone, Copy)]
+/// handler's own ([`Unshared`]), that it is a [`crate::NoStore`] answer, and that it is one
+/// visitor's ([`Personal`]) or drew a form's new submit key ([`Unrepeatable`]), as another Corten
+/// app this one relays inline marked it. The error page in a failure's place, the plain text in a
+/// failed error page's, and a debug build's diagnostic in an answer's each read them with
+/// [`Marks::of`] and put them on what they send ([`Marks::put`]), so [`settle`] holds the
+/// replacement to what held the answer, whatever a middleware made of its headers. A replacement
+/// has no key of the answer's, but one in place of a handler's failure that drew a key is settled
+/// as if it had, as when this app drew the key (its signal says so, `middleware::Keyed`): it keeps
+/// no lifetime, tag or date of its own. In place of a relayed failure that is [`Unshared`] too,
+/// the key is not looked for and the replacement keeps a tag or a date it brought: it is private
+/// all the same, and holds no key for a `304` to give again.
+#[derive(Clone, Copy, Default)]
 #[must_use = "put the marks on the answer that replaces the one they were read from"]
 pub(crate) struct Marks {
     pub(crate) unshared: bool,
     pub(crate) no_store: bool,
+    pub(crate) personal: bool,
+    pub(crate) keyed: bool,
 }
 
 impl Marks {
-    /// The marks of the answer whose extensions are `answer`.
+    /// The marks of the answer whose extensions are `answer`. One that is [`Unshared`] is not
+    /// looked up for what makes it a visitor's: that mark alone keeps it from every shared cache.
     #[inline]
     pub(crate) fn of(answer: &http::Extensions) -> Self {
+        let unshared = answer.get::<Unshared>().is_some();
         Marks {
-            unshared: answer.get::<Unshared>().is_some(),
+            unshared,
             no_store: answer.get::<Typed>().is_some_and(|typed| typed.no_store),
+            personal: !unshared && answer.get::<Personal>().is_some(),
+            keyed: !unshared && answer.get::<Unrepeatable>().is_some(),
         }
     }
 
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
-    /// and a `NoStore` one's storage restriction and mark, not its compression policy.
+    /// [`Personal`], [`Unrepeatable`], and a `NoStore` one's storage restriction and mark, not its
+    /// compression policy.
     #[inline]
     pub(crate) fn put(self, res: &mut Response) {
         if self.unshared {
             res.extensions_mut().insert(Unshared);
+        }
+        if self.personal {
+            res.extensions_mut().insert(Personal);
+        }
+        if self.keyed {
+            unrepeatable(res);
         }
         if self.no_store {
             Cache::no_store().apply(res);
@@ -874,7 +896,7 @@ fn unread(mut parts: http::response::Parts) -> Response {
     // stream), and this answer replaces a body that was never the app's to hand over whole.
     let mut res = Response::from_parts(parts, Body::received(bytes::Bytes::new()));
     drop_cdn_caching(res.headers_mut());
-    Marks { unshared: true, no_store: true }.put(&mut res);
+    Marks { unshared: true, no_store: true, ..Marks::default() }.put(&mut res);
     res
 }
 
@@ -935,7 +957,8 @@ pub(crate) fn unrepeatable(res: &mut Response) {
 /// the answer alone. The route's answer, with the mark, marks the signal the stages hold as it
 /// comes back past the app's middleware (`middleware::Keyed`, on whatever thread polled it), which
 /// they read before [`settle`]: so a middleware that rebuilds the response, and the request it
-/// gives `next` too, does not take the mark away.
+/// gives `next` too, does not take the mark away. The error page in place of a relayed failure that
+/// has the mark takes it too ([`Marks`]), though it holds no such value.
 #[derive(Clone, Copy)]
 pub(crate) struct Unrepeatable;
 
@@ -1217,6 +1240,31 @@ fn names_list<const STRONG: bool>(line: &[u8], is: impl Fn(&[u8]) -> bool) -> Op
 pub(crate) fn mentions_no_store(line: &[u8]) -> bool {
     // Only where an `n` is: most lines have few.
     memchr::memchr2_iter(b'n', b'N', line).any(|at| line.get(at..at + 8).is_some_and(|w| w.eq_ignore_ascii_case(b"no-store")))
+}
+
+/// [`mentions_no_store`], for `private`: with a value (`private="set-cookie"`) or inside a quoted
+/// one too, where [`says`] finds only the plain directive.
+pub(crate) fn mentions_private(line: &[u8]) -> bool {
+    memchr::memchr2_iter(b'p', b'P', line).any(|at| line.get(at..at + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"private")))
+}
+
+/// Whether a failed answer's headers keep the page in its place out of every shared cache, and then
+/// whether out of the browser's too: its `Cache-Control`, or a caching header a CDN reads first
+/// ([`CDN_CACHING`]), names `private` or `no-store` on any of its lines, however a reader could find
+/// it (`private="set-cookie"` and a `private` beside `public` included). A CDN's header speaks to
+/// shared caches alone, so only a `no-store` in `Cache-Control` is the browser's too.
+pub(crate) fn kept_from_shared(headers: &HeaderMap) -> Option<bool> {
+    let (mut private, mut no_store) = (false, false);
+    for (name, line) in headers {
+        let line = line.as_bytes();
+        if *name == header::CACHE_CONTROL {
+            no_store |= mentions_no_store(line);
+            private |= mentions_private(line);
+        } else if CDN_CACHING.contains(&name.as_str()) {
+            private |= mentions_no_store(line) || mentions_private(line);
+        }
+    }
+    (private || no_store).then_some(no_store)
 }
 
 const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
@@ -1606,6 +1654,16 @@ mod tests {
         ] {
             let plain = line.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"no-store"));
             assert_eq!(mentions_no_store(line.as_bytes()), plain, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_private_is_found_wherever_a_reader_could_find_it() {
+        for line in ["private", "public, PRIVATE", "Private=\"set-cookie\"", "note=\"a, private\"", "pprivate"] {
+            assert!(mentions_private(line.as_bytes()), "{line}");
+        }
+        for line in ["", "p", "privat", "public, max-age=60, proxy-revalidate", "no-store"] {
+            assert!(!mentions_private(line.as_bytes()), "{line}");
         }
     }
 
