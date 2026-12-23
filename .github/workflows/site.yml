@@ -123,9 +123,13 @@ jobs:
           printf '%s\n' "$SITE_SSH_KEY" > ~/.ssh/site && chmod 600 ~/.ssh/site
           printf '%s\n' "$SITE_KNOWN_HOSTS" > ~/.ssh/known_hosts
       - name: Ship it, and put the release before back if the site does not come up as this commit
+        env:
+          CORTEN_SITE_RELEASE: ${{ steps.release.outputs.named }}
         run: |
           set -eu
           commit="${GITHUB_SHA::7}"
+          # The version of Corten the page has to name, without its date.
+          version="${CORTEN_SITE_RELEASE%% *}"
           # Each run has a directory of its own, so running a commit again never writes over the
           # release being served, and there is always the one before to go back to.
           release="/opt/corten-site/releases/${GITHUB_SHA::12}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -151,10 +155,11 @@ jobs:
             scp $options "target/release/$binary" "deploy@$SITE_HOST:$release/$binary.new"
           done
           machine install "$release" "${sums[@]}"
-          # The page as HTML names the commit it was built from, its JSON does too, and its live
-          # stream sends a reading every second. Each answer is read whole before it is searched.
+          # The page as HTML names the commit it was built from, its JSON does too with the release
+          # of Corten the build was given, and its live stream sends a reading every second. Each
+          # answer is read whole before it is searched.
           page() { got=$(curl -fsS --max-time 5 "$site/") && printf '%s' "$got" | grep -q "built from $1"; }
-          json() { got=$(curl -fsS --max-time 5 -H 'accept: application/json' "$site/") && printf '%s' "$got" | grep -q "\"heat\":\"$1\""; }
+          json() { got=$(curl -fsS --max-time 5 -H 'accept: application/json' "$site/") && printf '%s' "$got" | grep -q "\"heat\":\"$1\"" && printf '%s' "$got" | grep -qF "\"release\":\"$version\""; }
           stream() { curl -sS -N --max-time 5 "$site/live/works" 2>/dev/null | grep -q '^event: patch'; }
           # Each example the machine serves (it has an environment file there) says it is ready, at
           # its own name through nginx, asked on the machine itself (release.sh `ready`): from
@@ -165,7 +170,7 @@ jobs:
           if machine serve "$release"; then
             for try in $(seq 1 20); do
               if page "$commit" && json "$commit" && stream && ready; then
-                echo "$site/ is serving $commit"
+                echo "$site/ is serving $commit and names Corten $version"
                 machine prune || echo "the older releases were not removed; the next deploy tries again"
                 exit 0
               fi

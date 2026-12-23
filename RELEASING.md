@@ -318,8 +318,11 @@ substitute for checking the public outputs.
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
 4. The site names the last published release, from a deploy the [Site drift workflow](.github/workflows/site-drift.yml)
-   starts when the Release run ends. Once that deploy is done, confirm that the Site drift run after
-   it passed (or run `scripts/site-drift.sh` by hand) and that the live site names the new version.
+   starts when the Release run ends. That deploy fails unless the live site names the release it was
+   built with. Once it is done, run the check again, since GitHub starts none after a deploy a
+   workflow started: `gh workflow run site-drift.yml`. Confirm that it passed and that the live site
+   names the new version; if a deploy already running at the publication kept the old one, this
+   check starts another.
    For a release prepared from `main`, also confirm that its served heat is the candidate commit or
    a later commit on `main`. Record the candidate SHA, run, version and live-site result in the
    release-preparation pull request. Treat a missing or failing output as incomplete and use the

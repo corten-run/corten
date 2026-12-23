@@ -436,9 +436,12 @@ then does not know it: that one replacement moves the address first.
    every three hours. It also checks the newest main commit that touches the Site workflow's
    own path filter and the newest GitHub release. When the site's heat is behind, or the release
    it names is not that one, it dispatches Site, which builds the page with the published
-   release's name, and fails; after a Release run published one it passes, since the check that
-   follows the deploy reads the new name. It dispatches at most once per three hours, and once
-   more when a release was published since.
+   release's name, and fails; after a Release run published one it passes, since the deploy it
+   started fails unless the site then names that release. It dispatches at most once per three
+   hours, and once more when a release was published since. GitHub starts no check after a deploy
+   a workflow started: run `gh workflow run site-drift.yml` to have one. After withdrawing a
+   release, run `gh workflow run site.yml`: the check fails on the withdrawn name, but may take
+   the deploy that named it for one that did not help, and start no other.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
 skips any ref but `main`.
@@ -456,7 +459,8 @@ features of Corten its tests ran with. It copies the seven binaries to a directo
 `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks every uploaded
 SHA-256 before it points `/opt/corten-site/current` at the release and restarts the site and each
 example it serves. Nothing the site or an example is served from has changed up to there. The
-workflow then asks for the page, which names its commit, for the same as JSON, for a reading from
+workflow then asks for the page, which names its commit, for the same as JSON, which also names the
+published release, for a reading from
 the live stream, and each example the machine serves whether it is ready. That last is asked on
 the machine itself, over the deploy's SSH connection (`release.sh ready`), of nginx at each
 example's name: the answer is still the example's, under the certificate that holds its name,

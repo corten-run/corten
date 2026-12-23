@@ -175,14 +175,9 @@ if [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
 fi
 
 redeploy_suppressed=0
-trigger_workflow=
+just_released=
 if [[ ${GITHUB_EVENT_NAME:-} == workflow_run && -n ${GITHUB_EVENT_PATH:-} && -f $GITHUB_EVENT_PATH ]]; then
-  trigger_workflow=$(jq -r '.workflow_run.name // ""' "$GITHUB_EVENT_PATH")
-  trigger_event=$(jq -r '.workflow_run.event // ""' "$GITHUB_EVENT_PATH")
-  if [[ $trigger_workflow == Site && $trigger_event == workflow_dispatch ]]; then
-    redeploy_suppressed=1
-    echo "the completed Site redeploy was itself a workflow dispatch; a second dispatch is suppressed"
-  fi
+  just_released=$(jq -r '.workflow_run | .name == "Release" and .conclusion == "success"' "$GITHUB_EVENT_PATH")
 fi
 
 git rev-parse --verify "${main_ref}^{commit}" >/dev/null 2>&1 \
@@ -266,6 +261,11 @@ if (( heat_behind || release_wrong )); then
     if (( release_wrong )) && [[ -n $released_at ]]; then
       since=$(date --date="$released_at" +%s)
     fi
+    # Read before the loop, so a list GitHub does not answer stops the check instead of reading as
+    # no deploy at all.
+    dispatches=$(gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 20 \
+      --json startedAt,conclusion,headSha --jq '.[] | [.startedAt, .conclusion, .headSha] | join(",")') \
+      || fail "could not list the Site deploys started before; none was started ($drift)"
     newest=1
     while IFS=, read -r started_at outcome head; do
       [[ -n $started_at ]] || continue
@@ -285,10 +285,7 @@ if (( heat_behind || release_wrong )); then
         break
       fi
       newest=0
-    done < <(
-      gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 20 \
-        --json startedAt,conclusion,headSha --jq '.[] | [.startedAt, .conclusion, .headSha] | join(",")'
-    )
+    done <<< "$dispatches"
   fi
   if (( redeploy_suppressed )); then
     fail "the live site is still behind after an earlier Site workflow_dispatch; no second dispatch was made ($drift)"
@@ -297,9 +294,10 @@ if (( heat_behind || release_wrong )); then
     fail "the live site is behind (dispatch suppressed for a local dry run): $drift"
   fi
   gh workflow run site.yml --repo "$repo" --ref main
-  # A release is published minutes before this check, so the page cannot name it yet. The check that
-  # follows the deploy reads whether it does.
-  if (( release_wrong )) && [[ $trigger_workflow == Release ]]; then
+  # A release is published minutes before this check, so the page cannot name it yet. The deploy
+  # started here fails unless the page then does: GitHub starts no check of this kind after a
+  # deploy that a workflow started.
+  if (( release_wrong )) && [[ $just_released == true ]]; then
     notice "Site was dispatched to name the release just published ($drift)"
     exit 0
   fi

@@ -112,7 +112,8 @@ done
 case "$1 $2 $*" in
   "api repos/"*) jq -r "$filter" "$GH_FIXTURES/release.json" ;;
   "run list "*"--json status "*) echo false ;;
-  "run list "*) jq -r "$filter" "$GH_FIXTURES/dispatches.json" ;;
+  "run list "*) [[ ! -e $GH_FIXTURES/unlisted ]] || { echo 'HTTP 502' >&2; exit 1; }
+    jq -r "$filter" "$GH_FIXTURES/dispatches.json" ;;
   "workflow run "*) echo "$*" >> "$GH_FIXTURES/started" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
@@ -124,9 +125,10 @@ ago() {
 }
 
 # name, status, starts a deploy (1 or 0), the workflow that ran before the check, the heat and
-# release served, how long ago 0.3.2 was published, how long ago Site was last dispatched (none: -)
+# release served, how long ago 0.3.2 was published, how long ago Site was last dispatched (none: -),
+# how the workflow ended, and what started it
 redeploy_case() {
-  local name=$1 expected_status=$2 expected_starts=$3 trigger=$4 heat=$5 release=$6 published=$7 dispatched=$8
+  local name=$1 expected_status=$2 expected_starts=$3 trigger=$4 heat=$5 release=$6 published=$7 dispatched=$8 conclusion=${9:-success} event=${10:-push}
   write_json "$heat" "$release"
   printf '{"tag_name":"v0.3.2","published_at":"%s"}\n' "$(ago "$published")" > "$fixture_dir/release.json"
   if [[ $dispatched == - ]]; then
@@ -134,7 +136,7 @@ redeploy_case() {
   else
     printf '[{"startedAt":"%s","conclusion":"success","headSha":"%s"}]\n' "$(ago "$dispatched")" "$newer_commit" > "$fixture_dir/dispatches.json"
   fi
-  printf '{"workflow_run":{"name":"%s","event":"push"}}\n' "$trigger" > "$fixture_dir/event.json"
+  printf '{"workflow_run":{"name":"%s","event":"%s","conclusion":"%s"}}\n' "$trigger" "$event" "$conclusion" > "$fixture_dir/event.json"
   : > "$fixture_dir/started"
   local output status starts
   set +e
@@ -170,3 +172,9 @@ redeploy_case 'a deploy that did not help is not repeated' 1 0 Site "$expected_h
 redeploy_case 'a heat behind is redeployed' 1 1 Site "$older_heat" 0.3.2 '2 days' -
 redeploy_case 'a heat behind is not redeployed twice in three hours' 1 0 Site "$older_heat" 0.3.2 '2 days' '1 hour'
 redeploy_case 'a current site starts nothing' 0 0 Release "$expected_heat" 0.3.2 '1 minute' -
+redeploy_case 'a deploy by hand that a release overtook is followed by one' 1 1 Site "$expected_heat" 0.3.1 '10 minutes' '20 minutes' success workflow_dispatch
+redeploy_case 'a deploy by hand since the release is not repeated' 1 0 Site "$expected_heat" 0.3.1 '20 minutes' '10 minutes' success workflow_dispatch
+redeploy_case 'a Release run that failed does not pass a wrong name' 1 1 Release "$expected_heat" 0.3.3 '2 days' - failure
+touch "$fixture_dir/unlisted"
+redeploy_case 'deploys GitHub does not list start none' 1 0 Site "$older_heat" 0.3.2 '2 days' '1 hour'
+rm "$fixture_dir/unlisted"
