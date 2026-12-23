@@ -291,8 +291,7 @@ pub(crate) fn not_in_path(value: &str, ty: &str, error: FormError) -> FormError 
     FormError::in_path(if ty.contains("::") { format!("{error}") } else { format!("Cannot parse `{value}` to a `{ty}`") })
 }
 
-/// A key the query does not have: `None`, an empty list, `false` (as a link leaves it out), or the
-/// error serde gives a missing field.
+/// A key the query does not have: `None`, an empty list, or the error serde gives a missing field.
 struct Missing<'b>(&'b str);
 
 impl<'de> Deserializer<'de> for Missing<'_> {
@@ -310,12 +309,8 @@ impl<'de> Deserializer<'de> for Missing<'_> {
         visitor.visit_seq(List([].iter()))
     }
 
-    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormError> {
-        visitor.visit_bool(false)
-    }
-
     serde::forward_to_deserialize_any! {
-        i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
         unit unit_struct newtype_struct tuple tuple_struct map struct enum identifier ignored_any
     }
 }

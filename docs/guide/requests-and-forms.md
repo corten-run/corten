@@ -370,7 +370,7 @@ The tool's input is one object: the route's path and query parameters (a `#[rout
 each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
 doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
 sends as that body. On a route with a `get` and a write, a query parameter a request may leave out (an
-`Option`, a `bool`, a list, a `#[serde(default)]`) is the page's, which filter or tab it shows, so the
+`Option`, a list, a `#[serde(default)]`) is the page's, which filter or tab it shows, so the
 write's tool leaves it out and its handler reads it as a request without it; put an option of the
 write's own in its body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
 `Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
@@ -1002,9 +1002,8 @@ async fn search(req: Req, Params(search): Params<url::Search<'_>>) -> HtmlResult
 }
 ```
 
-A missing parameter is `None` for an `Option`, `false` for a `bool`, empty for a list, and a field's
-`#[serde(default)]` for anything else. A link leaves out a `None`, a `false` and an empty list (but
-writes the `false` of a field with `#[serde(default = "path")]`, whose function may give `true`). A word an enum parameter
+A missing parameter is `None` for an `Option`, empty for a list, and a field's
+`#[serde(default)]` for anything else, as a link leaves those out. A word an enum parameter
 does not have (`?state=due_now` after the app renamed it, or an address edited by hand) reads as
 missing too, so a filter, a sort or a tab falls back to its default and the page still shows: a
 bookmark outlives the words it was written with; a `#[route(prefix = ..)]` entry whose key or

@@ -13,8 +13,7 @@
 //!
 //! Fields named in the path fill it, percent-encoded (`{*rest}` keeps its slashes, except one that
 //! would make the path start with `//`, another site's address, which is `%2F`); every other
-//! field is a query parameter, left out when it is `None` or `false` (a `false` is written where
-//! `#[serde(default = "path")]` fills a missing one, which may be `true`); a list (`Vec` or a slice) is the
+//! field is a query parameter, left out when it is `None`; a list (`Vec` or a slice) is the
 //! parameter once per item, `?condition=nm&condition=lp`, and left out when empty (what
 //! [`Params`] reads back into a `Vec`); a map marked `#[route(prefix = "dim.")]` is a parameter
 //! per entry, `?dim.form=graded` ([`Pairs`]). Field types only need `Display`, so a
@@ -3572,8 +3571,8 @@ impl fmt::Write for Encode<'_> {
 /// takes, `Params<url::Item<'_>>`. It has the route's fields, owned (a `&'a str` or `Cow<'a, str>`
 /// is a `String`, a `&'a [T]` a `Vec<T>`, any other `&'a T` a `T`), filled the way a link writes them:
 /// a path parameter from its segment, percent-decoded; a query parameter by the name serde reads
-/// (`None`, `false`, or empty for a list, when the query leaves it out; a field with
-/// `#[serde(default)]` its default); a `#[route(query)]` field's set each of its fields the same way; a
+/// (`None`, or empty for a list, when the query leaves it out; a field with `#[serde(default)]`
+/// its default); a `#[route(query)]` field's set each of its fields the same way; a
 /// `#[route(prefix = "dim.")]` field from each parameter with the prefix, taken off. A word an
 /// enum does not have (an old bookmark) reads as missing, and a prefixed entry holding one is
 /// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
@@ -5358,7 +5357,7 @@ pub mod __private {
     /// itself (the levels, first found first: an optional `UrlValue`'s words or a list of a
     /// `UrlValue`'s, a `UrlValue`'s words or an `Option`'s value's schema, the type's own schema,
     /// the miss; an `Option` of a list of a `UrlValue` takes the list's JSON schema); and
-    /// `(&&Probe::<T>::new()).__required()`, false for an `Option`, a `bool` or a list, which a request
+    /// `(&&Probe::<T>::new()).__required()`, false for an `Option` or a list, which a request
     /// may leave out.
     pub struct Probe<T: ?Sized>(std::marker::PhantomData<fn() -> T>);
 
@@ -5480,13 +5479,6 @@ pub mod __private {
     }
 
     impl<T> LeftOut for &Probe<Vec<T>> {
-        #[inline]
-        fn __required(&self) -> bool {
-            false
-        }
-    }
-
-    impl LeftOut for &Probe<bool> {
         #[inline]
         fn __required(&self) -> bool {
             false
@@ -6130,26 +6122,15 @@ pub mod __private {
         let _ = fmt::write(&mut Encode { out, keep: SEGMENT }, format_args!("{value}"));
     }
 
-    // `Option` fields are left out when `None`, a `bool` when `false`, lists write one pair per item;
-    // any other `Display` field is always written. `FILLED` is a field a function of the app's fills
-    // when the address leaves it out (`#[serde(default = "path")]`), so a `false` is written there:
-    // the function may give `true`.
-    pub struct Query<'a, T: ?Sized, const FILLED: bool>(pub &'a T);
+    // `Option` fields are left out when `None`, lists write one pair per item; any other `Display`
+    // field is always written.
+    pub struct Query<'a, T: ?Sized>(pub &'a T);
 
     pub trait QueryOption {
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String);
     }
 
-    impl QueryOption for Query<'_, bool, false> {
-        #[inline]
-        fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String) {
-            if *self.0 {
-                pair(key, self.0, first, html, out)
-            }
-        }
-    }
-
-    impl<T: Display, const FILLED: bool> QueryOption for Query<'_, Option<T>, FILLED> {
+    impl<T: Display> QueryOption for Query<'_, Option<T>> {
         #[inline]
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String) {
             if let Some(value) = self.0 {
@@ -6158,7 +6139,7 @@ pub mod __private {
         }
     }
 
-    impl<T: Display, const FILLED: bool> QueryOption for Query<'_, Vec<T>, FILLED> {
+    impl<T: Display> QueryOption for Query<'_, Vec<T>> {
         #[inline]
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String) {
             for value in self.0 {
@@ -6167,7 +6148,7 @@ pub mod __private {
         }
     }
 
-    impl<T: Display, const FILLED: bool> QueryOption for Query<'_, &[T], FILLED> {
+    impl<T: Display> QueryOption for Query<'_, &[T]> {
         #[inline]
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String) {
             for value in *self.0 {
@@ -6180,7 +6161,7 @@ pub mod __private {
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String);
     }
 
-    impl<T: Display + ?Sized, const FILLED: bool> QueryValue for &Query<'_, T, FILLED> {
+    impl<T: Display + ?Sized> QueryValue for &Query<'_, T> {
         #[inline]
         fn __query(&self, key: &str, first: &mut bool, html: bool, out: &mut String) {
             pair(key, &self.0, first, html, out)
