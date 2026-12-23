@@ -2523,9 +2523,7 @@ mod tests {
         let rejection = if planned {
             let mut headers = http::HeaderMap::new();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(ct).unwrap());
-            <Json<T> as FromRequest<()>>::__from_planned(&headers, Body::from(body), limit, &())
-                .await
-                .map(|_| ())
+            <Json<T> as FromRequest<()>>::__from_planned(&headers, Body::from(body), limit, &()).await.map(|_| ())
         } else {
             let req = Request::post("/")
                 .extension(crate::Signal::with_body_limit(limit))
@@ -2673,9 +2671,13 @@ mod tests {
         }
 
         #[derive(serde::Deserialize)]
-        #[serde(rename = "odd\"key")]
+        struct QuotedValue {
+            qty: u8,
+        }
+
+        #[derive(serde::Deserialize)]
         struct QuotedInput {
-            odd: u8,
+            values: HashMap<String, QuotedValue>,
         }
 
         #[derive(serde::Deserialize)]
@@ -2719,7 +2721,9 @@ mod tests {
         assert_eq!(named::<Order>(r#"{"ship_to":{},"lines":[]}"#).map(|(name, _)| name), Some("ship_to.street".into()));
         assert_eq!(named::<Order>(r#"{"lines":[]}"#).map(|(name, _)| name), Some("ship_to".into()));
         assert_eq!(named::<RenamedInput>(r#"{"itemId":7}"#).map(|(name, _)| name), Some("itemId".into()));
-        assert_eq!(named::<QuotedInput>(r#"{"odd\"key":"x"}"#).map(|(name, _)| name), Some("odd\"key".into()));
+        let quoted = named::<QuotedInput>(r#"{"values":{"odd\"key":{"qty":"x"}}}"#).map(|(name, _)| name);
+        assert_eq!(quoted, Some("values.odd\"key.qty".into()));
+        assert_eq!(crate::api::json_string(quoted.as_deref().unwrap()), r#""values.odd\"key.qty""#);
         assert_eq!(named::<Known>(r#"{"value":1,"extra":2}"#).map(|(name, _)| name), Some("extra".into()));
         assert_eq!(named::<Known>(r#"{"value":1,"value":2}"#).map(|(name, _)| name), Some("value".into()));
         assert_eq!(
