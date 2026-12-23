@@ -1,6 +1,6 @@
 //! Requests to an app in its tests, without a socket: `app.test()` gives a [`Client`], which
 //! sends a request through the finished app (its layers, middleware and error page included) and
-//! gives back the whole [`Answer`].
+//! gives back the whole [`Answer`], or reads a live stream an event at a time ([`Call::stream`]).
 //!
 //! ```
 //! # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -120,15 +120,11 @@ use crate::{
 /// What a browser's `Accept` asks for on a page load.
 const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
-struct ParsedEvent {
-    id: Option<String>,
-    name: String,
-    data: String,
-}
-
+/// The HTML standard's parser of an event stream, for [`LiveStream`].
+#[derive(Default)]
 struct Parser {
     bytes: Vec<u8>,
-    events: VecDeque<ParsedEvent>,
+    events: VecDeque<LiveEvent>,
     id: Option<String>,
     name: String,
     data: String,
@@ -137,39 +133,14 @@ struct Parser {
 }
 
 impl Parser {
-    fn new() -> Self {
-        Parser {
-            bytes: Vec::new(),
-            events: VecDeque::new(),
-            id: None,
-            name: String::new(),
-            data: String::new(),
-            has_data: false,
-            started: false,
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) -> Result<Option<ParsedEvent>, String> {
+    /// Reads the lines `bytes` ends. At the stream's `end` a last `\r` ends one too, and what is
+    /// left of an event with no empty line after it is no event.
+    fn read(&mut self, bytes: &[u8], end: bool) {
         self.bytes.extend_from_slice(bytes);
-        self.lines(false)?;
-        Ok(self.events.pop_front())
-    }
-
-    fn finish(&mut self) -> Result<Option<ParsedEvent>, String> {
-        self.lines(true)?;
-        if !self.bytes.is_empty() {
-            let line = std::mem::take(&mut self.bytes);
-            self.line(&line)?;
-        }
-        Ok(self.events.pop_front())
-    }
-
-    fn lines(&mut self, end: bool) -> Result<(), String> {
         while let Some((line, consumed)) = self.next_line(end) {
             self.bytes.drain(..consumed);
-            self.line(&line)?;
+            self.line(&line);
         }
-        Ok(())
     }
 
     fn next_line(&self, end: bool) -> Option<(Vec<u8>, usize)> {
@@ -185,20 +156,14 @@ impl Parser {
         None
     }
 
-    fn line(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let bytes = if !self.started {
-            self.started = true;
-            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
-        } else {
-            bytes
-        };
-        let line = std::str::from_utf8(bytes).map_err(|_| "the body is not valid UTF-8".to_string())?;
+    fn line(&mut self, bytes: &[u8]) {
+        let line = std::str::from_utf8(bytes).expect("a test's live stream is not valid UTF-8");
+        let line = if std::mem::replace(&mut self.started, true) { line } else { line.strip_prefix('\u{feff}').unwrap_or(line) };
         if line.is_empty() {
-            self.dispatch();
-            return Ok(());
+            return self.dispatch();
         }
         if line.starts_with(':') {
-            return Ok(());
+            return;
         }
         let (field, value) =
             line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
@@ -210,10 +175,9 @@ impl Parser {
                 self.has_data = true;
             }
             "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
-            // `retry` and unknown fields are for the browser's parser, not an event's value.
+            // `retry` tells a browser when to reconnect, and an unknown field says nothing.
             _ => {}
         }
-        Ok(())
     }
 
     fn dispatch(&mut self) {
@@ -222,10 +186,10 @@ impl Parser {
             return;
         }
         self.data.pop();
-        self.events.push_back(ParsedEvent {
+        self.events.push_back(LiveEvent {
             id: self.id.clone(),
             name: if self.name.is_empty() { "message".to_string() } else { std::mem::take(&mut self.name) },
-            data: std::mem::take(&mut self.data),
+            text: std::mem::take(&mut self.data),
         });
         self.has_data = false;
     }
@@ -494,7 +458,7 @@ impl<'c, K> Call<'c, K> {
         let (parts, body) = res.into_parts();
         LiveStream {
             body: body.into_data_stream(),
-            parser: Parser::new(),
+            parser: Parser::default(),
             timeout: Duration::from_secs(5),
             body_ended: false,
             status: parts.status,
@@ -651,38 +615,23 @@ impl LiveStream {
     /// not wait five wall-clock seconds.
     pub async fn next(&mut self) -> Option<LiveEvent> {
         let timeout = self.timeout;
-        let event = tokio::time::timeout(timeout, self.read())
+        tokio::time::timeout(timeout, self.read())
             .await
-            .unwrap_or_else(|_| panic!("a test's live stream .next() timed out after {timeout:?}"));
-        event
+            .unwrap_or_else(|_| panic!("a test's live stream .next() timed out after {timeout:?}"))
     }
 
     async fn read(&mut self) -> Option<LiveEvent> {
-        loop {
-            if let Some(event) =
-                self.parser.push(&[]).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
-            {
-                return Some(LiveEvent { id: event.id, name: event.name, text: event.data });
-            }
-            if self.body_ended {
-                return None;
-            }
+        while self.parser.events.is_empty() && !self.body_ended {
             match self.body.next().await {
-                Some(Ok(bytes)) => {
-                    if let Some(event) =
-                        self.parser.push(&bytes).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
-                    {
-                        return Some(LiveEvent { id: event.id, name: event.name, text: event.data });
-                    }
-                }
+                Some(Ok(bytes)) => self.parser.read(&bytes, false),
                 Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
                 None => {
                     self.body_ended = true;
-                    let event = self.parser.finish().unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"));
-                    return event.map(|event| LiveEvent { id: event.id, name: event.name, text: event.data });
+                    self.parser.read(&[], true);
                 }
             }
         }
+        self.parser.events.pop_front()
     }
 }
 
@@ -1122,11 +1071,15 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(feature = "feed")]
-    async fn a_stream_reader_reads_events_written_by_sse_and_feed() {
-        let mut sse = sse_client().get(&local("/events")).stream().await;
-        assert_eq!(sse.next().await.unwrap().id(), Some("sse-1"));
+    async fn a_stream_reader_reads_an_event_as_sse_writes_it() {
+        let mut stream = sse_client().get(&local("/events")).stream().await;
+        let event = stream.next().await.unwrap();
+        assert_eq!((event.id(), event.name(), event.text()), (Some("sse-1"), "patch", "from sse"));
+    }
 
+    #[tokio::test]
+    #[cfg(feature = "feed")]
+    async fn a_stream_reader_reads_a_feed_s_events() {
         let mut feed = feed_client().get(&local("/events")).stream().await;
         assert_eq!(feed.next().await.unwrap().name(), "sync");
         assert!(feed.next().await.is_none());
@@ -1149,7 +1102,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "a test's live stream is malformed")]
+    #[should_panic(expected = "a test's live stream is not valid UTF-8")]
     async fn malformed_stream_data_is_refused() {
         let mut stream = malformed_client().get(&local("/events")).stream().await;
         let _ = stream.next().await;

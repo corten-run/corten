@@ -1246,7 +1246,7 @@ its headers are the app's alone: it has no `Content-Length`, which the server wr
 
 ```rust,ignore
 let mut live = app.get(&url::Updates).stream().await;
-let event = live.next().await;
+let event = live.next().await.expect("an event");
 assert_eq!(event.id(), Some("v7"));
 assert_eq!(event.name(), "patch");
 assert_eq!(event.text(), "<p id=\"price\">$7</p>");
@@ -1258,7 +1258,8 @@ end, while a timeout, malformed data, or body error panics with its cause. The t
 Tokio's clock, so `#[tokio::test(start_paused = true)]` reaches it without waiting on the wall clock.
 Dropping the reader closes the response body like a browser leaving the page, and `.header(..)` can
 send `Last-Event-ID` when reconnecting.
-Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+
+The test client starts none of the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
 `Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
 `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
