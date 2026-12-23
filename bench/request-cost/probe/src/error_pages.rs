@@ -37,15 +37,19 @@ async fn failure() -> Result<&'static str, corten::Error> {
 }
 
 async fn private_failure() -> corten::http::Response {
-    (
+    PrivateFailure((
         corten::http::StatusCode::INTERNAL_SERVER_ERROR,
         [(corten::http::header::CACHE_CONTROL, "private")],
         "failed",
-    ).into_response()
+    ).into_response())
 }
 
 async fn inner_failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+async fn relayed_failure() -> &'static str {
+    "unused"
 }
 
 async fn error_page(_: Failure, req: Req) -> HtmlResult {
@@ -71,6 +75,22 @@ impl Middleware for MarkVisitor {
         let _ = Caller::<Visitor>::find(&parts, &()).await;
         next.run(corten::http::Request::from_parts(parts, body)).await
     }
+}
+
+struct PrivateFailure(corten::http::Response);
+
+impl corten::http::IntoResponse for PrivateFailure {
+    fn into_response(self) -> corten::http::Response {
+        self.0
+    }
+}
+
+impl corten::Answer for PrivateFailure {
+    const FORMAT: corten::answer::Format = corten::answer::Format::Html;
+    const KEEPS_STAGES: bool = false;
+    type Inputs = corten::answer::AnyInputs;
+    type Rows = corten::answer::NotAFeed;
+    type Kind = corten::AnyAnswer;
 }
 
 #[derive(Clone)]
