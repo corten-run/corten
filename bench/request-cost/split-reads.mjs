@@ -169,12 +169,10 @@ function feedTrace(requestBytes) {
       // Accept resets the per-socket total, even when the descriptor is reused.
       const bytes = read(line);
       received += bytes;
-      if (close.wakePending) {
-        if (/^SYSCALL\[\d+,1\]\(\d+\) sys_/.test(line)) fail(); // The thread went on without its result.
-        if (line.startsWith(close.wakePending + " ")) {
-          if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
-          close.wakePending = undefined;
-        }
+      // The thread's next line is the result of the wake it is in: whole, and no other call's.
+      if (close.wakePending && /^SYSCALL\[\d+,1\]/.test(line)) {
+        if (!line.startsWith(close.wakePending + " ") || /\) sys_/.test(line) || !/--> Success\((?:0x)?8\)/.test(line)) fail();
+        close.wakePending = undefined;
       }
       const polled = /^SYSCALL\[\d+,1\]\(\d+\) sys_epoll_p?wait\s*\(\s*(\d+)\s*,/.exec(line);
       if (polled) reactor = Number(polled[1]);
