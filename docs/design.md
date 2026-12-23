@@ -2162,10 +2162,8 @@ rules something out.
     API's `404` at 11,932 against 14,101 (main `a138e2391`: 16,284 and 11,128), a page 12,991, one
     with a middleware 13,208, an API request 11,882 and an unstaged route 6,474 against 21,216,
     21,465, 15,726 and 8,479: fewer than axum's on each of these, so Revisit when is not met by
-    them.
-    Card-market's item page and its JSON, which step 2
-    also counted, were not counted again: this conclusion is about the six shapes counted, and
-    the two left are neither met nor cleared by it until they are counted against a comparable
+    them. Card-market's item page and its JSON, which step 2 also counted, were not counted again:
+    this conclusion is about the six shapes counted, and the two left are neither met nor cleared by it until they are counted against a comparable
     axum run.
 
     Stands on: platform (RFC 9110 9.1: an origin server SHOULD answer `501` to a method it does
