@@ -6,6 +6,7 @@
 //! keeps it open.
 
 use std::{
+    collections::VecDeque,
     convert::Infallible,
     pin::Pin,
     task::{Context, Poll},
@@ -21,6 +22,102 @@ use crate::{body::Body, response::Response};
 
 /// How long a stream stays quiet before it sends a comment.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+pub(crate) struct ParsedEvent {
+    pub(crate) id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) data: String,
+}
+
+pub(crate) struct Parser {
+    bytes: Vec<u8>,
+    events: VecDeque<ParsedEvent>,
+    id: Option<String>,
+    name: String,
+    data: String,
+    has_data: bool,
+}
+
+impl Parser {
+    pub(crate) fn new() -> Self {
+        Parser { bytes: Vec::new(), events: VecDeque::new(), id: None, name: String::new(), data: String::new(), has_data: false }
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Option<ParsedEvent>, String> {
+        self.bytes.extend_from_slice(bytes);
+        self.lines(false)?;
+        Ok(self.events.pop_front())
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<Option<ParsedEvent>, String> {
+        self.lines(true)?;
+        if !self.bytes.is_empty() {
+            let line = std::mem::take(&mut self.bytes);
+            self.line(&line)?;
+        }
+        Ok(self.events.pop_front())
+    }
+
+    fn lines(&mut self, end: bool) -> Result<(), String> {
+        loop {
+            let Some((line, consumed)) = self.next_line(end) else { break };
+            self.bytes.drain(..consumed);
+            self.line(&line)?;
+        }
+        Ok(())
+    }
+
+    fn next_line(&self, end: bool) -> Option<(Vec<u8>, usize)> {
+        for (at, byte) in self.bytes.iter().copied().enumerate() {
+            let width = match byte {
+                b'\n' => 1,
+                b'\r' if at + 1 < self.bytes.len() => 1 + usize::from(self.bytes[at + 1] == b'\n'),
+                b'\r' if end => 1,
+                _ => continue,
+            };
+            return Some((self.bytes[..at].to_vec(), at + width));
+        }
+        None
+    }
+
+    fn line(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let line = std::str::from_utf8(bytes).map_err(|_| "the body is not valid UTF-8".to_string())?;
+        if line.is_empty() {
+            self.dispatch();
+            return Ok(());
+        }
+        if line.starts_with(':') {
+            return Ok(())
+        }
+        let (field, value) = line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
+        match field {
+            "event" => self.name = value.to_owned(),
+            "data" => {
+                self.data.push_str(value);
+                self.data.push('\n');
+                self.has_data = true;
+            }
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            // `retry` and unknown fields are for the browser's parser, not an event's value.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self) {
+        if !self.has_data {
+            self.name.clear();
+            return;
+        }
+        self.data.pop();
+        self.events.push_back(ParsedEvent {
+            id: self.id.clone(),
+            name: if self.name.is_empty() { "message".to_string() } else { std::mem::take(&mut self.name) },
+            data: std::mem::take(&mut self.data),
+        });
+        self.has_data = false;
+    }
+}
 
 /// One event, written as its fields are added.
 #[must_use]

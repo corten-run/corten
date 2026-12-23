@@ -99,12 +99,14 @@ use std::{
     marker::PhantomData,
     net::{IpAddr, SocketAddr},
     pin::Pin,
+    time::Duration,
 };
 
-use crate::http::Body;
+use crate::{body::BodyDataStream, http::Body};
 
 use crate::Router;
 use bytes::Bytes;
+use futures_util::StreamExt;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use tower_service::Service;
 
@@ -359,7 +361,28 @@ impl<'c, K> Call<'c, K> {
         self
     }
 
-    async fn send(self) -> Answer {
+    /// Opens a server-sent event stream. `next` waits five seconds by default; use
+    /// [`LiveStream::timeout`] to choose another limit.
+    ///
+    /// ```no_run
+    /// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+    /// let mut stream = app.get(route).stream().await;
+    /// let event = stream.next().await;
+    /// assert_eq!(event.event(), Some("message"));
+    /// # }
+    /// ```
+    pub async fn stream(self) -> LiveStream {
+        let res = self.response().await;
+        assert!(is_stream(&res), "a test calls .stream(), but the answer is not a live stream");
+        LiveStream {
+            body: res.into_body().into_data_stream(),
+            parser: crate::sse::Parser::new(),
+            timeout: Duration::from_secs(5),
+            ended: false,
+        }
+    }
+
+    async fn response(self) -> Response<Body> {
         let Call { client, method, uri, mode, mut headers, cookies, body, peer, kind: _ } = self;
         match mode {
             Mode::Document => {
@@ -405,18 +428,139 @@ impl<'c, K> Call<'c, K> {
         let mut router = client.router.clone();
         let Ok(()) = std::future::poll_fn(|cx| Service::<Request<Body>>::poll_ready(&mut router, cx)).await;
         let Ok(res) = router.call(req).await;
-        let streams = res
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|kind| kind.to_str().ok())
-            .is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("text/event-stream"));
-        assert!(
-            !streams,
-            "the answer is a live stream, which has no end to read to: send it with app.router() and read it as it comes"
-        );
+        res
+    }
+
+    async fn send(self) -> Answer {
+        let res = self.response().await;
+        assert!(!is_stream(&res), "a test awaited a live stream as a whole; use .stream() to read its events");
         let (parts, body) = res.into_parts();
         let bytes = crate::body::to_bytes(body, usize::MAX).await.expect("the app's answer is read to its end");
         Answer(Response::from_parts(parts, bytes))
+    }
+}
+
+fn is_stream(res: &Response<Body>) -> bool {
+    res.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// One event read from a [`LiveStream`], or the stream's clean end.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LiveEvent {
+    /// An event with its last cursor, name and data text.
+    Event { id: Option<String>, event: String, text: String },
+    /// The response body ended without another event.
+    Ended,
+}
+
+impl LiveEvent {
+    /// The cursor from the event's `id:` line, if it had one. `None` is also returned for [`LiveEvent::Ended`].
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            LiveEvent::Event { id, .. } => id.as_deref(),
+            LiveEvent::Ended => None,
+        }
+    }
+
+    /// The event name, or `None` for [`LiveEvent::Ended`]. An event without an `event:` line is
+    /// named `message`, as the server-sent events standard specifies.
+    pub fn event(&self) -> Option<&str> {
+        match self {
+            LiveEvent::Event { event, .. } => Some(event),
+            LiveEvent::Ended => None,
+        }
+    }
+
+    /// The joined `data:` lines, or `None` for [`LiveEvent::Ended`].
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            LiveEvent::Event { text, .. } => Some(text),
+            LiveEvent::Ended => None,
+        }
+    }
+
+    /// Whether the stream ended cleanly before this value was read.
+    pub fn ended(&self) -> bool {
+        matches!(self, LiveEvent::Ended)
+    }
+
+    /// Deserializes the event's data as JSON. It panics when this value is [`LiveEvent::Ended`]
+    /// or its data is not valid `T`.
+    #[cfg(feature = "json")]
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        let text = self.text().expect("a live stream ended, so it has no JSON event data");
+        serde_json::from_str(text).expect("a live stream event's data is not valid JSON")
+    }
+}
+
+/// A bounded reader for a server-sent event response opened with [`Call::stream`]. Dropping it
+/// drops the response body, like a browser closing its live connection.
+pub struct LiveStream {
+    body: BodyDataStream,
+    parser: crate::sse::Parser,
+    timeout: Duration,
+    ended: bool,
+}
+
+impl LiveStream {
+    /// Changes the limit for each [`LiveStream::next`] call. The default is five seconds.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Reads the next event, skipping comments and waiting at most the configured timeout.
+    ///
+    /// A cleanly ended response returns [`LiveEvent::Ended`]. A timeout, body error or malformed
+    /// UTF-8 stream panics with the reason, like an ordinary [`Call`] failure. Under Tokio's
+    /// `start_paused` test clock, the timeout advances when the runtime is idle, so a test does
+    /// not wait five wall-clock seconds.
+    pub async fn next(&mut self) -> LiveEvent {
+        if self.ended {
+            return LiveEvent::Ended;
+        }
+        let timeout = self.timeout;
+        let event = tokio::time::timeout(timeout, self.read()).await.unwrap_or_else(|_| {
+            panic!("a test's live stream .next() timed out after {timeout:?}")
+        });
+        if event.ended() {
+            self.ended = true;
+        }
+        event
+    }
+
+    async fn read(&mut self) -> LiveEvent {
+        loop {
+            if let Some(event) = self.parser.push(&[]).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}")) {
+                return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
+            }
+            match self.body.next().await {
+                Some(Ok(bytes)) => {
+                    if let Some(event) = self
+                        .parser
+                        .push(&bytes)
+                        .unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
+                    {
+                        return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
+                    }
+                }
+                Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
+                None => {
+                    let event = self
+                        .parser
+                        .finish()
+                        .unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"));
+                    return event.map_or(LiveEvent::Ended, |event| LiveEvent::Event {
+                        id: event.id,
+                        event: event.name,
+                        text: event.data,
+                    });
+                }
+            }
+        }
     }
 }
 
