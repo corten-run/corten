@@ -8661,7 +8661,8 @@ async fn a_marked_failure_is_not_replaced_by_a_kept_page_within_stale_if_error()
 /// `private`, with no caching header a CDN reads first, though the error page and a middleware both
 /// write one. The kept page stands in for the statuses `stale-if-error` covers, as for any failure
 /// of the app's; the visitor's own is what a `404`, a navigation, or a failure that read who asks or
-/// drew a submit key gets (the app relayed inline does either in this request's run). Never the failure's text, nor a page made for it that a shared cache may keep.
+/// drew a submit key gets (the app relayed inline does either in this request's run). Never the
+/// failure's text, nor a page made for it that a shared cache may keep.
 #[tokio::test(start_paused = true)]
 async fn a_private_failure_past_a_kept_page_s_lifetime_gives_that_page_or_a_private_one() {
     #[derive(Clone, Copy)]
@@ -8742,6 +8743,7 @@ async fn a_private_failure_past_a_kept_page_s_lifetime_gives_that_page_or_a_priv
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
 /// A request whose handler fails within `stale-if-error` is not given the kept page once another
 /// request ended it while the first one's handler ran: one whose handler answered `404`, or made a
 /// page that may not be kept (it drew the request's nonce), or a write to the page's path. The first
