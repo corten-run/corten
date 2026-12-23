@@ -5,7 +5,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { namedFormNavigation, generatedFormViews, formSubmission } from "./forms.mjs";
 import { liveRegionControls, streamRecovery } from "./live-streams.mjs";
 import { partsInPatches, slowerPart } from "./parts.mjs";
-import { appendPatches } from "./patches.mjs";
+import { appendPatches, patchAddress } from "./patches.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul, navTies } from "./prefetch.mjs";
 import { screenRead } from "./screen-read.mjs";
 import { secondRuntime } from "./second-runtime.mjs";
@@ -21,7 +21,7 @@ const policy = (browser) => trustedTypes({ request: { get: async () => ({ header
 const svg = (browser) => svgNavigation(browser, () => {}, "");
 const never = new Promise(() => {});
 
-for (const run of [namedFormNavigation, generatedFormViews, formSubmission, liveRegionControls, appendPatches,
+for (const run of [namedFormNavigation, generatedFormViews, formSubmission, liveRegionControls, appendPatches, patchAddress,
   dataSaver, navAlso, navAmp, navFar, navNul, navTies, screenRead, secondRuntime, styles, queuedPage, svg, policy, idleFeedDisconnect]) {
   test(run.name + ": stalled first page closes its owning context", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

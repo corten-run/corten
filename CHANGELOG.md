@@ -7,15 +7,18 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.7.0 (2026-12-22)
+## 0.7.0 (2026-12-23)
 
 0.7.0 lets a route be an agent tool: name the tool on the route, and a call runs the route itself,
 through its middleware and its own caller, so an action is written once. A tool can also have a
 view for hosts that show MCP Apps, written with `html!`. Back and forward return to where each page
-was left, as full page loads do. A read that offers compression, as a browser's does, takes fewer
-instructions in most cases, signed in or not, and so does such a JSON write to an `Api` route; a page
-route's failure takes a few hundred more, for a `Vary` it did not send before. The one breaking note
-comes first.
+was left, as full page loads do. A `Public` answer the app keeps can be given past its lifetime
+while its handler makes it again, or in place of a failure. A read that offers compression, as a
+browser's does, takes fewer instructions in most cases, signed in or not, and so does such a JSON
+write to an `Api` route; a page route's failure takes a few hundred more, for a `Vary` it did not
+send before. 0.7.0 includes the fix in
+[0.6.1](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.6.1.md). The one breaking
+note comes first.
 
 - **Breaking:** A `GET` or `HEAD` that asks for `application/json` from a page without data now gets
   `406 Not Acceptable` as Problem Details instead of the HTML document, unless its `Accept` admits
@@ -57,9 +60,16 @@ comes first.
 
 - Back and forward to a page the runtime draws now end only once its current nav links are in view, its scroll is restored and focus is back, so `navigation.transition.finished` and `navigatesuccess` see the page as it stays, with no timer or frame loop; a hidden tab does not wait for a frame. [#3503 Expose a post-traversal stabilization signal for public page restoration](https://github.com/corten-run/corten/issues/3503)
 
+- A `Public` answer the app keeps is now given past its lifetime: at once within
+  `stale_while_revalidate`, while its handler makes it again, and in place of a failure within
+  `stale_if_error`. Answers with `shared` are never given stale
+  ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
+
 - A page route's failure names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
 
 - An answer to a request that accepts compression, as nearly every browser's does, now takes its fixed security and `Cache-Control` lines as one block made at startup. So does one read from who asks: by `Caller`, `ClientIp`, `ConnectionInfo`, the visitor's zone, `req.provided()`, `req.notice()` or a layout read. What is sent is the same; `Policy::without_default_cache_control` apps are unchanged. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
+
+- A page that sets a cookie now takes its security lines from the block made at startup, as other pages do, so a signed-in page that renews its session costs the server less. What is sent is the same, and such a page is still `private`. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
 
 - Without the `compress` feature, an API read that offers a coding, as every browser's `fetch` does, takes the same short path as in a build with it: about 42% fewer instructions for a small JSON read. [#3569 Two planned-read tests fail in builds with JSON but no compression, and CI never runs them there](https://github.com/corten-run/corten/issues/3569)
 
@@ -89,6 +99,7 @@ comes first.
 
 ## Release archive
 
+- [0.6.1](CHANGELOG.0.6.1.md)
 - [0.6.0](CHANGELOG.0.6.0.md)
 - [0.5.0](CHANGELOG.0.5.0.md)
 - [0.4.0](CHANGELOG.0.4.0.md)

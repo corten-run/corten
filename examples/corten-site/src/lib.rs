@@ -202,7 +202,7 @@ struct Sheet<'a> {
     summary: &'static str,
     /// The commit the site was built from.
     heat: &'static str,
-    /// The newest release the changelog records, as the certificate names it.
+    /// The last published release, as the certificate names it.
     release: Option<&'static str>,
     /// Each workload group's latest run, as the certificate lists it.
     workload_groups: Vec<WorkloadGroup>,
@@ -484,7 +484,7 @@ mod tests {
             assert!(page.text().contains(&format!(">{word}</span>")), "the plate lacks {word}");
         }
         assert!(page.text().contains(&format!("built from {HEAT}")), "the certificate does not name {HEAT}");
-        // It names the newest release, and the runs the groups' results are from.
+        // It names the release, and the runs the groups' results are from.
         assert!(page.text().contains(&format!("corten-run {version}, {date}")), "the certificate lacks the release");
         for (commit, date, groups) in cert::runs() {
             let run = format!("{commit} (main, {date}, {groups} group{})", if groups == 1 { "" } else { "s" });

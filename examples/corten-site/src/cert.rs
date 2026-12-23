@@ -11,7 +11,13 @@ pub struct CertificateId;
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::new(|| {
+/// The release the site names, and its day: the last one published, which the Site workflow gives
+/// its build as `X.Y.Z YYYY-MM-DD`. A build given none names the changelog's newest, whose heading
+/// is there from the release's preparation, before it is published.
+pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> =
+    LazyLock::new(|| option_env!("CORTEN_SITE_RELEASE").and_then(|given| given.split_once(' ')).or_else(newest));
+
+fn newest() -> Option<(&'static str, &'static str)> {
     CHANGELOG.lines().find_map(|line| {
         let (version, date) = line.strip_prefix("## ")?.split_once(" (")?;
         let date = date.strip_suffix(')')?;
@@ -19,7 +25,7 @@ pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::n
             && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
         numbered.then_some((version, date))
     })
-});
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workload {
@@ -51,27 +57,27 @@ pub struct Group {
 
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
-const NIGHTLY_RUN: Run = Run { measures: "", commit: "bc3997308abc", date: "2026-12-22", host: "c-8" };
-/// The run of the two live groups: a load test and a recovery check.
-const LIVE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
+const NIGHTLY_RUN: Run = Run { measures: "", commit: "c301b6a4fc3d", date: "2026-12-23", host: "c-8" };
+/// Recoverable Live is a weekly group and remains on its last run.
+const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
 const FULLSTACK_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
 /// JSON API uses the current nightly run on its c-32 host.
-const JSON_API_RUN: Run = Run { measures: "", commit: "bc3997308abc", date: "2026-12-22", host: "c-32" };
+const JSON_API_RUN: Run = Run { measures: "", commit: "c301b6a4fc3d", date: "2026-12-23", host: "c-32" };
 
 pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, 41,530 successful requests a second from memory and 12,313 over HTTP, ahead of axum + Maud's 35,993 and 11,214. FastAPI timed out at 256 users, so the report is incomplete.",
+        corten: "At 64 users, 43,186 successful requests a second from memory and 12,773 over HTTP, ahead of axum + Maud's 36,919 and 11,383. FastAPI timed out at 256 users, so the report is incomplete.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,252 against Topcoat's 2,022, HTML over HTTP 3,948 against Topcoat's 1,550, JSON from memory 19,550 against ASP.NET's 5,782, JSON over HTTP 6,391 against ASP.NET's 2,715. The report marks other adapters' failed 256-user profiles.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,442 against Topcoat's 2,124, HTML over HTTP 3,825 against Topcoat's 1,511, JSON from memory 19,971 against ASP.NET's 5,829, JSON over HTTP 6,469 against ASP.NET's 2,745. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -83,7 +89,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", ..JSON_API_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 56,938 requests a second against ntex's 49,923 and marketplace-v2 47,610 against ntex's 34,705; over an HTTP upstream, catalog-v1 19,478 against ntex's 17,642 and marketplace-v2 13,623 against axum + Maud's 10,397. FastAPI recorded two failed requests across the loads.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 52,406 requests a second against ntex's 46,175 and marketplace-v2 43,237 against ntex's 33,077; over an HTTP upstream, catalog-v1 18,729 against axum + Maud's 15,950 and marketplace-v2 13,003 against ntex's 9,855. At 256 users over HTTP, five of Drogon's requests and four of FastAPI's failed.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -101,18 +107,18 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten had the lowest mount-ready time at 42.5 ms against React's 46.6 ms and created 1000 rows in 66.0 ms against Solid's 70.7 ms. Three samples per adapter, not a ranking.",
+        corten: "Corten had the lowest mount-ready time at 32.1 ms against React's 40.3 ms and created 1000 rows in 52.6 ms against Solid's 54.2 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_RUN },
-        corten: "With 10,000 clients on one core, 99,949 updates delivered a second of the 100,000 sent, a p99 delay of 254.5 ms against Leptos's 290.8 and Gin's 591.3, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,107 ms with nothing missed; Leptos's 2,387 ms is within the spread. Medians of five passes.",
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
+        corten: "With 10,000 clients on one core, 99,957 updates delivered a second of the 100,000 sent, a p99 delay of 252.4 ms against Leptos's 283.9 and Gin's 592.4, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,108 ms with nothing missed, against Leptos's 2,313 ms. Medians of five passes.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
-        run: Run { measures: "Missed updates, expired history and slow readers in a browser, pass or fail", ..LIVE_RUN },
+        run: Run { measures: "Missed updates, expired history and slow readers in a browser, pass or fail", ..RECOVERABLE_RUN },
         corten: "Passed all six journeys, as did the other six apps: normal updates, a disconnect, missed updates, expired history, a gap and a slow reader. Pass or fail, not timings.",
     },
 ];
@@ -134,64 +140,42 @@ pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static 
 pub const TRAILING: [(Workload, &str, Behind); 2] = [
     (
         Workload::LiveDelivery,
-        "In Live Delivery at 1,000 clients, Drogon had a shorter delay (a median of 8.1 ms against Corten's 9.1, and a p99 of 17.9 against 19.3) and used less CPU for each delivery (15.51 µs against 16.90).",
-        &[
-            ("1,000 clients", "Delay p50 ms", "Drogon had a shorter delay (a median of", &["drogon"]),
-            ("1,000 clients", "Delay p99 ms", "and a p99 of", &["drogon"]),
-            ("1,000 clients", "CPU µs per delivery", "used less CPU for each delivery", &["drogon"]),
-        ],
+        "In Live Delivery at 1,000 clients, Drogon had a shorter p99 delay (17.4 ms against Corten's 19.0).",
+        &[("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"])],
     ),
     (
         Workload::LocalizedMarketplace,
-        "In Localized Marketplace, Corten trailed by up to 90 ms from container start to the first 200 with identity encoding. Topcoat had a lower first-200 time for rotating HTML from memory (209 ms against 216), Gin had a lower successful request time for rotating HTML from memory (12.03 ms against 12.06), Topcoat and Leptos served rotating HTML over HTTP sooner (186 and 184 ms against 195), Topcoat, Leptos and Gin had lower successful request times for rotating HTML over HTTP (16.67, 16.69 and 17.89 ms against 18.53), Topcoat served locale-neutral JSON from memory sooner (208 ms against 212), Leptos and Gin had lower successful request times for locale-neutral JSON from memory (12.46 and 11.84 ms against 13.09), Topcoat, Leptos, Gin and Drogon served locale-neutral JSON over HTTP sooner (187, 192, 202 and 220 ms against 277), and Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON over HTTP (16.08, 15.80, 17.66 and 17.44 ms against 20.35).",
+        "In Localized Marketplace, Corten trailed by up to 14 ms from container start to the first 200 with identity encoding. Gin and Drogon had lower successful request times for rotating HTML from memory (13.33 and 13.84 ms against 14.07), Topcoat, Leptos and Gin served rotating HTML over HTTP sooner (189, 199 and 201 ms against 203), Topcoat had a lower successful request time for rotating HTML over HTTP (15.49 ms against 16.54), Leptos and Gin served locale-neutral JSON over HTTP sooner (196 and 195 ms against 197), and Topcoat had a lower successful request time for locale-neutral JSON over HTTP (15.51 ms against 15.77).",
         &[
             (
                 "Rotating pages (en-US/fr-FR/de-DE) / Memory source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Topcoat had a lower first-200 time for rotating HTML from memory",
-                &["topcoat"],
-            ),
-            (
-                "Rotating pages (en-US/fr-FR/de-DE) / Memory source · Identity offer / Cold start",
                 "Successful request ms",
-                "Gin had a lower successful request time for rotating HTML from memory",
-                &["gin"],
+                "Gin and Drogon had lower successful request times for rotating HTML from memory",
+                &["gin", "drogon"],
             ),
             (
                 "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
                 "First 200 from container start ms",
-                "Topcoat and Leptos served rotating HTML over HTTP sooner",
-                &["topcoat", "leptos"],
-            ),
-            (
-                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
-                "Successful request ms",
-                "Topcoat, Leptos and Gin had lower successful request times for rotating HTML over HTTP",
+                "Topcoat, Leptos and Gin served rotating HTML over HTTP sooner",
                 &["topcoat", "leptos", "gin"],
             ),
             (
-                "Locale-neutral JSON / Memory source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Topcoat served locale-neutral JSON from memory sooner",
+                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
+                "Successful request ms",
+                "Topcoat had a lower successful request time for rotating HTML over HTTP",
                 &["topcoat"],
             ),
             (
-                "Locale-neutral JSON / Memory source · Identity offer / Cold start",
-                "Successful request ms",
-                "Leptos and Gin had lower successful request times for locale-neutral JSON from memory",
+                "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
+                "First 200 from container start ms",
+                "Leptos and Gin served locale-neutral JSON over HTTP sooner",
                 &["leptos", "gin"],
             ),
             (
                 "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Topcoat, Leptos, Gin and Drogon served locale-neutral JSON over HTTP sooner",
-                &["topcoat", "leptos", "gin", "drogon"],
-            ),
-            (
-                "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
                 "Successful request ms",
-                "Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON over HTTP",
-                &["topcoat", "leptos", "gin", "drogon"],
+                "Topcoat had a lower successful request time for locale-neutral JSON over HTTP",
+                &["topcoat"],
             ),
         ],
     ),
@@ -359,7 +343,7 @@ mod tests {
 
     #[test]
     fn the_release_is_the_changelogs_newest() {
-        let (version, date) = RELEASE.expect("CHANGELOG.md records a release");
+        let (version, date) = newest().expect("CHANGELOG.md records a release");
         assert!(CHANGELOG.contains(&format!("## {version} ({date})")));
     }
 
@@ -487,6 +471,7 @@ mod tests {
 
     /// Every report column with an app that did better than Corten. In a report that says an app is
     /// ahead only when the ranges do not overlap, an app whose range meets Corten's is not ahead.
+    /// Requests come at a set rate under "Fixed", so there only a whole request a second counts.
     fn behind_corten(report: &str) -> Vec<(String, String, Vec<String>)> {
         let apart = report.contains("only when their ranges do not overlap");
         let mut behind = Vec::new();
@@ -497,7 +482,9 @@ mod tests {
             let Some(ours) = rows.iter().find(|row| row[0] == "corten") else { continue };
             for (column, head) in heads.iter().enumerate().skip(1) {
                 let more = ["req/s", "Requests/CPU-second", "Delivered/s", "Clients back"].iter().any(|m| head.contains(m));
-                let mine = first(&ours[column]);
+                let paced = head == "req/s" && heading.contains(" / Fixed ");
+                let read = |cell: &str| if paced { first(cell).round() } else { first(cell) };
+                let mine = read(&ours[column]);
                 if ["CPU %", "Busiest load thread %"].contains(&head.as_str()) || mine.is_nan() {
                     continue;
                 }
@@ -505,7 +492,7 @@ mod tests {
                     .iter()
                     .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:"))
                     .filter(|row| {
-                        let theirs = first(&row[column]);
+                        let theirs = read(&row[column]);
                         if apart {
                             let ((low, high), (our_low, our_high)) = (ends(&row[column]), ends(&ours[column]));
                             return if more { low > our_high } else { high < our_low };
@@ -574,6 +561,9 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].1.as_str(), found[0].2.as_slice()), ("req/s", ["gin".to_string()].as_slice()));
         assert_eq!((found[1].0.as_str(), found[1].1.as_str()), ("A / 64-user closed loop", "p95 ms"));
+        let paced = "### A / Fixed 150 req/s\n\n| Framework | req/s |\n|---|---|\n| corten | 150.00 |\n| gin | 150.01 |";
+        assert!(behind_corten(paced).is_empty());
+        assert_eq!(behind_corten(&paced.replace("150.00", "148.90")).len(), 1);
         let passes = "ahead of another only when their ranges do not overlap\n\n| Adapter | CPU |\n|---|---|\n| corten | 20 [18–22] |\n| gin | 17 [16–18] |\n| leptos | 16 [15–17] (4/5) |\n| rails | failed |";
         assert_eq!(behind_corten(passes), [(String::new(), "CPU".to_string(), vec!["leptos".to_string()])]);
     }
@@ -673,8 +663,8 @@ mod tests {
         let cases = [
             ("catalog-v1", "fixture", "ntex"),
             ("marketplace-v2", "fixture", "ntex"),
-            ("catalog-v1", "api", "ntex"),
-            ("marketplace-v2", "api", "axum-maud"),
+            ("catalog-v1", "api", "axum-maud"),
+            ("marketplace-v2", "api", "ntex"),
         ];
         for (payload, source, other) in cases {
             let mut rates: Vec<(String, f64)> = json
@@ -694,9 +684,18 @@ mod tests {
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
-        assert_eq!(failed.len(), 1);
-        assert!(failed.iter().all(|row| row[0] == "fastapi" && row[2] == "sat256" && row[4] == "none"));
-        assert_eq!(failed.iter().map(|row| row[1].clone()).collect::<Vec<_>>(), ["marketplace-v2-api-neutral-json"]);
+        assert!(failed.iter().all(|row| row[2] == "sat256" && row[4] == "none"));
+        assert_eq!(
+            failed.iter().map(|row| (row[0].as_str(), row[1].as_str())).collect::<Vec<_>>(),
+            [
+                ("fastapi", "catalog-v1-api-neutral-json"),
+                ("fastapi", "marketplace-v2-api-neutral-json"),
+                ("drogon", "marketplace-v2-api-neutral-json"),
+            ]
+        );
+        let lost = |app: &str| -> f64 { rows_of(json, app).filter(|row| row.len() == 11).map(|row| first(&row[10])).sum() };
+        assert_eq!((lost("drogon"), lost("fastapi")), (5.0, 4.0));
+        assert!(said(Workload::JsonApi).contains("five of Drogon's requests and four of FastAPI's failed"));
 
         // Client Heavy: Corten mounted and created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
@@ -712,8 +711,8 @@ mod tests {
                 .contains(&format!("created 1000 rows in {:.1} ms against Solid's {:.1} ms", rows[0].1, rows[1].1))
         );
 
-        // Live Delivery at 10,000 clients: Corten had the lowest p99 delay and memory, and every client
-        // was back as soon as Leptos's within the passes' ranges.
+        // Live Delivery at 10,000 clients: Corten had the lowest p99 delay and memory, and had every
+        // client back soonest.
         let live = |heading: &str, app: &str, column: &str| {
             let (_, heads, rows) = tables(Workload::LiveDelivery.report())
                 .into_iter()
@@ -728,11 +727,11 @@ mod tests {
         let [mib, drogon] = ["corten", "drogon"].map(|app| live(many, app, "Memory MiB"));
         assert!(ends(&mib).1 < ends(&drogon).0, "{mib}; {drogon}");
         let [back, next] = ["corten", "leptos"].map(|app| live(burst, app, "All back ms"));
-        assert!(ends(&next).0 <= ends(&back).1 && first(&back) < first(&next), "{back}; {next}");
+        assert!(ends(&back).1 < ends(&next).0, "{back}; {next}");
         assert_eq!(ends(&live(burst, "corten", "Missed per client")), (0.0, 0.0));
         let whole = |cell: &str| grouped(first(cell) as u32);
         let written = format!(
-            "{} updates delivered a second of the 100,000 sent, a p99 delay of {:.1} ms against Leptos's {:.1} and Gin's {:.1}, and {} MiB against Drogon's {}. When every client dropped at once, all were back in {} ms with nothing missed; Leptos's {} ms is within the spread. Medians of five passes",
+            "{} updates delivered a second of the 100,000 sent, a p99 delay of {:.1} ms against Leptos's {:.1} and Gin's {:.1}, and {} MiB against Drogon's {}. When every client dropped at once, all were back in {} ms with nothing missed, against Leptos's {} ms. Medians of five passes",
             whole(&live(many, "corten", "Delivered/s")),
             first(&ours),
             first(&leptos),

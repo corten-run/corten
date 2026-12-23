@@ -1505,7 +1505,9 @@ impl<M: Middleware> App<M> {
     /// `corten new` writes one. Without it, Corten sends a plain document.
     ///
     /// In place of a handler's own failure the page keeps what a middleware wrote, a CDN's
-    /// caching headers included, so a middleware that tells a CDN to keep every answer must not
+    /// caching headers included (unless the failure's own caching headers name `private` or
+    /// `no-store`: the page is then `private` with none of a CDN's, whatever it says of caching
+    /// itself), so a middleware that tells a CDN to keep every answer must not
     /// do so for an error page that reads the raw `Cookie` or `Authorization` itself: find who is
     /// asking through a `Caller` (which makes the answer private) or leave failures uncached
     /// (the guide's Error pages).

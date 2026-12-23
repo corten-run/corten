@@ -1,0 +1,1 @@
+- Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).

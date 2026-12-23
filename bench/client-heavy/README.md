@@ -46,17 +46,17 @@ different fixtures and are not comparable.
 
 ## Browser inputs
 
-The [2026-12-14 npm observation](../workloads/latest-stable.json) records Solid,
-`@solidjs/web` and the [compiler](https://registry.npmjs.org/@solidjs/compiler/2.0.4).
-The build uses Solid, web and the transitive Signals runtime at 2.0.5 with
-compiler 2.0.4. The [compiler checks](compiler.mjs) bind the package manifests,
+The [2026-12-23 npm observation](../workloads/latest-stable.json) records Solid,
+`@solidjs/web` and the [compiler](https://registry.npmjs.org/@solidjs/compiler/2.0.5).
+The build uses Solid, web and the transitive Signals runtime at 2.0.6 with
+compiler 2.0.5. The [compiler checks](compiler.mjs) bind the package manifests,
 native addon and the runtime files in esbuild's production input list to the
 integrity-checked npm archives. The historical Solid 1 check still
 [requires Babel 7](../fullstack/refresh-node-runtime.md#babel-8-is-blocked).
 
-The build uses Svelte 5.62.0, published on 2026-12-19 and eligible after the
+The build uses Svelte 5.63.0, published on 2026-12-20 and eligible after the
 three-day freshness wait. The separate [Svelte check](https://registry.npmjs.org/svelte)
-on 2026-12-22 recorded that release, so the freshness check no longer reports
+on 2026-12-23 recorded that release, so the freshness check no longer reports
 Svelte as behind. This changes no earlier result.
 
 ## Checks

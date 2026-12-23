@@ -287,7 +287,10 @@ the same address and be in the same place among the links in `<main>`. If anythi
 focus while the page comes back, even in the page it replaces, or something else has focus then,
 the runtime leaves focus there. A link counts once its page's address has changed, including when
 the server sends it on (`corten-location`), and comes back once: the next return to that page
-leaves focus alone.
+leaves focus alone. That holds too when the browser loads the page in full on the way back, as it
+does for a link followed before the page had finished loading: the runtime keeps the link in the
+tab's session storage, and focuses it once the page's scripts have started, unless something has
+focus by then.
 
 With the Navigation API, when the runtime draws the page that Back or forward returns to, the
 navigation ends only once the page is in, its current nav links are in view (after the next frame,
@@ -297,7 +300,8 @@ position and focus is back on the followed link. So `navigation.transition.finis
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
 more is scrolled or focused for the one it replaced. When the runtime loads the page in full
 instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
+browser has no Navigation API, the browser's own load restores the page and this ordering does not
+apply. Without the Navigation API, focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
@@ -2592,6 +2596,50 @@ req.patch_or(more, || async { req.page(results_page(&req, &q, next)) }).await
 The address does not change with an appended page, so a reload shows the first page again;
 a list whose length must survive a reload puts it in the address with a link instead.
 `examples/watchlist`'s news page has both.
+
+### A filter that redraws one part
+
+A filter whose page is costly to read can redraw only the part it changes: a GET form with
+`data-patch`, answered by `req.patch_or`. The runtime leaves the address alone, as for Load more,
+so say the part's address where it is drawn. A patch's part puts it in the address bar from its own
+`on:connect`; the page at that address has it already, so there the handler is left out:
+
+```rust,ignore
+#[component(js)]
+fn History<'a>(at: &'a url::Strategy, sales: &'a [Sale], patched: bool) -> impl Patch {
+    html! {
+        <section id={HistoryId} on:connect={patched.then(|| js::address(at))}>
+            <form method="get" action={url::Strategy::default()} data-patch>..</form>
+            ..
+        </section>
+    }
+}
+
+// The handler: both answers are the page at the address the form asked for.
+req.patch_or(History { at: &at, sales: &sales, patched: true }, || async { req.page(whole_page(..)) }).await
+```
+
+```js
+/** @param {string} to */
+export function address(to) {
+  history.replaceState(history.state, "", to);
+}
+```
+
+A reload, a bookmark and a return with Back or forward then read the page with the filter. A patch
+that fails, or one the user left for another page, draws nothing, so the address stays with what is
+on screen. What else on the page carries the filter (another form's hidden inputs, a link) goes in
+the same patch, or it keeps the old one.
+
+Start with the plain GET form above, and use this only where the rest of the page costs too much to
+read for one part:
+
+1. It replaces the history entry, so Back leaves the page rather than undoing the last filter. The
+   plain form adds an entry for each.
+2. Keep to the page's own path: only the query changes. A form for another page is a navigation.
+3. `replaceState` drops the state an app kept on the entry with the Navigation API
+   (`navigation.updateCurrentEntry`). An app that keeps some there sets it again in this handler;
+   `history.state` is passed on above.
 
 ## Redirects
 

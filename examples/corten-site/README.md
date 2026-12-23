@@ -84,8 +84,8 @@ Tests tie what the page says to where it comes from, so one cannot change withou
   and count said of it, who is first where the page says Corten is, and every
   column where another app did better than Corten in Live Delivery and Localized Marketplace,
   each worked out from the reports;
-- the current release to the newest heading of `CHANGELOG.md`, which the page reads at its build,
-  so a release recorded on `main` shows at the site's next deploy;
+- the current release to the newest heading of `CHANGELOG.md`, where the build is not given the
+  published one (`CORTEN_SITE_RELEASE`, below);
 - the components the page counts, and which of them have a script, to every `#[component]` and
   script in `src/` (`src/surface.rs`);
 - the three files, whole and cut, to the files line for line, and each marked name to its other end
@@ -130,6 +130,7 @@ or if the section's padding would let type nearer its ends than the light is hel
 | `MAX_CONNECTIONS` | the most connections held at once (4096); every open page holds one for its live stream |
 | `CORTEN_SITE_MACHINE` | what the page adds after the machine's own count of its CPUs and memory, such as the size's name and price; the count itself is read from the system (Linux), and the page says nothing of the machine where it cannot be |
 | `CORTEN_SITE_HEAT` | at build time, the commit the site says it was built from, where the build has no git checkout |
+| `CORTEN_SITE_RELEASE` | at build time, the release the site names and its day (`X.Y.Z YYYY-MM-DD`); the Site workflow gives the last one published on GitHub, and a build given none names the changelog's newest |
 
 Corten speaks HTTP/1.1, and every open page holds a stream, so put a proxy or CDN that speaks
 HTTP/2 in front of it ([deploying](../../docs/guide/deploy.md)).
