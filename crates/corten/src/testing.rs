@@ -1069,10 +1069,15 @@ mod tests {
     #[tokio::test]
     async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
         let app = event_client(
-            ["\u{feff}: heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\nid: cursor-8\ndata: next\n\n", "data: cleared\n\nid:\ndata: no cursor\n\n"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
+            [
+                "\u{feff}: heartbeat\r",
+                "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r",
+                "\nid: cursor-8\ndata: next\n\n",
+                "data: cleared\n\nid:\ndata: no cursor\n\n",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
         );
         let mut stream = app.get(&local("/events")).stream().await;
         let event = stream.next().await;
