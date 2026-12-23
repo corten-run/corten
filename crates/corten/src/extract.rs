@@ -360,7 +360,7 @@ pub struct BodyRejection {
 }
 
 #[cfg(feature = "json")]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct JsonBodyField {
     pub(crate) name: String,
     pub(crate) message: String,

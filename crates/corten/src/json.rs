@@ -1718,9 +1718,10 @@ fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, BodyRej
         serde_json::error::Category::Data => {
             let text = format!("Failed to deserialize the JSON body into the target type: {error}");
             let rejection = BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text);
-            field(error.path(), error.inner())
-                .map(|(name, message)| rejection.with_field(name, message))
-                .unwrap_or(rejection)
+            match field(error.path(), error.inner()) {
+                Some((name, message)) => rejection.with_field(name, message),
+                None => rejection,
+            }
         }
         _ => syntax(error),
     })?;
