@@ -1252,7 +1252,7 @@ Test handlers through the app so their extractors get the same context as in pro
 `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
 skips the stages that supply their context. The 2 MiB body limit is an app default, not a
 fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
-there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+there is no CSP nonce slot. [Middleware that edits a request](#your-own-middleware) should preserve its
 extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
