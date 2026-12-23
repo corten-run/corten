@@ -1,86 +1,76 @@
-use corten::prelude::*;
+// error-pages: page routes whose handler fails, so the app draws its error page in the failure's
+// place: a failure that says nothing of caching, one whose own `Cache-Control` names `private`,
+// and one visitor's failure from another Corten app in this process, relayed as it came.
+use std::sync::LazyLock;
+
+use corten::{
+    http::{header, Body, HeaderValue, IntoResponse, Request, Response, StatusCode},
+    prelude::*,
+};
 use tower_service::Service;
 
 #[corten::routes]
-mod outer {
-    #[route("/failure", get = crate::error_pages::failure)]
-    pub struct Failure;
+mod url {
+    #[route("/failure", get = crate::error_pages::fails)]
+    pub struct Silent;
 
-    #[route("/private-failure", get = crate::error_pages::private_failure)]
-    pub struct PrivateFailure;
-
-    #[route("/relayed-failure", get = crate::error_pages::relayed_failure)]
-    pub struct RelayedFailure;
-}
-
-#[corten::routes]
-mod inner {
-    #[route("/failure", get = crate::error_pages::inner_failure, without(error_pages))]
-    pub struct Failure;
-
-    #[route("/private", get = crate::error_pages::inner_failure, without(error_pages))]
+    #[route("/private-failure", get = crate::error_pages::fails_privately)]
     pub struct Private;
+
+    #[route("/relayed-failure", get = crate::error_pages::relays)]
+    pub struct Relayed;
 }
 
-#[derive(Clone, Hash)]
-struct Visitor;
+/// The other app. Its route goes without the error page, so its failure is still one when the app
+/// in front of it gets it.
+#[corten::routes]
+mod other {
+    #[route("/failure", get = crate::error_pages::fails_for_one, without(error_pages))]
+    pub struct OneVisitors;
+}
 
-impl<S: Sync> corten::Identify<S> for Visitor {
-    async fn identify(
-        parts: &corten::http::request::Parts,
-        _: &S,
-    ) -> std::result::Result<Self, corten::Refused> {
-        if parts.headers.contains_key("x-probe-visitor") {
-            Ok(Self)
-        } else {
-            Err(corten::Refused::forbidden())
-        }
+fn failure() -> corten::Error {
+    corten::Error::status(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn fails() -> Result<&'static str> {
+    Err(failure())
+}
+
+async fn fails_privately() -> Whole {
+    Whole(([(header::CACHE_CONTROL, HeaderValue::from_static("private"))], failure()).into_response())
+}
+
+/// Read a caller, so Corten marks the failure as that visitor's.
+async fn fails_for_one(corten::Caller(_visitor): corten::Caller<crate::Visitor>) -> Result<&'static str> {
+    Err(failure())
+}
+
+/// The visitor is on the request to the other app alone: only the mark on its answer says whose the
+/// failure is.
+async fn relays() -> Whole {
+    static OTHER: LazyLock<corten::Router> = LazyLock::new(|| App::new(other::router()).router());
+    let asked = Request::builder().uri("/failure").header(header::COOKIE, "visitor=ann");
+    match OTHER.clone().call(asked.body(Body::empty()).expect("a request")).await {
+        Ok(answer) => Whole(answer),
+        Err(never) => match never {},
     }
 }
 
-async fn failure() -> Result<&'static str, corten::Error> {
-    Err(corten::Error::status(
-        corten::http::StatusCode::INTERNAL_SERVER_ERROR,
-    ))
-}
+/// An answer already made, with its headers and marks.
+struct Whole(Response);
 
-async fn private_failure(req: corten::http::Request) -> PrivateFailure {
-    call_inner(req, "/private", false).await
-}
-
-async fn inner_failure() -> Result<&'static str, corten::Error> {
-    Err(corten::Error::status(
-        corten::http::StatusCode::INTERNAL_SERVER_ERROR,
-    ))
-}
-
-async fn relayed_failure(req: corten::http::Request) -> PrivateFailure {
-    call_inner(req, "/failure", true).await
-}
-
-async fn call_inner(
-    req: corten::http::Request,
-    path: &'static str,
-    visitor: bool,
-) -> PrivateFailure {
-    let (mut parts, body) = req.into_parts();
-    parts.uri = path.parse().unwrap();
-    if visitor {
-        parts.headers.insert(
-            "x-probe-visitor",
-            corten::http::HeaderValue::from_static("one"),
-        );
+impl IntoResponse for Whole {
+    fn into_response(self) -> Response {
+        self.0
     }
-    let mut inner = inner_router().clone();
-    std::future::poll_fn(|cx| inner.poll_ready(cx))
-        .await
-        .unwrap();
-    PrivateFailure(
-        inner
-            .call(corten::http::Request::from_parts(parts, body))
-            .await
-            .unwrap(),
-    )
+}
+
+impl corten::Answer for Whole {
+    const FORMAT: corten::answer::Format = corten::answer::Format::Html;
+    type Inputs = corten::answer::AnyInputs;
+    type Rows = corten::answer::NotAFeed;
+    type Kind = corten::AnyAnswer;
 }
 
 async fn error_page(_: Failure, req: Req) -> HtmlResult {
@@ -98,59 +88,6 @@ async fn error_page(_: Failure, req: Req) -> HtmlResult {
     })
 }
 
-struct MarkVisitor;
-
-impl Middleware for MarkVisitor {
-    async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
-        let (parts, body) = req.into_parts();
-        let _ = Caller::<Visitor>::find(&parts, &()).await;
-        next.run(corten::http::Request::from_parts(parts, body))
-            .await
-    }
-}
-
-struct InnerFailureHeaders;
-
-impl Middleware for InnerFailureHeaders {
-    async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
-        let private = req.uri().path() == "/private";
-        let mut response = next.run(req).await;
-        if private {
-            response.headers_mut().insert(
-                corten::http::header::CACHE_CONTROL,
-                corten::http::HeaderValue::from_static("private"),
-            );
-        }
-        response
-    }
-}
-
-struct PrivateFailure(corten::http::Response);
-
-impl corten::http::IntoResponse for PrivateFailure {
-    fn into_response(self) -> corten::http::Response {
-        self.0
-    }
-}
-
-impl corten::Answer for PrivateFailure {
-    const FORMAT: corten::answer::Format = corten::answer::Format::Html;
-    const PAGE: bool = true;
-    const KEEPS_STAGES: bool = false;
-    type Inputs = corten::answer::AnyInputs;
-    type Rows = corten::answer::NotAFeed;
-    type Kind = corten::AnyAnswer;
-}
-
-fn inner_router() -> &'static corten::Router {
-    static INNER: std::sync::OnceLock<corten::Router> = std::sync::OnceLock::new();
-    INNER.get_or_init(|| {
-        App::new(inner::router())
-            .middleware((MarkVisitor, InnerFailureHeaders))
-            .router()
-    })
-}
-
 pub fn app() -> App {
-    App::new(outer::router()).error_page(error_page, ())
+    App::new(url::router()).error_page(error_page, ())
 }

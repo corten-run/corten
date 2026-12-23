@@ -469,6 +469,7 @@ mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
+// error-pages: page routes whose failure the app draws its error page for.
 mod error_pages;
 
 #[corten::routes]
