@@ -1882,8 +1882,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
         }
         let writes: Vec<_> = serves.handlers.iter().filter(|(method, _)| method.to_string() != "get").collect();
-        if serves.tool.is_some() {
-            let at = serves.tool.as_ref().expect("write tool").1;
+        if let Some((_, at, _)) = &serves.tool {
             if writes.len() > 1 {
                 return err(at, "a route tool calls one handler: give a route with several writes no tool, or split it");
             }
