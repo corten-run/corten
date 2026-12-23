@@ -2151,7 +2151,12 @@ rules something out.
     the same head without the move (19,625.0; by function, `hashbrown`'s insert, rehash and drop,
     `malloc` and `free`). Taking the map before the page is drawn kept it in the request's
     future across that await and cost the plain page 12 (`memcpy`), so it is taken once the page
-    is drawn. In this Choice's own harness (step 2's, ported to the API of today's `App`), against
+    is drawn. In place of another Corten app's failure that a middleware relays, marked there as one
+    visitor's or as holding a submit key, the page takes the map too, emptied first. Keeping that mark,
+    since `d7ba133c9f`, had cost two allocations a request: Request Cost's `error-page-relayed` makes
+    54 at `0a927b5e60`, against 56 at `55ec86b1ee` and 54 at `d666701dc2`, which lost the mark, in
+    45,228 instructions against 45,441 and 43,546; the router's `404` with that page costs 7 more
+    (22,260 against 22,253). In this Choice's own harness (step 2's, ported to the API of today's `App`), against
     axum's router at `7e897bd68` in the same container, the PR's head counts a page's `404` at
     17,417 against axum's 19,980 and an API's `404` at 11,932 against 14,101 (main `a138e2391`:
     16,284 and 11,128), a page 12,991, one with a middleware 13,208, an API request 11,882 and an

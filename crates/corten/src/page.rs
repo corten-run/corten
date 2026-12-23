@@ -6251,6 +6251,34 @@ mod carried_tests {
         assert_eq!(vary, [&b"corten, accept"[..], b"Origin", b"cookie", b"caf\xe9"]);
     }
 
+    /// The page in place of a relayed failure takes the failure's map for its marks and nothing else
+    /// the map held; one that has an extension of its own keeps it.
+    #[test]
+    fn a_page_takes_a_relayed_failure_s_marks_and_nothing_else_of_its_extensions() {
+        use crate::cache::{Marks, Personal, Unrepeatable, Unshared};
+        #[derive(Clone)]
+        struct TheApps;
+        let take = |fill: fn(&mut Extensions), page: Response| {
+            let mut failed = Extensions::new();
+            failed.insert(TheApps);
+            fill(&mut failed);
+            let marks = Marks::of(&failed);
+            let res = carried_from(HeaderMap::new(), marks, page, &mut failed);
+            assert!(res.extensions().get::<TheApps>().is_none(), "the failure's own");
+            let has = Marks::of(res.extensions());
+            (has.unshared, has.personal, has.keyed, res.extensions().len())
+        };
+        let page = || Response::new(Body::empty());
+        let personal: fn(&mut Extensions) = |failed| drop(failed.insert(Personal));
+        assert_eq!(take(personal, page()), (false, true, false, 1));
+        assert_eq!(take(|failed| drop(failed.insert(Unrepeatable)), page()), (false, false, true, 1));
+        assert_eq!(take(|failed| drop(failed.insert(Unshared)), page()), (true, false, false, 1));
+        assert_eq!(take(|_| {}, page()), (false, false, false, 0));
+        let mut own = page();
+        own.extensions_mut().insert(AsIs);
+        assert_eq!(take(personal, own), (false, true, false, 2));
+    }
+
     /// A runtime says it draws a write's own page whole as an HTTP preference (RFC 7240): the first
     /// `corten-draws` across every `Prefer` line, its name case aside, its value as written (a
     /// token or a quoted string), its parameters and other preferences aside (#1370).
