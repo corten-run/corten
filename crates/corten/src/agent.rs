@@ -442,12 +442,16 @@ impl From<serde_json::Error> for ToolError {
 }
 
 /// What a function shared with the app's handlers failed with (`load(&db, id).await?` in a tool, where
-/// `load` answers a [`corten::Result`](crate::Result)), by its status, as a route's failure is the
-/// failure of its tool ([`Tools::from_route`]): a 409, 410, 412 or 429 is `Refused`, a 401 or 403
-/// `Forbidden`, a 502, 503 or 504 `Upstream` and another 4xx `Invalid`, with the message a JSON
-/// client of a route would get: the error's own for a 4xx, which is written for the client, and the
-/// status's reason for the rest. Any other status is `Internal`: logged, and the agent only sees
-/// "internal error".
+/// `load` answers a [`corten::Result`](crate::Result)), by its status: a 409, 410, 412 or 429 is
+/// `Refused`, a 401 or 403 `Forbidden`, a 502, 503 or 504 `Upstream` and another 4xx `Invalid`, with
+/// the message a JSON client of a route would get: the error's own for a 4xx, which is written for
+/// the client, and the status's reason for the rest. Any other status is `Internal`: logged, and the
+/// agent only sees "internal error".
+///
+/// A route's own tool ([`Tools::from_route`]) fails by the same statuses, except that its 401 can be
+/// the endpoint's own 401, with the challenge that tells a client where to get a token. Here a 401 is
+/// always `Forbidden`, a result of the tool like any other. A tool that needs a caller takes a
+/// [`crate::Caller`], and the endpoint then answers the 401 before the tool runs.
 ///
 /// ```
 /// use corten::{agent::{ToolError, Tools}, http::StatusCode, prelude::*, Error};
@@ -3186,10 +3190,10 @@ mod tests {
         assert!(matches!(refused(crate::Refusal::Upstream, "no answer"), ToolError::Upstream(m) if m == "no answer"));
     }
 
-    /// A function's `corten::Error` in a tool is the failure its route's tool would have, and tells
-    /// the agent what a JSON client of the route is told: never a 5xx's message.
+    /// A function's `corten::Error` in a tool is a failure of the tool by its status, a 401 too, and
+    /// tells the agent what a JSON client of a route is told: never a 5xx's message.
     #[test]
-    fn an_error_shared_with_a_handler_is_the_failure_its_route_s_tool_has() {
+    fn an_error_shared_with_a_handler_is_its_tool_s_failure_by_status() {
         use crate::{Error, Refused};
         let of = |status, message: &'static str| ToolError::from(Error::new(message).with_status(status));
         assert!(matches!(of(StatusCode::NOT_FOUND, "no item 7"), ToolError::Invalid(m) if m == "no item 7"));

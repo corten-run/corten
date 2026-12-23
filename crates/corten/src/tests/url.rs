@@ -1745,8 +1745,8 @@ fn a_prefixed_entry_the_app_no_longer_has_is_left_out() {
 }
 
 /// What a module with an error leaves (here the error is a post named with a keyword, a stage named
-/// twice and a route with no handler): its links, its posts' addresses and its router, so the error
-/// is the only one the app is shown.
+/// twice, a route with no handler and, below, an argument the module does not take): its links, its
+/// posts' addresses and its router, so the app's uses of those are not reported too.
 #[corten_macros::__refused_routes]
 mod refused_url {
     /// Refused: its `post(move)`, not its `post(save)`.
@@ -1761,7 +1761,7 @@ mod refused_url {
     pub struct Nothing;
 }
 
-#[corten_macros::__refused_routes(api = Root, state = std::sync::Arc<u8>)]
+#[corten_macros::__refused_routes(api = Root, state = std::sync::Arc<u8>, stat = u8)]
 mod refused_api {
     #[route("/api")]
     pub struct Root;

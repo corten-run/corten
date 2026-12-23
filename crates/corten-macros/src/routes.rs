@@ -170,10 +170,10 @@ enum Kind {
     Api,
 }
 
-fn parse_args(args: TokenStream) -> Result<Args, Error> {
+/// Reads the arguments into `out`, which keeps those before a mistake.
+fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
     const USAGE: &str = "#[corten::routes] takes the state the handlers share, the area or API the routes are in, the caller every handler takes and an API's OpenAPI document route, if any: #[corten::routes(state = Db, area = Admin, caller = Staff)] or #[corten::routes(api = ApiRoot, openapi = ApiDoc)]";
     let tokens: Vec<TokenTree> = args.into_iter().collect();
-    let mut out = Args::default();
     for part in tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
         match part {
             [] => {}
@@ -208,11 +208,13 @@ fn parse_args(args: TokenStream) -> Result<Args, Error> {
             "a module's routes are in an area or in an API, not both: an API's routes have no pages, so no stylesheet",
         );
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error> {
-    let Args { state, area, api, caller, openapi } = parse_args(args)?;
+    let mut given = Args::default();
+    parse_args(args, &mut given)?;
+    let Args { state, area, api, caller, openapi } = given;
     let document_name = openapi.as_ref().map(|d| d.to_string().replace(' ', ""));
     // The routes' container: an area or an API, with the struct at its prefix.
     let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
@@ -799,11 +801,14 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     Ok(out)
 }
 
-/// What stands in for a module that is refused, beside its one error: its structs as routes and the
+/// What stands in for a module that is refused, beside its error: its structs as routes and the
 /// function that gives its routes, with none in them, so the app's links and the call that adds the
-/// module are not reported as wrong too.
+/// module are not reported as wrong too. What it does not stand in for is still reported where the
+/// app uses it: a route's tool (`Tools::from_route`), and a module argument after a wrong one.
 pub fn stand_in(args: TokenStream, item: TokenStream) -> TokenStream {
-    let Args { state, area, api, .. } = parse_args(args).unwrap_or_default();
+    let mut given = Args::default();
+    let _ = parse_args(args, &mut given);
+    let Args { state, area, api, .. } = given;
     let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else { return TokenStream::new() };

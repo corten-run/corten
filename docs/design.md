@@ -16571,6 +16571,10 @@ rules something out.
     all is `Internal` for each call, whatever the arguments: the app's fault. Arguments that give
     a path another of the app's routes answers (`new` for `/items/{id}` beside `/items/new`), or
     none does, are `Invalid`, their message naming the path, since the caller can correct them.
+    A closure tool that fails with a `corten::Error` follows the same table, but its 401 is always
+    `Forbidden`, since a closure's failure is its tool's result, in a 200 with no challenge, and the
+    401 that tells a client where to get a token is the endpoint's `Identify`'s to give before any
+    tool runs ([Choice 93](#choice-tool-caller)).
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
