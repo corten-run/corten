@@ -1,6 +1,6 @@
-use corten::prelude::*;
 use corten::http::IntoResponse;
-use tower::ServiceExt;
+use corten::prelude::*;
+use tower_service::Service;
 
 #[corten::routes]
 mod outer {
@@ -49,8 +49,13 @@ async fn inner_failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-async fn relayed_failure() -> &'static str {
-    "unused"
+async fn relayed_failure(req: corten::http::Request) -> PrivateFailure {
+    let (mut parts, body) = req.into_parts();
+    parts.uri = "/failure".parse().unwrap();
+    parts.headers.insert("x-probe-visitor", corten::http::HeaderValue::from_static("one"));
+    let mut inner = inner_router().clone();
+    std::future::poll_fn(|cx| inner.poll_ready(cx)).await.unwrap();
+    PrivateFailure(inner.call(corten::http::Request::from_parts(parts, body)).await.unwrap())
 }
 
 async fn error_page(_: Failure, req: Req) -> HtmlResult {
@@ -94,22 +99,11 @@ impl corten::Answer for PrivateFailure {
     type Kind = corten::AnyAnswer;
 }
 
-#[derive(Clone)]
-struct Relay(corten::Router);
-
-impl Middleware for Relay {
-    async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
-        if req.uri().path() != "/relayed-failure" {
-            return next.run(req).await;
-        }
-        let (mut parts, body) = req.into_parts();
-        parts.uri = "/failure".parse().unwrap();
-        parts.headers.insert("x-probe-visitor", corten::http::HeaderValue::from_static("one"));
-        self.0.clone().oneshot(corten::http::Request::from_parts(parts, body)).await.unwrap()
-    }
+fn inner_router() -> &'static corten::Router {
+    static INNER: std::sync::OnceLock<corten::Router> = std::sync::OnceLock::new();
+    INNER.get_or_init(|| App::new(inner::router()).middleware(MarkVisitor).router())
 }
 
 pub fn app() -> App {
-    let inner = App::new(inner::router()).middleware(MarkVisitor).router();
-    App::new(outer::router()).error_page(error_page, ()).middleware(Relay(inner))
+    App::new(outer::router()).error_page(error_page, ())
 }
