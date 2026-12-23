@@ -190,6 +190,11 @@ export async function patchAddress(browser) {
       drawn.path === "/smoke/shelf?size=3" && drawn.kept && drawn.entries === first.entries,
       JSON.stringify({ first, drawn }),
     );
+    await show("2");
+    await shows("2");
+    await page.waitForFunction(() => location.search !== "?size=3", undefined, { timeout: 5000 }).catch(() => {});
+    const second = await at();
+    check("a second change puts its own address in the same entry", second.path === "/smoke/shelf?size=2" && second.kept && second.entries === first.entries, JSON.stringify(second));
     // An answer that draws nothing: the address stays with the part on screen.
     const four = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "4";
     await page.route(four, (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "down" }));
@@ -199,12 +204,12 @@ export async function patchAddress(browser) {
     await show("4");
     const status = await page.evaluate(() => /** @type {any} */ (window).__failed);
     const failed = await at();
-    check("a patch that fails leaves the address with the part on screen", status === 502 && failed.path === "/smoke/shelf?size=3" && failed.kept, JSON.stringify({ status, ...failed }));
+    check("a patch that fails leaves the address with the part on screen", status === 502 && failed.path === "/smoke/shelf?size=2" && failed.kept, JSON.stringify({ status, ...failed }));
     await page.unroute(four);
     await page.reload();
-    await shows("3");
+    await shows("2");
     const again = await at();
-    check("a reload shows the part at the address the patch left", again.path === "/smoke/shelf?size=3" && again.field === "3" && !again.kept, JSON.stringify(again));
+    check("a reload shows the part at the address the patch left", again.path === "/smoke/shelf?size=2" && again.field === "2" && !again.kept, JSON.stringify(again));
     // Left while the answer is on its way: it is not drawn, so it does not touch the next page's address.
     const { promise: held, release } = holdReply(page);
     const five = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "5";
@@ -213,19 +218,25 @@ export async function patchAddress(browser) {
       await route.continue().catch(() => {});
     });
     const asked = page.waitForRequest((r) => five(new URL(r.url())), { timeout: 10_000 });
+    const over = (/** @type {import("@playwright/test").Request} */ r) => five(new URL(r.url()));
+    const ended = Promise.race([
+      page.waitForEvent("requestfailed", { predicate: over, timeout: 20_000 }),
+      page.waitForEvent("requestfinished", { predicate: over, timeout: 20_000 }),
+    ]);
+    ended.catch(() => {});
     await show("5");
     await asked;
     await page.evaluate(() => /** @type {HTMLAnchorElement} */ (document.querySelector('header a[href="/news"]')).click());
     await page.waitForFunction(() => location.pathname === "/news" && document.querySelectorAll("#stories > li").length > 0, undefined, { timeout: 10_000 });
     release();
-    await page.waitForTimeout(300);
+    await ended;
     const left = await page.evaluate(() => location.pathname + location.search);
     check("a patch left for another page does not change that page's address", left === "/news", left);
     await page.unroute(five);
     await page.evaluate(() => history.back());
-    await shows("3");
+    await shows("2");
     const back = await at();
-    check("Back shows the part at the address the patch left", back.path === "/smoke/shelf?size=3", JSON.stringify(back));
+    check("Back shows the part at the address the patch left", back.path === "/smoke/shelf?size=2", JSON.stringify(back));
   });
 }
 
