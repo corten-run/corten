@@ -56,7 +56,7 @@ impl Middleware for ReadsTheVisitor {
 /// Answers `/relayed-failure` with the other app's failure. The visitor is on the request to that
 /// app alone, and a middleware's work is not taken for the route's, as a handler's would be: only
 /// the mark on the answer says whose the failure is.
-struct Relays;
+pub struct Relays;
 
 impl Middleware for Relays {
     async fn call(&self, req: Request, next: impl corten::Next) -> Response {
@@ -103,6 +103,7 @@ async fn error_page(_: Failure, req: Req) -> HtmlResult {
     })
 }
 
+/// To be served behind [`Relays`].
 pub fn app() -> App {
-    App::new(url::router()).error_page(error_page, ()).middleware(Relays)
+    App::new(url::router()).error_page(error_page, ())
 }

@@ -359,6 +359,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
+    if args.get(2).is_some_and(|name| name == "error-pages") {
+        let (app, own) = switched(error_pages::app(), own_http1()?)?;
+        let listener = listen(port, "error-pages", own, false)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(error_pages::Relays)).await?);
+    }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
         // The same app, whose policy says it is served only over HTTPS.
@@ -371,7 +376,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("caller-page") => App::new(caller_pages::router()),
-        Some("error-pages") => error_pages::app(),
         Some("answers") => App::new(answers::router()),
         Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
