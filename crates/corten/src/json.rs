@@ -2723,7 +2723,7 @@ mod tests {
         assert_eq!(named::<RenamedInput>(r#"{"itemId":7}"#).map(|(name, _)| name), Some("itemId".into()));
         let quoted = named::<QuotedInput>(r#"{"values":{"odd\"key":{"qty":"x"}}}"#).map(|(name, _)| name);
         assert_eq!(quoted, Some("values.odd\"key.qty".into()));
-        assert_eq!(crate::api::json_string(quoted.as_deref().unwrap()), r#""values.odd\"key.qty""#);
+        assert_eq!(crate::html::json_string(quoted.as_deref().unwrap()), r#""values.odd\"key.qty""#);
         assert_eq!(named::<Known>(r#"{"value":1,"extra":2}"#).map(|(name, _)| name), Some("extra".into()));
         assert_eq!(named::<Known>(r#"{"value":1,"value":2}"#).map(|(name, _)| name), Some("value".into()));
         assert_eq!(
