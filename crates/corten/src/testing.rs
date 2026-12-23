@@ -786,7 +786,10 @@ mod tests {
         let routes = crate::router::Table::new().route(
             "/header-events",
             crate::router::get(|headers: HeaderMap| async move {
-                let id = headers.get(header::LAST_EVENT_ID).and_then(|value| value.to_str().ok()).unwrap_or("none");
+                let id = headers
+                    .get(HeaderName::from_static("last-event-id"))
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("none");
                 let body = Body::from(format!("id: {id}\ndata: ready\n\n"));
                 crate::http::Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
             }),
@@ -883,7 +886,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_reader_sends_last_event_id_and_reads_one_app_post() {
-        let mut headers = header_event_client().get(&local("/header-events")).header(header::LAST_EVENT_ID, "cursor-7").stream().await;
+        let mut headers = header_event_client()
+            .get(&local("/header-events"))
+            .header(HeaderName::from_static("last-event-id"), "cursor-7")
+            .stream()
+            .await;
         assert_eq!(headers.next().await.id(), Some("cursor-7"));
 
         let app = bus_client();
