@@ -818,6 +818,47 @@ fn forwarded(name: &HeaderName) -> bool {
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A read tool names a `GET` beside a route's one write. It cannot name a route with no `GET`,
+/// name the only handler, or be idempotent:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// #[derive(ToJson)] struct Answer { ok: bool }
+/// async fn save() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
+/// #[corten::routes]
+/// mod routes { #[route("/customers", post = save, tool(get) = "customers.search", tool_output(get) = Answer)] pub struct Customers; }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// #[derive(ToJson)] struct Answer { ok: bool }
+/// async fn page() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
+/// #[corten::routes]
+/// mod routes { #[route("/customers", get = page, tool(get) = "customers.search", tool_output(get) = Answer)] pub struct Customers; }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// #[derive(ToJson)] struct Answer { ok: bool }
+/// async fn page() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
+/// async fn save(Json(body): Json<Answer>) -> JsonResult<Answer> { Ok(Json(body)) }
+/// #[corten::routes]
+/// mod routes { #[route("/customers", get = page, post = save, tool(get) = "customers", tool = "customers", tool_output(get) = Answer, tool_output = Answer)] pub struct Customers; }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// #[derive(ToJson)] struct Answer { ok: bool }
+/// async fn page() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
+/// async fn save(Json(body): Json<Answer>) -> JsonResult<Answer> { Ok(Json(body)) }
+/// #[corten::routes]
+/// mod routes { #[route("/customers", get = page, post = save, tool(get, idempotent) = "customers.search", tool = "customers", tool_output(get) = Answer, tool_output = Answer)] pub struct Customers; }
+/// # fn main() {}
+/// ```
 #[doc(hidden)]
 pub trait RouteTool: crate::Route {
     /// The tool's name.
@@ -3289,6 +3330,17 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: format!("{agent} {} {} {:?}", item.id, body.note, body.count) }))
     }
 
+    async fn derived_customers_get(crate::Params(customers): crate::Params<derived_routes::DerivedCustomers>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("GET {:?}", customers.tag) }))
+    }
+
+    async fn derived_customers_save(
+        crate::Params(customers): crate::Params<derived_routes::DerivedCustomers>,
+        crate::Json(body): crate::Json<DerivedBody>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("POST {:?} {}", customers.tag, body.note) }))
+    }
+
     async fn derived_form(
         crate::Caller(owner): crate::Caller<Owner>,
         crate::Form(fields): crate::Form<DerivedFields>,
@@ -3349,6 +3401,21 @@ mod tests {
             pub id: String,
         }
 
+        /// Reads or creates the customer collection.
+        #[route(
+            "/derived/customers",
+            get = derived_customers_get,
+            post = derived_customers_save,
+            tool(get) = "customers.search",
+            tool_output(get) = DerivedValue,
+            tool = "customers.create",
+            tool_output = DerivedValue
+        )]
+        pub struct DerivedCustomers {
+            /// An optional customer search filter.
+            pub tag: Option<String>,
+        }
+
         #[route("/derived/form", post = derived_form, tool = "derived.form", tool_output = DerivedValue)]
         pub struct DerivedForm;
 
@@ -3392,6 +3459,9 @@ mod tests {
             let [deny, scope, unknown, garble, array, wrap, text] =
                 ["x-deny", "x-scope", "x-unknown", "x-garble", "x-array", "x-wrap", "x-text"]
                     .map(|name| req.headers().contains_key(name));
+            if req.headers().contains_key("x-get-only") && req.method() == http::Method::GET {
+                return crate::Refused::forbidden().message("GET refused by method").into_response();
+            }
             if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
             }
@@ -3468,6 +3538,7 @@ mod tests {
         let tools = tools
             .from_route::<derived_routes::DerivedItem>()
             .from_route::<derived_routes::DerivedSave>()
+            .from_route::<derived_routes::DerivedCustomers>()
             .from_route::<derived_routes::DerivedForm>()
             .from_route::<derived_routes::DerivedFeed>()
             .from_route::<derived_routes::DerivedRemove>()
@@ -3531,6 +3602,14 @@ mod tests {
         assert_eq!(form["properties"]["flag"]["type"], "boolean", "{form}");
         assert_eq!(form["required"], json!(["flag", "count"]), "{form}");
         assert_eq!(tool("derived.feed")["inputSchema"]["required"], json!(["name"]));
+        let search = tool("customers.search");
+        assert_eq!(search["annotations"], json!({ "readOnlyHint": true, "idempotentHint": true }));
+        assert_eq!(search["inputSchema"]["properties"]["tag"]["type"], "string");
+        assert!(search["inputSchema"].get("required").is_none(), "{search}");
+        let create = tool("customers.create");
+        assert_eq!(create["annotations"], json!({ "readOnlyHint": false, "idempotentHint": false }));
+        assert_eq!(create["inputSchema"]["required"], json!(["note"]), "{create}");
+        assert!(create["inputSchema"]["properties"].get("tag").is_none(), "{create}");
         // A write is idempotent as a closure tool's is: said so, or keyed.
         let hints = |name: &str| tool(name)["annotations"].clone();
         assert_eq!(hints("derived.form"), json!({ "readOnlyHint": false, "idempotentHint": false }));
@@ -3560,6 +3639,10 @@ mod tests {
         assert_eq!(form["result"]["structuredContent"]["value"], "ada true 3", "{form}");
         let feed = derived_rpc(&router, call("derived.feed", json!({ "name": "news" })), &[]).await;
         assert_eq!(feed["result"]["structuredContent"]["value"], "news", "{feed}");
+        let search = derived_rpc(&router, call("customers.search", json!({ "tag": "vip" })), &ada).await;
+        assert_eq!(search["result"]["structuredContent"]["value"], "GET Some(\"vip\")", "{search}");
+        let create = derived_rpc(&router, call("customers.create", json!({ "note": "new" })), &ada).await;
+        assert_eq!(create["result"]["structuredContent"]["value"], "POST None new", "{create}");
         let area_seen = area_seen.lock().unwrap().clone();
         let routes = [
             "/derived/items/a%20b%2Fc",
@@ -3567,6 +3650,8 @@ mod tests {
             "/derived/items/7/notes",
             "/derived/form",
             "/derived/feeds/news.xml",
+            "/derived/customers",
+            "/derived/customers",
         ];
         assert_eq!(area_seen, routes);
         let app_seen = app_seen.lock().unwrap().clone();
@@ -3577,6 +3662,17 @@ mod tests {
         let key = "6f1c1e1c-3c4f-4c51-9a3f-6f0b8f6e2a10";
         let order = derived_rpc(&router, call("derived.order", json!({ "sku": "a", "submit": key })), &ada).await;
         assert_eq!(order["result"]["structuredContent"]["value"], format!("a {key}"), "{order}");
+    }
+
+    /// A route tool's call gives route middleware the method of the handler it reaches, including
+    /// the read tool beside a write.
+    #[tokio::test]
+    async fn a_read_route_tool_s_call_is_seen_as_a_get_by_middleware() {
+        let (router, _, _) = derived_app(true);
+        let refused = derived_rpc(&router, call("customers.search", json!({ "tag": "vip" })), &[("x-get-only", "1")]).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let created = derived_rpc(&router, call("customers.create", json!({ "note": "new" })), &[("x-get-only", "1")]).await;
+        assert_eq!(created["result"]["structuredContent"]["value"], "POST None new", "{created}");
     }
 
     /// The endpoint's route in an API inside the routes' area, for
