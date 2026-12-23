@@ -36,22 +36,23 @@ async fn failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-async fn private_failure() -> Result<&'static str, (corten::http::StatusCode, [(corten::http::header::HeaderName, &'static str); 1], &'static str)> {
-    Err((
+async fn private_failure() -> corten::http::Response {
+    (
         corten::http::StatusCode::INTERNAL_SERVER_ERROR,
         [(corten::http::header::CACHE_CONTROL, "private")],
         "failed",
-    ))
+    ).into_response()
 }
 
-async fn inner_failure(Caller(_visitor): Caller<Visitor>) -> Result<&'static str, corten::Error> {
+async fn inner_failure() -> Result<&'static str, corten::Error> {
     Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 async fn error_page(_: Failure, req: Req) -> HtmlResult {
+    let lang = req.lang().to_owned();
     req.page(html! {
         <!DOCTYPE html>
-        <html lang={req.lang()}>
+        <html lang={lang}>
             <head>
                 <meta charset="utf-8">
                 <title>"Error"</title>
@@ -60,6 +61,16 @@ async fn error_page(_: Failure, req: Req) -> HtmlResult {
             <body><main><p>"error"</p></main></body>
         </html>
     })
+}
+
+struct MarkVisitor;
+
+impl Middleware for MarkVisitor {
+    async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
+        let (parts, body) = req.into_parts();
+        let _ = Caller::<Visitor>::find(&parts, &()).await;
+        next.run(corten::http::Request::from_parts(parts, body)).await
+    }
 }
 
 #[derive(Clone)]
@@ -78,6 +89,6 @@ impl Middleware for Relay {
 }
 
 pub fn app() -> App {
-    let inner = App::new(inner::router()).router();
+    let inner = App::new(inner::router()).middleware(MarkVisitor).router();
     App::new(outer::router()).error_page(error_page, ()).middleware(Relay(inner))
 }
