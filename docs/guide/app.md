@@ -3408,8 +3408,7 @@ let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agen
 ```
 
 A tool can also be a route the app already has, so the action is written once:
-`Tools::from_route::<url::Alert>()` adds every tool the route names. A collection route can name
-`tool(get) = "customers.search"` beside `tool = "customers.create"`; a call to either is a request
+`Tools::from_route::<url::Alert>()` adds each tool the route names, and a call is a request
 to that route, which finds its own caller from the credentials the client sent with the MCP request
 ([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
 
