@@ -276,7 +276,8 @@ pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("priva
 /// `CDN-Cache-Control`, Cloudflare's and Vercel's own, `Surrogate-Control`, Akamai's `Edge-Control`
 /// and nginx's `X-Accel-Expires`. [`settle`] removes them from a personal answer, a `NoStore` one
 /// and a `Public` one it sends as the browser's alone, a refused write's page and the error page
-/// for a failure no handler answered lose them, an unstaged route's answer that sets a cookie or is
+/// for a failure no handler answered lose them, the error page in place of any failure that names
+/// `private` or `no-store` does too ([`kept_from_shared`]), an unstaged route's answer that sets a cookie or is
 /// `NoStore` loses them and any other `*cache-control`, and a
 /// [`crate::Public`] answer may not set one. A name a deployment configures for itself (RFC 9213
 /// allows one) is the deployment's.

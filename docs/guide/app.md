@@ -2671,7 +2671,8 @@ middleware makes in place of a relayed answer, or one that nothing made personal
 writes. An answer relayed over HTTP carries only its headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
-error page, the error page for a failure Corten made rather than a handler, and a refusal or the router's own
+error page, the error page for a failure Corten made rather than a handler, the one in place of any failure that names
+`private` or `no-store` ([Error pages](#error-pages)), and a refusal or the router's own
 failure in any other form it goes out in (all below) lose those headers too,
 whatever a middleware made of their `Cache-Control` (a `NoStore` one still goes out
 `private, no-store`, below, and so does a `Public` one sent as the browser's alone whose header
@@ -4919,8 +4920,9 @@ header](#caching), on any line and however a cache could find it (`private="set-
 so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime
 for the browser alone, as in `private, max-age=60`, goes too), with no CDN caching header, the
 page's own or a middleware's. It is `private, no-store` where the failure's `Cache-Control` or the
-page's names `no-store`; a CDN caching header speaks to shared caches alone, so a
-`CDN-Cache-Control: no-store` that a middleware writes on everything leaves the browser's out. A
+page's names `no-store`. A CDN caching header speaks to shared caches alone, so a
+`CDN-Cache-Control: no-store` that a middleware writes on everything does not stop the browser from
+keeping the page. A
 failure another Corten app sent, relayed inline, usually names `private`: that app's default does.
 Only those two words carry over: a failure's `no-cache`, `max-age=0` or `s-maxage=0` says nothing of
 the page, so an error page that sets a lifetime of its own is kept for that long.
