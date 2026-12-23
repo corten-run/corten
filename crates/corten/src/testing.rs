@@ -1071,7 +1071,7 @@ mod tests {
             "/events",
             crate::router::get(|headers: HeaderMap| async move {
                 let accept = headers[header::ACCEPT].to_str().unwrap().to_owned();
-                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new().data(accept)]))
+                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new().data(&accept)]))
             }),
         );
         let app = App::new(Routes::from(routes)).test();
