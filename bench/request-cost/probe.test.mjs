@@ -328,10 +328,12 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const waiting = [...setup, read("[sync] --> Failure(0xb)"), clock, ...turn, ...clocks(3), ...turn, ...clocks(2)];
   const interim = [...waiting, data, clock, notify, continued];
   const prefix = [...interim, ...clocks(2), ...turn, ...clocks(4), ...turn, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2)];
+  const noWakeInterim = [...waiting, data, clock, continued];
   const finish = [ok(48, "shutdown", "4, 1", "Failure(0x6b)"), ok(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), close, clock, poll];
   const complete = [...prefix, ...asyncReset, ...finish];
+  const noWakeComplete = [...noWakeInterim, ...clocks(2), poll, wake, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2), ...asyncReset, ...finish];
   const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
-  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v5" });
+  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v6" });
   const two = { ...plan, connections: 2 };
   const counted = { ...plan, connections: WARM + 1 };
   const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
@@ -456,6 +458,10 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     }
   });
   assert.deepEqual(await countedTrace(complete), receipt(plan));
+  assert.deepEqual(await countedTrace(noWakeComplete), receipt(plan));
+  await assert.rejects(countedTrace([...complete, ...next, ...noWakeComplete], two), /same wake sequence/);
+  await assert.rejects(countedTrace([...interim, ...clocks(2), ...turn, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2), ...asyncReset, ...finish]), /body reset trace/);
+  await assert.rejects(countedTrace([...interim, ...clocks(2), ...turn, ...clocks(4), ...turn, ...turn, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2), ...asyncReset, ...finish]), /body reset trace/);
   await assert.rejects(countedTrace([], { ...plan, connections: 0 }), /body reset trace/);
   assert.deepEqual(await countedTrace(complete.toSpliced(setup.length, 0, clock.replace("( 1,", "( 6,"))), receipt(plan));
   assert.deepEqual(await countedTrace([...complete, ...next, ...complete], two), receipt(two));
@@ -700,13 +706,20 @@ test("the discard trace binds the interim, separate first byte, cap and final re
 test("each idle feed waits after writing, reads FIN and closes before descriptor reuse", async () => {
   const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const notify = "SYSCALL[7,1](1) sys_write ( 8, 0x123, 8 ) [sync] --> Success(8)";
   const blocked = read("[sync] --> Failure(0xb)");
   const head = [accept, blocked, park, wake, park, wake, data];
-  const waiting = [...head, write(), park, wake, park];
+  const waiting = [...head, notify, write(), park, wake, park];
   const good = [...waiting, wake, eof, close];
-  assert.deepEqual(await checkFeedClose([...good, ...good], 37, 2), { requestBytes: 37, connections: 2, sequence: "idle-feed-fin/v1" });
+  const noWake = [...head, write(), park, wake, eof, close];
+  assert.deepEqual(await checkFeedClose([...good, ...good], 37, 2), { requestBytes: 37, connections: 2, sequence: "idle-feed-fin/v2" });
+  assert.deepEqual(await checkFeedClose(noWake, 37, 1), { requestBytes: 37, connections: 1, sequence: "idle-feed-fin/v2" });
+  await assert.rejects(checkFeedClose([...good, ...noWake], 37, 2), /idle feed/);
+  await assert.rejects(checkFeedClose([...head, notify, write(), park, wake, eof, close], 37, 1), /idle feed/);
+  await assert.rejects(checkFeedClose([...head, notify.replace("Success(8)", "Failure(0x5)"), write(), park, wake, eof, close], 37, 1), /idle feed/);
+  await assert.rejects(checkFeedClose([...head, notify, write(), park, wake, park, wake, park, wake, eof, close], 37, 1), /idle feed/);
   for (const bad of [good.slice(0, -1), [accept, ...good.slice(6)], [...head, park, wake, write(), eof, close],
-    [...waiting, eof, wake, close], [...waiting, wake, blocked, eof, close], [...head, write(), park, wake, eof, close],
+    [...waiting, eof, wake, close], [...waiting, wake, blocked, eof, close],
     [...waiting, wake, eof, write(), close], [...waiting, wake, accept, eof, close],
     ...[data, write(), eof, close].map(line => good.map(row => row === line ? row.replace("( 4", "( 8") : row)),
     ...[read("[sync] --> Failure(0x68)"), read("[sync] --> Success(0x0)", 4, 0), data].map(row => [...good.slice(0, -2), row, close])]) {
@@ -725,6 +738,7 @@ test("idle feed FIN waits for the entire opening chunk and the accepted socket's
   const bytes = answer(name).toString().replace("date: -", "date: Sun, 13 Dec 2026 16:20:50 GMT");
   const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const notify = "SYSCALL[7,1](1) sys_write ( 8, 0x123, 8 ) [sync] --> Success(8)";
   let ended = false;
   const server = net.createServer({ allowHalfOpen: true }, socket => {
     appendFileSync(path, [accept, read("[sync] --> Failure(0xb)"), park, wake, park, ""].join("\n"));
@@ -738,7 +752,7 @@ test("idle feed FIN waits for the entire opening chunk and the accepted socket's
       await sleep(20);
       assert.equal(ended, false);
       socket.write(bytes.slice(-1));
-      appendFileSync(path, [wake, read("[sync] --> Success(" + n + ")"), write("[sync] --> Success(" + bytes.length + ")"), park, wake, ""].join("\n"));
+      appendFileSync(path, [wake, read("[sync] --> Success(" + n + ")"), notify, write("[sync] --> Success(" + bytes.length + ")"), park, wake, ""].join("\n"));
       await sleep(20);
       assert.equal(ended, false);
       appendFileSync(path, park + "\n");

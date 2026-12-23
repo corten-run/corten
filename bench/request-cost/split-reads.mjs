@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export const POST_CLOSE_SEQUENCE = "held-fin/v1";
 export const REFUSAL_CLOSE_SEQUENCE = "parked-fin/v2";
-export const FEED_CLOSE_SEQUENCE = "idle-feed-fin/v1";
+export const FEED_CLOSE_SEQUENCE = "idle-feed-fin/v2";
 
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
  * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
@@ -68,7 +68,7 @@ function socketReads(onAccept, closing) {
   };
 }
 
-/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, invalid?: true, eof?: true, closed?: true}} CloseRead */
+/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: true, invalid?: true, eof?: true, closed?: true}} CloseRead */
 
 /** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result @param {boolean} [parked] */
 function closeRead(close, asked, ok, result, parked) {
@@ -122,7 +122,9 @@ function followLines(path, consume) {
 /** Apply the same accepted-socket checks live and to the complete log.
  * @param {number} requestBytes */
 function feedTrace(requestBytes) {
-  let accepted = 0, received = 0, written = 0, turns = 0;
+  let accepted = 0, received = 0, written = 0, turns = 0, wakeFd;
+  /** @type {1 | 2 | undefined} */
+  let expectedTurns;
   let close = /** @type {CloseRead} */ ({});
   const fail = () => { throw new Error("expected idle feed write, reactor wait, FIN and close on connection " + accepted); };
   const read = socketReads(() => {
@@ -133,8 +135,12 @@ function feedTrace(requestBytes) {
   }, {
     wrote(bytes) {
       if (!bytes || received !== requestBytes || written) fail();
+      const wakeWrite = close.wakeWrite === true;
+      const turnsForWake = wakeWrite ? 2 : 1;
+      if (expectedTurns === undefined) expectedTurns = turnsForWake;
+      else if (expectedTurns !== turnsForWake) fail();
       written = bytes;
-      close = { first: "waiting" };
+      close = { first: "waiting", ...(wakeWrite && { wakeWrite: true }) };
       turns = 0;
     },
     reading(asked, ok, result) {
@@ -142,7 +148,7 @@ function feedTrace(requestBytes) {
       if (!close.first) {
         if (ok || result !== 11) fail();
         close.first = "waiting";
-      } else if (!ok || close.poll || turns !== 2) fail();
+      } else if (!ok || close.poll || turns !== (written ? expectedTurns : 2)) fail();
       else if (written) {
         if (result !== 0) fail();
         close.eof = true;
@@ -159,9 +165,22 @@ function feedTrace(requestBytes) {
       // Accept resets the per-socket total, even when the descriptor is reused.
       const bytes = read(line);
       received += bytes;
+      if (close.wakePending) {
+        if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
+        close.wakePending = undefined;
+      }
+      const wake = /^SYSCALL\[\d+,1\]\(\d+\) sys_write\s*\(\s*(\d+)\s*,\s*[^,]+\s*,\s*8\s*\)/.exec(line);
+      if (wake && accepted && received === requestBytes) {
+        if (written || close.wakeWrite) fail();
+        if (wakeFd === undefined) wakeFd = wake[1];
+        else if (wakeFd !== wake[1]) fail();
+        close.wakeWrite = true;
+        if (/--> \[async\]/.test(line)) close.wakePending = true;
+        else if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
+      }
       const pending = close.poll;
       closePark(close, line);
-      if (!pending && close.poll && ++turns > 2) fail();
+      if (!pending && close.poll && ++turns > (written ? expectedTurns : 2)) fail();
       if (pending && !close.poll && !/--> Success\((?:0x)?1\)/.test(line)) fail();
       if (close.invalid) fail();
     },
@@ -170,7 +189,7 @@ function feedTrace(requestBytes) {
       // The first ready turn is the socket registration or the timer waker. Hold
       // the request and FIN until the next non-zero-timeout wait is outstanding.
       if (accepted !== connection || (bytes && !written)) return false;
-      if (!(drained ? close.closed : close.poll && turns === 2)) return false;
+      if (!(drained ? close.closed : close.poll && turns === (written ? expectedTurns : 2))) return false;
       if (written !== bytes) fail();
       return true;
     },

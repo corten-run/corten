@@ -737,13 +737,17 @@ it does not measure latency or the quiet bound's cost in isolation.
 
 The idle feed uses a real [subscription](../../docs/guide/live-data.md#rows-feeds) at the
 current cursor of an empty feed. There is no replay or publisher. Only the native connection
-has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v1`), the client
+has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v2`), the client
 waits for the accepted socket's first read to return would-block before sending the request.
 It reads the entire opening chunk before sending FIN. At both boundaries, after the missed
-read and after the successful write, it waits through one ready reactor turn until the
-next blocking poll entry. The serving thread's syscall log must show both waits returning
-one event each, the whole request in one read, one write, then EOF and close on that socket
-before the next accept. The answer-only capture checks the wire without the reactor waits.
+read and after the successful write, it waits through the ready reactor turns until the
+next blocking poll entry. If the serving thread writes the eight-byte eventfd wake after
+reading the request, the log must show two post-write turns. A coalesced wake may omit
+that write and has one post-write turn instead. The first counted connection selects the
+choice, and every connection in the window must show the same choice. The whole request
+must still be read in one read, followed by one write, EOF and close on that socket before
+the next accept. The answer-only capture checks the wire without the reactor waits. The two
+wake variants are comparable because only the serving thread's own scheduler syscalls differ.
 An extra event, a keep-alive comment, a chunk terminator or a reset is not the expected answer.
 
 The handler checks that no previous reader or guard remains. In each warm and counted
@@ -800,11 +804,16 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v6`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
-finishes its first ready turn and waits again. It holds the body byte through the same two
-waits after the interim write. After the byte is read, the next blocking poll releases the reset.
+finishes its first ready turn and waits again. After the interim write, the trace may either
+show the eight-byte eventfd wake followed by two ready turns, or the coalesced `sendto`
+followed by one ready turn. The first counted connection selects the choice and every
+connection in the window must match it. The driver releases the body byte at the selected
+turn's poll entry, which makes that turn observe the byte rather than waiting for another
+reactor turn.
+After the byte is read, the next blocking poll releases the reset.
 Each intervening poll must return one ready event. Between connections, the trace must
 show a close, a blocking poll and its one-event result before the next accept, without
 an extra poll. The kit records byte offsets immediately before and after **both** dump
@@ -818,8 +827,8 @@ After the last close, no ready result is allowed through the counted dump's end.
 The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
 From the first accept entry through the counted dump it checks every serving-thread
 entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
-That includes the monotonic clock reads around each turn, the 8-byte wake write before
-the interim send, the failed write-side shutdown after reset, epoll removal and close.
+That includes the monotonic clock reads around each turn, the optional 8-byte wake write
+before the interim send, the failed write-side shutdown after reset, epoll removal and close.
 One coarse-clock read can occur between the listener's would-block and the first socket
 read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
 reactor call, an unknown trace form, or an unmatched completion refuses the count.
