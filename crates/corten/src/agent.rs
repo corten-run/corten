@@ -831,7 +831,8 @@ fn forwarded(name: &HeaderName) -> bool {
 /// struct Found { customers: Vec<Customer> }
 ///
 /// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Found> {
-///     Ok(Json(Found { customers: at.name.map(|name| Customer { name }).into_iter().collect() }))
+///     let _tag = at.tag;
+///     Ok(Json(Found { customers: Vec::new() }))
 /// }
 /// async fn create(Json(customer): Json<Customer>) -> JsonResult<Customer> {
 ///     Ok(Json(customer))
@@ -843,7 +844,7 @@ fn forwarded(name: &HeaderName) -> bool {
 ///     #[route("/customers", get = search, post = create,
 ///         tool(get) = "customers.search", tool_output(get) = Found, tool_description(get) = "Finds customers.",
 ///         tool = "customers.create", tool_output = Customer)]
-///     pub struct Customers { pub name: Option<String> }
+///     pub struct Customers { pub tag: Option<String> }
 /// }
 ///
 /// let tools = Tools::<()>::new("shop", "1.0").from_route::<routes::Customers>();

@@ -379,7 +379,7 @@ Where a read and a write share a path, as in a REST collection, name the read's 
     tool(get) = "customers.search", tool_output(get) = Found, tool_description(get) = "Finds customers.",
     tool = "customers.create", tool_output = Customer)]
 pub struct Customers {
-    pub name: Option<String>,
+    pub tag: Option<String>,
 }
 ```
 
