@@ -6269,10 +6269,10 @@ mod carried_tests {
             (has.unshared, has.personal, has.keyed, res.extensions().len())
         };
         let page = || Response::new(Body::empty());
-        let personal: fn(&mut Extensions) = |failed| drop(failed.insert(Personal));
+        let personal: fn(&mut Extensions) = |failed| _ = failed.insert(Personal);
         assert_eq!(take(personal, page()), (false, true, false, 1));
-        assert_eq!(take(|failed| drop(failed.insert(Unrepeatable)), page()), (false, false, true, 1));
-        assert_eq!(take(|failed| drop(failed.insert(Unshared)), page()), (true, false, false, 1));
+        assert_eq!(take(|failed| _ = failed.insert(Unrepeatable), page()), (false, false, true, 1));
+        assert_eq!(take(|failed| _ = failed.insert(Unshared), page()), (true, false, false, 1));
         assert_eq!(take(|_| {}, page()), (false, false, false, 0));
         let mut own = page();
         own.extensions_mut().insert(AsIs);
