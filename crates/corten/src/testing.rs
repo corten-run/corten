@@ -1139,7 +1139,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html; charset=utf-8")"#)]
+    #[should_panic(
+        expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html; charset=utf-8")"#
+    )]
     async fn opening_a_non_stream_answer_is_refused() {
         let _ = client().get(&local("/missing")).stream().await;
     }
