@@ -2161,6 +2161,15 @@ rules something out.
     the two left are neither met nor cleared by it until they are counted against a comparable
     axum run.
 
+    Request Cost now counts an error page three ways, and the app's error page in place of a
+    failure marked as one visitor's (another Corten app's, relayed by a middleware) or as having
+    drawn a submit key takes that failure's map too, emptied first. `d7ba133c9f` made that page
+    keep the mark, which had cost two allocations a request: counted by hand, `error-page-relayed`
+    makes 54 at `d666701dc2`, which lost the mark, 56 at main `55ec86b1ee` and 54 at `0a927b5e60`,
+    in 43,546, 45,441 and 45,228 instructions. The other two cases and the router's `404` with that
+    page (a scratch case, not in the kit) cost 12, 12 and 7 instructions more at `0a927b5e60` than
+    at `55ec86b1ee` (26,120, 27,291 and 22,260), with as many allocations.
+
     Stands on: platform (RFC 9110 9.1: an origin server SHOULD answer `501` to a method it does
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
     for a method the server knows that the target resource does not support, and MUST carry
@@ -2369,8 +2378,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-22, at `0561029779`, `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only
-    as a dev-dependency of `corten`; 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    Last checked: 2026-12-23, at `0a927b5e60`, the error page's instructions and allocations, by
+    `bench/request-cost`'s `error-page` cases (callgrind, by hand); 2026-12-22, at `0561029779`,
+    `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only as a dev-dependency of `corten`;
+    2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
     `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
     extra values and collision state together on demand;
     2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
