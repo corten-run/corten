@@ -33,12 +33,22 @@ async fn main() -> std::io::Result<()> {
         }
     };
     let db = my_app::open(&database).await.map_err(std::io::Error::other)?;
+    // `cargo run -- ada@example.com` reads a password, adds the account and stops.
+    if let Some(email) = std::env::args().nth(1) {
+        println!("Password for {email}:");
+        let password = std::io::stdin().lines().next().transpose()?.unwrap_or_default();
+        return my_app::add_user(&db, &email, &password).await.map_err(std::io::Error::other);
+    }
     corten::serve(my_app::app(db)).await
 }
 ```
 
 In production set `DATABASE_URL` to a file on a disk that outlives the server, such as
-`sqlite:/app/data/app.db?mode=rwc` on a volume the server's user may write to.
+`sqlite:/app/data/app.db?mode=rwc` on a volume the server's user may write to. Keep it on a local
+disk, since the write-ahead log this page uses does not work over a network file system.
+
+To back it up while the app runs, use `VACUUM INTO 'copy.db'` or the `.backup` command of `sqlite3`.
+A copy of `app.db` alone misses the changes that are still in `app.db-wal` beside it.
 
 Checking a password is slow on purpose, so `src/password.rs` does it away from the threads that
 answer requests. An address with no account takes as long, so the time does not give it away:
@@ -92,13 +102,20 @@ const TABLES: &str = "
 const MONTH: i64 = 30 * 24 * 60 * 60;
 
 pub async fn open(database: &str) -> sqlx::Result<SqlitePool> {
+    // One request writes at a time. The others wait up to 30 seconds, each with a connection of the
+    // pool, and a page can be read meanwhile if the pool has one left.
     let options = database
         .parse::<SqliteConnectOptions>()?
-        .journal_mode(SqliteJournalMode::Wal) // a page is read while another request writes
-        .busy_timeout(Duration::from_secs(30)); // one writes at a time, and the others wait this long
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(30));
     let db = SqlitePool::connect_with(options).await?;
     sqlx::raw_sql(TABLES).execute(&db).await?;
     Ok(db)
+}
+
+pub async fn add_user(db: &SqlitePool, email: &str, password: &str) -> sqlx::Result<()> {
+    let sql = "INSERT INTO users (email, password) VALUES (?, ?)";
+    sqlx::query(sql).bind(email).bind(password::hash(password)).execute(db).await.map(drop)
 }
 
 pub fn app(db: SqlitePool) -> App {
@@ -235,8 +252,7 @@ fn SignInForm(next: Option<&str>, email: &str, errors: &Errors) -> impl Patch {
 #[tokio::test]
 async fn signing_in_goes_on_to_the_page_that_was_wanted() {
     let db = open("sqlite::memory:").await.unwrap();
-    let ada = "INSERT INTO users VALUES (1, 'ada@example.com', ?)";
-    sqlx::query(ada).bind(password::hash("tea")).execute(&db).await.unwrap();
+    add_user(&db, "ada@example.com", "tea").await.unwrap();
     let (app, f) = (app(db).test(), Credentials::FIELDS);
     let account = url::Account { tab: Some(2) };
     let sent = app.get(&account).await;
@@ -276,13 +292,21 @@ async fn signing_in_goes_on_to_the_page_that_was_wanted() {
 # }
 ```
 
-There is no sign-up here: an account is a row in `users` with `password::hash(..)`, as the test adds.
-CI runs that test with a stand-in for `src/password.rs`. That file and `src/main.rs` are the only
+There is no sign-up here. Add the first person with `cargo run -- ada@example.com`, and then sign in.
+CI runs the test with a stand-in for `src/password.rs`. That file and `src/main.rs` are the only
 Rust on these pages that it does not compile.
 
-Before real people use it, limit how often a password can be tried, for each account and address
-(`Refused::too_many`), and consider keeping a hash of the token in `sessions` rather than the token,
-so a copy of the database signs no one in.
+Before real people use it, add two limits. Corten sets neither; `Refused::too_many` is the answer
+for both:
+
+- How often a password can be tried, for each account and address
+  ([Who is asking](../guide/app.md#who-is-asking), item 7). auction-room, below, has one.
+- How many passwords are hashed at once. Each takes about 19 MiB while it runs, so 64 sign-ins at
+  once need over 1 GiB. A `tokio::sync::Semaphore` in `src/password.rs` can count them; move its
+  permit into `check`, which goes on when the browser has left.
+
+Consider keeping a hash of the token in `sessions` rather than the token, so a copy of the database
+signs no one in.
 
 More about each part:
 

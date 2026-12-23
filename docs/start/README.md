@@ -16,8 +16,11 @@ to build something of your own, clear it:
    the other `use` line. The link in `Layout`'s header goes to `url::Home`: write the route it
    should go to, as `url::Home::default()` for a route with fields.
 3. Delete `src/click_counter.css` and `src/click_counter.js`.
-4. Paste the page's code, and run `corten fmt`. The pages put more on a line than rustfmt does, and
-   `corten check` starts with the format.
+4. Paste the page's code, but leave out the lines that start with `#` and a space, such as
+   `# mod views {`. They let CI compile the page by itself, in place of code your app has already,
+   such as `src/views.rs`. A line such as `#[derive(Clone)]` has no space after the `#`: keep it.
+5. Run `corten fmt`, since the pages put more on a line than rustfmt does. If the page added a crate
+   or a feature, run `cargo build`, which writes it to `Cargo.lock`. Then `corten check` passes.
 
 `src/main.rs` calls `app()`; where a page's `app` takes something, such as a token, pass it there.
 
