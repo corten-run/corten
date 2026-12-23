@@ -274,7 +274,7 @@ async fn a_json_body_that_does_not_parse_is_a_json_400() {
 #[crate::routes(api = JsonFieldsRoot)]
 mod json_fields_api {
     #[route("/fields", post = json_fields)]
-    pub struct Fields;
+    pub struct JsonFieldsRoot;
 }
 
 #[cfg(feature = "json")]
@@ -284,7 +284,7 @@ struct JsonFieldsInput {
 }
 
 #[cfg(feature = "json")]
-async fn json_fields(crate::Json(_: JsonFieldsInput)) -> crate::Json<&'static str> {
+async fn json_fields(crate::Json(_): crate::Json<JsonFieldsInput>) -> crate::Json<&'static str> {
     crate::Json("ok")
 }
 
