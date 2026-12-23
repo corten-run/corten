@@ -864,6 +864,12 @@ impl Marks {
         }
     }
 
+    /// Whether there is a mark to put.
+    #[inline]
+    pub(crate) fn any(self) -> bool {
+        self.unshared || self.no_store || self.personal || self.keyed
+    }
+
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
     /// [`Personal`], [`Unrepeatable`], and a `NoStore` one's storage restriction and mark, not its
     /// compression policy.
