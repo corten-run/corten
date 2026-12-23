@@ -223,6 +223,64 @@ async function follow(page, name, selector, { href, from, scroll = 100 } = {}) {
 }
 
 /**
+ * Follows News's second story's link by a full document load, then goes back to News, which the
+ * browser loads in a new document: `early`, before News's own `load` (an image is on its way),
+ * else by a `data-reload` link. `first` runs in the new News before its markup is parsed. With
+ * `refused`, the link is answered 204, which leaves News on screen, and a script goes there
+ * instead. Returns where focus and the scroll were and are, and whether each load was of the kind
+ * the case is for.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {{ early: boolean, first?: () => void, refused?: boolean }} how
+ */
+function throughFullLoad(page, name, { early, first, refused }) {
+  const image = holdReply(page);
+  return withRoutes(page, name, async (routes) => {
+    if (early) {
+      await routes.install((url) => url.pathname === "/smoke-slow.png", async (route) => {
+        await image.promise;
+        await settleReply(`${name}: answer the image`, route.fulfill({ status: 204 }));
+      });
+      await driverStep(`${name}: give the next News a slow image`, page.addInitScript(() => addEventListener("DOMContentLoaded", () => {
+        if (sessionStorage.getItem("smoke-slow")) return;
+        sessionStorage.setItem("smoke-slow", "1");
+        document.body.append(Object.assign(new Image(), { src: "/smoke-slow.png" }));
+      })));
+      await driverStep(`${name}: open News with the image pending`, page.goto(`${base}/news`, { waitUntil: "domcontentloaded" }));
+    } else await driverStep(`${name}: mark the link data-reload`, page.$eval(story(2, "p"), (el) => el.setAttribute("data-reload", "")));
+    const state = await driverStep(`${name}: mark this document`, page.evaluate(() => {
+      /** @type {any} */ (window).smokeOld = true;
+      return document.readyState;
+    }));
+    const answered = Promise.withResolvers();
+    let nth = 0;
+    if (refused) await routes.install((url) => url.pathname === "/news" && !!url.search, (route) => (nth++
+      ? driverStep(`${name}: forward the script's navigation`, route.fallback())
+      : settleReply(`${name}: answer the link 204`, route.fulfill({ status: 204 }).then(() => answered.resolve(undefined)))));
+    const { to, before } = await follow(page, name, story(2, "p"));
+    if (refused) {
+      await driverStep(`${name}: wait for the 204`, answered.promise);
+      await driverStep(`${name}: go there from a script`, page.evaluate((to) => void setTimeout(() => location.assign(to)), to));
+    }
+    await reach(page, name, "the sector's page", onSector);
+    image.release();
+    if (first) await driverStep(`${name}: run the page's own code first`, page.addInitScript(first));
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    // The runtime focuses the link once the page's modules are in, a moment after News is there.
+    await driverStep(`${name}: let something take focus`, page.evaluate(() => new Promise((done) => {
+      const until = performance.now() + 2000;
+      const look = () => (document.activeElement !== document.body || performance.now() > until ? setTimeout(done, 50) : setTimeout(look, 20));
+      look();
+    })));
+    const now = await driverStep(`${name}: read the document`, page.evaluate(() => ({
+      fresh: !(/** @type {any} */ (window).smokeOld),
+      kept: sessionStorage.getItem("corten-followed"),
+    })));
+    return { to, before, back: await focusIn(page, name, story(2, "p")), now, full: now.fresh && state === (early ? "interactive" : "complete") };
+  }, image.release);
+}
+
+/**
  * The server's answer to a link it sends to another address (`corten-location`), for the runtime's
  * read alone: `fragment`, the sector's page at its briefing; else Alerts.
  * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {boolean} fragment
@@ -545,6 +603,26 @@ const backToLinkCases = [
       const ahead = await focusIn(page, name, second, "read focus on the sector's page");
       check(name, back.on && !ahead.on && ahead.body, JSON.stringify({ back, ahead }));
     }, wait.release);
+  }],
+  // A link followed before the page's `load` is the browser's own full load, and so is the way back:
+  // the link outlives the document it was in (#3613).
+  .../** @type {[string, boolean][]} */ ([["followed before the page loaded", true], ["marked data-reload", false]]).map(([what, early]) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    `Back to a page loaded in full again focuses its link ${what}, once`,
+    async (page, name) => {
+      const { to, before, back, now, full } = await throughFullLoad(page, name, { early });
+      check(name, full && back.on && back.href === to && back.y === before && now.kept === "[]", JSON.stringify({ to, before, back, now, full }));
+    },
+  ])),
+  ["Back to a page loaded in full again focuses no link the page was not left by", async (page, name) => {
+    const { back, now, full } = await throughFullLoad(page, name, { early: true, refused: true });
+    check(name, full && back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
+  }],
+  ["Back to a page loaded in full again leaves a focus of the page's own", async (page, name) => {
+    const { back, now, full } = await throughFullLoad(page, name, {
+      early: true,
+      first: () => addEventListener("DOMContentLoaded", () => /** @type {HTMLElement | null} */ (document.querySelector("header nav a"))?.focus()),
+    });
+    check(name, full && !back.on && !back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
   }],
 ];
 

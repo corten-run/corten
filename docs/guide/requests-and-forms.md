@@ -287,7 +287,10 @@ the same address and be in the same place among the links in `<main>`. If anythi
 focus while the page comes back, even in the page it replaces, or something else has focus then,
 the runtime leaves focus there. A link counts once its page's address has changed, including when
 the server sends it on (`corten-location`), and comes back once: the next return to that page
-leaves focus alone.
+leaves focus alone. That holds too when the browser loads the page in full on the way back, as it
+does for a link followed before the page had finished loading: the runtime keeps the link in the
+tab's session storage, and focuses it once the page's scripts have started, unless something has
+focus by then.
 
 With the Navigation API, when the runtime draws the page that Back or forward returns to, the
 navigation ends only once the page is in, its current nav links are in view (after the next frame,
@@ -297,7 +300,8 @@ position and focus is back on the followed link. So `navigation.transition.finis
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
 more is scrolled or focused for the one it replaced. When the runtime loads the page in full
 instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
+browser has no Navigation API, the browser's own load restores the page and this ordering does not
+apply. Without the Navigation API, focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
