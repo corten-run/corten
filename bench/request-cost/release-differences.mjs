@@ -225,8 +225,9 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
 
 const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact",
   "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
-// Their handler reads its `Caller`, so their shell key names the caller and is not `page`'s.
-const CALLER_DOCUMENTS = new Set(["page-caller-browser", "page-caller-cookie"]);
+// Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
+// the error page has a layout of its own.
+const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "error-page", "error-page-private", "error-page-relayed"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
 const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
@@ -412,10 +413,10 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, 
     once(policy, hash ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';", "script-src 'self';"));
   if (DOCUMENTS.has(name)) {
     const headers = head.match(/^corten-shell: [^\r\n]*$/gim);
-    const caller = CALLER_DOCUMENTS.has(name);
-    const shell = caller ? /^corten-shell: ([0-9a-f]{16})$/.exec(headers?.[0] ?? "")?.[1] : pageShell;
+    const own = OWN_KEY.has(name);
+    const shell = own ? /^corten-shell: ([0-9a-f]{16})$/.exec(headers?.[0] ?? "")?.[1] : pageShell;
     assert.ok(headers?.length === 1 && headers[0] === `corten-shell: ${shell}`, "document shell differs from page");
-    assert.ok(!caller || shell !== pageShell, "a caller's document has the shell key of a page with no caller");
+    assert.ok(!own || shell !== pageShell, "a document with a key of its own has page's");
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
     // A revalidated page sends its shell key and no document.
     if (cases[name].status === 304) return Buffer.from(head + "\r\n\r\n", "latin1");

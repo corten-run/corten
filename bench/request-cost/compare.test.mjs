@@ -956,7 +956,9 @@ test("release comparisons normalize only build markers proved by each side's pag
   // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
   // when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
   // a key of its own, and the two sides' keys compress to different lengths.
+  // So has the error page, whose layout is not `page`'s.
   const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
+  const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
   function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
     for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
       const asset = `/corten/${digit.repeat(12)}/corten.js`;
@@ -965,7 +967,7 @@ test("release comparisons normalize only build markers proved by each side's pag
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
       for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
-        const shell = name.startsWith("page-caller-") ? keys[side] : pageShell;
+        const shell = name.startsWith("page-caller-") ? keys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
         const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
         const file = join(paths[side], "answers", `${name}.http`);
         // A build without the switch refuses the own-connection case.
@@ -1032,6 +1034,17 @@ test("release comparisons normalize only build markers proved by each side's pag
       return changed;
     }, undefined, false, "page-caller-cookie") });
     assert.throws(() => releaseReport(altered.root, RELEASE), /page-caller-cookie: unexplained wire difference/);
+  }
+  for (const alter of [
+    (text) => text.replaceAll(errorKeys.head, "b".repeat(16)),
+    (text) => text.replace(`content="${errorKeys.head}"`, 'content="cccccccccccccccc"'),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, undefined, false, "error-page-private") });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /error-page-private: unexplained wire difference/);
   }
   const shared = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, undefined, false, "page", { ...callerKeys, head: "b".repeat(16) }) });
   assert.throws(() => releaseReport(shared.root, RELEASE), /page-caller-(browser|cookie): unexplained wire difference/);

@@ -710,7 +710,7 @@ unexplained difference fails. Other cases must give the same complete answer wit
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. A page that reads
-its `Caller` has a key of its own, checked against its own document. It reports
+its `Caller`, and an error page, has a key of its own, checked against its own document. It reports
 those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
 the build sent beyond the kit's own zstd of the same document, and the frame's
