@@ -94,6 +94,7 @@
 //! ```
 
 use std::{
+    collections::VecDeque,
     fmt::{self, Display},
     future::{Future, IntoFuture},
     marker::PhantomData,
@@ -118,6 +119,118 @@ use crate::{
 
 /// What a browser's `Accept` asks for on a page load.
 const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+struct ParsedEvent {
+    id: Option<String>,
+    name: String,
+    data: String,
+}
+
+struct Parser {
+    bytes: Vec<u8>,
+    events: VecDeque<ParsedEvent>,
+    id: Option<String>,
+    name: String,
+    data: String,
+    has_data: bool,
+    started: bool,
+}
+
+impl Parser {
+    fn new() -> Self {
+        Parser {
+            bytes: Vec::new(),
+            events: VecDeque::new(),
+            id: None,
+            name: String::new(),
+            data: String::new(),
+            has_data: false,
+            started: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Result<Option<ParsedEvent>, String> {
+        self.bytes.extend_from_slice(bytes);
+        self.lines(false)?;
+        Ok(self.events.pop_front())
+    }
+
+    fn finish(&mut self) -> Result<Option<ParsedEvent>, String> {
+        self.lines(true)?;
+        if !self.bytes.is_empty() {
+            let line = std::mem::take(&mut self.bytes);
+            self.line(&line)?;
+        }
+        Ok(self.events.pop_front())
+    }
+
+    fn lines(&mut self, end: bool) -> Result<(), String> {
+        loop {
+            let Some((line, consumed)) = self.next_line(end) else { break };
+            self.bytes.drain(..consumed);
+            self.line(&line)?;
+        }
+        Ok(())
+    }
+
+    fn next_line(&self, end: bool) -> Option<(Vec<u8>, usize)> {
+        for (at, byte) in self.bytes.iter().copied().enumerate() {
+            let width = match byte {
+                b'\n' => 1,
+                b'\r' if at + 1 < self.bytes.len() => 1 + usize::from(self.bytes[at + 1] == b'\n'),
+                b'\r' if end => 1,
+                _ => continue,
+            };
+            return Some((self.bytes[..at].to_vec(), at + width));
+        }
+        None
+    }
+
+    fn line(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let bytes = if !self.started {
+            self.started = true;
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        let line = std::str::from_utf8(bytes).map_err(|_| "the body is not valid UTF-8".to_string())?;
+        if line.is_empty() {
+            self.dispatch();
+            return Ok(());
+        }
+        if line.starts_with(':') {
+            return Ok(());
+        }
+        let (field, value) =
+            line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
+        match field {
+            "event" => self.name = value.to_owned(),
+            "data" => {
+                self.data.push_str(value);
+                self.data.push('\n');
+                self.has_data = true;
+            }
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            // `retry` and unknown fields are for the browser's parser, not an event's value.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self) {
+        if !self.has_data {
+            self.name.clear();
+            return;
+        }
+        self.data.pop();
+        self.events.push_back(ParsedEvent {
+            id: self.id.clone(),
+            name: if self.name.is_empty() { "message".to_string() } else { std::mem::take(&mut self.name) },
+            data: std::mem::take(&mut self.data),
+        });
+        self.has_data = false;
+    }
+}
 
 /// Sends requests to an app in its tests: [`crate::App::test`]. Clones send to the same app, so
 /// its state, sessions and stores are shared, as a server's requests share them.
@@ -367,18 +480,26 @@ impl<'c, K> Call<'c, K> {
     /// ```no_run
     /// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
     /// let mut stream = app.get(route).stream().await;
-    /// let event = stream.next().await;
-    /// assert_eq!(event.event(), Some("message"));
+    /// let event = stream.next().await.unwrap();
+    /// assert_eq!(event.name(), "message");
     /// # }
     /// ```
     pub async fn stream(self) -> LiveStream {
         let res = self.response().await;
-        assert!(is_stream(&res), "a test calls .stream(), but the answer is not a live stream");
+        assert!(
+            is_stream(&res),
+            "a test calls .stream(), but the answer was {} with content type {:?}",
+            res.status(),
+            res.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+        );
+        let (parts, body) = res.into_parts();
         LiveStream {
-            body: res.into_body().into_data_stream(),
-            parser: crate::sse::Parser::new(),
+            body: body.into_data_stream(),
+            parser: Parser::new(),
             timeout: Duration::from_secs(5),
-            ended: false,
+            body_ended: false,
+            status: parts.status,
+            headers: parts.headers,
         }
     }
 
@@ -447,61 +568,44 @@ fn is_stream(res: &Response<Body>) -> bool {
         .is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("text/event-stream"))
 }
 
-/// One event read from a [`LiveStream`], or the stream's clean end.
+/// One event read from a [`LiveStream`]. A clean end is `None` from [`LiveStream::next`].
 ///
-/// ```
-/// let event = corten::testing::LiveEvent::Event {
-///     id: Some("v7".into()),
-///     event: "patch".into(),
-///     text: "<p id=\"n\">7</p>".into(),
-/// };
+/// ```no_run
+/// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+/// let mut stream = app.get(route).stream().await;
+/// let event = stream.next().await.unwrap();
 /// assert_eq!(event.id(), Some("v7"));
+/// # }
 /// ```
 #[derive(Debug, PartialEq, Eq)]
-pub enum LiveEvent {
-    /// An event with its last cursor, name and data text.
-    Event { id: Option<String>, event: String, text: String },
-    /// The response body ended without another event.
-    Ended,
+pub struct LiveEvent {
+    id: Option<String>,
+    name: String,
+    text: String,
 }
 
 impl LiveEvent {
-    /// The cursor from the event's `id:` line, if it had one. `None` is also returned for [`LiveEvent::Ended`].
+    /// The last event ID set by the stream, or `None` when no ID has been set or an empty `id:`
+    /// line cleared it. The value persists across events that do not have their own `id:` line.
     pub fn id(&self) -> Option<&str> {
-        match self {
-            LiveEvent::Event { id, .. } => id.as_deref(),
-            LiveEvent::Ended => None,
-        }
+        self.id.as_deref().filter(|id| !id.is_empty())
     }
 
-    /// The event name, or `None` for [`LiveEvent::Ended`]. An event without an `event:` line is
-    /// named `message`, as the server-sent events standard specifies.
-    pub fn event(&self) -> Option<&str> {
-        match self {
-            LiveEvent::Event { event, .. } => Some(event),
-            LiveEvent::Ended => None,
-        }
+    /// The event name. An event without an `event:` line is named `message`, as the server-sent
+    /// events standard specifies.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    /// The joined `data:` lines, or `None` for [`LiveEvent::Ended`].
-    pub fn text(&self) -> Option<&str> {
-        match self {
-            LiveEvent::Event { text, .. } => Some(text),
-            LiveEvent::Ended => None,
-        }
+    /// The joined `data:` lines.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
-    /// Whether the stream ended cleanly before this value was read.
-    pub fn ended(&self) -> bool {
-        matches!(self, LiveEvent::Ended)
-    }
-
-    /// Deserializes the event's data as JSON. It panics when this value is [`LiveEvent::Ended`]
-    /// or its data is not valid `T`.
+    /// Deserializes the event's data as JSON. It panics when the data is not valid `T`.
     #[cfg(feature = "json")]
     pub fn json<T: serde::de::DeserializeOwned>(&self) -> T {
-        let text = self.text().expect("a live stream ended, so it has no JSON event data");
-        serde_json::from_str(text).expect("a live stream event's data is not valid JSON")
+        serde_json::from_str(self.text()).expect("a live stream event's data is not valid JSON")
     }
 }
 
@@ -516,9 +620,11 @@ impl LiveEvent {
 /// ```
 pub struct LiveStream {
     body: BodyDataStream,
-    parser: crate::sse::Parser,
+    parser: Parser,
     timeout: Duration,
-    ended: bool,
+    body_ended: bool,
+    status: StatusCode,
+    headers: HeaderMap,
 }
 
 impl LiveStream {
@@ -528,49 +634,53 @@ impl LiveStream {
         self
     }
 
+    /// The response status.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The response headers.
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
     /// Reads the next event, skipping comments and waiting at most the configured timeout.
     ///
-    /// A cleanly ended response returns [`LiveEvent::Ended`]. A timeout, body error or malformed
-    /// UTF-8 stream panics with the reason, like an ordinary [`Call`] failure. Under Tokio's
+    /// A cleanly ended response returns `None`. A timeout, body error or malformed UTF-8 stream
+    /// panics with the reason, like an ordinary [`Call`] failure. Under Tokio's
     /// `start_paused` test clock, the timeout advances when the runtime is idle, so a test does
     /// not wait five wall-clock seconds.
-    pub async fn next(&mut self) -> LiveEvent {
-        if self.ended {
-            return LiveEvent::Ended;
-        }
+    pub async fn next(&mut self) -> Option<LiveEvent> {
         let timeout = self.timeout;
         let event = tokio::time::timeout(timeout, self.read())
             .await
             .unwrap_or_else(|_| panic!("a test's live stream .next() timed out after {timeout:?}"));
-        if event.ended() {
-            self.ended = true;
-        }
         event
     }
 
-    async fn read(&mut self) -> LiveEvent {
+    async fn read(&mut self) -> Option<LiveEvent> {
         loop {
             if let Some(event) =
                 self.parser.push(&[]).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
             {
-                return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
+                return Some(LiveEvent { id: event.id, name: event.name, text: event.data });
+            }
+            if self.body_ended {
+                return None;
             }
             match self.body.next().await {
                 Some(Ok(bytes)) => {
                     if let Some(event) =
                         self.parser.push(&bytes).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
                     {
-                        return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
+                        return Some(LiveEvent { id: event.id, name: event.name, text: event.data });
                     }
                 }
                 Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
                 None => {
+                    self.body_ended = true;
                     let event = self.parser.finish().unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"));
-                    return event.map_or(LiveEvent::Ended, |event| LiveEvent::Event {
-                        id: event.id,
-                        event: event.name,
-                        text: event.data,
-                    });
+                    return event.map(|event| LiveEvent { id: event.id, name: event.name, text: event.data });
                 }
             }
         }
@@ -704,6 +814,19 @@ mod tests {
         zone: FormZone,
     }
 
+    #[cfg(feature = "feed")]
+    #[derive(Clone, serde::Serialize)]
+    struct FeedItem {
+        id: String,
+    }
+
+    #[cfg(feature = "feed")]
+    impl crate::feed::Row for FeedItem {
+        fn id(&self) -> &str {
+            &self.id
+        }
+    }
+
     #[crate::routes]
     mod url {
         #[route("/echo", get = echo, post = echo, delete = echo)]
@@ -775,10 +898,39 @@ mod tests {
                     let body =
                         futures_util::stream::iter(chunks.into_iter().map(|chunk| Ok::<_, Infallible>(Bytes::from(chunk))));
                     crate::http::Response::builder()
+                        .status(StatusCode::ACCEPTED)
                         .header(header::CONTENT_TYPE, "text/event-stream")
+                        .header(header::CACHE_CONTROL, "no-cache")
+                        .header(header::SET_COOKIE, "token=v7; Path=/")
                         .body(Body::from_stream(body))
                         .unwrap()
                 }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn sse_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new()
+                    .id("sse-1")
+                    .event("patch")
+                    .data("from sse")]))
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    #[cfg(feature = "feed")]
+    fn feed_client() -> Client {
+        let feed = crate::feed::Feed::new([FeedItem { id: "i1".into() }]);
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let feed = feed.clone();
+                async move { feed.live(crate::feed::Since(None)) }
             }),
         );
         App::new(Routes::from(routes)).test()
@@ -875,6 +1027,39 @@ mod tests {
         App::new(Routes::from(routes)).test()
     }
 
+    struct EndsAfterEvent(u8);
+
+    impl Stream for EndsAfterEvent {
+        type Item = Result<Bytes, Infallible>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            match self.0 {
+                0 => {
+                    self.0 = 1;
+                    Poll::Ready(Some(Ok(Bytes::from_static(b"data: final\n\r"))))
+                }
+                1 => {
+                    self.0 = 2;
+                    Poll::Ready(None)
+                }
+                _ => panic!("the live stream body was polled after it ended"),
+            }
+        }
+    }
+
+    fn end_after_event_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(EndsAfterEvent(0)))
+                    .unwrap()
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
     #[tokio::test]
     #[should_panic(expected = "use .stream() to read its events")]
     async fn awaiting_a_live_answer_names_the_stream_call() {
@@ -884,18 +1069,26 @@ mod tests {
     #[tokio::test]
     async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
         let app = event_client(
-            [": heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\n"]
+            ["\xef\xbb\xbf: heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\nid: cursor-8\ndata: next\n\n", "data: cleared\n\nid:\ndata: no cursor\n\n"]
                 .into_iter()
                 .map(String::from)
                 .collect(),
         );
         let mut stream = app.get(&local("/events")).stream().await;
         let event = stream.next().await;
-        assert_eq!(event.id(), Some("cursor-7"));
-        assert_eq!(event.event(), Some("notice"));
-        assert_eq!(event.text(), Some("first\nsecond"));
-        assert!(!event.ended());
-        assert!(stream.next().await.ended(), "a finite stream reports its end");
+        assert_eq!(stream.status(), StatusCode::ACCEPTED);
+        assert_eq!(stream.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(stream.headers()[header::SET_COOKIE], "token=v7; Path=/");
+        let event = event.expect("the first event");
+        assert_eq!(event.as_ref().unwrap().id(), Some("cursor-7"));
+        assert_eq!(event.as_ref().unwrap().name(), "notice");
+        assert_eq!(event.as_ref().unwrap().text(), "first\nsecond");
+        let event = stream.next().await.expect("the second event");
+        assert_eq!(event.id(), Some("cursor-8"));
+        let event = stream.next().await.expect("the cleared event");
+        assert_eq!(event.id(), None);
+        assert_eq!(event.text(), "no cursor");
+        assert!(stream.next().await.is_none(), "a finite stream reports its end");
     }
 
     #[tokio::test]
@@ -905,12 +1098,31 @@ mod tests {
             .header(HeaderName::from_static("last-event-id"), "cursor-7")
             .stream()
             .await;
-        assert_eq!(headers.next().await.id(), Some("cursor-7"));
+        assert_eq!(headers.next().await.unwrap().id(), Some("cursor-7"));
 
         let app = bus_client();
         let mut stream = app.get(&local("/events")).stream().await;
         assert_eq!(app.post(&local("/publish")).await.text(), "published");
-        assert_eq!(stream.next().await.text(), Some(r#"<p id="message">published</p>"#));
+        assert_eq!(stream.next().await.unwrap().text(), r#"<p id="message">published</p>"#);
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_finishes_a_last_event_without_polling_after_eof() {
+        let mut stream = end_after_event_client().get(&local("/events")).stream().await;
+        assert_eq!(stream.next().await.unwrap().text(), "final");
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "feed")]
+    async fn a_stream_reader_reads_events_written_by_sse_and_feed() {
+        let mut sse = sse_client().get(&local("/events")).stream().await;
+        assert_eq!(sse.next().await.unwrap().id(), Some("sse-1"));
+
+        let mut feed = feed_client().get(&local("/events")).stream().await;
+        assert_eq!(feed.next().await.unwrap().name(), "sync");
+        assert!(feed.next().await.is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -922,9 +1134,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "a test calls .stream(), but the answer is not a live stream")]
+    #[should_panic(expected = "a test calls .stream(), but the answer was 404 Not Found with content type Some(\"text/html")")]
     async fn opening_a_non_stream_answer_is_refused() {
-        let _ = client().get(&url::Echo).stream().await;
+        let _ = client().get(&local("/missing")).stream().await;
     }
 
     #[tokio::test]

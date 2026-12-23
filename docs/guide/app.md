@@ -1248,17 +1248,16 @@ its headers are the app's alone: it has no `Content-Length`, which the server wr
 let mut live = app.get(&url::Updates).stream().await;
 let event = live.next().await;
 assert_eq!(event.id(), Some("v7"));
-assert_eq!(event.event(), Some("patch"));
-assert_eq!(event.text(), Some("<p id=\"price\">$7</p>"));
+assert_eq!(event.name(), "patch");
+assert_eq!(event.text(), "<p id=\"price\">$7</p>");
 ```
 
-`LiveStream::next` skips heartbeat comments, joins multiline data and waits five seconds by
-default for each event. Change that limit with `.timeout(duration)`. A clean end is the
-`LiveEvent::Ended` value, so a stream that ends is distinguishable from a timeout, malformed data
-or a body error. The timeout follows Tokio's clock: in a `#[tokio::test(start_paused = true)]`,
-advancing or idling the test clock reaches it without waiting on the wall clock. Dropping the
-reader closes the response body like a browser leaving the page. `Last-Event-ID` can be sent with
-`.header(..)` when reconnecting.
+`LiveStream::next` skips heartbeat comments, joins multiline data, and waits five seconds by
+default for each event; change that limit with `.timeout(duration)`. It returns `None` at a clean
+end, while a timeout, malformed data, or body error panics with its cause. The timeout follows
+Tokio's clock, so `#[tokio::test(start_paused = true)]` reaches it without waiting on the wall clock.
+Dropping the reader closes the response body like a browser leaving the page, and `.header(..)` can
+send `Last-Event-ID` when reconnecting.
 Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
 `Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
