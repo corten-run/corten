@@ -695,6 +695,14 @@ The same struct reads JSON too (feature `json`): `Fields` makes it a `FromJson` 
 so a data client's `Json<Input>` body or an agent tool's input is the form's struct, with its
 rules (derive nothing beside it for that; a generic struct is one wherever its `Deserialize`
 applies, read by serde_json).
+When the JSON is well formed but does not fit that struct, an API client gets a 422 Problem Details
+answer with the same `detail` as before and a `fields` member whose key is serde's nested path,
+such as `lines[7].qty` or `ship_to.street`, and whose value is the error without the text position.
+Malformed JSON, the wrong content type and an over-limit body have no `fields`; a missing field is
+joined to the parent path from serde's exact missing-field message. A custom `Deserialize` message
+is not interpreted unless it is exactly one of serde's own missing, unknown or duplicate-field
+messages. MCP route tools continue to use the existing Problem Details `detail` as their failure
+message.
 `FieldName`, `Errors` and `Form` are all in the prelude. `Result` is not, so `Result<u32, Errors>`,
 what a helper that checks one field returns, is Rust's own under `use corten::prelude::*`. Write
 `corten::Result<T>` for one whose error is `corten::Error`; a page's handler returns `HtmlResult`,

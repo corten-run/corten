@@ -1575,7 +1575,9 @@ pub mod __private {
 /// limit ([`crate::App::body_limit`], 2 MiB unless set), read by
 /// Corten's reader, or by serde_json where that reader gives up, which also says why one does not
 /// read: a 415 for another content type, a 400 for JSON that does not parse, and a 422 naming the
-/// field for JSON that does not fit `T` ([`BodyRejection`]).
+/// field for JSON that does not fit `T` ([`BodyRejection`]). Under [`crate::App::api`], that 422
+/// is a Problem Details document whose `fields` member names the serde path and gives serde's
+/// message without its text position; the 400, 415 and 413 answers do not have `fields`.
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
@@ -2512,6 +2514,35 @@ mod tests {
         }
     }
 
+    async fn problem_body(rejection: BodyRejection) -> String {
+        let response = crate::api::render_json_failure(
+            crate::http::IntoResponse::into_response(rejection),
+            false,
+            None,
+            false,
+        );
+        String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+    }
+
+    async fn read_problem<T: FromJson + std::fmt::Debug>(ct: &str, body: Vec<u8>, limit: usize, planned: bool) -> String {
+        let rejection = if planned {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(ct).unwrap());
+            <Json<T> as FromRequest<()>>::__from_planned(&headers, Body::from(body), limit, &())
+                .await
+                .map(|_| ())
+                .map_err(|error| error)
+        } else {
+            let req = Request::post("/")
+                .extension(crate::Signal::with_body_limit(limit))
+                .header(header::CONTENT_TYPE, ct)
+                .body(Body::from(body))
+                .unwrap();
+            Json::<T>::from_request(req, &()).await.map(|_| ())
+        };
+        problem_body(rejection.unwrap_err()).await
+    }
+
     /// Every limit `Json<Value>` holds a body to, a whole `Value` (which serde_json reads once)
     /// and a `Value` field (which the reader finds the end of first) alike, through the stages'
     /// reader and the planned write's: nesting to 127 levels (serde_json's recursion limit), the
@@ -2620,6 +2651,131 @@ mod tests {
         assert_eq!(derived, read::<SerdeAlerts>(content_type, invalid).await);
         assert_eq!(derived.0, StatusCode::UNPROCESSABLE_ENTITY.to_string());
         assert!(derived.1.contains("[0].target:"), "{}", derived.1);
+    }
+
+    #[test]
+    fn json_field_names_follow_serde_paths_and_own_field_messages() {
+        #[derive(serde::Deserialize)]
+        struct Address {
+            street: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Line {
+            qty: u8,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Order {
+            ship_to: Address,
+            lines: Vec<Line>,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RenamedInput {
+            item_id: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "odd\"key")]
+        struct QuotedInput {
+            odd: u8,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Known {
+            value: u8,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct MapValue {
+            qty: u8,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct MapInput {
+            values: HashMap<String, MapValue>,
+        }
+
+        #[derive(serde::Deserialize)]
+        enum Choice {
+            Move { target: u8 },
+        }
+
+        fn named<T: serde::de::DeserializeOwned>(body: &str) -> Option<(String, String)> {
+            let mut json = serde_json::Deserializer::from_str(body);
+            let error = match serde_path_to_error::deserialize::<_, T>(&mut json) {
+                Ok(_) => panic!("the test input should not fit its type"),
+                Err(error) => error,
+            };
+            field(error.path(), error.inner())
+        }
+
+        assert_eq!(
+            named::<Order>(r#"{"ship_to":{"street":"x"},"lines":[{"qty":"x"}]}"#),
+            Some(("lines[0].qty".into(), "invalid type: string \"x\", expected u8".into()))
+        );
+        assert_eq!(
+            named::<Order>(r#"{"ship_to":{"street":7},"lines":[]}"#),
+            Some(("ship_to.street".into(), "invalid type: integer `7`, expected a string".into()))
+        );
+        assert_eq!(named::<Order>(r#"{"ship_to":{},"lines":[]}"#).map(|(name, _)| name), Some("ship_to.street".into()));
+        assert_eq!(named::<Order>(r#"{"lines":[]}"#).map(|(name, _)| name), Some("ship_to".into()));
+        assert_eq!(named::<RenamedInput>(r#"{"itemId":7}"#).map(|(name, _)| name), Some("itemId".into()));
+        assert_eq!(named::<QuotedInput>(r#"{"odd\"key":"x"}"#).map(|(name, _)| name), Some("odd\"key".into()));
+        assert_eq!(named::<Known>(r#"{"value":1,"extra":2}"#).map(|(name, _)| name), Some("extra".into()));
+        assert_eq!(named::<Known>(r#"{"value":1,"value":2}"#).map(|(name, _)| name), Some("value".into()));
+        assert_eq!(named::<MapInput>(r#"{"values":{"odd.key":{"qty":"x"}}}"#).map(|(name, _)| name), Some("values.odd.key.qty".into()));
+        assert_eq!(named::<Choice>(r#"{"Move":{"target":"x"}}"#).map(|(name, _)| name), Some("Move.target".into()));
+    }
+
+    #[test]
+    fn an_unknown_serde_path_does_not_name_a_field() {
+        #[derive(serde::Deserialize)]
+        struct Value {
+            qty: u8,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Input {
+            values: HashMap<u8, Value>,
+        }
+
+        let mut json = serde_json::Deserializer::from_str(r#"{"values":{"not-a-number":{"qty":1}}}"#);
+        let error = serde_path_to_error::deserialize::<_, Input>(&mut json).unwrap_err();
+        assert!(error.path().iter().any(|segment| matches!(segment, serde_path_to_error::Segment::Unknown)));
+        assert_eq!(field(error.path(), error.inner()), None);
+    }
+
+    #[test]
+    fn only_exact_serde_missing_wording_can_supply_a_field_name() {
+        assert_eq!(serde_field_name("missing field `email`"), Some("email".into()));
+        assert_eq!(serde_field_name("unknown field `extra`, expected `value`"), Some("extra".into()));
+        assert_eq!(serde_field_name("duplicate field `email`"), Some("email".into()));
+        assert_eq!(serde_field_name("missing field `secret` from application validation"), None);
+    }
+
+    #[tokio::test]
+    async fn json_body_problem_fields_are_identical_for_staged_and_planned_readers() {
+        #[derive(Debug, FromJson)]
+        struct Input {
+            ship_to: Address,
+        }
+
+        #[derive(Debug, FromJson)]
+        struct Address {
+            street: String,
+        }
+
+        let body = br#"{"ship_to":{"street":7}}"#.to_vec();
+        let direct = problem_body(from_bytes::<Input>(&body).map(|_| ()).unwrap_err()).await;
+        let staged = read_problem::<Input>("application/json", body.clone(), usize::MAX, false).await;
+        let planned = read_problem::<Input>("application/json", body, usize::MAX, true).await;
+        assert_eq!(staged, direct);
+        assert_eq!(planned, direct);
+        assert_eq!(staged, r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#);
     }
 
     #[test]

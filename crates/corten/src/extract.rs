@@ -348,7 +348,8 @@ pub(crate) async fn whole(body: Body, limit: usize) -> Result<Bytes, BodyRejecti
 /// the route's limit ([`crate::App::body_limit`], 2 MiB unless set; 413) or one that could not be
 /// read (400); `String` one that is not UTF-8 (400); `Json`
 /// and `Form` one without their content type (415), and `Json` one that does not parse (400) or
-/// whose value does not fit the type (422). A body extractor used without the deadline stage's
+/// whose value does not fit the type (422). An API's JSON 422 may carry a serde field path in its
+/// Problem Details `fields`; the public status and body text stay this rejection's values. A body extractor used without the deadline stage's
 /// request signal rejects with a 500. A handler that answers the rejection itself takes
 /// `Result<Json<T>, BodyRejection>`.
 #[derive(Debug)]
