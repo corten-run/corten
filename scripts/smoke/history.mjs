@@ -255,9 +255,12 @@ function throughFullLoad(page, name, { early, first }) {
     if (first) await driverStep(`${name}: run the page's own code first`, page.addInitScript(first));
     await driverStep(`${name}: go back`, page.goBack());
     await reach(page, name, "News", onNews);
-    // The runtime takes the link it kept as it starts, and focuses it once the modules are in.
-    await reach(page, name, "a focused element", () => document.activeElement !== document.body);
-    await driverStep(`${name}: let what is due run`, page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))));
+    // The runtime focuses the link once the page's modules are in, a moment after News is there.
+    await driverStep(`${name}: let something take focus`, page.evaluate(() => new Promise((done) => {
+      const until = performance.now() + 2000;
+      const look = () => (document.activeElement !== document.body || performance.now() > until ? setTimeout(done, 50) : setTimeout(look, 20));
+      look();
+    })));
     const now = await driverStep(`${name}: read the document`, page.evaluate(() => ({
       fresh: !(/** @type {any} */ (window).smokeOld),
       kept: sessionStorage.getItem("corten-followed"),

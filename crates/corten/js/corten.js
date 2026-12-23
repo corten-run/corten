@@ -3141,8 +3141,8 @@ function takeFollowed(entry, by) {
     if (Array.isArray(kept)) followed = kept;
   } catch {}
   followed = followed.filter((one) => one?.[0] !== entry.id || void (was = one[1]));
-  // As many as a tab's history holds.
-  if (by) followed = [...followed.slice(-49), [entry.id, by]];
+  // A tab's history holds 50 to 100 entries; the rest is room for links left by entries it dropped.
+  if (by) followed = [...followed.slice(-199), [entry.id, by]];
   try {
     if (was || by) sessionStorage.setItem(FOLLOWED, JSON.stringify(followed));
   } catch {}
