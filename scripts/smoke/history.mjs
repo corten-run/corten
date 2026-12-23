@@ -225,12 +225,14 @@ async function follow(page, name, selector, { href, from, scroll = 100 } = {}) {
 /**
  * Follows News's second story's link by a full document load, then goes back to News, which the
  * browser loads in a new document: `early`, before News's own `load` (an image is on its way),
- * else by a `data-reload` link. `first` runs in the new News before its markup is parsed. Returns
- * where focus and the scroll were and are, and whether each load was of the kind the case is for.
+ * else by a `data-reload` link. `first` runs in the new News before its markup is parsed. With
+ * `refused`, the link is answered 204, which leaves News on screen, and a script goes there
+ * instead. Returns where focus and the scroll were and are, and whether each load was of the kind
+ * the case is for.
  * @param {import("@playwright/test").Page} page @param {string} name
- * @param {{ early: boolean, first?: () => void }} how
+ * @param {{ early: boolean, first?: () => void, refused?: boolean }} how
  */
-function throughFullLoad(page, name, { early, first }) {
+function throughFullLoad(page, name, { early, first, refused }) {
   const image = holdReply(page);
   return withRoutes(page, name, async (routes) => {
     if (early) {
@@ -249,7 +251,16 @@ function throughFullLoad(page, name, { early, first }) {
       /** @type {any} */ (window).smokeOld = true;
       return document.readyState;
     }));
+    const answered = Promise.withResolvers();
+    let nth = 0;
+    if (refused) await routes.install((url) => url.pathname === "/news" && !!url.search, (route) => (nth++
+      ? driverStep(`${name}: forward the script's navigation`, route.fallback())
+      : settleReply(`${name}: answer the link 204`, route.fulfill({ status: 204 }).then(() => answered.resolve(undefined)))));
     const { to, before } = await follow(page, name, story(2, "p"));
+    if (refused) {
+      await driverStep(`${name}: wait for the 204`, answered.promise);
+      await driverStep(`${name}: go there from a script`, page.evaluate((to) => void setTimeout(() => location.assign(to)), to));
+    }
     await reach(page, name, "the sector's page", onSector);
     image.release();
     if (first) await driverStep(`${name}: run the page's own code first`, page.addInitScript(first));
@@ -602,6 +613,10 @@ const backToLinkCases = [
       check(name, full && back.on && back.href === to && back.y === before && now.kept === "[]", JSON.stringify({ to, before, back, now, full }));
     },
   ])),
+  ["Back to a page loaded in full again focuses no link the page was not left by", async (page, name) => {
+    const { back, now, full } = await throughFullLoad(page, name, { early: true, refused: true });
+    check(name, full && back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
+  }],
   ["Back to a page loaded in full again leaves a focus of the page's own", async (page, name) => {
     const { back, now, full } = await throughFullLoad(page, name, {
       early: true,

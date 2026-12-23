@@ -3188,10 +3188,13 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   const by = link instanceof HTMLAnchorElement && link === document.activeElement && entry?.key === drawnFor
     ? { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href }
     : undefined;
-  // One the browser loads itself keeps it as the document goes (`pagehide`), not when it is given up.
-  const leaving = skip && entry && event.navigationType === "push" && !event.destination.sameDocument && event.downloadRequest === null && (() => takeFollowed(entry, by));
-  leave = leaving;
-  if (leaving) event.signal.addEventListener("abort", () => leave === leaving && (leave = null));
+  // One the browser loads itself keeps it as the document goes (`pagehide`). WebKit fires none for
+  // a page left before its `load`, so that one is kept at once. Another navigation from here means
+  // the page was not left (a `204`, a prompt the user cancelled), which not every browser reports
+  // as an abort: what was kept for it is dropped.
+  if (leave && entry) takeFollowed(entry);
+  leave = skip && entry && event.navigationType === "push" && !event.destination.sameDocument && event.downloadRequest === null && (() => takeFollowed(entry, by));
+  if (leave && !loaded) leave();
   if (skip) return;
   const url = new URL(event.destination.url);
   const again = event.info?.[READ_AGAIN];
@@ -4155,8 +4158,9 @@ if (ALONE) try {
 }
 
 // Back or forward to a page the browser loaded again: the link it was left by takes focus once the
-// page's modules are in and their `on:connect` handlers ran. A page kept whole (the back/forward
-// cache) has its focus already.
+// page's modules are in and their `on:connect` handlers ran. So does a reload's, since the runtime
+// reloads a page of another shell that back or forward asked for. A page kept whole (the
+// back/forward cache) has its focus already.
 if (FULL && ALONE && navigation?.currentEntry) {
   const entry = navigation.currentEntry;
   const saved = takeFollowed(entry);
