@@ -5,6 +5,7 @@ use std::fmt::{self, Display, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::display_digits::{DISPLAY_DIGITS, SYMBOL_CURRENCIES};
+use super::local::TimeOfDay;
 use crate::view::{AttrValue, Render};
 
 /// A decimal number, exact: `21.50` is 2150 with a scale of 2. An amount an API sends as text
@@ -505,8 +506,23 @@ pub enum DayStyle {
     Long,
 }
 
+/// A weekday alone, or with its month and day, for [`t.date`](super) (`en`). Written as Intl
+/// writes `{ weekday }`, `{ weekday, month: "short" }` and `{ weekday, month, day }`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeekdayStyle {
+    /// `Sun`
+    Short,
+    /// `Sunday`
+    Long,
+    /// `Sun, Mar 22`
+    MonthShort,
+    /// `Sunday, March 22`
+    MonthLong,
+}
+
 /// What [`t.date`](super) and `t.js().date` take: a [`DateStyle`], a [`MonthStyle`] for the
-/// month and year alone, or a [`DayStyle`] for the month and day alone. `t.date_time` takes a
+/// month and year alone, a [`DayStyle`] for the month and day alone, or a [`WeekdayStyle`] for a
+/// weekday alone or with its month and day. `t.date_time` takes a
 /// `DateStyle` only, so a month and year (or a month and day) with a time does not compile.
 pub trait DateOnly: Copy + sealed::Sealed {
     #[doc(hidden)]
@@ -518,11 +534,13 @@ mod sealed {
     impl Sealed for super::DateStyle {}
     impl Sealed for super::MonthStyle {}
     impl Sealed for super::DayStyle {}
+    impl Sealed for super::WeekdayStyle {}
 
     /// [`super::DateValue`]'s: an instant or a [`super::Day`], nothing else.
     pub trait Value {}
     impl<T: Into<std::time::SystemTime>> Value for T {}
     impl Value for super::Day {}
+    impl Value for super::TimeOfDay {}
 }
 
 impl DateOnly for DateStyle {
@@ -545,6 +563,14 @@ impl DateOnly for DayStyle {
     #[inline]
     fn index(self) -> u8 {
         16 + self as u8
+    }
+}
+
+/// After the month and day styles.
+impl DateOnly for WeekdayStyle {
+    #[inline]
+    fn index(self) -> u8 {
+        18 + self as u8
     }
 }
 
@@ -1299,7 +1325,6 @@ impl When {
 /// Writes a date's fields in `style`: `local` is seconds since 1970-01-01 at `offset` seconds
 /// east of UTC (the offset is only shown, for a pattern with a zone).
 fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offset: i32, out: &mut dyn Write) -> fmt::Result {
-    use __private::Field as F;
     let days = local.div_euclid(86_400);
     let second_of_day = local.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
@@ -1307,6 +1332,30 @@ fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offse
     let hour = (second_of_day / 3600) as u32;
     let minute = (second_of_day / 60 % 60) as u32;
     let second = (second_of_day % 60) as u32;
+    write_fields(data, data.dates[usize::from(style)], year, month, day, weekday, hour, minute, second, offset, out)
+}
+
+fn write_time(data: &'static __private::LocaleData, style: TimeStyle, time: TimeOfDay, out: &mut dyn Write) -> fmt::Result {
+    let fields = data.dates[12 + style as usize];
+    let end = fields.iter().position(|field| matches!(field, __private::Field::Zone)).unwrap_or(fields.len());
+    let end = end.checked_sub(1).filter(|&last| matches!(fields[last], __private::Field::Text(_))).unwrap_or(end);
+    write_fields(data, &fields[..end], 1970, 1, 1, 4, time.hour(), time.minute(), time.second(), 0, out)
+}
+
+fn write_fields(
+    data: &'static __private::LocaleData,
+    fields: &[__private::Field],
+    year: i64,
+    month: u32,
+    day: u32,
+    weekday: usize,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    offset: i32,
+    out: &mut dyn Write,
+) -> fmt::Result {
+    use __private::Field as F;
     let mut buf = [0u8; 24];
     let mut number = |n: i64, two: bool, out: &mut dyn Write| -> fmt::Result {
         let text = itoa(n.unsigned_abs(), two, &mut buf);
@@ -1315,7 +1364,7 @@ fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offse
         }
         write_digits(data, text, out)
     };
-    for field in data.dates[usize::from(style)] {
+    for field in fields {
         match *field {
             F::Text(text) => out.write_str(text)?,
             F::Year => number(year, false, out)?,
@@ -1580,6 +1629,18 @@ pub struct Day {
     days: i32,
 }
 
+/// A day of the week in Monday-to-Sunday order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Weekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
 impl Day {
     /// The day `year`-`month`-`day` (proleptic Gregorian, years 1 to 9999, as `Intl` writes
     /// them), or `None` for a
@@ -1603,6 +1664,19 @@ impl Day {
     /// 1 to 31.
     pub fn day(self) -> u32 {
         civil_from_days(i64::from(self.days)).2
+    }
+
+    /// This day's weekday, in Monday-to-Sunday order.
+    pub fn weekday(self) -> Weekday {
+        match (i64::from(self.days) + 4).rem_euclid(7) {
+            0 => Weekday::Sunday,
+            1 => Weekday::Monday,
+            2 => Weekday::Tuesday,
+            3 => Weekday::Wednesday,
+            4 => Weekday::Thursday,
+            5 => Weekday::Friday,
+            _ => Weekday::Saturday,
+        }
     }
 
     /// The day after it, or `n` days on (back for a negative `n`): a week's end is
@@ -1745,6 +1819,31 @@ pub trait DateValue: Sized + sealed::Value {
     fn date_text(self, data: &'static __private::LocaleData, style: impl DateOnly) -> Self::Text;
 }
 
+/// What [`t.time`](super) takes: an instant, written with its zone as a [`When`], or a
+/// [`TimeOfDay`], written without a date or zone as an [`OnTime`].
+pub trait TimeValue: Sized + sealed::Value {
+    /// What `t.time` gives for it.
+    type Text;
+    #[doc(hidden)]
+    fn time_text(self, data: &'static __private::LocaleData, style: TimeStyle) -> Self::Text;
+}
+
+impl<T: Into<SystemTime>> TimeValue for T {
+    type Text = When;
+    #[inline]
+    fn time_text(self, data: &'static __private::LocaleData, style: TimeStyle) -> When {
+        When::time(data, self.into(), style)
+    }
+}
+
+impl TimeValue for TimeOfDay {
+    type Text = OnTime;
+    #[inline]
+    fn time_text(self, data: &'static __private::LocaleData, style: TimeStyle) -> OnTime {
+        OnTime { data, style, time: self }
+    }
+}
+
 impl<T: Into<SystemTime>> DateValue for T {
     type Text = When;
     #[inline]
@@ -1805,6 +1904,50 @@ impl AttrValue for OnDay {
 }
 
 impl Display for OnDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write(f)
+    }
+}
+
+/// A [`TimeOfDay`] in a locale: what `t.time(time, style)` returns, with no date or zone. It
+/// renders in `html!` as text or an attribute value, and is a message argument.
+///
+/// ```compile_fail,E0599
+/// use corten::i18n::{Messages as _, TimeOfDay, TimeStyle, Offset};
+/// corten::i18n::messages! { struct Msg { "en" => "src/i18n/en.json" } }
+///
+/// let time: TimeOfDay = "15:04".parse().unwrap();
+/// let _ = Msg::for_locale("en").time(time, TimeStyle::Short).zone(Offset::hours(-5));
+/// ```
+#[derive(Clone, Copy)]
+pub struct OnTime {
+    data: &'static __private::LocaleData,
+    style: TimeStyle,
+    time: TimeOfDay,
+}
+
+impl OnTime {
+    fn write(&self, out: &mut dyn Write) -> fmt::Result {
+        write_time(self.data, self.style, self.time, out)
+    }
+}
+
+impl Render for OnTime {
+    fn render(&self, out: &mut String) {
+        let _ = self.write(out);
+    }
+}
+
+impl AttrValue for OnTime {
+    fn write_attr(&self, name: &str, out: &mut String) {
+        out.push_str(name);
+        out.push_str("=\"");
+        self.render(out);
+        out.push('"');
+    }
+}
+
+impl Display for OnTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write(f)
     }
@@ -2176,8 +2319,9 @@ pub mod __private {
         pub slots: &'static [u8],
         pub names: &'static [&'static str],
         /// Four dates, each with each time, two times (`DateStyle`, `TimeStyle` order), then the
-        /// month and year (`MonthStyle`), then the month and day (`DayStyle`).
-        pub dates: [&'static [Field]; 18],
+        /// month and year (`MonthStyle`), the month and day (`DayStyle`), and weekday styles
+        /// (`WeekdayStyle`).
+        pub dates: [&'static [Field]; 22],
         pub utc: &'static str,
         /// An offset (hours at `\u{1}`, minutes at `\u{3}`): whole hours east, west, then with
         /// minutes, east and west.

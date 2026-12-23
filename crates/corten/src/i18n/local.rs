@@ -149,6 +149,11 @@ impl LocalDateTime {
         self.millis / 1000 % 60
     }
 
+    /// The time on this date's clock, without the date or a zone.
+    pub fn time(self) -> TimeOfDay {
+        TimeOfDay { millis: self.millis }
+    }
+
     /// 0 to 999.
     pub fn millisecond(self) -> u32 {
         self.millis % 1000
@@ -377,21 +382,151 @@ impl LocalDateTime {
         out.push('-');
         digits(out, day, 2);
         out.push('T');
-        digits(out, self.hour(), 2);
-        out.push(':');
-        digits(out, self.minute(), 2);
-        let (second, ms) = (self.second(), self.millisecond());
-        if second != 0 || ms != 0 {
-            out.push(':');
-            digits(out, second, 2);
+        write_time_into(self.millis, out);
+    }
+}
+
+/// A time of day on a clock, with no date or zone: what `<input type="time">` sends. It names
+/// neither an instant nor a date.
+///
+/// ```compile_fail
+/// use corten::i18n::TimeOfDay;
+/// use std::time::SystemTime;
+///
+/// let time: TimeOfDay = "15:04".parse().unwrap();
+/// let _: SystemTime = time.into();
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimeOfDay {
+    millis: u32,
+}
+
+impl TimeOfDay {
+    /// `hour:minute:second` on a 24-hour clock, or `None` for a value that is not one.
+    pub fn new(hour: u32, minute: u32, second: u32) -> Option<Self> {
+        (hour < 24 && minute < 60 && second < 60).then(|| TimeOfDay { millis: (hour * 3600 + minute * 60 + second) * 1000 })
+    }
+
+    /// 0 to 23.
+    pub fn hour(self) -> u32 {
+        self.millis / 3_600_000
+    }
+
+    /// 0 to 59.
+    pub fn minute(self) -> u32 {
+        self.millis / 60_000 % 60
+    }
+
+    /// 0 to 59.
+    pub fn second(self) -> u32 {
+        self.millis / 1000 % 60
+    }
+
+    pub(crate) fn millis(self) -> u32 {
+        self.millis
+    }
+}
+
+/// What [`TimeOfDay`]'s `parse` refused: not `HH:MM`, or `HH:MM:SS` with up to three fraction
+/// digits, or no such time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidTimeOfDay;
+
+impl Display for InvalidTimeOfDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a time as HH:MM")
+    }
+}
+
+impl std::error::Error for InvalidTimeOfDay {}
+
+impl std::str::FromStr for TimeOfDay {
+    type Err = InvalidTimeOfDay;
+
+    /// HTML's normalized local time syntax: `15:04`, `15:04:09`, or `15:04:09.5`.
+    fn from_str(text: &str) -> Result<Self, InvalidTimeOfDay> {
+        let b = text.as_bytes();
+        if b.len() < 5 || b[2] != b':' {
+            return Err(InvalidTimeOfDay);
         }
-        if ms != 0 {
-            out.push('.');
-            match ms {
-                _ if ms.is_multiple_of(100) => digits(out, ms / 100, 1),
-                _ if ms.is_multiple_of(10) => digits(out, ms / 10, 2),
-                _ => digits(out, ms, 3),
+        let digits = |part: &[u8]| part.iter().try_fold(0u32, |n, &c| c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0')));
+        let (hour, minute) = (digits(&b[..2]), digits(&b[3..5]));
+        let (second, fraction) = match &b[5..] {
+            [] => (Some(0), Some(0)),
+            [b':', s @ ..] if s.len() == 2 => (digits(s), Some(0)),
+            [b':', s0, s1, b'.', f @ ..] if (1..=3).contains(&f.len()) => {
+                (digits(&[*s0, *s1]), digits(f).map(|n| n * 10u32.pow(3 - f.len() as u32)))
             }
+            _ => (None, None),
+        };
+        let (Some(hour), Some(minute), Some(second), Some(fraction)) = (hour, minute, second, fraction) else {
+            return Err(InvalidTimeOfDay);
+        };
+        let read = TimeOfDay::new(hour, minute, second).ok_or(InvalidTimeOfDay)?;
+        Ok(TimeOfDay { millis: read.millis + fraction })
+    }
+}
+
+impl Display for TimeOfDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = String::with_capacity(12);
+        write_time_into(self.millis, &mut text);
+        f.write_str(&text)
+    }
+}
+
+impl serde::Serialize for TimeOfDay {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TimeOfDay {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl serde::de::Visitor<'_> for Visit {
+            type Value = TimeOfDay;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a time as HH:MM")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<TimeOfDay, E> {
+                text.parse().map_err(|_| E::invalid_value(serde::de::Unexpected::Str(text), &self))
+            }
+        }
+        deserializer.deserialize_str(Visit)
+    }
+}
+
+impl Render for TimeOfDay {
+    fn render(&self, out: &mut String) {
+        write_time_into(self.millis, out);
+    }
+}
+
+impl AttrValue for TimeOfDay {
+    fn write_attr(&self, name: &str, out: &mut String) {
+        quoted(name, self, out);
+    }
+}
+
+fn write_time_into(millis: u32, out: &mut String) {
+    let hour = millis / 3_600_000;
+    let minute = millis / 60_000 % 60;
+    let second = millis / 1000 % 60;
+    let ms = millis % 1000;
+    digits(out, hour, 2);
+    out.push(':');
+    digits(out, minute, 2);
+    if second != 0 || ms != 0 {
+        out.push(':');
+        digits(out, second, 2);
+    }
+    if ms != 0 {
+        out.push('.');
+        match ms {
+            _ if ms.is_multiple_of(100) => digits(out, ms / 100, 1),
+            _ if ms.is_multiple_of(10) => digits(out, ms / 10, 2),
+            _ => digits(out, ms, 3),
         }
     }
 }
@@ -520,6 +655,54 @@ mod tests {
         let mut out = String::new();
         read("2026-11-13T14:05").write_attr(" min", &mut out);
         assert_eq!(out, r#" min="2026-11-13T14:05""#);
+    }
+
+    #[test]
+    fn a_time_of_day_reads_html_syntax_and_writes_its_normalized_form() {
+        fn read(text: &str) -> TimeOfDay {
+            text.parse().unwrap_or_else(|_| panic!("{text:?} reads"))
+        }
+        for (text, written) in [
+            ("14:05", "14:05"),
+            ("14:05:00", "14:05"),
+            ("14:05:00.000", "14:05"),
+            ("14:05:09", "14:05:09"),
+            ("14:05:00.5", "14:05:00.5"),
+            ("14:05:09.50", "14:05:09.5"),
+            ("14:05:09.125", "14:05:09.125"),
+            ("00:00", "00:00"),
+            ("23:59:59.999", "23:59:59.999"),
+        ] {
+            assert_eq!(read(text).to_string(), written, "{text}");
+            assert_eq!(read(written), read(text), "{written} reads back");
+        }
+        for text in [
+            "",
+            "14",
+            "14:5",
+            "4:05",
+            "14:05Z",
+            "14:05:9",
+            "14:05:09.",
+            "14:05:09.1234",
+            "14:05.5",
+            "24:00",
+            "23:60",
+            "23:59:60",
+            "14:05 ",
+            " 14:05",
+        ] {
+            assert_eq!(text.parse::<TimeOfDay>(), Err(InvalidTimeOfDay), "{text:?}");
+        }
+        let t = read("14:05:09.125");
+        assert_eq!((t.hour(), t.minute(), t.second()), (14, 5, 9));
+        assert_eq!(TimeOfDay::new(14, 5, 0), Some(read("14:05")));
+        assert_eq!(TimeOfDay::new(24, 0, 0), None);
+        let date: LocalDateTime = "2026-11-13T14:05:09.125".parse().unwrap();
+        assert_eq!(date.time(), t);
+        let mut out = String::new();
+        t.write_attr(" value", &mut out);
+        assert_eq!(out, r#" value="14:05:09.125""#);
     }
 
     #[test]

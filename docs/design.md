@@ -7636,11 +7636,18 @@ rules something out.
     `Entry<LocalDateTime>` field keeps the text as sent, as `Entry<u32>` does. A
     `LocalDateTime` is not an instant (no `Into<SystemTime>`, not a `DateValue`), so a clock
     reading is not written or stored as one without its zone (a `compile_fail` example on the
-    type). `Entry` now holds a sealed `EntryValue` (a number, a `Day` or a `LocalDateTime`, a
+    type). `Entry` now holds a sealed `EntryValue` (a number, a `Day`, a `TimeOfDay` or a `LocalDateTime`, a
     `compile_fail` example for an app's own) rather than numbers alone, so `<input type="date">`
     became `Entry<Day>` at no further cost, and `day.start(zone)` is where a picked day begins
     (the first instant its clock reads the day: its midnight, or, where the clocks skip midnight,
     the change; `day.start(&input.zone)` in a form that carries its zone); `day.midnight_utc()`, the same as `day.start(Utc)`, is deprecated for it.
+
+    This Choice now also has `corten::i18n::TimeOfDay`, the reading of a clock with no date or
+    zone. It reads and writes HTML's `<input type="time">` syntax, is an `Entry<TimeOfDay>`, and
+    `t.time(time, style)` writes it in the reader's locale without a zone. It is not an instant:
+    it has no `Into<SystemTime>` and is not a `DateValue`; an instant passed to `t.time` always
+    uses the existing zone-bearing `TimeStyle`. `Day::weekday()` returns a plain `Weekday`, and
+    `WeekdayStyle` writes its localized name alone or with the month and day.
 
     The zone a form is read in is the one it was drawn in, and the form carries it. `req.zone()`
     is not the same across the two requests: it is UTC on a browser's first page, which loads the
@@ -7755,8 +7762,9 @@ rules something out.
     zone. Asking the visitor for their zone in the form (a `<select>` of zones): an app can, and the
     zone it posts is a `FormZone` then; most forms have no room for it. Temporal's other answers
     (`earlier`, `later`, `reject`) as options: one answer is one way to do it, and no app has asked
-    which of two `01:30`s a visitor meant. `<input type="time">`: a time of day names no day, so it
-    is no instant in any zone, and a type for it would be a new concept no app has needed; an app
+    which of two `01:30`s a visitor meant. `<input type="time">` was previously not chosen because
+    a time of day names no day and is no instant in any zone; this condition is now satisfied by
+    `TimeOfDay` without changing the instant and zone rules; an app
     with a date and a time posts one `datetime-local`. A `Bounds` for times (`min`, `max` and
     `step` written once for the input and the handler): a time's bounds are mostly instants known
     only at the request (now, when a listing went up), so the handler compares the instants.
@@ -7805,7 +7813,7 @@ rules something out.
     is a compile error, one way to do each thing and a small surface: Values 2, 3, 4, 5 and 6).
 
     Revisit when: an app needs to ask a visitor which of two repeated times they meant, or to
-    refuse a skipped one; an app needs a time of day alone; the tz database gives a zone two
+    refuse a skipped one; the tz database gives a zone two
     changes of offset within two days (the all-zones test fails after a jiff-tzdb update); the
     runtime can redraw a first page's dates and times in the zone it reports, so a first page
     need not be in UTC; a way appears to tie a form's hidden zone input to its time fields at
@@ -7813,7 +7821,8 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
+    Last checked: 2026-12-23, this Choice's `TimeOfDay`, `Weekday` and locale styles at the current
+    change; 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
     `compatible()` still chooses the earlier instant in a fold and moves forward across
     a gap. The POSIX rules that find those transitions across year boundaries changed,
     not the bundled database;

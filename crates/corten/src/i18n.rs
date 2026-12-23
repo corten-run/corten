@@ -366,7 +366,7 @@ pub(crate) use format::civil_from_days;
 mod local;
 mod visitor;
 
-pub use local::{InvalidLocalDateTime, LocalDateTime};
+pub use local::{InvalidLocalDateTime, InvalidTimeOfDay, LocalDateTime, TimeOfDay};
 pub(crate) use visitor::Scope;
 #[cfg(feature = "zones")]
 pub use visitor::Visitor;
@@ -375,8 +375,8 @@ pub(crate) use visitor::ZoneScope;
 
 pub use format::{
     parse_timestamp, Amount, Count, Currency, DateFormat, DateOnly, DateStyle, DateValue, Datetime, Day, DayStyle, Decimal,
-    Formatted, InvalidDay, InvalidDecimal, Minor, MoneyFormat, MonthStyle, Number, NumberFormat, Offset, OnDay, PercentFormat,
-    Relative, RelativeStyle, TimeStyle, Utc, When, Zone,
+    Formatted, InvalidDay, InvalidDecimal, Minor, MoneyFormat, MonthStyle, Number, NumberFormat, Offset, OnDay, OnTime,
+    PercentFormat, Relative, RelativeStyle, TimeStyle, TimeValue, Utc, Weekday, WeekdayStyle, When, Zone,
 };
 
 /// Compiles catalogs into a messages type. See the [module docs](self).
@@ -676,6 +676,13 @@ impl Arg for When {
 }
 
 impl Arg for OnDay {
+    fn write_arg(&self, sink: &mut Sink<'_>) {
+        // Locale data and digits, as for `Formatted`.
+        self.render(sink.out)
+    }
+}
+
+impl Arg for OnTime {
     fn write_arg(&self, sink: &mut Sink<'_>) {
         // Locale data and digits, as for `Formatted`.
         self.render(sink.out)
@@ -1042,6 +1049,8 @@ mod tests {
         assert_eq!(day.plus(29).map(|d| d.to_string()).as_deref(), Some("2026-10-01"));
         assert_eq!(day.plus(-245).map(|d| d.to_string()).as_deref(), Some("2025-12-31"));
         assert_eq!(Day::new(9999, 12, 31).unwrap().plus(1), None);
+        assert_eq!(day.weekday(), Weekday::Wednesday);
+        assert_eq!(Day::new(2026, 3, 22).unwrap().weekday(), Weekday::Sunday);
         assert_eq!(
             Day::new(1969, 12, 31).unwrap().start(Utc),
             Some(std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400))
@@ -1051,6 +1060,10 @@ mod tests {
         assert_eq!(en.date(day, DateStyle::Medium).to_string(), "Sep 2, 2026");
         assert_eq!(en.date(day, DayStyle::Short).to_string(), "Sep 2");
         assert_eq!(en.date(day, MonthStyle::Long).to_string(), "September 2026");
+        assert_eq!(en.date(day, WeekdayStyle::Short).to_string(), "Wed");
+        assert_eq!(en.date(day, WeekdayStyle::Long).to_string(), "Wednesday");
+        assert_eq!(en.date(day, WeekdayStyle::MonthShort).to_string(), "Wed, Sep 2");
+        assert_eq!(en.date(day, WeekdayStyle::MonthLong).to_string(), "Wednesday, September 2");
         assert_eq!(en.date(day, DateStyle::Medium).datetime().to_string(), "2026-09-02");
         // An instant at the same midnight is still an instant, in the zone it is given.
         assert_eq!(en.date(day.start(Utc).unwrap(), DateStyle::Medium).zone(Offset::hours(-5)).to_string(), "Sep 1, 2026");
@@ -1186,10 +1199,11 @@ mod tests {
         }
     }
 
-    /// The month styles, by their index in the cases after the other 14, and the day styles after
-    /// them.
+    /// The month, day and weekday styles, by their index in the cases after the other 14.
     const MONTHS: [MonthStyle; 2] = [MonthStyle::Short, MonthStyle::Long];
     const DAYS: [DayStyle; 2] = [DayStyle::Short, DayStyle::Long];
+    const WEEKDAYS: [WeekdayStyle; 4] =
+        [WeekdayStyle::Short, WeekdayStyle::Long, WeekdayStyle::MonthShort, WeekdayStyle::MonthLong];
 
     crate::i18n::messages! {
         /// The test catalogs.
@@ -1781,7 +1795,8 @@ mod tests {
                         4..=11 => When::date_time(data, at, styles[(style as usize - 4) / 2], times[(style as usize - 4) % 2]),
                         12..=13 => When::time(data, at, times[style as usize - 12]),
                         14..=15 => When::date(data, at, MONTHS[style as usize - 14]),
-                        _ => When::date(data, at, DAYS[style as usize - 16]),
+                        16..=17 => When::date(data, at, DAYS[style as usize - 16]),
+                        _ => When::date(data, at, WEEKDAYS[style as usize - 18]),
                     };
                     let offset = offset.first().map_or(0, |o| o.parse().unwrap());
                     when.zone(Offset::seconds(offset)).to_string()
@@ -1864,7 +1879,8 @@ mod tests {
                         4..=11 => DateFormat::date_time(data, styles[(style - 4) / 2], times[(style - 4) % 2]),
                         12..=13 => DateFormat::time(data, times[style - 12]),
                         14..=15 => DateFormat::date(data, MONTHS[style - 14]),
-                        _ => DateFormat::date(data, DAYS[style - 16]),
+                        16..=17 => DateFormat::date(data, DAYS[style - 16]),
+                        _ => DateFormat::date(data, WEEKDAYS[style - 18]),
                     };
                     // In UTC: scripts/format.mjs sets each case's offset (wire.json has one written).
                     Arg::<ts::DateFormat>::write_arg(&format, &ctx, &mut out);
@@ -1970,6 +1986,7 @@ mod tests {
         let (en, fr) = (Msg::for_locale("en"), Msg::for_locale("fr"));
         let usd = Currency::new("USD");
         let at = parse_timestamp("2026-03-22T12:00:00Z").unwrap();
+        let time: TimeOfDay = "15:04:05".parse().unwrap();
         let view = crate::html! {
             <p title={fr.money(Minor(-123450), usd)}>{en.item_listing_count(1234)}</p>
             <time>{en.date_time(at, DateStyle::Medium, TimeStyle::Short)}</time>
@@ -1979,6 +1996,10 @@ mod tests {
             "<p title=\"-1\u{202f}234,50\u{a0}$US\">1,234 listings</p><time>Mar 22, 2026, 12:00 PM UTC</time>"
         );
         assert_eq!(fr.number(Decimal::parse("-1234.5").unwrap()).to_string(), "-1\u{202f}234,5");
+        assert_eq!(en.time(time, TimeStyle::Short).to_string(), "3:04 PM");
+        assert_eq!(en.time(time, TimeStyle::Medium).to_string(), "3:04:05 PM");
+        assert_eq!(fr.time(time, TimeStyle::Short).to_string(), "15:04");
+        assert_eq!(en.time(at, TimeStyle::Short).to_string(), "12:00 PM UTC");
         assert_eq!(
             en.date(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1), DateStyle::Full).to_string(),
             "Wednesday, December 31, 1969"

@@ -1002,6 +1002,8 @@ html! {
     <td>{t.signed_money(Minor(sale.cents - cost.cents), USD)}</td>         // +$3.20, -$1.23, $0.00
     <p>{t.item_pending(t.date_time(at, DateStyle::Medium, TimeStyle::Short))}</p> // Mar 22, 2026, 12:00 PM UTC
     <p>{t.account_member_since(t.date(joined, MonthStyle::Long))}</p>     // Member since March 2025
+    <p>{t.opening_at(t.time(opening, TimeStyle::Short))}</p>               // 3:04 PM
+    <p>{t.weekday(t.date(day, WeekdayStyle::MonthShort))}</p>              // Sun, Mar 22
 }
 ```
 
@@ -1025,7 +1027,9 @@ every locale writes reads back, so a form never reads money
 as a float or with a parser of its own. `MonthStyle` writes the month and year without the day, in
 the locale's order and words (`Mar 2026`, `März 2026`), and `DayStyle` the month and day without
 the year (`Mar 2`, `2 mars`), for a chart's axis or a week's row whose year the page says once;
-neither has a time, so `t.date_time` takes neither. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
+neither has a time, so `t.date_time` takes neither. `WeekdayStyle::Short` and `Long` write the
+weekday alone (`Sun`, `Sunday`), while `MonthShort` and `MonthLong` add the month and day
+(`Sun, Mar 22`, `Sunday, March 22`). They work with a `Day` or an instant. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
 of your own (`corten::i18n::Zone`, for one with daylight saving time) says otherwise, so a page
 reads the same wherever it is rendered; `parse_timestamp` reads the RFC 3339 text APIs send.
 For dates where the visitor is ("your listings come back on Nov 2"), the app turns on Corten's

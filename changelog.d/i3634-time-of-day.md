@@ -1,0 +1,1 @@
+- Add typed `TimeOfDay` form values and localized weekday date styles ([#3634 A time of day cannot be written without its zone, and Day has no weekday](https://github.com/corten-run/corten/issues/3634)).

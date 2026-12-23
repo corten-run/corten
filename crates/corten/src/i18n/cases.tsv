@@ -158,6 +158,14 @@ af	date 16	2026-03-22T15:04:05.000Z	22 Mrt.
 af	date 16	1999-12-31T00:30:09.000Z	31 Des.
 af	date 17	2026-03-22T15:04:05.000Z	22 Maart
 af	date 17	1999-12-31T00:30:09.000Z	31 Desember
+af	date 18	2026-03-22T15:04:05.000Z	So.
+af	date 18	1999-12-31T00:30:09.000Z	Vr.
+af	date 19	2026-03-22T15:04:05.000Z	Sondag
+af	date 19	1999-12-31T00:30:09.000Z	Vrydag
+af	date 20	2026-03-22T15:04:05.000Z	So. 22 Mrt.
+af	date 20	1999-12-31T00:30:09.000Z	Vr. 31 Des.
+af	date 21	2026-03-22T15:04:05.000Z	Sondag 22 Maart
+af	date 21	1999-12-31T00:30:09.000Z	Vrydag 31 Desember
 af	relative 0	0	0 sekondes gelede
 af	relative 0	-1	1 sekonde gelede
 af	relative 0	1	oor 1 sekonde
@@ -359,6 +367,14 @@ am	date 16	2026-03-22T15:04:05.000Z	ማርች 22
 am	date 16	1999-12-31T00:30:09.000Z	ዲሴም 31
 am	date 17	2026-03-22T15:04:05.000Z	ማርች 22
 am	date 17	1999-12-31T00:30:09.000Z	ዲሴምበር 31
+am	date 18	2026-03-22T15:04:05.000Z	እሑድ
+am	date 18	1999-12-31T00:30:09.000Z	ዓርብ
+am	date 19	2026-03-22T15:04:05.000Z	እሑድ
+am	date 19	1999-12-31T00:30:09.000Z	ዓርብ
+am	date 20	2026-03-22T15:04:05.000Z	እሑድ፣ ማርች 22
+am	date 20	1999-12-31T00:30:09.000Z	ዓርብ፣ ዲሴም 31
+am	date 21	2026-03-22T15:04:05.000Z	እሑድ፣ ማርች 22
+am	date 21	1999-12-31T00:30:09.000Z	ዓርብ፣ ዲሴምበር 31
 am	relative 0	0	ከ0 ሰከንድ በፊት
 am	relative 0	-1	ከ1 ሰከንድ በፊት
 am	relative 0	1	በ1 ሰከንድ ውስጥ
@@ -560,6 +576,14 @@ ar	date 16	2026-03-22T15:04:05.000Z	22 مارس
 ar	date 16	1999-12-31T00:30:09.000Z	31 ديسمبر
 ar	date 17	2026-03-22T15:04:05.000Z	22 مارس
 ar	date 17	1999-12-31T00:30:09.000Z	31 ديسمبر
+ar	date 18	2026-03-22T15:04:05.000Z	الأحد
+ar	date 18	1999-12-31T00:30:09.000Z	الجمعة
+ar	date 19	2026-03-22T15:04:05.000Z	الأحد
+ar	date 19	1999-12-31T00:30:09.000Z	الجمعة
+ar	date 20	2026-03-22T15:04:05.000Z	الأحد، 22 مارس
+ar	date 20	1999-12-31T00:30:09.000Z	الجمعة، 31 ديسمبر
+ar	date 21	2026-03-22T15:04:05.000Z	الأحد، 22 مارس
+ar	date 21	1999-12-31T00:30:09.000Z	الجمعة، 31 ديسمبر
 ar	relative 0	0	قبل 0 ثانية
 ar	relative 0	-1	قبل ثانية واحدة
 ar	relative 0	1	خلال ثانية واحدة
@@ -761,6 +785,14 @@ as	date 16	2026-03-22T15:04:05.000Z	২২ মাৰ্চ
 as	date 16	1999-12-31T00:30:09.000Z	৩১ ডিচে
 as	date 17	2026-03-22T15:04:05.000Z	২২ মাৰ্চ
 as	date 17	1999-12-31T00:30:09.000Z	৩১ ডিচেম্বৰ
+as	date 18	2026-03-22T15:04:05.000Z	দেও
+as	date 18	1999-12-31T00:30:09.000Z	শুক্ৰ
+as	date 19	2026-03-22T15:04:05.000Z	দেওবাৰ
+as	date 19	1999-12-31T00:30:09.000Z	শুক্ৰবাৰ
+as	date 20	2026-03-22T15:04:05.000Z	দেও, ২২ মাৰ্চ
+as	date 20	1999-12-31T00:30:09.000Z	শুক্ৰ, ৩১ ডিচে
+as	date 21	2026-03-22T15:04:05.000Z	দেওবাৰ, ২২ মাৰ্চ
+as	date 21	1999-12-31T00:30:09.000Z	শুক্ৰবাৰ, ৩১ ডিচেম্বৰ
 as	relative 0	0	০ ছেকেণ্ড পূৰ্বে
 as	relative 0	-1	১ ছেকেণ্ড পূৰ্বে
 as	relative 0	1	১ ছেকেণ্ডত
@@ -962,6 +994,14 @@ az	date 16	2026-03-22T15:04:05.000Z	22 mar
 az	date 16	1999-12-31T00:30:09.000Z	31 dek
 az	date 17	2026-03-22T15:04:05.000Z	22 mart
 az	date 17	1999-12-31T00:30:09.000Z	31 dekabr
+az	date 18	2026-03-22T15:04:05.000Z	B.
+az	date 18	1999-12-31T00:30:09.000Z	C.
+az	date 19	2026-03-22T15:04:05.000Z	bazar
+az	date 19	1999-12-31T00:30:09.000Z	cümə
+az	date 20	2026-03-22T15:04:05.000Z	22 mar, B.
+az	date 20	1999-12-31T00:30:09.000Z	31 dek, C.
+az	date 21	2026-03-22T15:04:05.000Z	22 mart, bazar
+az	date 21	1999-12-31T00:30:09.000Z	31 dekabr, cümə
 az	relative 0	0	0 saniyə öncə
 az	relative 0	-1	1 saniyə öncə
 az	relative 0	1	1 saniyə ərzində
@@ -1163,6 +1203,14 @@ be	date 16	2026-03-22T15:04:05.000Z	22 сак
 be	date 16	1999-12-31T00:30:09.000Z	31 сне
 be	date 17	2026-03-22T15:04:05.000Z	22 сакавіка
 be	date 17	1999-12-31T00:30:09.000Z	31 снежня
+be	date 18	2026-03-22T15:04:05.000Z	нд
+be	date 18	1999-12-31T00:30:09.000Z	пт
+be	date 19	2026-03-22T15:04:05.000Z	нядзеля
+be	date 19	1999-12-31T00:30:09.000Z	пятніца
+be	date 20	2026-03-22T15:04:05.000Z	нд, 22 сак
+be	date 20	1999-12-31T00:30:09.000Z	пт, 31 сне
+be	date 21	2026-03-22T15:04:05.000Z	нядзеля, 22 сакавіка
+be	date 21	1999-12-31T00:30:09.000Z	пятніца, 31 снежня
 be	relative 0	0	0 секунд таму
 be	relative 0	-1	1 секунду таму
 be	relative 0	1	праз 1 секунду
@@ -1364,6 +1412,14 @@ bg	date 16	2026-03-22T15:04:05.000Z	22.03
 bg	date 16	1999-12-31T00:30:09.000Z	31.12
 bg	date 17	2026-03-22T15:04:05.000Z	22 март
 bg	date 17	1999-12-31T00:30:09.000Z	31 декември
+bg	date 18	2026-03-22T15:04:05.000Z	нд
+bg	date 18	1999-12-31T00:30:09.000Z	пт
+bg	date 19	2026-03-22T15:04:05.000Z	неделя
+bg	date 19	1999-12-31T00:30:09.000Z	петък
+bg	date 20	2026-03-22T15:04:05.000Z	нд, 22.03
+bg	date 20	1999-12-31T00:30:09.000Z	пт, 31.12
+bg	date 21	2026-03-22T15:04:05.000Z	неделя, 22 март
+bg	date 21	1999-12-31T00:30:09.000Z	петък, 31 декември
 bg	relative 0	0	преди 0 секунди
 bg	relative 0	-1	преди 1 секунда
 bg	relative 0	1	след 1 секунда
@@ -1565,6 +1621,14 @@ bn	date 16	2026-03-22T15:04:05.000Z	২২ মার্চ
 bn	date 16	1999-12-31T00:30:09.000Z	৩১ ডিসে
 bn	date 17	2026-03-22T15:04:05.000Z	২২ মার্চ
 bn	date 17	1999-12-31T00:30:09.000Z	৩১ ডিসেম্বর
+bn	date 18	2026-03-22T15:04:05.000Z	রবি
+bn	date 18	1999-12-31T00:30:09.000Z	শুক্র
+bn	date 19	2026-03-22T15:04:05.000Z	রবিবার
+bn	date 19	1999-12-31T00:30:09.000Z	শুক্রবার
+bn	date 20	2026-03-22T15:04:05.000Z	রবি ২২ মার্চ
+bn	date 20	1999-12-31T00:30:09.000Z	শুক্র ৩১ ডিসে
+bn	date 21	2026-03-22T15:04:05.000Z	রবিবার ২২ মার্চ
+bn	date 21	1999-12-31T00:30:09.000Z	শুক্রবার ৩১ ডিসেম্বর
 bn	relative 0	0	০ সেকেন্ড আগে
 bn	relative 0	-1	১ সেকেন্ড আগে
 bn	relative 0	1	১ সেকেন্ডে
@@ -1766,6 +1830,14 @@ bs	date 16	2026-03-22T15:04:05.000Z	22. mar
 bs	date 16	1999-12-31T00:30:09.000Z	31. dec
 bs	date 17	2026-03-22T15:04:05.000Z	22. mart
 bs	date 17	1999-12-31T00:30:09.000Z	31. decembar
+bs	date 18	2026-03-22T15:04:05.000Z	ned
+bs	date 18	1999-12-31T00:30:09.000Z	pet
+bs	date 19	2026-03-22T15:04:05.000Z	nedjelja
+bs	date 19	1999-12-31T00:30:09.000Z	petak
+bs	date 20	2026-03-22T15:04:05.000Z	ned, 22. mar
+bs	date 20	1999-12-31T00:30:09.000Z	pet, 31. dec
+bs	date 21	2026-03-22T15:04:05.000Z	nedjelja, 22. mart
+bs	date 21	1999-12-31T00:30:09.000Z	petak, 31. decembar
 bs	relative 0	0	prije 0 sekundi
 bs	relative 0	-1	prije 1 sekundu
 bs	relative 0	1	za 1 sekundu
@@ -1967,6 +2039,14 @@ ca	date 16	2026-03-22T15:04:05.000Z	22 de març
 ca	date 16	1999-12-31T00:30:09.000Z	31 de des.
 ca	date 17	2026-03-22T15:04:05.000Z	22 de març
 ca	date 17	1999-12-31T00:30:09.000Z	31 de desembre
+ca	date 18	2026-03-22T15:04:05.000Z	dg.
+ca	date 18	1999-12-31T00:30:09.000Z	dv.
+ca	date 19	2026-03-22T15:04:05.000Z	diumenge
+ca	date 19	1999-12-31T00:30:09.000Z	divendres
+ca	date 20	2026-03-22T15:04:05.000Z	dg., 22 de març
+ca	date 20	1999-12-31T00:30:09.000Z	dv., 31 de des.
+ca	date 21	2026-03-22T15:04:05.000Z	diumenge, 22 de març
+ca	date 21	1999-12-31T00:30:09.000Z	divendres, 31 de desembre
 ca	relative 0	0	fa 0 segons
 ca	relative 0	-1	fa 1 segon
 ca	relative 0	1	d’aquí a 1 segon
@@ -2168,6 +2248,14 @@ cs	date 16	2026-03-22T15:04:05.000Z	22. 3.
 cs	date 16	1999-12-31T00:30:09.000Z	31. 12.
 cs	date 17	2026-03-22T15:04:05.000Z	22. března
 cs	date 17	1999-12-31T00:30:09.000Z	31. prosince
+cs	date 18	2026-03-22T15:04:05.000Z	ne
+cs	date 18	1999-12-31T00:30:09.000Z	pá
+cs	date 19	2026-03-22T15:04:05.000Z	neděle
+cs	date 19	1999-12-31T00:30:09.000Z	pátek
+cs	date 20	2026-03-22T15:04:05.000Z	ne 22. 3.
+cs	date 20	1999-12-31T00:30:09.000Z	pá 31. 12.
+cs	date 21	2026-03-22T15:04:05.000Z	neděle 22. března
+cs	date 21	1999-12-31T00:30:09.000Z	pátek 31. prosince
 cs	relative 0	0	před 0 sekundami
 cs	relative 0	-1	před 1 sekundou
 cs	relative 0	1	za 1 sekundu
@@ -2369,6 +2457,14 @@ cy	date 16	2026-03-22T15:04:05.000Z	22 Maw
 cy	date 16	1999-12-31T00:30:09.000Z	31 Rhag
 cy	date 17	2026-03-22T15:04:05.000Z	Mawrth 22
 cy	date 17	1999-12-31T00:30:09.000Z	Rhagfyr 31
+cy	date 18	2026-03-22T15:04:05.000Z	Sul
+cy	date 18	1999-12-31T00:30:09.000Z	Gwe
+cy	date 19	2026-03-22T15:04:05.000Z	Dydd Sul
+cy	date 19	1999-12-31T00:30:09.000Z	Dydd Gwener
+cy	date 20	2026-03-22T15:04:05.000Z	Sul, 22 Maw
+cy	date 20	1999-12-31T00:30:09.000Z	Gwen, 31 Rhag
+cy	date 21	2026-03-22T15:04:05.000Z	Dydd Sul, 22 Mawrth
+cy	date 21	1999-12-31T00:30:09.000Z	Dydd Gwener, 31 Rhagfyr
 cy	relative 0	0	0 eiliad yn ôl
 cy	relative 0	-1	1 eiliad yn ôl
 cy	relative 0	1	ymhen 1 eiliad
@@ -2570,6 +2666,14 @@ da	date 16	2026-03-22T15:04:05.000Z	22. mar.
 da	date 16	1999-12-31T00:30:09.000Z	31. dec.
 da	date 17	2026-03-22T15:04:05.000Z	22. marts
 da	date 17	1999-12-31T00:30:09.000Z	31. december
+da	date 18	2026-03-22T15:04:05.000Z	søn.
+da	date 18	1999-12-31T00:30:09.000Z	fre.
+da	date 19	2026-03-22T15:04:05.000Z	søndag
+da	date 19	1999-12-31T00:30:09.000Z	fredag
+da	date 20	2026-03-22T15:04:05.000Z	søn. 22. mar.
+da	date 20	1999-12-31T00:30:09.000Z	fre. 31. dec.
+da	date 21	2026-03-22T15:04:05.000Z	søndag 22. marts
+da	date 21	1999-12-31T00:30:09.000Z	fredag 31. december
 da	relative 0	0	for 0 sekunder siden
 da	relative 0	-1	for 1 sekund siden
 da	relative 0	1	om 1 sekund
@@ -2771,6 +2875,14 @@ de	date 16	2026-03-22T15:04:05.000Z	22. März
 de	date 16	1999-12-31T00:30:09.000Z	31. Dez.
 de	date 17	2026-03-22T15:04:05.000Z	22. März
 de	date 17	1999-12-31T00:30:09.000Z	31. Dezember
+de	date 18	2026-03-22T15:04:05.000Z	So
+de	date 18	1999-12-31T00:30:09.000Z	Fr
+de	date 19	2026-03-22T15:04:05.000Z	Sonntag
+de	date 19	1999-12-31T00:30:09.000Z	Freitag
+de	date 20	2026-03-22T15:04:05.000Z	So., 22. März
+de	date 20	1999-12-31T00:30:09.000Z	Fr., 31. Dez.
+de	date 21	2026-03-22T15:04:05.000Z	Sonntag, 22. März
+de	date 21	1999-12-31T00:30:09.000Z	Freitag, 31. Dezember
 de	relative 0	0	vor 0 Sekunden
 de	relative 0	-1	vor 1 Sekunde
 de	relative 0	1	in 1 Sekunde
@@ -2972,6 +3084,14 @@ el	date 16	2026-03-22T15:04:05.000Z	22 Μαρ
 el	date 16	1999-12-31T00:30:09.000Z	31 Δεκ
 el	date 17	2026-03-22T15:04:05.000Z	22 Μαρτίου
 el	date 17	1999-12-31T00:30:09.000Z	31 Δεκεμβρίου
+el	date 18	2026-03-22T15:04:05.000Z	Κυρ
+el	date 18	1999-12-31T00:30:09.000Z	Παρ
+el	date 19	2026-03-22T15:04:05.000Z	Κυριακή
+el	date 19	1999-12-31T00:30:09.000Z	Παρασκευή
+el	date 20	2026-03-22T15:04:05.000Z	Κυρ 22 Μαρ
+el	date 20	1999-12-31T00:30:09.000Z	Παρ 31 Δεκ
+el	date 21	2026-03-22T15:04:05.000Z	Κυριακή 22 Μαρτίου
+el	date 21	1999-12-31T00:30:09.000Z	Παρασκευή 31 Δεκεμβρίου
 el	relative 0	0	πριν από 0 δευτερόλεπτα
 el	relative 0	-1	πριν από 1 δευτερόλεπτο
 el	relative 0	1	σε 1 δευτερόλεπτο
@@ -3173,6 +3293,14 @@ en	date 16	2026-03-22T15:04:05.000Z	Mar 22
 en	date 16	1999-12-31T00:30:09.000Z	Dec 31
 en	date 17	2026-03-22T15:04:05.000Z	March 22
 en	date 17	1999-12-31T00:30:09.000Z	December 31
+en	date 18	2026-03-22T15:04:05.000Z	Sun
+en	date 18	1999-12-31T00:30:09.000Z	Fri
+en	date 19	2026-03-22T15:04:05.000Z	Sunday
+en	date 19	1999-12-31T00:30:09.000Z	Friday
+en	date 20	2026-03-22T15:04:05.000Z	Sun, Mar 22
+en	date 20	1999-12-31T00:30:09.000Z	Fri, Dec 31
+en	date 21	2026-03-22T15:04:05.000Z	Sunday, March 22
+en	date 21	1999-12-31T00:30:09.000Z	Friday, December 31
 en	relative 0	0	0 seconds ago
 en	relative 0	-1	1 second ago
 en	relative 0	1	in 1 second
@@ -3374,6 +3502,14 @@ es	date 16	2026-03-22T15:04:05.000Z	22 mar
 es	date 16	1999-12-31T00:30:09.000Z	31 dic
 es	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es	date 18	2026-03-22T15:04:05.000Z	dom
+es	date 18	1999-12-31T00:30:09.000Z	vie
+es	date 19	2026-03-22T15:04:05.000Z	domingo
+es	date 19	1999-12-31T00:30:09.000Z	viernes
+es	date 20	2026-03-22T15:04:05.000Z	dom, 22 mar
+es	date 20	1999-12-31T00:30:09.000Z	vie, 31 dic
+es	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es	relative 0	0	hace 0 segundos
 es	relative 0	-1	hace 1 segundo
 es	relative 0	1	dentro de 1 segundo
@@ -3575,6 +3711,14 @@ et	date 16	2026-03-22T15:04:05.000Z	22. märts
 et	date 16	1999-12-31T00:30:09.000Z	31. dets
 et	date 17	2026-03-22T15:04:05.000Z	22. märts
 et	date 17	1999-12-31T00:30:09.000Z	31. detsember
+et	date 18	2026-03-22T15:04:05.000Z	P
+et	date 18	1999-12-31T00:30:09.000Z	R
+et	date 19	2026-03-22T15:04:05.000Z	pühapäev
+et	date 19	1999-12-31T00:30:09.000Z	reede
+et	date 20	2026-03-22T15:04:05.000Z	P, 22. märts
+et	date 20	1999-12-31T00:30:09.000Z	R, 31. dets
+et	date 21	2026-03-22T15:04:05.000Z	pühapäev, 22. märts
+et	date 21	1999-12-31T00:30:09.000Z	reede, 31. detsember
 et	relative 0	0	0 sekundi eest
 et	relative 0	-1	1 sekundi eest
 et	relative 0	1	1 sekundi pärast
@@ -3776,6 +3920,14 @@ eu	date 16	2026-03-22T15:04:05.000Z	mar. 22(a)
 eu	date 16	1999-12-31T00:30:09.000Z	abe. 31(a)
 eu	date 17	2026-03-22T15:04:05.000Z	martxoaren 22(a)
 eu	date 17	1999-12-31T00:30:09.000Z	abenduaren 31(a)
+eu	date 18	2026-03-22T15:04:05.000Z	ig.
+eu	date 18	1999-12-31T00:30:09.000Z	or.
+eu	date 19	2026-03-22T15:04:05.000Z	igandea
+eu	date 19	1999-12-31T00:30:09.000Z	ostirala
+eu	date 20	2026-03-22T15:04:05.000Z	mar. 22(a), ig.
+eu	date 20	1999-12-31T00:30:09.000Z	abe. 31(a), or.
+eu	date 21	2026-03-22T15:04:05.000Z	martxoa 22(a), igandea
+eu	date 21	1999-12-31T00:30:09.000Z	abendua 31(a), ostirala
 eu	relative 0	0	duela 0 segundo
 eu	relative 0	-1	duela 1 segundo
 eu	relative 0	1	1 segundo barru
@@ -3977,6 +4129,14 @@ fa	date 16	2026-03-22T15:04:05.000Z	۲۲ مارس
 fa	date 16	1999-12-31T00:30:09.000Z	۳۱ دسامبر
 fa	date 17	2026-03-22T15:04:05.000Z	۲۲ مارس
 fa	date 17	1999-12-31T00:30:09.000Z	۳۱ دسامبر
+fa	date 18	2026-03-22T15:04:05.000Z	یکشنبه
+fa	date 18	1999-12-31T00:30:09.000Z	جمعه
+fa	date 19	2026-03-22T15:04:05.000Z	یکشنبه
+fa	date 19	1999-12-31T00:30:09.000Z	جمعه
+fa	date 20	2026-03-22T15:04:05.000Z	یکشنبه ۲۲ مارس
+fa	date 20	1999-12-31T00:30:09.000Z	جمعه ۳۱ دسامبر
+fa	date 21	2026-03-22T15:04:05.000Z	یکشنبه ۲۲ مارس
+fa	date 21	1999-12-31T00:30:09.000Z	جمعه ۳۱ دسامبر
 fa	relative 0	0	۰ ثانیه پیش
 fa	relative 0	-1	۱ ثانیه پیش
 fa	relative 0	1	۱ ثانیه بعد
@@ -4178,6 +4338,14 @@ fi	date 16	2026-03-22T15:04:05.000Z	22.3.
 fi	date 16	1999-12-31T00:30:09.000Z	31.12.
 fi	date 17	2026-03-22T15:04:05.000Z	22. maaliskuuta
 fi	date 17	1999-12-31T00:30:09.000Z	31. joulukuuta
+fi	date 18	2026-03-22T15:04:05.000Z	su
+fi	date 18	1999-12-31T00:30:09.000Z	pe
+fi	date 19	2026-03-22T15:04:05.000Z	sunnuntai
+fi	date 19	1999-12-31T00:30:09.000Z	perjantai
+fi	date 20	2026-03-22T15:04:05.000Z	su 22.3.
+fi	date 20	1999-12-31T00:30:09.000Z	pe 31.12.
+fi	date 21	2026-03-22T15:04:05.000Z	sunnuntai 22. maaliskuuta
+fi	date 21	1999-12-31T00:30:09.000Z	perjantai 31. joulukuuta
 fi	relative 0	0	0 sekuntia sitten
 fi	relative 0	-1	1 sekunti sitten
 fi	relative 0	1	1 sekunnin päästä
@@ -4379,6 +4547,14 @@ fil	date 16	2026-03-22T15:04:05.000Z	Mar 22
 fil	date 16	1999-12-31T00:30:09.000Z	Dis 31
 fil	date 17	2026-03-22T15:04:05.000Z	Marso 22
 fil	date 17	1999-12-31T00:30:09.000Z	Disyembre 31
+fil	date 18	2026-03-22T15:04:05.000Z	Lin
+fil	date 18	1999-12-31T00:30:09.000Z	Biy
+fil	date 19	2026-03-22T15:04:05.000Z	Linggo
+fil	date 19	1999-12-31T00:30:09.000Z	Biyernes
+fil	date 20	2026-03-22T15:04:05.000Z	Lin, Mar 22
+fil	date 20	1999-12-31T00:30:09.000Z	Biy, Dis 31
+fil	date 21	2026-03-22T15:04:05.000Z	Linggo, Marso 22
+fil	date 21	1999-12-31T00:30:09.000Z	Biyernes, Disyembre 31
 fil	relative 0	0	0 segundo ang nakalipas
 fil	relative 0	-1	1 segundo ang nakalipas
 fil	relative 0	1	sa 1 segundo
@@ -4580,6 +4756,14 @@ fr	date 16	2026-03-22T15:04:05.000Z	22 mars
 fr	date 16	1999-12-31T00:30:09.000Z	31 déc.
 fr	date 17	2026-03-22T15:04:05.000Z	22 mars
 fr	date 17	1999-12-31T00:30:09.000Z	31 décembre
+fr	date 18	2026-03-22T15:04:05.000Z	dim.
+fr	date 18	1999-12-31T00:30:09.000Z	ven.
+fr	date 19	2026-03-22T15:04:05.000Z	dimanche
+fr	date 19	1999-12-31T00:30:09.000Z	vendredi
+fr	date 20	2026-03-22T15:04:05.000Z	dim. 22 mars
+fr	date 20	1999-12-31T00:30:09.000Z	ven. 31 déc.
+fr	date 21	2026-03-22T15:04:05.000Z	dimanche 22 mars
+fr	date 21	1999-12-31T00:30:09.000Z	vendredi 31 décembre
 fr	relative 0	0	il y a 0 seconde
 fr	relative 0	-1	il y a 1 seconde
 fr	relative 0	1	dans 1 seconde
@@ -4781,6 +4965,14 @@ ga	date 16	2026-03-22T15:04:05.000Z	22 Márta
 ga	date 16	1999-12-31T00:30:09.000Z	31 Noll
 ga	date 17	2026-03-22T15:04:05.000Z	22 Márta
 ga	date 17	1999-12-31T00:30:09.000Z	31 Nollaig
+ga	date 18	2026-03-22T15:04:05.000Z	Domh
+ga	date 18	1999-12-31T00:30:09.000Z	Aoine
+ga	date 19	2026-03-22T15:04:05.000Z	Dé Domhnaigh
+ga	date 19	1999-12-31T00:30:09.000Z	Dé hAoine
+ga	date 20	2026-03-22T15:04:05.000Z	Domh 22 Márta
+ga	date 20	1999-12-31T00:30:09.000Z	Aoine 31 Noll
+ga	date 21	2026-03-22T15:04:05.000Z	Dé Domhnaigh 22 Márta
+ga	date 21	1999-12-31T00:30:09.000Z	Dé hAoine 31 Nollaig
 ga	relative 0	0	0 soicind ó shin
 ga	relative 0	-1	1 soicind ó shin
 ga	relative 0	1	i gceann 1 soicind
@@ -4982,6 +5174,14 @@ gl	date 16	2026-03-22T15:04:05.000Z	22 de mar.
 gl	date 16	1999-12-31T00:30:09.000Z	31 de dec.
 gl	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 gl	date 17	1999-12-31T00:30:09.000Z	31 de decembro
+gl	date 18	2026-03-22T15:04:05.000Z	dom.
+gl	date 18	1999-12-31T00:30:09.000Z	ven.
+gl	date 19	2026-03-22T15:04:05.000Z	domingo
+gl	date 19	1999-12-31T00:30:09.000Z	venres
+gl	date 20	2026-03-22T15:04:05.000Z	dom., 22 de mar.
+gl	date 20	1999-12-31T00:30:09.000Z	ven., 31 de dec.
+gl	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+gl	date 21	1999-12-31T00:30:09.000Z	venres, 31 de decembro
 gl	relative 0	0	hai 0 segundos
 gl	relative 0	-1	hai 1 segundo
 gl	relative 0	1	en 1 segundo
@@ -5183,6 +5383,14 @@ gu	date 16	2026-03-22T15:04:05.000Z	22 માર્ચ
 gu	date 16	1999-12-31T00:30:09.000Z	31 ડિસે
 gu	date 17	2026-03-22T15:04:05.000Z	22 માર્ચ
 gu	date 17	1999-12-31T00:30:09.000Z	31 ડિસેમ્બર
+gu	date 18	2026-03-22T15:04:05.000Z	રવિ
+gu	date 18	1999-12-31T00:30:09.000Z	શુક્ર
+gu	date 19	2026-03-22T15:04:05.000Z	રવિવાર
+gu	date 19	1999-12-31T00:30:09.000Z	શુક્રવાર
+gu	date 20	2026-03-22T15:04:05.000Z	રવિ, 22 માર્ચ
+gu	date 20	1999-12-31T00:30:09.000Z	શુક્ર, 31 ડિસે
+gu	date 21	2026-03-22T15:04:05.000Z	રવિવાર, 22 માર્ચ
+gu	date 21	1999-12-31T00:30:09.000Z	શુક્રવાર, 31 ડિસેમ્બર
 gu	relative 0	0	0 સેકંડ પહેલાં
 gu	relative 0	-1	1 સેકંડ પહેલાં
 gu	relative 0	1	1 સેકંડમાં
@@ -5384,6 +5592,14 @@ he	date 16	2026-03-22T15:04:05.000Z	22 במרץ
 he	date 16	1999-12-31T00:30:09.000Z	31 בדצמ׳
 he	date 17	2026-03-22T15:04:05.000Z	22 במרץ
 he	date 17	1999-12-31T00:30:09.000Z	31 בדצמבר
+he	date 18	2026-03-22T15:04:05.000Z	יום א׳
+he	date 18	1999-12-31T00:30:09.000Z	יום ו׳
+he	date 19	2026-03-22T15:04:05.000Z	יום ראשון
+he	date 19	1999-12-31T00:30:09.000Z	יום שישי
+he	date 20	2026-03-22T15:04:05.000Z	יום א׳, 22 במרץ
+he	date 20	1999-12-31T00:30:09.000Z	יום ו׳, 31 בדצמ׳
+he	date 21	2026-03-22T15:04:05.000Z	יום ראשון, 22 במרץ
+he	date 21	1999-12-31T00:30:09.000Z	יום שישי, 31 בדצמבר
 he	relative 0	0	לפני 0 שניות
 he	relative 0	-1	לפני שנייה
 he	relative 0	1	בעוד שנייה (1)
@@ -5585,6 +5801,14 @@ hi	date 16	2026-03-22T15:04:05.000Z	22 मार्च
 hi	date 16	1999-12-31T00:30:09.000Z	31 दिस॰
 hi	date 17	2026-03-22T15:04:05.000Z	22 मार्च
 hi	date 17	1999-12-31T00:30:09.000Z	31 दिसंबर
+hi	date 18	2026-03-22T15:04:05.000Z	रवि
+hi	date 18	1999-12-31T00:30:09.000Z	शुक्र
+hi	date 19	2026-03-22T15:04:05.000Z	रविवार
+hi	date 19	1999-12-31T00:30:09.000Z	शुक्रवार
+hi	date 20	2026-03-22T15:04:05.000Z	रवि, 22 मार्च
+hi	date 20	1999-12-31T00:30:09.000Z	शुक्र, 31 दिस॰
+hi	date 21	2026-03-22T15:04:05.000Z	रविवार, 22 मार्च
+hi	date 21	1999-12-31T00:30:09.000Z	शुक्रवार, 31 दिसंबर
 hi	relative 0	0	0 सेकंड पहले
 hi	relative 0	-1	1 सेकंड पहले
 hi	relative 0	1	1 सेकंड में
@@ -5786,6 +6010,14 @@ hr	date 16	2026-03-22T15:04:05.000Z	22. ožu
 hr	date 16	1999-12-31T00:30:09.000Z	31. pro
 hr	date 17	2026-03-22T15:04:05.000Z	22. ožujka
 hr	date 17	1999-12-31T00:30:09.000Z	31. prosinca
+hr	date 18	2026-03-22T15:04:05.000Z	ned
+hr	date 18	1999-12-31T00:30:09.000Z	pet
+hr	date 19	2026-03-22T15:04:05.000Z	nedjelja
+hr	date 19	1999-12-31T00:30:09.000Z	petak
+hr	date 20	2026-03-22T15:04:05.000Z	ned, 22. ožu
+hr	date 20	1999-12-31T00:30:09.000Z	pet, 31. pro
+hr	date 21	2026-03-22T15:04:05.000Z	nedjelja, 22. ožujka
+hr	date 21	1999-12-31T00:30:09.000Z	petak, 31. prosinca
 hr	relative 0	0	prije 0 sekundi
 hr	relative 0	-1	prije 1 sekundu
 hr	relative 0	1	za 1 sekundu
@@ -5987,6 +6219,14 @@ hu	date 16	2026-03-22T15:04:05.000Z	márc. 22.
 hu	date 16	1999-12-31T00:30:09.000Z	dec. 31.
 hu	date 17	2026-03-22T15:04:05.000Z	március 22.
 hu	date 17	1999-12-31T00:30:09.000Z	december 31.
+hu	date 18	2026-03-22T15:04:05.000Z	V
+hu	date 18	1999-12-31T00:30:09.000Z	P
+hu	date 19	2026-03-22T15:04:05.000Z	vasárnap
+hu	date 19	1999-12-31T00:30:09.000Z	péntek
+hu	date 20	2026-03-22T15:04:05.000Z	márc. 22., V
+hu	date 20	1999-12-31T00:30:09.000Z	dec. 31., P
+hu	date 21	2026-03-22T15:04:05.000Z	március 22., vasárnap
+hu	date 21	1999-12-31T00:30:09.000Z	december 31., péntek
 hu	relative 0	0	0 másodperccel ezelőtt
 hu	relative 0	-1	1 másodperccel ezelőtt
 hu	relative 0	1	1 másodperc múlva
@@ -6188,6 +6428,14 @@ hy	date 16	2026-03-22T15:04:05.000Z	22 մրտ
 hy	date 16	1999-12-31T00:30:09.000Z	31 դեկ
 hy	date 17	2026-03-22T15:04:05.000Z	մարտի 22
 hy	date 17	1999-12-31T00:30:09.000Z	դեկտեմբերի 31
+hy	date 18	2026-03-22T15:04:05.000Z	կիր
+hy	date 18	1999-12-31T00:30:09.000Z	ուր
+hy	date 19	2026-03-22T15:04:05.000Z	կիրակի
+hy	date 19	1999-12-31T00:30:09.000Z	ուրբաթ
+hy	date 20	2026-03-22T15:04:05.000Z	մրտ 22, կիր
+hy	date 20	1999-12-31T00:30:09.000Z	դեկ 31, ուր
+hy	date 21	2026-03-22T15:04:05.000Z	մարտի 22, կիրակի
+hy	date 21	1999-12-31T00:30:09.000Z	դեկտեմբերի 31, ուրբաթ
 hy	relative 0	0	0 վայրկյան առաջ
 hy	relative 0	-1	1 վայրկյան առաջ
 hy	relative 0	1	1 վայրկյանից
@@ -6389,6 +6637,14 @@ id	date 16	2026-03-22T15:04:05.000Z	22 Mar
 id	date 16	1999-12-31T00:30:09.000Z	31 Des
 id	date 17	2026-03-22T15:04:05.000Z	22 Maret
 id	date 17	1999-12-31T00:30:09.000Z	31 Desember
+id	date 18	2026-03-22T15:04:05.000Z	Min
+id	date 18	1999-12-31T00:30:09.000Z	Jum
+id	date 19	2026-03-22T15:04:05.000Z	Minggu
+id	date 19	1999-12-31T00:30:09.000Z	Jumat
+id	date 20	2026-03-22T15:04:05.000Z	Min, 22 Mar
+id	date 20	1999-12-31T00:30:09.000Z	Jum, 31 Des
+id	date 21	2026-03-22T15:04:05.000Z	Minggu, 22 Maret
+id	date 21	1999-12-31T00:30:09.000Z	Jumat, 31 Desember
 id	relative 0	0	0 detik yang lalu
 id	relative 0	-1	1 detik yang lalu
 id	relative 0	1	dalam 1 detik
@@ -6590,6 +6846,14 @@ is	date 16	2026-03-22T15:04:05.000Z	22. mar.
 is	date 16	1999-12-31T00:30:09.000Z	31. des.
 is	date 17	2026-03-22T15:04:05.000Z	22. mars
 is	date 17	1999-12-31T00:30:09.000Z	31. desember
+is	date 18	2026-03-22T15:04:05.000Z	sun.
+is	date 18	1999-12-31T00:30:09.000Z	fös.
+is	date 19	2026-03-22T15:04:05.000Z	sunnudagur
+is	date 19	1999-12-31T00:30:09.000Z	föstudagur
+is	date 20	2026-03-22T15:04:05.000Z	sun., 22. mar.
+is	date 20	1999-12-31T00:30:09.000Z	fös., 31. des.
+is	date 21	2026-03-22T15:04:05.000Z	sunnudagur, 22. mars
+is	date 21	1999-12-31T00:30:09.000Z	föstudagur, 31. desember
 is	relative 0	0	fyrir 0 sekúndum
 is	relative 0	-1	fyrir 1 sekúndu
 is	relative 0	1	eftir 1 sekúndu
@@ -6791,6 +7055,14 @@ it	date 16	2026-03-22T15:04:05.000Z	22 mar
 it	date 16	1999-12-31T00:30:09.000Z	31 dic
 it	date 17	2026-03-22T15:04:05.000Z	22 marzo
 it	date 17	1999-12-31T00:30:09.000Z	31 dicembre
+it	date 18	2026-03-22T15:04:05.000Z	dom
+it	date 18	1999-12-31T00:30:09.000Z	ven
+it	date 19	2026-03-22T15:04:05.000Z	domenica
+it	date 19	1999-12-31T00:30:09.000Z	venerdì
+it	date 20	2026-03-22T15:04:05.000Z	dom 22 mar
+it	date 20	1999-12-31T00:30:09.000Z	ven 31 dic
+it	date 21	2026-03-22T15:04:05.000Z	domenica 22 marzo
+it	date 21	1999-12-31T00:30:09.000Z	venerdì 31 dicembre
 it	relative 0	0	0 secondi fa
 it	relative 0	-1	1 secondo fa
 it	relative 0	1	tra 1 secondo
@@ -6992,6 +7264,14 @@ ja	date 16	2026-03-22T15:04:05.000Z	3月22日
 ja	date 16	1999-12-31T00:30:09.000Z	12月31日
 ja	date 17	2026-03-22T15:04:05.000Z	3月22日
 ja	date 17	1999-12-31T00:30:09.000Z	12月31日
+ja	date 18	2026-03-22T15:04:05.000Z	日
+ja	date 18	1999-12-31T00:30:09.000Z	金
+ja	date 19	2026-03-22T15:04:05.000Z	日曜日
+ja	date 19	1999-12-31T00:30:09.000Z	金曜日
+ja	date 20	2026-03-22T15:04:05.000Z	3月22日(日)
+ja	date 20	1999-12-31T00:30:09.000Z	12月31日(金)
+ja	date 21	2026-03-22T15:04:05.000Z	3月22日日曜日
+ja	date 21	1999-12-31T00:30:09.000Z	12月31日金曜日
 ja	relative 0	0	0 秒前
 ja	relative 0	-1	1 秒前
 ja	relative 0	1	1 秒後
@@ -7193,6 +7473,14 @@ ka	date 16	2026-03-22T15:04:05.000Z	22 მარ
 ka	date 16	1999-12-31T00:30:09.000Z	31 დეკ
 ka	date 17	2026-03-22T15:04:05.000Z	22 მარტი
 ka	date 17	1999-12-31T00:30:09.000Z	31 დეკემბერი
+ka	date 18	2026-03-22T15:04:05.000Z	კვი
+ka	date 18	1999-12-31T00:30:09.000Z	პარ
+ka	date 19	2026-03-22T15:04:05.000Z	კვირა
+ka	date 19	1999-12-31T00:30:09.000Z	პარასკევი
+ka	date 20	2026-03-22T15:04:05.000Z	კვი, 22 მარ
+ka	date 20	1999-12-31T00:30:09.000Z	პარ, 31 დეკ
+ka	date 21	2026-03-22T15:04:05.000Z	კვირა, 22 მარტი
+ka	date 21	1999-12-31T00:30:09.000Z	პარასკევი, 31 დეკემბერი
 ka	relative 0	0	0 წამის წინ
 ka	relative 0	-1	1 წამის წინ
 ka	relative 0	1	1 წამში
@@ -7394,6 +7682,14 @@ kk	date 16	2026-03-22T15:04:05.000Z	22 нау.
 kk	date 16	1999-12-31T00:30:09.000Z	31 жел.
 kk	date 17	2026-03-22T15:04:05.000Z	22 наурыз
 kk	date 17	1999-12-31T00:30:09.000Z	31 желтоқсан
+kk	date 18	2026-03-22T15:04:05.000Z	жс
+kk	date 18	1999-12-31T00:30:09.000Z	жм
+kk	date 19	2026-03-22T15:04:05.000Z	жексенбі
+kk	date 19	1999-12-31T00:30:09.000Z	жұма
+kk	date 20	2026-03-22T15:04:05.000Z	22 нау., жс
+kk	date 20	1999-12-31T00:30:09.000Z	31 жел., жм
+kk	date 21	2026-03-22T15:04:05.000Z	22 наурыз, жексенбі
+kk	date 21	1999-12-31T00:30:09.000Z	31 желтоқсан, жұма
 kk	relative 0	0	0 секунд бұрын
 kk	relative 0	-1	1 секунд бұрын
 kk	relative 0	1	1 секундтан кейін
@@ -7595,6 +7891,14 @@ km	date 16	2026-03-22T15:04:05.000Z	22 មីនា
 km	date 16	1999-12-31T00:30:09.000Z	31 ធ្នូ
 km	date 17	2026-03-22T15:04:05.000Z	22 មីនា
 km	date 17	1999-12-31T00:30:09.000Z	31 ធ្នូ
+km	date 18	2026-03-22T15:04:05.000Z	អាទិត្យ
+km	date 18	1999-12-31T00:30:09.000Z	សុក្រ
+km	date 19	2026-03-22T15:04:05.000Z	អាទិត្យ
+km	date 19	1999-12-31T00:30:09.000Z	សុក្រ
+km	date 20	2026-03-22T15:04:05.000Z	អាទិត្យ 22 មីនា
+km	date 20	1999-12-31T00:30:09.000Z	សុក្រ 31 ធ្នូ
+km	date 21	2026-03-22T15:04:05.000Z	អាទិត្យ 22 មីនា
+km	date 21	1999-12-31T00:30:09.000Z	សុក្រ 31 ធ្នូ
 km	relative 0	0	0 វិនាទី​មុន
 km	relative 0	-1	1 វិនាទី​មុន
 km	relative 0	1	1 វិនាទីទៀត
@@ -7796,6 +8100,14 @@ kn	date 16	2026-03-22T15:04:05.000Z	22 ಮಾರ್ಚ್
 kn	date 16	1999-12-31T00:30:09.000Z	31 ಡಿಸೆಂ
 kn	date 17	2026-03-22T15:04:05.000Z	22 ಮಾರ್ಚ್
 kn	date 17	1999-12-31T00:30:09.000Z	31 ಡಿಸೆಂಬರ್
+kn	date 18	2026-03-22T15:04:05.000Z	ಭಾನು
+kn	date 18	1999-12-31T00:30:09.000Z	ಶುಕ್ರ
+kn	date 19	2026-03-22T15:04:05.000Z	ಭಾನುವಾರ
+kn	date 19	1999-12-31T00:30:09.000Z	ಶುಕ್ರವಾರ
+kn	date 20	2026-03-22T15:04:05.000Z	ಭಾನು, 22 ಮಾರ್ಚ್
+kn	date 20	1999-12-31T00:30:09.000Z	ಶುಕ್ರ, 31 ಡಿಸೆಂ
+kn	date 21	2026-03-22T15:04:05.000Z	ಭಾನುವಾರ, 22 ಮಾರ್ಚ್
+kn	date 21	1999-12-31T00:30:09.000Z	ಶುಕ್ರವಾರ, 31 ಡಿಸೆಂಬರ್
 kn	relative 0	0	0 ಸೆಕೆಂಡ್ ಹಿಂದೆ
 kn	relative 0	-1	1 ಸೆಕೆಂಡ್ ಹಿಂದೆ
 kn	relative 0	1	1 ಸೆಕೆಂಡ್‌ನಲ್ಲಿ
@@ -7997,6 +8309,14 @@ ko	date 16	2026-03-22T15:04:05.000Z	3월 22일
 ko	date 16	1999-12-31T00:30:09.000Z	12월 31일
 ko	date 17	2026-03-22T15:04:05.000Z	3월 22일
 ko	date 17	1999-12-31T00:30:09.000Z	12월 31일
+ko	date 18	2026-03-22T15:04:05.000Z	일
+ko	date 18	1999-12-31T00:30:09.000Z	금
+ko	date 19	2026-03-22T15:04:05.000Z	일요일
+ko	date 19	1999-12-31T00:30:09.000Z	금요일
+ko	date 20	2026-03-22T15:04:05.000Z	3월 22일 (일)
+ko	date 20	1999-12-31T00:30:09.000Z	12월 31일 (금)
+ko	date 21	2026-03-22T15:04:05.000Z	3월 22일 일요일
+ko	date 21	1999-12-31T00:30:09.000Z	12월 31일 금요일
 ko	relative 0	0	0초 전
 ko	relative 0	-1	1초 전
 ko	relative 0	1	1초 후
@@ -8198,6 +8518,14 @@ ky	date 16	2026-03-22T15:04:05.000Z	22-мар.
 ky	date 16	1999-12-31T00:30:09.000Z	31-дек.
 ky	date 17	2026-03-22T15:04:05.000Z	22-март
 ky	date 17	1999-12-31T00:30:09.000Z	31-декабрь
+ky	date 18	2026-03-22T15:04:05.000Z	жек.
+ky	date 18	1999-12-31T00:30:09.000Z	жума
+ky	date 19	2026-03-22T15:04:05.000Z	жекшемби
+ky	date 19	1999-12-31T00:30:09.000Z	жума
+ky	date 20	2026-03-22T15:04:05.000Z	22-мар., жек.
+ky	date 20	1999-12-31T00:30:09.000Z	31-дек., жума
+ky	date 21	2026-03-22T15:04:05.000Z	22-март, жекшемби
+ky	date 21	1999-12-31T00:30:09.000Z	31-декабрь, жума
 ky	relative 0	0	0 секунд мурун
 ky	relative 0	-1	1 секунд мурун
 ky	relative 0	1	1 секунддан кийин
@@ -8399,6 +8727,14 @@ lo	date 16	2026-03-22T15:04:05.000Z	22 ມ.ນ.
 lo	date 16	1999-12-31T00:30:09.000Z	31 ທ.ວ.
 lo	date 17	2026-03-22T15:04:05.000Z	22 ມີນາ
 lo	date 17	1999-12-31T00:30:09.000Z	31 ທັນວາ
+lo	date 18	2026-03-22T15:04:05.000Z	ອາທິດ
+lo	date 18	1999-12-31T00:30:09.000Z	ສຸກ
+lo	date 19	2026-03-22T15:04:05.000Z	ວັນອາທິດ
+lo	date 19	1999-12-31T00:30:09.000Z	ວັນສຸກ
+lo	date 20	2026-03-22T15:04:05.000Z	ອາທິດ 22 ມ.ນ.
+lo	date 20	1999-12-31T00:30:09.000Z	ສຸກ 31 ທ.ວ.
+lo	date 21	2026-03-22T15:04:05.000Z	ວັນອາທິດ 22 ມີນາ
+lo	date 21	1999-12-31T00:30:09.000Z	ວັນສຸກ 31 ທັນວາ
 lo	relative 0	0	0 ວິນາທີກ່ອນ
 lo	relative 0	-1	1 ວິນາທີກ່ອນ
 lo	relative 0	1	ໃນອີກ 1 ວິນາທີ
@@ -8600,6 +8936,14 @@ lt	date 16	2026-03-22T15:04:05.000Z	03-22
 lt	date 16	1999-12-31T00:30:09.000Z	12-31
 lt	date 17	2026-03-22T15:04:05.000Z	kovo 22 d.
 lt	date 17	1999-12-31T00:30:09.000Z	gruodžio 31 d.
+lt	date 18	2026-03-22T15:04:05.000Z	sk
+lt	date 18	1999-12-31T00:30:09.000Z	pn
+lt	date 19	2026-03-22T15:04:05.000Z	sekmadienis
+lt	date 19	1999-12-31T00:30:09.000Z	penktadienis
+lt	date 20	2026-03-22T15:04:05.000Z	03-22, sk
+lt	date 20	1999-12-31T00:30:09.000Z	12-31, pn
+lt	date 21	2026-03-22T15:04:05.000Z	kovo 22 d., sekmadienis
+lt	date 21	1999-12-31T00:30:09.000Z	gruodžio 31 d., penktadienis
 lt	relative 0	0	prieš 0 sekundžių
 lt	relative 0	-1	prieš 1 sekundę
 lt	relative 0	1	po 1 sekundės
@@ -8801,6 +9145,14 @@ lv	date 16	2026-03-22T15:04:05.000Z	22. marts
 lv	date 16	1999-12-31T00:30:09.000Z	31. dec.
 lv	date 17	2026-03-22T15:04:05.000Z	22. marts
 lv	date 17	1999-12-31T00:30:09.000Z	31. decembris
+lv	date 18	2026-03-22T15:04:05.000Z	Svētd.
+lv	date 18	1999-12-31T00:30:09.000Z	Piektd.
+lv	date 19	2026-03-22T15:04:05.000Z	Svētdiena
+lv	date 19	1999-12-31T00:30:09.000Z	Piektdiena
+lv	date 20	2026-03-22T15:04:05.000Z	svētd., 22. marts
+lv	date 20	1999-12-31T00:30:09.000Z	piektd., 31. dec.
+lv	date 21	2026-03-22T15:04:05.000Z	svētdiena, 22. marts
+lv	date 21	1999-12-31T00:30:09.000Z	piektdiena, 31. decembris
 lv	relative 0	0	pirms 0 sekundēm
 lv	relative 0	-1	pirms 1 sekundes
 lv	relative 0	1	pēc 1 sekundes
@@ -9002,6 +9354,14 @@ mk	date 16	2026-03-22T15:04:05.000Z	22 мар.
 mk	date 16	1999-12-31T00:30:09.000Z	31 дек.
 mk	date 17	2026-03-22T15:04:05.000Z	22 март
 mk	date 17	1999-12-31T00:30:09.000Z	31 декември
+mk	date 18	2026-03-22T15:04:05.000Z	нед.
+mk	date 18	1999-12-31T00:30:09.000Z	пет.
+mk	date 19	2026-03-22T15:04:05.000Z	недела
+mk	date 19	1999-12-31T00:30:09.000Z	петок
+mk	date 20	2026-03-22T15:04:05.000Z	нед., 22 мар.
+mk	date 20	1999-12-31T00:30:09.000Z	пет., 31 дек.
+mk	date 21	2026-03-22T15:04:05.000Z	недела, 22 март
+mk	date 21	1999-12-31T00:30:09.000Z	петок, 31 декември
 mk	relative 0	0	пред 0 секунди
 mk	relative 0	-1	пред 1 секунда
 mk	relative 0	1	за 1 секунда
@@ -9203,6 +9563,14 @@ ml	date 16	2026-03-22T15:04:05.000Z	മാർ 22
 ml	date 16	1999-12-31T00:30:09.000Z	ഡിസം 31
 ml	date 17	2026-03-22T15:04:05.000Z	മാർച്ച് 22
 ml	date 17	1999-12-31T00:30:09.000Z	ഡിസംബർ 31
+ml	date 18	2026-03-22T15:04:05.000Z	ഞായർ
+ml	date 18	1999-12-31T00:30:09.000Z	വെള്ളി
+ml	date 19	2026-03-22T15:04:05.000Z	ഞായറാഴ്‌ച
+ml	date 19	1999-12-31T00:30:09.000Z	വെള്ളിയാഴ്‌ച
+ml	date 20	2026-03-22T15:04:05.000Z	മാർ 22, ഞായർ
+ml	date 20	1999-12-31T00:30:09.000Z	ഡിസം 31, വെള്ളി
+ml	date 21	2026-03-22T15:04:05.000Z	മാർച്ച് 22, ഞായറാഴ്‌ച
+ml	date 21	1999-12-31T00:30:09.000Z	ഡിസംബർ 31, വെള്ളിയാഴ്‌ച
 ml	relative 0	0	0 സെക്കൻഡ് മുമ്പ്
 ml	relative 0	-1	1 സെക്കൻഡ് മുമ്പ്
 ml	relative 0	1	1 സെക്കൻഡിൽ
@@ -9404,6 +9772,14 @@ mn	date 16	2026-03-22T15:04:05.000Z	3-р сарын 22
 mn	date 16	1999-12-31T00:30:09.000Z	12-р сарын 31
 mn	date 17	2026-03-22T15:04:05.000Z	гуравдугаар сарын 22
 mn	date 17	1999-12-31T00:30:09.000Z	арван хоёрдугаар сарын 31
+mn	date 18	2026-03-22T15:04:05.000Z	Ня
+mn	date 18	1999-12-31T00:30:09.000Z	Ба
+mn	date 19	2026-03-22T15:04:05.000Z	Ням
+mn	date 19	1999-12-31T00:30:09.000Z	Баасан
+mn	date 20	2026-03-22T15:04:05.000Z	3-р сарын 22. Ня
+mn	date 20	1999-12-31T00:30:09.000Z	12-р сарын 31. Ба
+mn	date 21	2026-03-22T15:04:05.000Z	гуравдугаар сарын 22. ням
+mn	date 21	1999-12-31T00:30:09.000Z	арван хоёрдугаар сарын 31. баасан
 mn	relative 0	0	0 секундын өмнө
 mn	relative 0	-1	1 секундын өмнө
 mn	relative 0	1	1 секундын дараа
@@ -9605,6 +9981,14 @@ mr	date 16	2026-03-22T15:04:05.000Z	२२ मार्च
 mr	date 16	1999-12-31T00:30:09.000Z	३१ डिसें
 mr	date 17	2026-03-22T15:04:05.000Z	२२ मार्च
 mr	date 17	1999-12-31T00:30:09.000Z	३१ डिसेंबर
+mr	date 18	2026-03-22T15:04:05.000Z	रवि
+mr	date 18	1999-12-31T00:30:09.000Z	शुक्र
+mr	date 19	2026-03-22T15:04:05.000Z	रविवार
+mr	date 19	1999-12-31T00:30:09.000Z	शुक्रवार
+mr	date 20	2026-03-22T15:04:05.000Z	रवि, २२ मार्च
+mr	date 20	1999-12-31T00:30:09.000Z	शुक्र, ३१ डिसें
+mr	date 21	2026-03-22T15:04:05.000Z	रविवार, २२ मार्च
+mr	date 21	1999-12-31T00:30:09.000Z	शुक्रवार, ३१ डिसेंबर
 mr	relative 0	0	० सेकंदांपूर्वी
 mr	relative 0	-1	१ सेकंदापूर्वी
 mr	relative 0	1	१ सेकंदामध्ये
@@ -9806,6 +10190,14 @@ ms	date 16	2026-03-22T15:04:05.000Z	22 Mac
 ms	date 16	1999-12-31T00:30:09.000Z	31 Dis
 ms	date 17	2026-03-22T15:04:05.000Z	22 Mac
 ms	date 17	1999-12-31T00:30:09.000Z	31 Disember
+ms	date 18	2026-03-22T15:04:05.000Z	Ahd
+ms	date 18	1999-12-31T00:30:09.000Z	Jum
+ms	date 19	2026-03-22T15:04:05.000Z	Ahad
+ms	date 19	1999-12-31T00:30:09.000Z	Jumaat
+ms	date 20	2026-03-22T15:04:05.000Z	Ahd, 22 Mac
+ms	date 20	1999-12-31T00:30:09.000Z	Jum, 31 Dis
+ms	date 21	2026-03-22T15:04:05.000Z	Ahad, 22 Mac
+ms	date 21	1999-12-31T00:30:09.000Z	Jumaat, 31 Disember
 ms	relative 0	0	0 saat lalu
 ms	relative 0	-1	1 saat lalu
 ms	relative 0	1	dalam 1 saat
@@ -10007,6 +10399,14 @@ my	date 16	2026-03-22T15:04:05.000Z	မတ် ၂၂
 my	date 16	1999-12-31T00:30:09.000Z	ဒီ ၃၁
 my	date 17	2026-03-22T15:04:05.000Z	မတ် ၂၂
 my	date 17	1999-12-31T00:30:09.000Z	ဒီဇင်ဘာ ၃၁
+my	date 18	2026-03-22T15:04:05.000Z	တနင်္ဂနွေ
+my	date 18	1999-12-31T00:30:09.000Z	သောကြာ
+my	date 19	2026-03-22T15:04:05.000Z	တနင်္ဂနွေ
+my	date 19	1999-12-31T00:30:09.000Z	သောကြာ
+my	date 20	2026-03-22T15:04:05.000Z	မတ် ၂၂ တနင်္ဂနွေ
+my	date 20	1999-12-31T00:30:09.000Z	ဒီ ၃၁ သောကြာ
+my	date 21	2026-03-22T15:04:05.000Z	မတ် ၂၂ တနင်္ဂနွေ
+my	date 21	1999-12-31T00:30:09.000Z	ဒီဇင်ဘာ ၃၁ သောကြာ
 my	relative 0	0	ပြီးခဲ့သည့် ၀ စက္ကန့်
 my	relative 0	-1	ပြီးခဲ့သည့် ၁ စက္ကန့်
 my	relative 0	1	၁ စက္ကန့်အတွင်း
@@ -10208,6 +10608,14 @@ nb	date 16	2026-03-22T15:04:05.000Z	22. mars
 nb	date 16	1999-12-31T00:30:09.000Z	31. des.
 nb	date 17	2026-03-22T15:04:05.000Z	22. mars
 nb	date 17	1999-12-31T00:30:09.000Z	31. desember
+nb	date 18	2026-03-22T15:04:05.000Z	søn.
+nb	date 18	1999-12-31T00:30:09.000Z	fre.
+nb	date 19	2026-03-22T15:04:05.000Z	søndag
+nb	date 19	1999-12-31T00:30:09.000Z	fredag
+nb	date 20	2026-03-22T15:04:05.000Z	søn. 22. mars
+nb	date 20	1999-12-31T00:30:09.000Z	fre. 31. des.
+nb	date 21	2026-03-22T15:04:05.000Z	søndag 22. mars
+nb	date 21	1999-12-31T00:30:09.000Z	fredag 31. desember
 nb	relative 0	0	for 0 sekunder siden
 nb	relative 0	-1	for 1 sekund siden
 nb	relative 0	1	om 1 sekund
@@ -10409,6 +10817,14 @@ ne	date 16	2026-03-22T15:04:05.000Z	मार्च २२
 ne	date 16	1999-12-31T00:30:09.000Z	डिसेम्बर ३१
 ne	date 17	2026-03-22T15:04:05.000Z	मार्च २२
 ne	date 17	1999-12-31T00:30:09.000Z	डिसेम्बर ३१
+ne	date 18	2026-03-22T15:04:05.000Z	आइत
+ne	date 18	1999-12-31T00:30:09.000Z	शुक्र
+ne	date 19	2026-03-22T15:04:05.000Z	आइतबार
+ne	date 19	1999-12-31T00:30:09.000Z	शुक्रबार
+ne	date 20	2026-03-22T15:04:05.000Z	मार्च २२, आइत
+ne	date 20	1999-12-31T00:30:09.000Z	डिसेम्बर ३१, शुक्र
+ne	date 21	2026-03-22T15:04:05.000Z	मार्च २२, आइतबार
+ne	date 21	1999-12-31T00:30:09.000Z	डिसेम्बर ३१, शुक्रबार
 ne	relative 0	0	० सेकेन्ड पहिले
 ne	relative 0	-1	१ सेकेन्ड पहिले
 ne	relative 0	1	१ सेकेन्डमा
@@ -10610,6 +11026,14 @@ nl	date 16	2026-03-22T15:04:05.000Z	22 mrt
 nl	date 16	1999-12-31T00:30:09.000Z	31 dec
 nl	date 17	2026-03-22T15:04:05.000Z	22 maart
 nl	date 17	1999-12-31T00:30:09.000Z	31 december
+nl	date 18	2026-03-22T15:04:05.000Z	zo
+nl	date 18	1999-12-31T00:30:09.000Z	vr
+nl	date 19	2026-03-22T15:04:05.000Z	zondag
+nl	date 19	1999-12-31T00:30:09.000Z	vrijdag
+nl	date 20	2026-03-22T15:04:05.000Z	zo 22 mrt
+nl	date 20	1999-12-31T00:30:09.000Z	vr 31 dec
+nl	date 21	2026-03-22T15:04:05.000Z	zondag 22 maart
+nl	date 21	1999-12-31T00:30:09.000Z	vrijdag 31 december
 nl	relative 0	0	0 seconden geleden
 nl	relative 0	-1	1 seconde geleden
 nl	relative 0	1	over 1 seconde
@@ -10811,6 +11235,14 @@ or	date 16	2026-03-22T15:04:05.000Z	ମାର୍ଚ୍ଚ 22
 or	date 16	1999-12-31T00:30:09.000Z	ଡିସେମ୍ବର 31
 or	date 17	2026-03-22T15:04:05.000Z	ମାର୍ଚ୍ଚ 22
 or	date 17	1999-12-31T00:30:09.000Z	ଡିସେମ୍ବର 31
+or	date 18	2026-03-22T15:04:05.000Z	ରବି
+or	date 18	1999-12-31T00:30:09.000Z	ଶୁକ୍ର
+or	date 19	2026-03-22T15:04:05.000Z	ରବିବାର
+or	date 19	1999-12-31T00:30:09.000Z	ଶୁକ୍ରବାର
+or	date 20	2026-03-22T15:04:05.000Z	ରବି, ମାର୍ଚ୍ଚ 22
+or	date 20	1999-12-31T00:30:09.000Z	ଶୁକ୍ର, ଡିସେମ୍ବର 31
+or	date 21	2026-03-22T15:04:05.000Z	ରବିବାର, ମାର୍ଚ୍ଚ 22
+or	date 21	1999-12-31T00:30:09.000Z	ଶୁକ୍ରବାର, ଡିସେମ୍ବର 31
 or	relative 0	0	0 ସେକେଣ୍ଡ ପୂର୍ବେ
 or	relative 0	-1	1 ସେକେଣ୍ଡ ପୂର୍ବେ
 or	relative 0	1	1 ସେକେଣ୍ଡରେ
@@ -11012,6 +11444,14 @@ pa	date 16	2026-03-22T15:04:05.000Z	22 ਮਾਰਚ
 pa	date 16	1999-12-31T00:30:09.000Z	31 ਦਸੰ
 pa	date 17	2026-03-22T15:04:05.000Z	ਮਾਰਚ 22
 pa	date 17	1999-12-31T00:30:09.000Z	ਦਸੰਬਰ 31
+pa	date 18	2026-03-22T15:04:05.000Z	ਐਤ
+pa	date 18	1999-12-31T00:30:09.000Z	ਸ਼ੁੱਕਰ
+pa	date 19	2026-03-22T15:04:05.000Z	ਐਤਵਾਰ
+pa	date 19	1999-12-31T00:30:09.000Z	ਸ਼ੁੱਕਰਵਾਰ
+pa	date 20	2026-03-22T15:04:05.000Z	ਐਤ, 22 ਮਾਰਚ
+pa	date 20	1999-12-31T00:30:09.000Z	ਸ਼ੁੱਕਰ, 31 ਦਸੰ
+pa	date 21	2026-03-22T15:04:05.000Z	ਐਤਵਾਰ, 22 ਮਾਰਚ
+pa	date 21	1999-12-31T00:30:09.000Z	ਸ਼ੁੱਕਰਵਾਰ, 31 ਦਸੰਬਰ
 pa	relative 0	0	0 ਸਕਿੰਟ ਪਹਿਲਾਂ
 pa	relative 0	-1	1 ਸਕਿੰਟ ਪਹਿਲਾਂ
 pa	relative 0	1	1 ਸਕਿੰਟ ਵਿੱਚ
@@ -11213,6 +11653,14 @@ pl	date 16	2026-03-22T15:04:05.000Z	22 mar
 pl	date 16	1999-12-31T00:30:09.000Z	31 gru
 pl	date 17	2026-03-22T15:04:05.000Z	22 marca
 pl	date 17	1999-12-31T00:30:09.000Z	31 grudnia
+pl	date 18	2026-03-22T15:04:05.000Z	niedz.
+pl	date 18	1999-12-31T00:30:09.000Z	pt.
+pl	date 19	2026-03-22T15:04:05.000Z	niedziela
+pl	date 19	1999-12-31T00:30:09.000Z	piątek
+pl	date 20	2026-03-22T15:04:05.000Z	niedz., 22 mar
+pl	date 20	1999-12-31T00:30:09.000Z	pt., 31 gru
+pl	date 21	2026-03-22T15:04:05.000Z	niedziela, 22 marca
+pl	date 21	1999-12-31T00:30:09.000Z	piątek, 31 grudnia
 pl	relative 0	0	0 sekund temu
 pl	relative 0	-1	1 sekundę temu
 pl	relative 0	1	za 1 sekundę
@@ -11414,6 +11862,14 @@ ps	date 16	2026-03-22T15:04:05.000Z	مارچ ۲۲
 ps	date 16	1999-12-31T00:30:09.000Z	دسمبر ۳۱
 ps	date 17	2026-03-22T15:04:05.000Z	مارچ ۲۲
 ps	date 17	1999-12-31T00:30:09.000Z	دسمبر ۳۱
+ps	date 18	2026-03-22T15:04:05.000Z	يونۍ
+ps	date 18	1999-12-31T00:30:09.000Z	جمعه
+ps	date 19	2026-03-22T15:04:05.000Z	يونۍ
+ps	date 19	1999-12-31T00:30:09.000Z	جمعه
+ps	date 20	2026-03-22T15:04:05.000Z	يونۍ, مارچ ۲۲
+ps	date 20	1999-12-31T00:30:09.000Z	جمعه, دسمبر ۳۱
+ps	date 21	2026-03-22T15:04:05.000Z	يونۍ, مارچ ۲۲
+ps	date 21	1999-12-31T00:30:09.000Z	جمعه, دسمبر ۳۱
 ps	relative 0	0	۰ ثانيې مخکې
 ps	relative 0	-1	۱ ثانيه مخکې
 ps	relative 0	1	په ۱ ثانيه کې
@@ -11615,6 +12071,14 @@ pt	date 16	2026-03-22T15:04:05.000Z	22 de mar.
 pt	date 16	1999-12-31T00:30:09.000Z	31 de dez.
 pt	date 17	2026-03-22T15:04:05.000Z	22 de março
 pt	date 17	1999-12-31T00:30:09.000Z	31 de dezembro
+pt	date 18	2026-03-22T15:04:05.000Z	dom.
+pt	date 18	1999-12-31T00:30:09.000Z	sex.
+pt	date 19	2026-03-22T15:04:05.000Z	domingo
+pt	date 19	1999-12-31T00:30:09.000Z	sexta-feira
+pt	date 20	2026-03-22T15:04:05.000Z	dom., 22 de mar.
+pt	date 20	1999-12-31T00:30:09.000Z	sex., 31 de dez.
+pt	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de março
+pt	date 21	1999-12-31T00:30:09.000Z	sexta-feira, 31 de dezembro
 pt	relative 0	0	há 0 segundo
 pt	relative 0	-1	há 1 segundo
 pt	relative 0	1	em 1 segundo
@@ -11816,6 +12280,14 @@ ro	date 16	2026-03-22T15:04:05.000Z	22 mar.
 ro	date 16	1999-12-31T00:30:09.000Z	31 dec.
 ro	date 17	2026-03-22T15:04:05.000Z	22 martie
 ro	date 17	1999-12-31T00:30:09.000Z	31 decembrie
+ro	date 18	2026-03-22T15:04:05.000Z	dum.
+ro	date 18	1999-12-31T00:30:09.000Z	vin.
+ro	date 19	2026-03-22T15:04:05.000Z	duminică
+ro	date 19	1999-12-31T00:30:09.000Z	vineri
+ro	date 20	2026-03-22T15:04:05.000Z	dum., 22 mar.
+ro	date 20	1999-12-31T00:30:09.000Z	vin., 31 dec.
+ro	date 21	2026-03-22T15:04:05.000Z	duminică, 22 martie
+ro	date 21	1999-12-31T00:30:09.000Z	vineri, 31 decembrie
 ro	relative 0	0	acum 0 secunde
 ro	relative 0	-1	acum 1 secundă
 ro	relative 0	1	peste 1 secundă
@@ -12017,6 +12489,14 @@ ru	date 16	2026-03-22T15:04:05.000Z	22 мар.
 ru	date 16	1999-12-31T00:30:09.000Z	31 дек.
 ru	date 17	2026-03-22T15:04:05.000Z	22 марта
 ru	date 17	1999-12-31T00:30:09.000Z	31 декабря
+ru	date 18	2026-03-22T15:04:05.000Z	вс
+ru	date 18	1999-12-31T00:30:09.000Z	пт
+ru	date 19	2026-03-22T15:04:05.000Z	воскресенье
+ru	date 19	1999-12-31T00:30:09.000Z	пятница
+ru	date 20	2026-03-22T15:04:05.000Z	вс, 22 мар.
+ru	date 20	1999-12-31T00:30:09.000Z	пт, 31 дек.
+ru	date 21	2026-03-22T15:04:05.000Z	воскресенье, 22 марта
+ru	date 21	1999-12-31T00:30:09.000Z	пятница, 31 декабря
 ru	relative 0	0	0 секунд назад
 ru	relative 0	-1	1 секунду назад
 ru	relative 0	1	через 1 секунду
@@ -12218,6 +12698,14 @@ si	date 16	2026-03-22T15:04:05.000Z	මැදින් 22
 si	date 16	1999-12-31T00:30:09.000Z	උඳුවප් 31
 si	date 17	2026-03-22T15:04:05.000Z	මැදින් 22
 si	date 17	1999-12-31T00:30:09.000Z	උඳුවප් 31
+si	date 18	2026-03-22T15:04:05.000Z	ඉරිදා
+si	date 18	1999-12-31T00:30:09.000Z	සිකු
+si	date 19	2026-03-22T15:04:05.000Z	ඉරිදා
+si	date 19	1999-12-31T00:30:09.000Z	සිකුරාදා
+si	date 20	2026-03-22T15:04:05.000Z	මැදින් 22 ඉරිදා
+si	date 20	1999-12-31T00:30:09.000Z	උඳුවප් 31 සිකු
+si	date 21	2026-03-22T15:04:05.000Z	මැදින් 22 ඉරිදා
+si	date 21	1999-12-31T00:30:09.000Z	උඳුවප් 31 සිකුරාදා
 si	relative 0	0	තත්පර 0කට පෙර
 si	relative 0	-1	තත්පර 1කට පෙර
 si	relative 0	1	තත්පර 1කින්
@@ -12419,6 +12907,14 @@ sk	date 16	2026-03-22T15:04:05.000Z	22. 3.
 sk	date 16	1999-12-31T00:30:09.000Z	31. 12.
 sk	date 17	2026-03-22T15:04:05.000Z	22. marca
 sk	date 17	1999-12-31T00:30:09.000Z	31. decembra
+sk	date 18	2026-03-22T15:04:05.000Z	ne
+sk	date 18	1999-12-31T00:30:09.000Z	pi
+sk	date 19	2026-03-22T15:04:05.000Z	nedeľa
+sk	date 19	1999-12-31T00:30:09.000Z	piatok
+sk	date 20	2026-03-22T15:04:05.000Z	ne 22. 3.
+sk	date 20	1999-12-31T00:30:09.000Z	pi 31. 12.
+sk	date 21	2026-03-22T15:04:05.000Z	nedeľa 22. marca
+sk	date 21	1999-12-31T00:30:09.000Z	piatok 31. decembra
 sk	relative 0	0	pred 0 sekundami
 sk	relative 0	-1	pred 1 sekundou
 sk	relative 0	1	o 1 sekundu
@@ -12620,6 +13116,14 @@ sl	date 16	2026-03-22T15:04:05.000Z	22. mar.
 sl	date 16	1999-12-31T00:30:09.000Z	31. dec.
 sl	date 17	2026-03-22T15:04:05.000Z	22. marec
 sl	date 17	1999-12-31T00:30:09.000Z	31. december
+sl	date 18	2026-03-22T15:04:05.000Z	ned.
+sl	date 18	1999-12-31T00:30:09.000Z	pet.
+sl	date 19	2026-03-22T15:04:05.000Z	nedelja
+sl	date 19	1999-12-31T00:30:09.000Z	petek
+sl	date 20	2026-03-22T15:04:05.000Z	ned., 22. mar.
+sl	date 20	1999-12-31T00:30:09.000Z	pet., 31. dec.
+sl	date 21	2026-03-22T15:04:05.000Z	nedelja, 22. marec
+sl	date 21	1999-12-31T00:30:09.000Z	petek, 31. december
 sl	relative 0	0	pred 0 sekundami
 sl	relative 0	-1	pred 1 sekundo
 sl	relative 0	1	čez 1 sekundo
@@ -12821,6 +13325,14 @@ sq	date 16	2026-03-22T15:04:05.000Z	22 mar
 sq	date 16	1999-12-31T00:30:09.000Z	31 dhj
 sq	date 17	2026-03-22T15:04:05.000Z	22 mars
 sq	date 17	1999-12-31T00:30:09.000Z	31 dhjetor
+sq	date 18	2026-03-22T15:04:05.000Z	die
+sq	date 18	1999-12-31T00:30:09.000Z	pre
+sq	date 19	2026-03-22T15:04:05.000Z	e diel
+sq	date 19	1999-12-31T00:30:09.000Z	e premte
+sq	date 20	2026-03-22T15:04:05.000Z	die, 22 mar
+sq	date 20	1999-12-31T00:30:09.000Z	pre, 31 dhj
+sq	date 21	2026-03-22T15:04:05.000Z	e diel, 22 mars
+sq	date 21	1999-12-31T00:30:09.000Z	e premte, 31 dhjetor
 sq	relative 0	0	0 sekonda më parë
 sq	relative 0	-1	1 sekondë më parë
 sq	relative 0	1	pas 1 sekonde
@@ -13022,6 +13534,14 @@ sr	date 16	2026-03-22T15:04:05.000Z	22. мар
 sr	date 16	1999-12-31T00:30:09.000Z	31. дец
 sr	date 17	2026-03-22T15:04:05.000Z	22. март
 sr	date 17	1999-12-31T00:30:09.000Z	31. децембар
+sr	date 18	2026-03-22T15:04:05.000Z	нед
+sr	date 18	1999-12-31T00:30:09.000Z	пет
+sr	date 19	2026-03-22T15:04:05.000Z	недеља
+sr	date 19	1999-12-31T00:30:09.000Z	петак
+sr	date 20	2026-03-22T15:04:05.000Z	нед 22. мар
+sr	date 20	1999-12-31T00:30:09.000Z	пет 31. дец
+sr	date 21	2026-03-22T15:04:05.000Z	недеља, 22. март
+sr	date 21	1999-12-31T00:30:09.000Z	петак, 31. децембар
 sr	relative 0	0	пре 0 секунди
 sr	relative 0	-1	пре 1 секунде
 sr	relative 0	1	за 1 секунду
@@ -13223,6 +13743,14 @@ sv	date 16	2026-03-22T15:04:05.000Z	22 mars
 sv	date 16	1999-12-31T00:30:09.000Z	31 dec.
 sv	date 17	2026-03-22T15:04:05.000Z	22 mars
 sv	date 17	1999-12-31T00:30:09.000Z	31 december
+sv	date 18	2026-03-22T15:04:05.000Z	sön
+sv	date 18	1999-12-31T00:30:09.000Z	fre
+sv	date 19	2026-03-22T15:04:05.000Z	söndag
+sv	date 19	1999-12-31T00:30:09.000Z	fredag
+sv	date 20	2026-03-22T15:04:05.000Z	sön 22 mars
+sv	date 20	1999-12-31T00:30:09.000Z	fre 31 dec.
+sv	date 21	2026-03-22T15:04:05.000Z	söndag 22 mars
+sv	date 21	1999-12-31T00:30:09.000Z	fredag 31 december
 sv	relative 0	0	för 0 sekunder sedan
 sv	relative 0	-1	för 1 sekund sedan
 sv	relative 0	1	om 1 sekund
@@ -13424,6 +13952,14 @@ sw	date 16	2026-03-22T15:04:05.000Z	22 Mac
 sw	date 16	1999-12-31T00:30:09.000Z	31 Des
 sw	date 17	2026-03-22T15:04:05.000Z	22 Machi
 sw	date 17	1999-12-31T00:30:09.000Z	31 Desemba
+sw	date 18	2026-03-22T15:04:05.000Z	Jumapili
+sw	date 18	1999-12-31T00:30:09.000Z	Ijumaa
+sw	date 19	2026-03-22T15:04:05.000Z	Jumapili
+sw	date 19	1999-12-31T00:30:09.000Z	Ijumaa
+sw	date 20	2026-03-22T15:04:05.000Z	Jumapili, 22 Mac
+sw	date 20	1999-12-31T00:30:09.000Z	Ijumaa, 31 Des
+sw	date 21	2026-03-22T15:04:05.000Z	Jumapili, 22 Machi
+sw	date 21	1999-12-31T00:30:09.000Z	Ijumaa, 31 Desemba
 sw	relative 0	0	Sekunde 0 zilizopita
 sw	relative 0	-1	Sekunde 1 iliyopita
 sw	relative 0	1	baada ya sekunde 1
@@ -13625,6 +14161,14 @@ ta	date 16	2026-03-22T15:04:05.000Z	மார். 22
 ta	date 16	1999-12-31T00:30:09.000Z	டிச. 31
 ta	date 17	2026-03-22T15:04:05.000Z	22 மார்ச்
 ta	date 17	1999-12-31T00:30:09.000Z	31 டிசம்பர்
+ta	date 18	2026-03-22T15:04:05.000Z	ஞாயி.
+ta	date 18	1999-12-31T00:30:09.000Z	வெள்.
+ta	date 19	2026-03-22T15:04:05.000Z	ஞாயிறு
+ta	date 19	1999-12-31T00:30:09.000Z	வெள்ளி
+ta	date 20	2026-03-22T15:04:05.000Z	மார். 22, ஞாயி.
+ta	date 20	1999-12-31T00:30:09.000Z	டிச. 31, வெள்.
+ta	date 21	2026-03-22T15:04:05.000Z	மார்ச் 22, ஞாயிறு
+ta	date 21	1999-12-31T00:30:09.000Z	டிசம்பர் 31, வெள்ளி
 ta	relative 0	0	0 விநாடிகளுக்கு முன்
 ta	relative 0	-1	1 விநாடிக்கு முன்
 ta	relative 0	1	1 விநாடியில்
@@ -13826,6 +14370,14 @@ te	date 16	2026-03-22T15:04:05.000Z	22 మార్చి
 te	date 16	1999-12-31T00:30:09.000Z	31 డిసెం
 te	date 17	2026-03-22T15:04:05.000Z	22 మార్చి
 te	date 17	1999-12-31T00:30:09.000Z	31 డిసెంబర్
+te	date 18	2026-03-22T15:04:05.000Z	ఆది
+te	date 18	1999-12-31T00:30:09.000Z	శుక్ర
+te	date 19	2026-03-22T15:04:05.000Z	ఆదివారం
+te	date 19	1999-12-31T00:30:09.000Z	శుక్రవారం
+te	date 20	2026-03-22T15:04:05.000Z	22 మార్చి, ఆది
+te	date 20	1999-12-31T00:30:09.000Z	31 డిసెం, శుక్ర
+te	date 21	2026-03-22T15:04:05.000Z	22 మార్చి, ఆదివారం
+te	date 21	1999-12-31T00:30:09.000Z	31 డిసెంబర్, శుక్రవారం
 te	relative 0	0	0 సెకన్ల క్రితం
 te	relative 0	-1	1 సెకను క్రితం
 te	relative 0	1	1 సెకనులో
@@ -14027,6 +14579,14 @@ th	date 16	2026-03-22T15:04:05.000Z	22 มี.ค.
 th	date 16	1999-12-31T00:30:09.000Z	31 ธ.ค.
 th	date 17	2026-03-22T15:04:05.000Z	22 มีนาคม
 th	date 17	1999-12-31T00:30:09.000Z	31 ธันวาคม
+th	date 18	2026-03-22T15:04:05.000Z	อาทิตย์
+th	date 18	1999-12-31T00:30:09.000Z	ศุกร์
+th	date 19	2026-03-22T15:04:05.000Z	วันอาทิตย์
+th	date 19	1999-12-31T00:30:09.000Z	วันศุกร์
+th	date 20	2026-03-22T15:04:05.000Z	อาทิตย์ 22 มี.ค.
+th	date 20	1999-12-31T00:30:09.000Z	ศุกร์ 31 ธ.ค.
+th	date 21	2026-03-22T15:04:05.000Z	วันอาทิตย์ที่ 22 มีนาคม
+th	date 21	1999-12-31T00:30:09.000Z	วันศุกร์ที่ 31 ธันวาคม
 th	relative 0	0	0 วินาทีที่ผ่านมา
 th	relative 0	-1	1 วินาทีที่ผ่านมา
 th	relative 0	1	ในอีก 1 วินาที
@@ -14228,6 +14788,14 @@ tr	date 16	2026-03-22T15:04:05.000Z	22 Mar
 tr	date 16	1999-12-31T00:30:09.000Z	31 Ara
 tr	date 17	2026-03-22T15:04:05.000Z	22 Mart
 tr	date 17	1999-12-31T00:30:09.000Z	31 Aralık
+tr	date 18	2026-03-22T15:04:05.000Z	Paz
+tr	date 18	1999-12-31T00:30:09.000Z	Cum
+tr	date 19	2026-03-22T15:04:05.000Z	Pazar
+tr	date 19	1999-12-31T00:30:09.000Z	Cuma
+tr	date 20	2026-03-22T15:04:05.000Z	22 Mar Paz
+tr	date 20	1999-12-31T00:30:09.000Z	31 Ara Cum
+tr	date 21	2026-03-22T15:04:05.000Z	22 Mart Pazar
+tr	date 21	1999-12-31T00:30:09.000Z	31 Aralık Cuma
 tr	relative 0	0	0 saniye önce
 tr	relative 0	-1	1 saniye önce
 tr	relative 0	1	1 saniye sonra
@@ -14429,6 +14997,14 @@ uk	date 16	2026-03-22T15:04:05.000Z	22 бер.
 uk	date 16	1999-12-31T00:30:09.000Z	31 груд.
 uk	date 17	2026-03-22T15:04:05.000Z	22 березня
 uk	date 17	1999-12-31T00:30:09.000Z	31 грудня
+uk	date 18	2026-03-22T15:04:05.000Z	нд
+uk	date 18	1999-12-31T00:30:09.000Z	пт
+uk	date 19	2026-03-22T15:04:05.000Z	неділя
+uk	date 19	1999-12-31T00:30:09.000Z	пʼятниця
+uk	date 20	2026-03-22T15:04:05.000Z	нд, 22 бер.
+uk	date 20	1999-12-31T00:30:09.000Z	пт, 31 груд.
+uk	date 21	2026-03-22T15:04:05.000Z	неділя, 22 березня
+uk	date 21	1999-12-31T00:30:09.000Z	пʼятниця, 31 грудня
 uk	relative 0	0	0 секунд тому
 uk	relative 0	-1	1 секунду тому
 uk	relative 0	1	через 1 секунду
@@ -14630,6 +15206,14 @@ ur	date 16	2026-03-22T15:04:05.000Z	22 مارچ
 ur	date 16	1999-12-31T00:30:09.000Z	31 دسمبر
 ur	date 17	2026-03-22T15:04:05.000Z	22 مارچ
 ur	date 17	1999-12-31T00:30:09.000Z	31 دسمبر
+ur	date 18	2026-03-22T15:04:05.000Z	اتوار
+ur	date 18	1999-12-31T00:30:09.000Z	جمعہ
+ur	date 19	2026-03-22T15:04:05.000Z	اتوار
+ur	date 19	1999-12-31T00:30:09.000Z	جمعہ
+ur	date 20	2026-03-22T15:04:05.000Z	اتوار، 22 مارچ
+ur	date 20	1999-12-31T00:30:09.000Z	جمعہ، 31 دسمبر
+ur	date 21	2026-03-22T15:04:05.000Z	اتوار، 22 مارچ
+ur	date 21	1999-12-31T00:30:09.000Z	جمعہ، 31 دسمبر
 ur	relative 0	0	0 سیکنڈ پہلے
 ur	relative 0	-1	1 سیکنڈ پہلے
 ur	relative 0	1	1 سیکنڈ میں
@@ -14831,6 +15415,14 @@ uz	date 16	2026-03-22T15:04:05.000Z	22-mar
 uz	date 16	1999-12-31T00:30:09.000Z	31-dek
 uz	date 17	2026-03-22T15:04:05.000Z	22-mart
 uz	date 17	1999-12-31T00:30:09.000Z	31-dekabr
+uz	date 18	2026-03-22T15:04:05.000Z	Yak
+uz	date 18	1999-12-31T00:30:09.000Z	Jum
+uz	date 19	2026-03-22T15:04:05.000Z	yakshanba
+uz	date 19	1999-12-31T00:30:09.000Z	juma
+uz	date 20	2026-03-22T15:04:05.000Z	Yak, 22-mar
+uz	date 20	1999-12-31T00:30:09.000Z	Jum, 31-dek
+uz	date 21	2026-03-22T15:04:05.000Z	yakshanba, 22-mart
+uz	date 21	1999-12-31T00:30:09.000Z	juma, 31-dekabr
 uz	relative 0	0	0 soniya oldin
 uz	relative 0	-1	1 soniya oldin
 uz	relative 0	1	1 soniyadan keyin
@@ -15032,6 +15624,14 @@ vi	date 16	2026-03-22T15:04:05.000Z	22 thg 3
 vi	date 16	1999-12-31T00:30:09.000Z	31 thg 12
 vi	date 17	2026-03-22T15:04:05.000Z	22 tháng 3
 vi	date 17	1999-12-31T00:30:09.000Z	31 tháng 12
+vi	date 18	2026-03-22T15:04:05.000Z	CN
+vi	date 18	1999-12-31T00:30:09.000Z	Thứ 6
+vi	date 19	2026-03-22T15:04:05.000Z	Chủ Nhật
+vi	date 19	1999-12-31T00:30:09.000Z	Thứ Sáu
+vi	date 20	2026-03-22T15:04:05.000Z	CN, 22 thg 3
+vi	date 20	1999-12-31T00:30:09.000Z	Thứ 6, 31 thg 12
+vi	date 21	2026-03-22T15:04:05.000Z	Chủ Nhật, 22 tháng 3
+vi	date 21	1999-12-31T00:30:09.000Z	Thứ Sáu, 31 tháng 12
 vi	relative 0	0	0 giây trước
 vi	relative 0	-1	1 giây trước
 vi	relative 0	1	sau 1 giây nữa
@@ -15233,6 +15833,14 @@ zh	date 16	2026-03-22T15:04:05.000Z	3月22日
 zh	date 16	1999-12-31T00:30:09.000Z	12月31日
 zh	date 17	2026-03-22T15:04:05.000Z	3月22日
 zh	date 17	1999-12-31T00:30:09.000Z	12月31日
+zh	date 18	2026-03-22T15:04:05.000Z	周日
+zh	date 18	1999-12-31T00:30:09.000Z	周五
+zh	date 19	2026-03-22T15:04:05.000Z	星期日
+zh	date 19	1999-12-31T00:30:09.000Z	星期五
+zh	date 20	2026-03-22T15:04:05.000Z	3月22日周日
+zh	date 20	1999-12-31T00:30:09.000Z	12月31日周五
+zh	date 21	2026-03-22T15:04:05.000Z	3月22日星期日
+zh	date 21	1999-12-31T00:30:09.000Z	12月31日星期五
 zh	relative 0	0	0秒钟前
 zh	relative 0	-1	1秒钟前
 zh	relative 0	1	1秒钟后
@@ -15434,6 +16042,14 @@ zu	date 16	2026-03-22T15:04:05.000Z	Mas 22
 zu	date 16	1999-12-31T00:30:09.000Z	Dis 31
 zu	date 17	2026-03-22T15:04:05.000Z	Mashi 22
 zu	date 17	1999-12-31T00:30:09.000Z	Disemba 31
+zu	date 18	2026-03-22T15:04:05.000Z	Son
+zu	date 18	1999-12-31T00:30:09.000Z	Hla
+zu	date 19	2026-03-22T15:04:05.000Z	ISonto
+zu	date 19	1999-12-31T00:30:09.000Z	ULwesihlanu
+zu	date 20	2026-03-22T15:04:05.000Z	Son, Mas 22
+zu	date 20	1999-12-31T00:30:09.000Z	Hla, Dis 31
+zu	date 21	2026-03-22T15:04:05.000Z	ISonto, Mashi 22
+zu	date 21	1999-12-31T00:30:09.000Z	ULwesihlanu, Disemba 31
 zu	relative 0	0	0 isekhondi eledlule
 zu	relative 0	-1	1 isekhondi eledlule
 zu	relative 0	1	kusekhondi elingu-1 elizayo
@@ -15635,6 +16251,14 @@ en-GB	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-GB	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-GB	date 17	2026-03-22T15:04:05.000Z	22 March
 en-GB	date 17	1999-12-31T00:30:09.000Z	31 December
+en-GB	date 18	2026-03-22T15:04:05.000Z	Sun
+en-GB	date 18	1999-12-31T00:30:09.000Z	Fri
+en-GB	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-GB	date 19	1999-12-31T00:30:09.000Z	Friday
+en-GB	date 20	2026-03-22T15:04:05.000Z	Sun 22 Mar
+en-GB	date 20	1999-12-31T00:30:09.000Z	Fri 31 Dec
+en-GB	date 21	2026-03-22T15:04:05.000Z	Sunday 22 March
+en-GB	date 21	1999-12-31T00:30:09.000Z	Friday 31 December
 en-GB	relative 0	0	0 seconds ago
 en-GB	relative 0	-1	1 second ago
 en-GB	relative 0	1	in 1 second
@@ -15836,6 +16460,14 @@ en-AU	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-AU	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-AU	date 17	2026-03-22T15:04:05.000Z	22 March
 en-AU	date 17	1999-12-31T00:30:09.000Z	31 December
+en-AU	date 18	2026-03-22T15:04:05.000Z	Sun
+en-AU	date 18	1999-12-31T00:30:09.000Z	Fri
+en-AU	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-AU	date 19	1999-12-31T00:30:09.000Z	Friday
+en-AU	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-AU	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-AU	date 21	2026-03-22T15:04:05.000Z	Sunday 22 March
+en-AU	date 21	1999-12-31T00:30:09.000Z	Friday 31 December
 en-AU	relative 0	0	0 seconds ago
 en-AU	relative 0	-1	1 second ago
 en-AU	relative 0	1	in 1 second
@@ -16037,6 +16669,14 @@ en-CA	date 16	2026-03-22T15:04:05.000Z	Mar 22
 en-CA	date 16	1999-12-31T00:30:09.000Z	Dec 31
 en-CA	date 17	2026-03-22T15:04:05.000Z	March 22
 en-CA	date 17	1999-12-31T00:30:09.000Z	December 31
+en-CA	date 18	2026-03-22T15:04:05.000Z	Sun
+en-CA	date 18	1999-12-31T00:30:09.000Z	Fri
+en-CA	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-CA	date 19	1999-12-31T00:30:09.000Z	Friday
+en-CA	date 20	2026-03-22T15:04:05.000Z	Sun, Mar 22
+en-CA	date 20	1999-12-31T00:30:09.000Z	Fri, Dec 31
+en-CA	date 21	2026-03-22T15:04:05.000Z	Sunday, March 22
+en-CA	date 21	1999-12-31T00:30:09.000Z	Friday, December 31
 en-CA	relative 0	0	0 seconds ago
 en-CA	relative 0	-1	1 second ago
 en-CA	relative 0	1	in 1 second
@@ -16238,6 +16878,14 @@ en-IN	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-IN	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-IN	date 17	2026-03-22T15:04:05.000Z	22 March
 en-IN	date 17	1999-12-31T00:30:09.000Z	31 December
+en-IN	date 18	2026-03-22T15:04:05.000Z	Sun
+en-IN	date 18	1999-12-31T00:30:09.000Z	Fri
+en-IN	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-IN	date 19	1999-12-31T00:30:09.000Z	Friday
+en-IN	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-IN	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-IN	date 21	2026-03-22T15:04:05.000Z	Sunday, 22 March
+en-IN	date 21	1999-12-31T00:30:09.000Z	Friday, 31 December
 en-IN	relative 0	0	0 seconds ago
 en-IN	relative 0	-1	1 second ago
 en-IN	relative 0	1	in 1 second
@@ -16439,6 +17087,14 @@ en-IE	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-IE	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-IE	date 17	2026-03-22T15:04:05.000Z	22 March
 en-IE	date 17	1999-12-31T00:30:09.000Z	31 December
+en-IE	date 18	2026-03-22T15:04:05.000Z	Sun
+en-IE	date 18	1999-12-31T00:30:09.000Z	Fri
+en-IE	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-IE	date 19	1999-12-31T00:30:09.000Z	Friday
+en-IE	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-IE	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-IE	date 21	2026-03-22T15:04:05.000Z	Sunday, 22 March
+en-IE	date 21	1999-12-31T00:30:09.000Z	Friday, 31 December
 en-IE	relative 0	0	0 seconds ago
 en-IE	relative 0	-1	1 second ago
 en-IE	relative 0	1	in 1 second
@@ -16640,6 +17296,14 @@ en-NZ	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-NZ	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-NZ	date 17	2026-03-22T15:04:05.000Z	22 March
 en-NZ	date 17	1999-12-31T00:30:09.000Z	31 December
+en-NZ	date 18	2026-03-22T15:04:05.000Z	Sun
+en-NZ	date 18	1999-12-31T00:30:09.000Z	Fri
+en-NZ	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-NZ	date 19	1999-12-31T00:30:09.000Z	Friday
+en-NZ	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-NZ	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-NZ	date 21	2026-03-22T15:04:05.000Z	Sunday, 22 March
+en-NZ	date 21	1999-12-31T00:30:09.000Z	Friday, 31 December
 en-NZ	relative 0	0	0 seconds ago
 en-NZ	relative 0	-1	1 second ago
 en-NZ	relative 0	1	in 1 second
@@ -16841,6 +17505,14 @@ en-ZA	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-ZA	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-ZA	date 17	2026-03-22T15:04:05.000Z	22 March
 en-ZA	date 17	1999-12-31T00:30:09.000Z	31 December
+en-ZA	date 18	2026-03-22T15:04:05.000Z	Sun
+en-ZA	date 18	1999-12-31T00:30:09.000Z	Fri
+en-ZA	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-ZA	date 19	1999-12-31T00:30:09.000Z	Friday
+en-ZA	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-ZA	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-ZA	date 21	2026-03-22T15:04:05.000Z	Sunday, 22 March
+en-ZA	date 21	1999-12-31T00:30:09.000Z	Friday, 31 December
 en-ZA	relative 0	0	0 seconds ago
 en-ZA	relative 0	-1	1 second ago
 en-ZA	relative 0	1	in 1 second
@@ -17042,6 +17714,14 @@ en-SG	date 16	2026-03-22T15:04:05.000Z	22 Mar
 en-SG	date 16	1999-12-31T00:30:09.000Z	31 Dec
 en-SG	date 17	2026-03-22T15:04:05.000Z	22 March
 en-SG	date 17	1999-12-31T00:30:09.000Z	31 December
+en-SG	date 18	2026-03-22T15:04:05.000Z	Sun
+en-SG	date 18	1999-12-31T00:30:09.000Z	Fri
+en-SG	date 19	2026-03-22T15:04:05.000Z	Sunday
+en-SG	date 19	1999-12-31T00:30:09.000Z	Friday
+en-SG	date 20	2026-03-22T15:04:05.000Z	Sun, 22 Mar
+en-SG	date 20	1999-12-31T00:30:09.000Z	Fri, 31 Dec
+en-SG	date 21	2026-03-22T15:04:05.000Z	Sunday, 22 March
+en-SG	date 21	1999-12-31T00:30:09.000Z	Friday, 31 December
 en-SG	relative 0	0	0 seconds ago
 en-SG	relative 0	-1	1 second ago
 en-SG	relative 0	1	in 1 second
@@ -17243,6 +17923,14 @@ es-MX	date 16	2026-03-22T15:04:05.000Z	22 mar
 es-MX	date 16	1999-12-31T00:30:09.000Z	31 dic
 es-MX	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-MX	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-MX	date 18	2026-03-22T15:04:05.000Z	dom
+es-MX	date 18	1999-12-31T00:30:09.000Z	vie
+es-MX	date 19	2026-03-22T15:04:05.000Z	domingo
+es-MX	date 19	1999-12-31T00:30:09.000Z	viernes
+es-MX	date 20	2026-03-22T15:04:05.000Z	dom 22 de mar
+es-MX	date 20	1999-12-31T00:30:09.000Z	vie 31 de dic
+es-MX	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-MX	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-MX	relative 0	0	hace 0 segundos
 es-MX	relative 0	-1	hace 1 segundo
 es-MX	relative 0	1	dentro de 1 segundo
@@ -17444,6 +18132,14 @@ es-419	date 16	2026-03-22T15:04:05.000Z	22 mar
 es-419	date 16	1999-12-31T00:30:09.000Z	31 dic
 es-419	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-419	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-419	date 18	2026-03-22T15:04:05.000Z	dom
+es-419	date 18	1999-12-31T00:30:09.000Z	vie
+es-419	date 19	2026-03-22T15:04:05.000Z	domingo
+es-419	date 19	1999-12-31T00:30:09.000Z	viernes
+es-419	date 20	2026-03-22T15:04:05.000Z	dom, 22 mar
+es-419	date 20	1999-12-31T00:30:09.000Z	vie, 31 dic
+es-419	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-419	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-419	relative 0	0	hace 0 segundos
 es-419	relative 0	-1	hace 1 segundo
 es-419	relative 0	1	dentro de 1 segundo
@@ -17645,6 +18341,14 @@ es-AR	date 16	2026-03-22T15:04:05.000Z	22 mar
 es-AR	date 16	1999-12-31T00:30:09.000Z	31 dic
 es-AR	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-AR	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-AR	date 18	2026-03-22T15:04:05.000Z	dom
+es-AR	date 18	1999-12-31T00:30:09.000Z	vie
+es-AR	date 19	2026-03-22T15:04:05.000Z	domingo
+es-AR	date 19	1999-12-31T00:30:09.000Z	viernes
+es-AR	date 20	2026-03-22T15:04:05.000Z	dom, 22 mar
+es-AR	date 20	1999-12-31T00:30:09.000Z	vie, 31 dic
+es-AR	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-AR	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-AR	relative 0	0	hace 0 segundos
 es-AR	relative 0	-1	hace 1 segundo
 es-AR	relative 0	1	dentro de 1 segundo
@@ -17846,6 +18550,14 @@ es-CO	date 16	2026-03-22T15:04:05.000Z	22 de mar
 es-CO	date 16	1999-12-31T00:30:09.000Z	31 de dic
 es-CO	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-CO	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-CO	date 18	2026-03-22T15:04:05.000Z	dom
+es-CO	date 18	1999-12-31T00:30:09.000Z	vie
+es-CO	date 19	2026-03-22T15:04:05.000Z	domingo
+es-CO	date 19	1999-12-31T00:30:09.000Z	viernes
+es-CO	date 20	2026-03-22T15:04:05.000Z	dom, 22 de mar
+es-CO	date 20	1999-12-31T00:30:09.000Z	vie, 31 de dic
+es-CO	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-CO	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-CO	relative 0	0	hace 0 segundos
 es-CO	relative 0	-1	hace 1 segundo
 es-CO	relative 0	1	dentro de 1 segundo
@@ -18047,6 +18759,14 @@ es-CL	date 16	2026-03-22T15:04:05.000Z	22 mar
 es-CL	date 16	1999-12-31T00:30:09.000Z	31 dic
 es-CL	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-CL	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-CL	date 18	2026-03-22T15:04:05.000Z	dom
+es-CL	date 18	1999-12-31T00:30:09.000Z	vie
+es-CL	date 19	2026-03-22T15:04:05.000Z	domingo
+es-CL	date 19	1999-12-31T00:30:09.000Z	viernes
+es-CL	date 20	2026-03-22T15:04:05.000Z	dom, 22 mar
+es-CL	date 20	1999-12-31T00:30:09.000Z	vie, 31 dic
+es-CL	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-CL	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-CL	relative 0	0	hace 0 segundos
 es-CL	relative 0	-1	hace 1 segundo
 es-CL	relative 0	1	dentro de 1 segundo
@@ -18248,6 +18968,14 @@ es-US	date 16	2026-03-22T15:04:05.000Z	22 mar
 es-US	date 16	1999-12-31T00:30:09.000Z	31 dic
 es-US	date 17	2026-03-22T15:04:05.000Z	22 de marzo
 es-US	date 17	1999-12-31T00:30:09.000Z	31 de diciembre
+es-US	date 18	2026-03-22T15:04:05.000Z	dom
+es-US	date 18	1999-12-31T00:30:09.000Z	vie
+es-US	date 19	2026-03-22T15:04:05.000Z	domingo
+es-US	date 19	1999-12-31T00:30:09.000Z	viernes
+es-US	date 20	2026-03-22T15:04:05.000Z	dom, 22 de mar
+es-US	date 20	1999-12-31T00:30:09.000Z	vie, 31 de dic
+es-US	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de marzo
+es-US	date 21	1999-12-31T00:30:09.000Z	viernes, 31 de diciembre
 es-US	relative 0	0	hace 0 segundos
 es-US	relative 0	-1	hace 1 segundo
 es-US	relative 0	1	dentro de 1 segundo
@@ -18449,6 +19177,14 @@ fr-CA	date 16	2026-03-22T15:04:05.000Z	22 mars
 fr-CA	date 16	1999-12-31T00:30:09.000Z	31 déc.
 fr-CA	date 17	2026-03-22T15:04:05.000Z	22 mars
 fr-CA	date 17	1999-12-31T00:30:09.000Z	31 décembre
+fr-CA	date 18	2026-03-22T15:04:05.000Z	dim.
+fr-CA	date 18	1999-12-31T00:30:09.000Z	ven.
+fr-CA	date 19	2026-03-22T15:04:05.000Z	dimanche
+fr-CA	date 19	1999-12-31T00:30:09.000Z	vendredi
+fr-CA	date 20	2026-03-22T15:04:05.000Z	dim. 22 mars
+fr-CA	date 20	1999-12-31T00:30:09.000Z	ven. 31 déc.
+fr-CA	date 21	2026-03-22T15:04:05.000Z	dimanche 22 mars
+fr-CA	date 21	1999-12-31T00:30:09.000Z	vendredi 31 décembre
 fr-CA	relative 0	0	il y a 0 seconde
 fr-CA	relative 0	-1	il y a 1 seconde
 fr-CA	relative 0	1	dans 1 seconde
@@ -18650,6 +19386,14 @@ fr-CH	date 16	2026-03-22T15:04:05.000Z	22 mars
 fr-CH	date 16	1999-12-31T00:30:09.000Z	31 déc.
 fr-CH	date 17	2026-03-22T15:04:05.000Z	22 mars
 fr-CH	date 17	1999-12-31T00:30:09.000Z	31 décembre
+fr-CH	date 18	2026-03-22T15:04:05.000Z	dim.
+fr-CH	date 18	1999-12-31T00:30:09.000Z	ven.
+fr-CH	date 19	2026-03-22T15:04:05.000Z	dimanche
+fr-CH	date 19	1999-12-31T00:30:09.000Z	vendredi
+fr-CH	date 20	2026-03-22T15:04:05.000Z	dim. 22 mars
+fr-CH	date 20	1999-12-31T00:30:09.000Z	ven. 31 déc.
+fr-CH	date 21	2026-03-22T15:04:05.000Z	dimanche 22 mars
+fr-CH	date 21	1999-12-31T00:30:09.000Z	vendredi 31 décembre
 fr-CH	relative 0	0	il y a 0 seconde
 fr-CH	relative 0	-1	il y a 1 seconde
 fr-CH	relative 0	1	dans 1 seconde
@@ -18851,6 +19595,14 @@ fr-BE	date 16	2026-03-22T15:04:05.000Z	22 mars
 fr-BE	date 16	1999-12-31T00:30:09.000Z	31 déc.
 fr-BE	date 17	2026-03-22T15:04:05.000Z	22 mars
 fr-BE	date 17	1999-12-31T00:30:09.000Z	31 décembre
+fr-BE	date 18	2026-03-22T15:04:05.000Z	dim.
+fr-BE	date 18	1999-12-31T00:30:09.000Z	ven.
+fr-BE	date 19	2026-03-22T15:04:05.000Z	dimanche
+fr-BE	date 19	1999-12-31T00:30:09.000Z	vendredi
+fr-BE	date 20	2026-03-22T15:04:05.000Z	dim. 22 mars
+fr-BE	date 20	1999-12-31T00:30:09.000Z	ven. 31 déc.
+fr-BE	date 21	2026-03-22T15:04:05.000Z	dimanche 22 mars
+fr-BE	date 21	1999-12-31T00:30:09.000Z	vendredi 31 décembre
 fr-BE	relative 0	0	il y a 0 seconde
 fr-BE	relative 0	-1	il y a 1 seconde
 fr-BE	relative 0	1	dans 1 seconde
@@ -19052,6 +19804,14 @@ de-AT	date 16	2026-03-22T15:04:05.000Z	22. März
 de-AT	date 16	1999-12-31T00:30:09.000Z	31. Dez.
 de-AT	date 17	2026-03-22T15:04:05.000Z	22. März
 de-AT	date 17	1999-12-31T00:30:09.000Z	31. Dezember
+de-AT	date 18	2026-03-22T15:04:05.000Z	So
+de-AT	date 18	1999-12-31T00:30:09.000Z	Fr
+de-AT	date 19	2026-03-22T15:04:05.000Z	Sonntag
+de-AT	date 19	1999-12-31T00:30:09.000Z	Freitag
+de-AT	date 20	2026-03-22T15:04:05.000Z	So., 22. März
+de-AT	date 20	1999-12-31T00:30:09.000Z	Fr., 31. Dez.
+de-AT	date 21	2026-03-22T15:04:05.000Z	Sonntag, 22. März
+de-AT	date 21	1999-12-31T00:30:09.000Z	Freitag, 31. Dezember
 de-AT	relative 0	0	vor 0 Sekunden
 de-AT	relative 0	-1	vor 1 Sekunde
 de-AT	relative 0	1	in 1 Sekunde
@@ -19253,6 +20013,14 @@ de-CH	date 16	2026-03-22T15:04:05.000Z	22. März
 de-CH	date 16	1999-12-31T00:30:09.000Z	31. Dez.
 de-CH	date 17	2026-03-22T15:04:05.000Z	22. März
 de-CH	date 17	1999-12-31T00:30:09.000Z	31. Dezember
+de-CH	date 18	2026-03-22T15:04:05.000Z	So
+de-CH	date 18	1999-12-31T00:30:09.000Z	Fr
+de-CH	date 19	2026-03-22T15:04:05.000Z	Sonntag
+de-CH	date 19	1999-12-31T00:30:09.000Z	Freitag
+de-CH	date 20	2026-03-22T15:04:05.000Z	So., 22. März
+de-CH	date 20	1999-12-31T00:30:09.000Z	Fr., 31. Dez.
+de-CH	date 21	2026-03-22T15:04:05.000Z	Sonntag, 22. März
+de-CH	date 21	1999-12-31T00:30:09.000Z	Freitag, 31. Dezember
 de-CH	relative 0	0	vor 0 Sekunden
 de-CH	relative 0	-1	vor 1 Sekunde
 de-CH	relative 0	1	in 1 Sekunde
@@ -19454,6 +20222,14 @@ it-CH	date 16	2026-03-22T15:04:05.000Z	22 mar
 it-CH	date 16	1999-12-31T00:30:09.000Z	31 dic
 it-CH	date 17	2026-03-22T15:04:05.000Z	22 marzo
 it-CH	date 17	1999-12-31T00:30:09.000Z	31 dicembre
+it-CH	date 18	2026-03-22T15:04:05.000Z	dom
+it-CH	date 18	1999-12-31T00:30:09.000Z	ven
+it-CH	date 19	2026-03-22T15:04:05.000Z	domenica
+it-CH	date 19	1999-12-31T00:30:09.000Z	venerdì
+it-CH	date 20	2026-03-22T15:04:05.000Z	dom 22 mar
+it-CH	date 20	1999-12-31T00:30:09.000Z	ven 31 dic
+it-CH	date 21	2026-03-22T15:04:05.000Z	domenica 22 marzo
+it-CH	date 21	1999-12-31T00:30:09.000Z	venerdì 31 dicembre
 it-CH	relative 0	0	0 secondi fa
 it-CH	relative 0	-1	1 secondo fa
 it-CH	relative 0	1	tra 1 secondo
@@ -19655,6 +20431,14 @@ nl-BE	date 16	2026-03-22T15:04:05.000Z	22 mrt
 nl-BE	date 16	1999-12-31T00:30:09.000Z	31 dec
 nl-BE	date 17	2026-03-22T15:04:05.000Z	22 maart
 nl-BE	date 17	1999-12-31T00:30:09.000Z	31 december
+nl-BE	date 18	2026-03-22T15:04:05.000Z	zo
+nl-BE	date 18	1999-12-31T00:30:09.000Z	vr
+nl-BE	date 19	2026-03-22T15:04:05.000Z	zondag
+nl-BE	date 19	1999-12-31T00:30:09.000Z	vrijdag
+nl-BE	date 20	2026-03-22T15:04:05.000Z	zo 22 mrt
+nl-BE	date 20	1999-12-31T00:30:09.000Z	vr 31 dec
+nl-BE	date 21	2026-03-22T15:04:05.000Z	zondag 22 maart
+nl-BE	date 21	1999-12-31T00:30:09.000Z	vrijdag 31 december
 nl-BE	relative 0	0	0 seconden geleden
 nl-BE	relative 0	-1	1 seconde geleden
 nl-BE	relative 0	1	over 1 seconde
@@ -19856,6 +20640,14 @@ pt-PT	date 16	2026-03-22T15:04:05.000Z	22/03
 pt-PT	date 16	1999-12-31T00:30:09.000Z	31/12
 pt-PT	date 17	2026-03-22T15:04:05.000Z	22 de março
 pt-PT	date 17	1999-12-31T00:30:09.000Z	31 de dezembro
+pt-PT	date 18	2026-03-22T15:04:05.000Z	domingo
+pt-PT	date 18	1999-12-31T00:30:09.000Z	sexta
+pt-PT	date 19	2026-03-22T15:04:05.000Z	domingo
+pt-PT	date 19	1999-12-31T00:30:09.000Z	sexta-feira
+pt-PT	date 20	2026-03-22T15:04:05.000Z	domingo, 22/03
+pt-PT	date 20	1999-12-31T00:30:09.000Z	sexta, 31/12
+pt-PT	date 21	2026-03-22T15:04:05.000Z	domingo, 22 de março
+pt-PT	date 21	1999-12-31T00:30:09.000Z	sexta-feira, 31 de dezembro
 pt-PT	relative 0	0	há 0 segundos
 pt-PT	relative 0	-1	há 1 segundo
 pt-PT	relative 0	1	dentro de 1 segundo
@@ -20057,6 +20849,14 @@ zh-Hant	date 16	2026-03-22T15:04:05.000Z	3月22日
 zh-Hant	date 16	1999-12-31T00:30:09.000Z	12月31日
 zh-Hant	date 17	2026-03-22T15:04:05.000Z	3月22日
 zh-Hant	date 17	1999-12-31T00:30:09.000Z	12月31日
+zh-Hant	date 18	2026-03-22T15:04:05.000Z	週日
+zh-Hant	date 18	1999-12-31T00:30:09.000Z	週五
+zh-Hant	date 19	2026-03-22T15:04:05.000Z	星期日
+zh-Hant	date 19	1999-12-31T00:30:09.000Z	星期五
+zh-Hant	date 20	2026-03-22T15:04:05.000Z	3月22日週日
+zh-Hant	date 20	1999-12-31T00:30:09.000Z	12月31日週五
+zh-Hant	date 21	2026-03-22T15:04:05.000Z	3月22日星期日
+zh-Hant	date 21	1999-12-31T00:30:09.000Z	12月31日星期五
 zh-Hant	relative 0	0	0 秒前
 zh-Hant	relative 0	-1	1 秒前
 zh-Hant	relative 0	1	1 秒後
@@ -20258,6 +21058,14 @@ zh-TW	date 16	2026-03-22T15:04:05.000Z	3月22日
 zh-TW	date 16	1999-12-31T00:30:09.000Z	12月31日
 zh-TW	date 17	2026-03-22T15:04:05.000Z	3月22日
 zh-TW	date 17	1999-12-31T00:30:09.000Z	12月31日
+zh-TW	date 18	2026-03-22T15:04:05.000Z	週日
+zh-TW	date 18	1999-12-31T00:30:09.000Z	週五
+zh-TW	date 19	2026-03-22T15:04:05.000Z	星期日
+zh-TW	date 19	1999-12-31T00:30:09.000Z	星期五
+zh-TW	date 20	2026-03-22T15:04:05.000Z	3月22日週日
+zh-TW	date 20	1999-12-31T00:30:09.000Z	12月31日週五
+zh-TW	date 21	2026-03-22T15:04:05.000Z	3月22日星期日
+zh-TW	date 21	1999-12-31T00:30:09.000Z	12月31日星期五
 zh-TW	relative 0	0	0 秒前
 zh-TW	relative 0	-1	1 秒前
 zh-TW	relative 0	1	1 秒後
@@ -20459,6 +21267,14 @@ zh-HK	date 16	2026-03-22T15:04:05.000Z	3月22日
 zh-HK	date 16	1999-12-31T00:30:09.000Z	12月31日
 zh-HK	date 17	2026-03-22T15:04:05.000Z	3月22日
 zh-HK	date 17	1999-12-31T00:30:09.000Z	12月31日
+zh-HK	date 18	2026-03-22T15:04:05.000Z	週日
+zh-HK	date 18	1999-12-31T00:30:09.000Z	週五
+zh-HK	date 19	2026-03-22T15:04:05.000Z	星期日
+zh-HK	date 19	1999-12-31T00:30:09.000Z	星期五
+zh-HK	date 20	2026-03-22T15:04:05.000Z	3月22日週日
+zh-HK	date 20	1999-12-31T00:30:09.000Z	12月31日週五
+zh-HK	date 21	2026-03-22T15:04:05.000Z	3月22日星期日
+zh-HK	date 21	1999-12-31T00:30:09.000Z	12月31日星期五
 zh-HK	relative 0	0	0 秒前
 zh-HK	relative 0	-1	1 秒前
 zh-HK	relative 0	1	1 秒後
@@ -20660,6 +21476,14 @@ sr-Latn	date 16	2026-03-22T15:04:05.000Z	22. mar
 sr-Latn	date 16	1999-12-31T00:30:09.000Z	31. dec
 sr-Latn	date 17	2026-03-22T15:04:05.000Z	22. mart
 sr-Latn	date 17	1999-12-31T00:30:09.000Z	31. decembar
+sr-Latn	date 18	2026-03-22T15:04:05.000Z	ned
+sr-Latn	date 18	1999-12-31T00:30:09.000Z	pet
+sr-Latn	date 19	2026-03-22T15:04:05.000Z	nedelja
+sr-Latn	date 19	1999-12-31T00:30:09.000Z	petak
+sr-Latn	date 20	2026-03-22T15:04:05.000Z	ned 22. mar
+sr-Latn	date 20	1999-12-31T00:30:09.000Z	pet 31. dec
+sr-Latn	date 21	2026-03-22T15:04:05.000Z	nedelja, 22. mart
+sr-Latn	date 21	1999-12-31T00:30:09.000Z	petak, 31. decembar
 sr-Latn	relative 0	0	pre 0 sekundi
 sr-Latn	relative 0	-1	pre 1 sekunde
 sr-Latn	relative 0	1	za 1 sekundu
@@ -20861,6 +21685,14 @@ ar-EG	date 16	2026-03-22T15:04:05.000Z	٢٢ مارس
 ar-EG	date 16	1999-12-31T00:30:09.000Z	٣١ ديسمبر
 ar-EG	date 17	2026-03-22T15:04:05.000Z	٢٢ مارس
 ar-EG	date 17	1999-12-31T00:30:09.000Z	٣١ ديسمبر
+ar-EG	date 18	2026-03-22T15:04:05.000Z	الأحد
+ar-EG	date 18	1999-12-31T00:30:09.000Z	الجمعة
+ar-EG	date 19	2026-03-22T15:04:05.000Z	الأحد
+ar-EG	date 19	1999-12-31T00:30:09.000Z	الجمعة
+ar-EG	date 20	2026-03-22T15:04:05.000Z	الأحد، ٢٢ مارس
+ar-EG	date 20	1999-12-31T00:30:09.000Z	الجمعة، ٣١ ديسمبر
+ar-EG	date 21	2026-03-22T15:04:05.000Z	الأحد، ٢٢ مارس
+ar-EG	date 21	1999-12-31T00:30:09.000Z	الجمعة، ٣١ ديسمبر
 ar-EG	relative 0	0	قبل ٠ ثانية
 ar-EG	relative 0	-1	قبل ثانية واحدة
 ar-EG	relative 0	1	خلال ثانية واحدة
@@ -21062,6 +21894,14 @@ ar-SA	date 16	2026-03-22T15:04:05.000Z	٢٢ مارس
 ar-SA	date 16	1999-12-31T00:30:09.000Z	٣١ ديسمبر
 ar-SA	date 17	2026-03-22T15:04:05.000Z	٢٢ مارس
 ar-SA	date 17	1999-12-31T00:30:09.000Z	٣١ ديسمبر
+ar-SA	date 18	2026-03-22T15:04:05.000Z	الأحد
+ar-SA	date 18	1999-12-31T00:30:09.000Z	الجمعة
+ar-SA	date 19	2026-03-22T15:04:05.000Z	الأحد
+ar-SA	date 19	1999-12-31T00:30:09.000Z	الجمعة
+ar-SA	date 20	2026-03-22T15:04:05.000Z	الأحد، ٢٢ مارس
+ar-SA	date 20	1999-12-31T00:30:09.000Z	الجمعة، ٣١ ديسمبر
+ar-SA	date 21	2026-03-22T15:04:05.000Z	الأحد، ٢٢ مارس
+ar-SA	date 21	1999-12-31T00:30:09.000Z	الجمعة، ٣١ ديسمبر
 ar-SA	relative 0	0	قبل ٠ ثانية
 ar-SA	relative 0	-1	قبل ثانية واحدة
 ar-SA	relative 0	1	خلال ثانية واحدة
@@ -21263,6 +22103,14 @@ ar-MA	date 16	2026-03-22T15:04:05.000Z	22 مارس
 ar-MA	date 16	1999-12-31T00:30:09.000Z	31 دجنبر
 ar-MA	date 17	2026-03-22T15:04:05.000Z	22 مارس
 ar-MA	date 17	1999-12-31T00:30:09.000Z	31 دجنبر
+ar-MA	date 18	2026-03-22T15:04:05.000Z	الأحد
+ar-MA	date 18	1999-12-31T00:30:09.000Z	الجمعة
+ar-MA	date 19	2026-03-22T15:04:05.000Z	الأحد
+ar-MA	date 19	1999-12-31T00:30:09.000Z	الجمعة
+ar-MA	date 20	2026-03-22T15:04:05.000Z	الأحد، 22 مارس
+ar-MA	date 20	1999-12-31T00:30:09.000Z	الجمعة، 31 دجنبر
+ar-MA	date 21	2026-03-22T15:04:05.000Z	الأحد، 22 مارس
+ar-MA	date 21	1999-12-31T00:30:09.000Z	الجمعة، 31 دجنبر
 ar-MA	relative 0	0	قبل 0 ثانية
 ar-MA	relative 0	-1	قبل ثانية واحدة
 ar-MA	relative 0	1	خلال ثانية واحدة
@@ -21464,6 +22312,14 @@ ms-SG	date 16	2026-03-22T15:04:05.000Z	22 Mac
 ms-SG	date 16	1999-12-31T00:30:09.000Z	31 Dis
 ms-SG	date 17	2026-03-22T15:04:05.000Z	22 Mac
 ms-SG	date 17	1999-12-31T00:30:09.000Z	31 Disember
+ms-SG	date 18	2026-03-22T15:04:05.000Z	Ahd
+ms-SG	date 18	1999-12-31T00:30:09.000Z	Jum
+ms-SG	date 19	2026-03-22T15:04:05.000Z	Ahad
+ms-SG	date 19	1999-12-31T00:30:09.000Z	Jumaat
+ms-SG	date 20	2026-03-22T15:04:05.000Z	Ahd, 22 Mac
+ms-SG	date 20	1999-12-31T00:30:09.000Z	Jum, 31 Dis
+ms-SG	date 21	2026-03-22T15:04:05.000Z	Ahad, 22 Mac
+ms-SG	date 21	1999-12-31T00:30:09.000Z	Jumaat, 31 Disember
 ms-SG	relative 0	0	0 saat lalu
 ms-SG	relative 0	-1	1 saat lalu
 ms-SG	relative 0	1	dalam 1 saat
@@ -21665,6 +22521,14 @@ sv-FI	date 16	2026-03-22T15:04:05.000Z	22 mars
 sv-FI	date 16	1999-12-31T00:30:09.000Z	31 dec.
 sv-FI	date 17	2026-03-22T15:04:05.000Z	22 mars
 sv-FI	date 17	1999-12-31T00:30:09.000Z	31 december
+sv-FI	date 18	2026-03-22T15:04:05.000Z	sön
+sv-FI	date 18	1999-12-31T00:30:09.000Z	fre
+sv-FI	date 19	2026-03-22T15:04:05.000Z	söndag
+sv-FI	date 19	1999-12-31T00:30:09.000Z	fredag
+sv-FI	date 20	2026-03-22T15:04:05.000Z	sön 22 mars
+sv-FI	date 20	1999-12-31T00:30:09.000Z	fre 31 dec.
+sv-FI	date 21	2026-03-22T15:04:05.000Z	söndag 22 mars
+sv-FI	date 21	1999-12-31T00:30:09.000Z	fredag 31 december
 sv-FI	relative 0	0	för 0 sekunder sedan
 sv-FI	relative 0	-1	för 1 sekund sedan
 sv-FI	relative 0	1	om 1 sekund
