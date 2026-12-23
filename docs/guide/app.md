@@ -5148,8 +5148,10 @@ at startup.
 The error page keeps the headers the failed response had (a request id, `Retry-After`,
 `WWW-Authenticate`, `Server-Timing`, `Allow`), so what a handler or a middleware said about a
 failure still reaches the client. The ones that described the old body (`Content-*`, `ETag`,
-`Last-Modified`) and `Cache-Control` are the error page's own, and a header the error page sets
-wins, except where the failure names `private` or `no-store`: in its `Cache-Control` or a [CDN caching
+`Last-Modified`) and `Cache-Control` are the error page's own. Every `Set-Cookie` of both goes out,
+the page's last, so where both set the same cookie a browser keeps the page's. Any other header the
+error page sets wins, except where the failure names `private` or `no-store`: in its
+`Cache-Control` or a [CDN caching
 header](#caching), on any line and however a cache could find it (`private="set-cookie"`, and a
 `private` beside `public`, included). Whoever wrote that said no shared cache may keep the failure,
 so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime

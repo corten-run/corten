@@ -5161,7 +5161,9 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// described its body or that Corten sets for the answer it sends (`Cache-Control`, its own
 /// `corten-` headers); a header `res` has already wins, but for `Vary`, whose names are added to
 /// its own (each one it does not name already, in any case), since what the failed answer varied
-/// on still decides this one. A failed answer that names `private` or `no-store`
+/// on still decides this one, and `Set-Cookie`, each of which is a cookie of its own: the failed
+/// answer's go before `res`'s, since a browser keeps the last of two for the same cookie. A failed
+/// answer that names `private` or `no-store`
 /// ([`crate::cache::kept_from_shared`]) makes `res` `private, no-cache`, whatever `res` says, with
 /// none of the caching headers a CDN reads first, its own or the failed answer's: whoever set it
 /// said no shared cache may keep the answer, a failure included. It is `private, no-store` where
@@ -5193,6 +5195,7 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
     }
     // Allocates only for a failure that varied on something.
     let vary: Vec<HeaderValue> = kept.get_all(header::VARY).iter().cloned().collect();
+    let mut cookies: Vec<HeaderValue> = Vec::new();
     let mut kept_name = None;
     // A name comes with its first value only; the values after it have `None`.
     for (key, value) in kept {
@@ -5216,6 +5219,10 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
                 || matches!(key.as_str(), "content-digest" | "repr-digest")
                 || key.as_str().starts_with("corten-");
             if !replaced {
+                if key == header::SET_COOKIE {
+                    cookies.extend(headers.get_all(&key).iter().cloned());
+                    headers.remove(&key);
+                }
                 if let Entry::Vacant(entry) = headers.entry(key) {
                     kept_name = Some(entry.insert_entry(value));
                 }
@@ -5223,6 +5230,9 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
         } else if let Some(entry) = &mut kept_name {
             entry.append(value);
         }
+    }
+    for cookie in cookies {
+        headers.append(header::SET_COOKIE, cookie);
     }
     // Each name once: a name the answer varies on already, on any of its lines, or earlier on the
     // same line, is not added again. A value that is not text is kept as it came: a cache is safer
