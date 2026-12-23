@@ -404,19 +404,13 @@ pub fn prefix() -> Option<String> {
 
 /// A JavaScript name as a Rust identifier: as is, raw for a Rust keyword, `a{i}` otherwise.
 fn rust_ident(name: &str, i: usize) -> Ident {
-    const KEYWORDS: &[&str] = &[
-        "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in",
-        "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "type", "unsafe",
-        "use", "where", "while", "yield", "macro", "box", "priv", "final", "override", "abstract", "become", "do", "typeof",
-        "unsized", "virtual", "try", "gen",
-    ];
     let plain = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !plain {
         Ident::new(&format!("a{i}"), Span::call_site())
     } else if matches!(name, "self" | "Self" | "super" | "crate" | "_") {
         Ident::new(&format!("{name}_"), Span::call_site())
-    } else if KEYWORDS.contains(&name) {
+    } else if crate::names::KEYWORDS.contains(&name) {
         Ident::new_raw(name, Span::call_site())
     } else {
         Ident::new(name, Span::call_site())

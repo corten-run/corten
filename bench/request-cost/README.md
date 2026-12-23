@@ -73,6 +73,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
+| `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -377,6 +380,14 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
+The three `error-page` cases count a page route's failure and the small error page the app draws in
+its place, in an app with one middleware. They differ in what the failure says of caching, which
+the page keeps: nothing, `private` in its own `Cache-Control`, or the mark another Corten app put
+on one visitor's failure. The last counts both apps' work. A middleware relays it because an app
+that relays in a route's handler takes the visitor the other app read for one its own route read,
+and marks the page itself. All three answers have the same status, body and `Cache-Control`, so a
+check of the answer does not show which way it was made.
+
 The eight head turnover cases also count accepting the connection and closing it. The client
 reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
 bytes are left for the server to discard. Each case adds one answer capture, three
@@ -488,7 +499,11 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
 
-Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
+Compiling the probe does not mean an older commit can answer every case. A commit whose routes
+cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
+configuration: a pull request's comparison has no figure for its three cases there, and a release
+comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
+as it was before those cases. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -698,7 +713,7 @@ unexplained difference fails. Other cases must give the same complete answer wit
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. A page that reads
-its `Caller` has a key of its own, checked against its own document. It reports
+its `Caller`, and an error page, has a key of its own, checked against its own document. It reports
 those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
 the build sent beyond the kit's own zstd of the same document, and the frame's

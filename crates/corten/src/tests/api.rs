@@ -1868,6 +1868,49 @@ async fn an_allowed_origin_may_call_the_api_from_the_browser_but_not_post_the_pa
     assert_eq!(res.headers()["content-type"], "application/problem+json");
 }
 
+/// A script on an allowed site reads where a new record is, when to try again, how to authenticate
+/// and a file's name: an answer to it that has one of those headers says a script may read it. One
+/// without them, and any answer to another site, says nothing; a header the app exposes stays so.
+#[tokio::test]
+async fn an_allowed_site_s_script_can_read_the_headers_an_answer_acts_through() {
+    async fn answer(headers: http::HeaderMap) -> crate::Result<Response> {
+        match headers.get("x-want").map_or("", |v| v.to_str().unwrap()) {
+            "made" => Ok((StatusCode::CREATED, [(header::LOCATION, "/api/items/7")], "made").into_response()),
+            "slow down" => Err(crate::Refused::too_many(Duration::from_secs(9)))?,
+            "sign in" => Err(crate::Refused::unauthorized(crate::Challenge::bearer("items")))?,
+            "own" => Ok((
+                [
+                    (header::LOCATION, "/api/items/7"),
+                    (header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-total"),
+                    (http::HeaderName::from_static("x-total"), "12"),
+                    (header::ETAG, "\"7\""),
+                ],
+                "own",
+            )
+                .into_response()),
+            _ => Ok("plain".into_response()),
+        }
+    }
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(answer))).allow_origin("https://partner.example"))
+        .router();
+    for (want, origin, status, exposed) in [
+        ("made", "https://partner.example", 201, &["location"][..]),
+        ("slow down", "https://partner.example", 429, &["retry-after"]),
+        ("sign in", "https://partner.example", 401, &["www-authenticate"]),
+        ("own", "https://partner.example", 200, &["x-total", "location"]),
+        ("plain", "https://partner.example", 200, &[]),
+        ("made", "https://evil.example", 201, &[]),
+    ] {
+        let req = Request::get("/api/slow").header("origin", origin).header("x-want", want).body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().as_u16(), status, "{want}");
+        let named: Vec<&str> =
+            res.headers().get_all("access-control-expose-headers").iter().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(named, exposed, "{want} for {origin}");
+    }
+}
+
 /// `Api::allow_origin` keeps an origin as a browser writes it in `Origin`, so one written with
 /// its default port still lets that site's writes and preflights through.
 #[tokio::test]
