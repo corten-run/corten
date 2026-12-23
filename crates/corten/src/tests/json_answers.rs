@@ -273,8 +273,11 @@ async fn a_json_body_that_does_not_parse_is_a_json_400() {
 #[cfg(feature = "json")]
 #[crate::routes(api = JsonFieldsRoot)]
 mod json_fields_api {
-    #[route("/fields", post = json_fields)]
+    #[route("/fields")]
     pub struct JsonFieldsRoot;
+
+    #[route("/fields/submit", post = json_fields)]
+    pub struct Fields;
 }
 
 #[cfg(feature = "json")]
@@ -292,7 +295,7 @@ async fn json_fields(crate::Json(_): crate::Json<JsonFieldsInput>) -> crate::Jso
 #[tokio::test]
 async fn a_json_body_422_names_the_wrong_top_level_field() {
     let router = App::new(Routes::new()).api(json_fields_api::api).router();
-    let req = Request::post("/api/fields")
+    let req = Request::post("/api/fields/submit")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"email":7}"#))
         .unwrap();
