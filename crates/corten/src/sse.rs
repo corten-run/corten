@@ -87,9 +87,10 @@ impl Parser {
             return Ok(());
         }
         if line.starts_with(':') {
-            return Ok(())
+            return Ok(());
         }
-        let (field, value) = line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
+        let (field, value) =
+            line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
         match field {
             "event" => self.name = value.to_owned(),
             "data" => {

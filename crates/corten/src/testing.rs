@@ -523,9 +523,9 @@ impl LiveStream {
             return LiveEvent::Ended;
         }
         let timeout = self.timeout;
-        let event = tokio::time::timeout(timeout, self.read()).await.unwrap_or_else(|_| {
-            panic!("a test's live stream .next() timed out after {timeout:?}")
-        });
+        let event = tokio::time::timeout(timeout, self.read())
+            .await
+            .unwrap_or_else(|_| panic!("a test's live stream .next() timed out after {timeout:?}"));
         if event.ended() {
             self.ended = true;
         }
@@ -534,25 +534,22 @@ impl LiveStream {
 
     async fn read(&mut self) -> LiveEvent {
         loop {
-            if let Some(event) = self.parser.push(&[]).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}")) {
+            if let Some(event) =
+                self.parser.push(&[]).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
+            {
                 return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
             }
             match self.body.next().await {
                 Some(Ok(bytes)) => {
-                    if let Some(event) = self
-                        .parser
-                        .push(&bytes)
-                        .unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
+                    if let Some(event) =
+                        self.parser.push(&bytes).unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"))
                     {
                         return LiveEvent::Event { id: event.id, event: event.name, text: event.data };
                     }
                 }
                 Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
                 None => {
-                    let event = self
-                        .parser
-                        .finish()
-                        .unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"));
+                    let event = self.parser.finish().unwrap_or_else(|error| panic!("a test's live stream is malformed: {error}"));
                     return event.map_or(LiveEvent::Ended, |event| LiveEvent::Event {
                         id: event.id,
                         event: event.name,
