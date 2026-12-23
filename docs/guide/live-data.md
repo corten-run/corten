@@ -4,9 +4,6 @@
 
 Corten has two ways to keep a page current, both over server-sent events.
 
-For testing a stream with the same client that posts its change, see [Testing an app's live
-response](app.md#testing-an-app).
-
 ## Fragments: `<corten-live>`
 
 For server-rendered parts that change (a status line, a notification count), stream views:
@@ -212,23 +209,19 @@ async fn room_live(
 # }
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
-#     use corten::http::{Body, Request};
-#     use http_body_util::BodyExt;
-#     use tower::ServiceExt;
+#     use corten::http::HeaderName;
 #     let sender = watch::Sender::new(vec!["Hello".to_string(), "Anyone?".to_string()]);
 #     let rooms = Rooms(Arc::new(HashMap::from([(1, sender)])));
-#     let app = App::new(url::router(rooms.clone())).test();
+#     let app = App::new(url::router(rooms)).test();
 #     assert!(app.get(&url::Room { id: 1 }).await.text().contains(r#"since="2""#));
 #     assert_eq!(app.get(&url::RoomLive { id: 2 }).await.status(), 404);
 #     for (last, sent) in [
 #         ("1", r#"<template id="messages" data-append><li>Anyone?</li></template>"#),
 #         ("9", r#"<ol id="messages"><li>Hello</li><li>Anyone?</li></ol>"#),
 #     ] {
-#         let ask = Request::get("/rooms/1/live").header("host", "localhost").header("last-event-id", last);
-#         let answer = App::new(url::router(rooms.clone())).router().oneshot(ask.body(Body::empty()).unwrap()).await.unwrap();
-#         let event = answer.into_body().frame().await.unwrap().unwrap().into_data().unwrap();
-#         let event = String::from_utf8(event.to_vec()).unwrap();
-#         assert!(event.contains(sent) && event.lines().any(|line| line.replace(' ', "") == "id:2"), "{event}");
+#         let ask = app.get(&url::RoomLive { id: 1 }).header(HeaderName::from_static("last-event-id"), last);
+#         let event = ask.stream().await.next().await.unwrap();
+#         assert_eq!((event.id(), event.text()), (Some("2"), sent));
 #     }
 # }
 ```
@@ -237,6 +230,9 @@ A stream's handler refuses as a page's does: return `corten::Result<LiveResponse
 `Error::not_found()` or a `Refused::forbidden()` is the answer instead of the stream. The element's
 `status` is then `closed` and it does not ask again, so give it something to show in that state
 ([Connection](#connection)).
+
+A test reads the stream with the client it posts with, an event at a time
+([Testing an app](app.md#testing-an-app)).
 
 ### The examples
 

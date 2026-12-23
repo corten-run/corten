@@ -1242,24 +1242,26 @@ What it sends is what the app's own pages send, typed the same way:
 The answer is read to its end: `status()`, `headers()`, `text()`, `bytes()`. No server sent it, so
 its headers are the app's alone: it has no `Content-Length`, which the server writes from the body
 (only a `HEAD`'s has one, from the router, or an answer whose handler set it), and its length is
-`bytes().len()`. A live stream is read with the same client, without a socket or a second app:
+`bytes().len()`. A live stream has no end, so a test reads one an event at a time, with the same
+client that sends the change it waits for:
 
 ```rust,ignore
-let mut live = app.get(&url::Updates).stream().await;
+let mut live = app.get(&url::RoomLive { id: 1 }).stream().await;
+app.post(&url::Room { id: 1 }).field(Say::FIELDS.text, "Hello").await;
 let event = live.next().await.expect("an event");
-assert_eq!(event.id(), Some("v7"));
-assert_eq!(event.name(), "patch");
-assert_eq!(event.text(), "<p id=\"price\">$7</p>");
+assert_eq!(event.id(), Some("1")); // the fragment's cursor
+assert!(event.text().contains("Hello"));
 ```
 
-`LiveStream::next` skips heartbeat comments, joins multiline data, and waits five seconds by
-default for each event; change that limit with `.timeout(duration)`. It returns `None` at a clean
-end, while a timeout, malformed data, or body error panics with its cause. The timeout follows
-Tokio's clock, so `#[tokio::test(start_paused = true)]` reaches it without waiting on the wall clock.
-Dropping the reader closes the response body like a browser leaving the page, and `.header(..)` can
-send `Last-Event-ID` when reconnecting.
+`next()` waits five seconds for an event, or what `.timeout(duration)` says, and gives `None` when
+the stream ended. One that times out, breaks or is not an event stream fails the test and says why.
+The wait follows Tokio's clock, so under `#[tokio::test(start_paused = true)]` it takes no time.
+An event's `name()` is its type, and `json()` reads data that is JSON. Dropping `live` closes the
+stream, as leaving the page does. To connect again as a browser does, send the last id:
+`.header(HeaderName::from_static("last-event-id"), "1")`.
 
-The test client starts none of the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+The test client starts none of the app's tasks, so a test of a task runs its function itself with
+`Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
 `Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
 `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
