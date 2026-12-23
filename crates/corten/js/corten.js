@@ -3121,9 +3121,46 @@ const sourceIn = (event, selector) => event.sourceElement instanceof Element && 
 // The focused link in `<main>` each history entry was left by, by its place among the links there
 // and its address, not the node or its detached page. A replacement history entry (even one with
 // the same key) does not inherit the old entry's link. Back or forward to the entry uses it once.
-/** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
-const followed = new WeakMap();
+// Kept by the entries' ids in the tab's session storage, which outlives the document: a page left
+// before its `load` is loaded in full on the way back (#3613), as is one of another shell. In this
+// document alone where storage is refused (a sandboxed frame).
+/** @typedef {{ nth: number, href: string }} FollowedLink */
+const FOLLOWED = "corten-followed";
+/** @type {[id: string, link: FollowedLink][]} */
+let followed = [];
+/**
+ * The link `entry` was left by, which is no longer kept; `by` is kept for it instead.
+ * @param {NavigationHistoryEntry} entry @param {FollowedLink} [by]
+ */
+function takeFollowed(entry, by) {
+  /** @type {FollowedLink | undefined} */
+  let was;
+  try {
+    // Another document of this tab may have written it since.
+    const kept = JSON.parse(sessionStorage.getItem(FOLLOWED) ?? "[]");
+    if (Array.isArray(kept)) followed = kept;
+  } catch {}
+  followed = followed.filter((one) => one?.[0] !== entry.id || void (was = one[1]));
+  // A tab's history holds 50 to 100 entries; the rest is room for links left by entries it dropped.
+  if (by) followed = [...followed.slice(-199), [entry.id, by]];
+  try {
+    if (was || by) sessionStorage.setItem(FOLLOWED, JSON.stringify(followed));
+  } catch {}
+  return was;
+}
+/**
+ * Focuses the link `entry` was left by, once its page is shown again: a different result in the
+ * same slot must not receive focus, nor does the link once something else has it.
+ * @param {NavigationHistoryEntry} entry @param {FollowedLink | undefined} saved
+ */
+function focusFollowed(entry, saved) {
+  if (!saved || entry.key !== drawnFor || document.activeElement !== document.body) return;
+  const link = pageLinks()[saved.nth];
+  if (link instanceof HTMLAnchorElement && link.href === saved.href) focusOn(link);
+}
 const pageLinks = () => document.querySelectorAll("main a[href]");
+/** Keeps the link this page is left by, for a navigation the browser loads itself. @type {(() => void) | false | null | undefined} */
+let leave;
 // Where each history entry's own page was scrolled as the entry was left. Firefox's own `scroll()`
 // goes back to where the page after it left it (a shorter one clamps it), and Chromium's leaves a
 // page where the user had scrolled the one after it.
@@ -3145,6 +3182,19 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     posts(event) ||
     event.navigationType === "reload" ||
     sourceIn(event, "[data-reload]");
+  const entry = navigation?.currentEntry;
+  // The focused link this page is left by, while the page is the entry's own.
+  const link = startedBy(event);
+  const by = link instanceof HTMLAnchorElement && link === document.activeElement && entry?.key === drawnFor
+    ? { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href }
+    : undefined;
+  // One the browser loads itself keeps it as the document goes (`pagehide`). WebKit fires none for
+  // a page left before its `load`, so that one is kept at once. Another navigation from here means
+  // the page was not left (a `204`, a prompt the user cancelled), which not every browser reports
+  // as an abort: what was kept for it is dropped.
+  if (leave && entry) takeFollowed(entry);
+  leave = skip && entry && event.navigationType === "push" && !event.destination.sameDocument && event.downloadRequest === null && (() => takeFollowed(entry, by));
+  if (leave && !loaded) leave();
   if (skip) return;
   const url = new URL(event.destination.url);
   const again = event.info?.[READ_AGAIN];
@@ -3178,16 +3228,11 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // change): the page changes under the user, who stays where they were reading, on the control
   // they used. Kept across a redirect the server answers with.
   const place = again || sourceIn(event, "[data-keep-place]") ? placeOf(document.activeElement) : event.info?.[KEEP_PLACE];
-  const entry = navigation?.currentEntry;
   if (entry && event.navigationType === "push") {
     // Kept once the page is left, when the address changes (a handler runs only then): a link
     // given up before it (back, another link) leaves the entry's link as it was. The runtime's own
     // navigation in a link's place (a `corten-location`) carries the link.
-    const link = startedBy(event);
-    const left = place === undefined && link instanceof HTMLAnchorElement && link === document.activeElement && entry.key === drawnFor
-      ? { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href }
-      : undefined;
-    event.intercept({ handler: async () => void (left ? followed.set(entry, left) : followed.delete(entry)) });
+    event.intercept({ handler: async () => void takeFollowed(entry, place === undefined ? by : undefined) });
   }
   if (place === undefined) {
     // Back or forward: once the page is drawn and its current links are in view, it goes to where
@@ -3195,9 +3240,9 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     // navigation ends, so its `finished` sees the page as it stays. The browser's own `scroll()`
     // does it for an entry left before this document loaded, and for one the page's code keeps the
     // scroll of (`history.scrollRestoration`). A page loaded in full instead is the browser's own
-    // load to restore. A different result in the same slot must not receive focus, nor does one
-    // once anything took focus since back or forward began (the user in the page still shown, the
-    // page's own code), even an element the swap removed.
+    // load to restore, and that document's to focus the link of. No link takes focus once anything
+    // took it since back or forward began (the user in the page still shown, the page's own code),
+    // even an element the swap removed.
     if (event.navigationType === "traverse") {
       let moved = false;
       const move = () => (moved = true);
@@ -3211,12 +3256,9 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
         const left = back && places.get(back);
         if (left && history.scrollRestoration === "auto") scrollTo({ left: left[0], top: left[1], behavior: "instant" });
         else event.scroll();
-        const saved = back && followed.get(back);
-        if (!saved || event.signal.aborted) return;
-        followed.delete(back);
-        if (moved || back.key !== drawnFor || document.activeElement !== document.body) return;
-        const link = pageLinks()[saved.nth];
-        if (link instanceof HTMLAnchorElement && link.href === saved.href) focusOn(link);
+        if (!back || event.signal.aborted) return;
+        const saved = takeFollowed(back);
+        if (!moved) focusFollowed(back, saved);
       } });
       return;
     }
@@ -3632,7 +3674,10 @@ function reload(notice = null) {
   }
   location.reload();
 }
-if (FULL && ALONE) addEventListener("pagehide", () => (left += 1));
+if (FULL && ALONE) addEventListener("pagehide", () => {
+  left += 1;
+  if (leave) leave();
+});
 
 /**
  * The pending submit of each `data-patch` form. The same submit again while it is pending (a
@@ -4110,6 +4155,20 @@ if (ALONE) try {
   }
 } catch {
   // No session storage, or not what reload wrote: nothing to say.
+}
+
+// Back or forward to a page the browser loaded again: the link it was left by takes focus once the
+// page's modules are in and their `on:connect` handlers ran. So does a reload's, since the runtime
+// reloads a page of another shell that back or forward asked for. A page kept whole (the
+// back/forward cache) has its focus already.
+if (FULL && ALONE && navigation?.currentEntry) {
+  const entry = navigation.currentEntry;
+  const saved = takeFollowed(entry);
+  if (saved) ready.then(() => setTimeout(() => focusFollowed(entry, saved)));
+  addEventListener("pageshow", ({ persisted }) => {
+    const back = navigation?.currentEntry;
+    if (persisted && back) takeFollowed(back), (leave = null);
+  });
 }
 
 // Under `corten dev` the server sends the time it started; after a restart (a rebuild) the stream

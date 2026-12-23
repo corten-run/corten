@@ -27,6 +27,65 @@ render of that component reserves that size once (a 1-byte render right after a 
 | `<Card title="x" compact>children</Card>` | a component: a struct with those fields (`compact` is `true`), children in `children` |
 | `<>...</>`, `<!DOCTYPE html>`, `<input>` | fragments, the doctype, void elements without a closing tag |
 
+## What markup takes and what it borrows
+
+The view `html!` makes is a closure that runs when the page is drawn. Like any `move` closure it
+takes each local it names, the one in `{&name}` too. A local that is already a reference is copied,
+so the original stays usable. Most errors the compiler gives about an `html!` come from this, and
+they say "closure".
+
+One kind of `html!` is different: one that is a single component, `html! { <Card text={&text} /> }`.
+Its props are evaluated where the `html!` is written, so `&text` there is an ordinary borrow of a
+local. The markup inside the component, its children, is still a closure.
+
+| The compiler says | What to write |
+|---|---|
+| "borrow of moved value: `said`", "variable moved due to use in closure" (E0382) | The markup took `said` and a later line uses it. Make a reference before the `html!`, `let said = &said;`, and both use that. |
+| "cannot move out of `found` because it is borrowed", "move occurs due to use in closure" (E0505) | The markup names `found` and also something borrowed from it. Put `let found = &found;` before the line that borrows. |
+| "cannot return value referencing local variable `text`", "cannot return value referencing temporary value" (E0515). With no lifetime in the return type (`-> impl Render`): "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
+| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function hands two borrowed arguments to one component. Give both one named lifetime: `fn page<'a>(req: &'a Req, board: &'a Board) -> impl Document + 'a`. |
+| "use of moved value", "does not implement the `Copy` trait" (E0382), for a route | A route is used up by the first component it is given to. Add `#[derive(Clone, Copy)]` to the route's struct. |
+
+```rust,edition2024
+use corten::prelude::*;
+
+struct Board { name: String, cards: Vec<String> }
+
+// `Layout` is given both `req` and the board's name, so both arguments are `'a`.
+fn board_page<'a>(req: &'a Req, board: &'a Board) -> impl Document + 'a {
+    html! {
+        <Layout req={req} title={&board.name}>
+            let count = format!("{} cards", board.cards.len()); // the view owns it
+            <p>{&count}</p>
+            for card in &board.cards { <p>{card}</p> }
+        </Layout>
+    }
+}
+
+async fn rename(req: Req, Form(form): Form<Rename>) -> HtmlResult {
+    let said = format!("Renamed to {}.", form.name);
+    let said = &said; // the markup takes the reference, and the redirect still has one
+    let note = html! { <p id={NoteId}>{said}</p> };
+    req.patch_or(note, || async { req.redirect_with_notice(&url::Home, said) }).await
+}
+# #[derive(Fields)] struct Rename { name: String }
+# #[derive(Id)] struct NoteId;
+# #[corten::routes] mod url { #[route("/", get = home, post = rename)] pub struct Home; }
+# async fn home(req: Req) -> HtmlResult {
+#     let board = Board { name: "Home".into(), cards: vec![] };
+#     req.page(board_page(&req, &board))
+# }
+# #[component]
+# fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang={req.lang()}><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# let _ = App::new(url::router()).router();
+```
+
+What a view given to a prop owns or borrows is [below](#components-and-what-they-hold).
+
+## Markup that does not compile
+
 An emitted HTML attribute name is written once per element, case-insensitively:
 `name="a" NAME={b}` does not compile, even when one value might be absent. Combine values in one
 expression instead.
@@ -147,6 +206,8 @@ namespace needs to be established. These are local checks at tag boundaries, not
 tree construction or a proof about every fragment insertion mode. They do not check
 insertion modes such as table foster parenting (a `<div>` straight in a `<table>`), or a
 `<table>` in a `<p>` (which closes the paragraph only outside quirks mode).
+
+## Components
 
 `#[component]` turns a function into a props struct and a `Render` impl, so the same
 component renders inside a page and on its own as a patch, and the two cannot drift. A view owns
@@ -436,6 +497,31 @@ error page for a failure the request is at fault for does; one for a failure tha
 starts none, so it draws nothing there. On a `Public` or JSON route it changes nothing, as no read
 is started for one.
 
+On a `Public` page the count is read by the browser after the page, so the page stays the same for
+everyone. Give the count a route of its own that says `patches`, and have the layout draw an element
+that asks for it:
+
+```rust,ignore
+// The layout, in place of `later::<CartCount>()`:
+<a href={url::Cart}>"Cart"<span id={CartCountId}>{ReadAgain::now(url::CartCount)}</span></a>
+
+// The routes module: #[route("/cart/count", get = cart_count, patches)] pub struct CartCount;
+async fn cart_count(req: Req, State(shop): State<Shop>, shopper: Option<Caller<Shopper>>) -> HtmlResult<Patches> {
+    let count = match shopper { Some(Caller(shopper)) => shop.count(&shopper).await?, None => 0 };
+    req.patch_or(CartBadge { count }, || async { req.redirect(&url::Cart) }).await
+}
+```
+
+The route `ReadAgain::now` reads is often the page's own, for a slow part of that page. The count is
+in the layout, on every page, so it has a route of its own.
+
+`CartBadge` is a component whose root element has the id `CartCountId`. The caller is an `Option`,
+since a refused `Caller` would send a visitor who has none to sign in. Give the cart's cookie the
+path the cart is at (`SetCookie::new(..).path(&url::Cart.href())`), with the count's route under it.
+The browser then asks for the shared pages without a cookie. A request that carries a cookie is
+answered `private`, so with the default `Path=/` a CDN would stop serving those pages to everyone who
+has something in the cart ([caching](app.md#caching)).
+
 A value both the page and the layout use (who is signed in, which the page greets by name) stays
 a prop the handler passes. A read the page itself needs and wants started early is a
 `corten::Ahead`, `Ahead::start(read)` in an extractor and awaited where it is used; `Mode::of`
@@ -705,6 +791,8 @@ Structured data for search engines is a head tag too: `head={JsonLd { value: &pr
 `\u003c`, so a description that says `</script>` cannot end it. An expression written inside
 `<script>` in `html!` does not compile, because it would be escaped as HTML.
 
+## Components and what they hold
+
 `html!` that is one component evaluates the props where the markup is,
 so `req={&req}` borrows the handler's `req`. The view holds the props and the
 [scope in which it was built](scripts.md#components-and-their-roots). Return a view as
@@ -756,6 +844,7 @@ The strings that usually drift between files are Rust types, checked when the ap
 #[route("/items/{id}")]
 pub struct ItemRoute<'a> { pub id: &'a str, pub tab: Option<&'a str> }   // tab is a query parameter
 
+// The paths start at the crate's root, beside `Cargo.toml`, wherever this file is.
 corten::i18n::messages! {
     pub struct Msg { "en" => "locales/en.json", "fr" => "locales/fr.json" }
 }
@@ -830,7 +919,8 @@ attribute (`data-tab={tab}`), and an `Option` of it leaves the attribute out whe
 
 A component several pages draw (a filter and sortable table that two screens share) takes where
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
-place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`. A
+place on a page, `route.at(Id)`), written straight into `action={action}` with no `String` (`Href`
+is `corten::Href`, not in the prelude). A
 value that is one of several routes (an app's screens, the links a shared list makes, one per
 column) is an enum whose variants each hold one, `#[derive(Href)] enum Screen<'a> {
 Inventory(url::Inventory), PullSheet(url::PullSheet<'a>) }`, written as `href={screen}`, and the
@@ -838,7 +928,8 @@ page passes a function that builds it, `link: &'a dyn Fn(SortBy) -> SheetLink<'a
 variant does not compile (it has no URL), and neither does text where a `&dyn Href` goes. When
 one enum of every page's route would tie together modules that should stay apart (the pages that
 draw a shared list live in separate features), the function returns a boxed link instead,
-`link: &'a dyn Fn(SortBy) -> Box<dyn Href + 'a>`, and `href={link(by)}` takes the box as it is. A
+`link: &'a dyn Fn(SortBy) -> Box<dyn Href + 'h>`, and `href={link(by)}` takes the box as it is (`'h`,
+a second lifetime of the component, lets the routes borrow from the page's data). A
 part of each row the page decides (a detail one screen shows) is a function the same way,
 `detail: &'a dyn Fn(&Item) -> Box<dyn Render + 'a>`, drawn as `{detail(item)}`.
 

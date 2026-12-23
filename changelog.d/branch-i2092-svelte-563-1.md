@@ -1,0 +1,1 @@
+- The [Client Heavy benchmark](https://github.com/corten-run/corten/issues/2092) now builds Svelte 5.63.0.
