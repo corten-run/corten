@@ -1879,7 +1879,11 @@ async fn an_inner_app_reads_the_outer_address_until_its_own_route_is_matched() {
     for (to, status, middleware) in [("/t/red", StatusCode::OK, "red"), ("/nope", StatusCode::NOT_FOUND, "blue")] {
         let (got, headers, body) = guarded(&router, "GET", "/t/blue/kept", Some("ada"), &[("to", to)]).await;
         assert_eq!(got, status, "{to}: {body}");
-        assert_eq!((&headers["x-layer"], &headers["x-middleware"]), (&"blue".parse().unwrap(), &middleware.parse().unwrap()), "{to}");
+        assert_eq!(
+            (&headers["x-layer"], &headers["x-middleware"]),
+            (&"blue".parse().unwrap(), &middleware.parse().unwrap()),
+            "{to}"
+        );
     }
 }
 

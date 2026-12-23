@@ -4004,7 +4004,8 @@ where
             )));
         };
         // As the app writes it: the router matches a route without the text after its parameters.
-        let route = shared.text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
+        let route =
+            shared.text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
         let Some(own) = matched.under(R::WRITTEN, route) else {
             return Err(crate::Refused::misplaced(format!(
                 "Params::of reads the parameters of {:?} on the route {route:?}, which is not under it: a caller found by an address is for the routes that start with it",
