@@ -720,6 +720,20 @@ test("each idle feed waits after writing, reads FIN and closes before descriptor
   await assert.rejects(checkFeedClose([...head, notify, write(), park, wake, park, wake, park, wake, eof, close], 37, 1), /idle feed/);
   // Every connection has the same choice, even when one without the wake takes the wake's turns.
   await assert.rejects(checkFeedClose([...good, ...head, write(), park, wake, park, wake, eof, close], 37, 2), /idle feed/);
+  // A wake that finishes on a later line is matched to its own call, and nothing runs in between.
+  const parked = notify.replace("[sync] --> Success(8)", "--> [async] ...");
+  const finished = "SYSCALL[7,1](1) ... [async] --> Success(0x8)";
+  const later = (/** @type {string[]} */ ...rows) => [...head, parked, ...rows, write(), park, wake, park, wake, eof, close];
+  await checkFeedClose(later(finished), 37, 1);
+  for (const rows of [[], [finished.replace("(1)", "(999)")], [finished.replace("7,1", "7,2")], [finished.replace("0x8", "0x4")]]) {
+    await assert.rejects(checkFeedClose(later(...rows), 37, 1), /idle feed/);
+  }
+  // A second write that is not the answer's fails, whichever call makes it.
+  for (const extra of ["sys_writev ( 8, 0x123, 1 )", "sys_sendto ( 8, 0x123, 8, 0, 0x0, 0 )", "sys_sendmsg ( 8, 0x123, 0 )"]) {
+    const row = `SYSCALL[7,1](20) ${extra} [sync] --> Success(8)`;
+    await assert.rejects(checkFeedClose([...head, row, write(), park, wake, eof, close], 37, 1), /idle feed/);
+    await assert.rejects(checkFeedClose([...head, notify, row, write(), park, wake, park, wake, eof, close], 37, 1), /idle feed/);
+  }
   // The wake is the whole eight bytes, to a descriptor that is not the reactor, listener or socket.
   const listener = /** @type {RegExpExecArray} */ (/accept4? *\( *(\d+)/.exec(accept))[1];
   for (const bad of [notify.replace(", 8 )", ", 4 )").replace("(8)", "(4)"), notify.replace("0x123, 8 )", "0x123, 4 )"),

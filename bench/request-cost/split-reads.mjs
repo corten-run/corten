@@ -70,7 +70,7 @@ function socketReads(onAccept, closing) {
   };
 }
 
-/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: true, invalid?: true, eof?: true, closed?: true}} CloseRead */
+/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: string, invalid?: true, eof?: true, closed?: true}} CloseRead */
 
 /** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result @param {boolean} [parked] */
 function closeRead(close, asked, ok, result, parked) {
@@ -138,7 +138,7 @@ function feedTrace(requestBytes) {
     close = {};
   }, {
     wrote(bytes) {
-      if (!bytes || received !== requestBytes || written) fail();
+      if (!bytes || received !== requestBytes || written || close.wakePending) fail();
       const wakeWrite = close.wakeWrite === true;
       const turnsForWake = wakeWrite ? 2 : 1;
       if (expectedTurns === undefined) expectedTurns = turnsForWake;
@@ -170,19 +170,21 @@ function feedTrace(requestBytes) {
       const bytes = read(line);
       received += bytes;
       if (close.wakePending) {
-        if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
-        close.wakePending = undefined;
+        if (line.startsWith(close.wakePending + " ") && /-->/.test(line)) {
+          if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
+          close.wakePending = undefined;
+        } else if (/^SYSCALL\[\d+,1\]\(\d+\) sys_/.test(line)) fail(); // The thread went on without its result.
       }
       const polled = /^SYSCALL\[\d+,1\]\(\d+\) sys_epoll_p?wait\s*\(\s*(\d+)\s*,/.exec(line);
       if (polled) reactor = Number(polled[1]);
       // Besides the answer, the one write a feed may make is the whole eventfd wake.
-      const wake = /^SYSCALL\[\d+,1\]\(\d+\) sys_write\s*\(\s*(\d+)\s*,\s*[^,]+\s*,\s*(\d+)\s*\)/.exec(line);
-      if (wake && Number(wake[1]) !== socket && accepted && received === requestBytes) {
-        const fd = Number(wake[1]);
-        if (written || close.wakeWrite || wake[2] !== "8" || fd === listener || fd === reactor || (wakeFd && wakeFd !== fd)) fail();
+      const wake = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(writev?|sendto|sendmsg)\s*\(\s*(\d+)\s*,(?:\s*[^,]+\s*,\s*(\d+)\s*\))?/.exec(line);
+      if (wake && Number(wake[3]) !== socket && accepted && received === requestBytes) {
+        const fd = Number(wake[3]);
+        if (written || close.wakeWrite || wake[2] !== "write" || wake[4] !== "8" || fd === listener || fd === reactor || (wakeFd && wakeFd !== fd)) fail();
         wakeFd = fd;
         close.wakeWrite = true;
-        if (/--> \[async\]/.test(line)) close.wakePending = true;
+        if (/--> \[async\]/.test(line)) close.wakePending = wake[1];
         else if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
       }
       const pending = close.poll;
