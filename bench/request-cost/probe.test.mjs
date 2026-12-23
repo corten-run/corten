@@ -718,6 +718,17 @@ test("each idle feed waits after writing, reads FIN and closes before descriptor
   await assert.rejects(checkFeedClose([...head, notify, write(), park, wake, eof, close], 37, 1), /idle feed/);
   await assert.rejects(checkFeedClose([...head, notify.replace("Success(8)", "Failure(0x5)"), write(), park, wake, eof, close], 37, 1), /idle feed/);
   await assert.rejects(checkFeedClose([...head, notify, write(), park, wake, park, wake, park, wake, eof, close], 37, 1), /idle feed/);
+  // Every connection has the same choice, even when one without the wake takes the wake's turns.
+  await assert.rejects(checkFeedClose([...good, ...head, write(), park, wake, park, wake, eof, close], 37, 2), /idle feed/);
+  // The wake is the whole eight bytes, to a descriptor that is not the reactor, listener or socket.
+  const listener = /** @type {RegExpExecArray} */ (/accept4? *\( *(\d+)/.exec(accept))[1];
+  for (const bad of [notify.replace(", 8 )", ", 4 )").replace("(8)", "(4)"), notify.replace("0x123, 8 )", "0x123, 4 )"),
+    notify.replace("( 8", "( 3"), notify.replace("( 8", "( " + listener), notify.replace("( 8", "( 4")]) {
+    assert.notEqual(bad, notify);
+    for (const turns of [[park, wake], [park, wake, park, wake]]) {
+      await assert.rejects(checkFeedClose([...head, bad, write(), ...turns, eof, close], 37, 1), /idle feed/);
+    }
+  }
   for (const bad of [good.slice(0, -1), [accept, ...good.slice(6)], [...head, park, wake, write(), eof, close],
     [...waiting, eof, wake, close], [...waiting, wake, blocked, eof, close],
     [...waiting, wake, eof, write(), close], [...waiting, wake, accept, eof, close],
