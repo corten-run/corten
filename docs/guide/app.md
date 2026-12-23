@@ -4754,7 +4754,9 @@ async fn sign_in() -> &'static str {
 2. The route matched must start with `R`'s path, whole segments with the same parameter names:
    `/t/{team}/board/{id}` is under `/t/{team}`, and `/team/{team}` and `/t/{slug}` are not. On a
    route that is not under it, the caller is the app's mistake: a 500 with the reason in the log,
-   for `Option<Caller<Member>>` too. A test that sends each route once finds it.
+   for `Option<Caller<Member>>` too. So it is, on every route, for an `R` with a query field that a
+   request must send (only the path is read, so give `R` none, or optional ones), and on a request
+   whose `Signal` an extractor or a middleware took out. A test that sends each route once finds it.
 3. A value that does not parse as its parameter's type (`/orgs/seven` for a `u32`) is
    `Refused::not_found()`: it names no record.
 4. Read the address this way and not from `parts.uri`, which a middleware may have changed. The
@@ -4765,7 +4767,10 @@ async fn sign_in() -> &'static str {
    by its team and its id, so that `/t/red/board/7` never shows another team's board 7.
 6. The error page's `Option<Caller<Member>>` is the member the handler or a middleware found, and
    `None` when neither looked.
-7. An area's prefix is a plain path with no parameters, so a team's routes are a module with
+7. A page whose layout shows the team takes `Caller<Member>` in its handler, and `Member` holds the
+   team: a navigation keeps the layout that is on the page unless the handler's caller differs, so
+   if only the layout read the caller, going to another team would leave the old one in the header.
+8. An area's prefix is a plain path with no parameters, so a team's routes are a module with
    `caller = Member`, as here, and not an area of their own.
 
 [examples/auction-room](../../examples/auction-room) refuses each way: its `Identify` sends someone

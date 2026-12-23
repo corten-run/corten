@@ -291,7 +291,7 @@ Every failure under the prefix is an RFC 9457 Problem Details document (`applica
 `{"title","status","detail"}`) whatever the client accepts;
 a 4xx message is sent, so write it for the client. Validation is `Errors` as the error. There
 is no document; a handler that needs to know who calls takes a `Caller` (an API key's partner
-type), and a refusal is a JSON 401 or 403. An API that must answer in another protocol's error
+type), and a refusal is a JSON 401, 403 or 404. An API that must answer in another protocol's error
 shape sets `.errors(|status, message| MyError { .. })` (a `ToJson`) on it, so keep key checks in
 `Identify` rather than in handlers. Do not add an API route for a screen: a native client reads the page with
 `req.screen`.
@@ -421,8 +421,8 @@ caller = Reviewer)]`, passed in one call, `.area(|area| reviews::area(orders::ar
 never pick the permission from the path in `identify`. A caller that depends on a team or tenant in
 the address (`Member` of `/t/{team}`) reads it typed in its `identify`,
 `let Params(at) = Params::<url::Team<'_>>::of(parts)?;`, on `/t/{team}` and every route under it
-(another route is a logged 500), never from `parts.uri`; it answers a team that is not theirs and a
-missing one from one query, both `Err(Refused::not_found())`, a 404. A check that needs the record (only its
+(another route, or a `Team` with a required query field, is a logged 500), never from `parts.uri`;
+it answers a team that is not theirs and a missing one from one query, both `Err(Refused::not_found())`, a 404. A check that needs the record (only its
 author may edit it) stays in the handler as `Err(Refused::forbidden())?`, answered as an
 extractor's refusal (never `Error::status(StatusCode::FORBIDDEN)` for it, which is a failure that
 may be the app's own and draws the error page without the layout's reads). Signing in

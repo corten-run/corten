@@ -2570,12 +2570,15 @@ rules something out.
     refuses (sign in, 401, 403, 404, 429, 503), and a routes module's `caller = T` holds every
     handler in it to that at compile time, so a route added later is covered. The lookup runs only
     when a handler or middleware reads it, once per request, and reading it makes the answer
-    private. A caller may depend on a part of the address that every route of a module starts with (a member of the team in
-    `/t/{team}`): its `Identify` reads that part with `Params::<R>::of(parts)`, `R` being any route
-    struct with that path. It is compared with the matched route's path as both are written, by whole
-    segments and parameter names, and its values are those the router matched, so it never reads
-    another parameter's value or a URL a middleware rewrote. A route not under `R` is a logged 500,
-    the app's mistake, and a value that does not parse is a 404, as one that names no record is.
+    private. A caller may depend on a part of the address that every route of a module starts with
+    (a member of the team in `/t/{team}`): its `Identify` reads that part with
+    `Params::<R>::of(parts)`, `R` being any route struct with that path. It is compared with the
+    matched route's path as both are written, by whole segments and parameter names, and its values
+    are those the router matched, so it never reads another parameter's value or a URL a middleware
+    rewrote. A route not under `R` is a logged 500, the app's mistake, and so are an `R` with a
+    required query field, since only the path is read, and a request whose `Signal` the app took
+    out: a lookup would then be kept with the request, which a handler may hand to another app at
+    another address. A value that does not parse is a 404, as one that names no record is.
     `Refused::not_found` is that 404: the answer `Error::not_found` is, so a lookup can refuse a
     private team as it refuses a missing one. What is left of a refusal in it (it is never shared,
     whatever a middleware says for a shared cache, and its page has the key of a refused caller) is
@@ -2584,8 +2587,8 @@ rules something out.
     `Identify`, checked against every route of a module, which every caller type would name to serve
     the few that read an address, and which would not see a middleware's or an unlisted route's read;
     and a 400 for a value that does not parse, which would tell a team's name from what cannot be
-    one. The first value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
-    second value moves both into a list. A 401 from
+    one. The first value a request keeps on its `Signal` is inline (in practice, a route's one
+    caller lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
@@ -2710,8 +2713,9 @@ rules something out.
 
     Last checked: 2026-12-23, the tests of the address read and the refused 404
     (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
-    `crates/corten/src/agent.rs`) at `f8f9d8cc4d`; 2026-12-20, the inline-first `Kept` concurrency
-    test, `Inner` size measurements
+    `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
+    with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`
+    concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
     callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
     that hold `caller = T`
