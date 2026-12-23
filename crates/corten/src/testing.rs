@@ -1069,7 +1069,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
         let app = event_client(
-            ["\xef\xbb\xbf: heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\nid: cursor-8\ndata: next\n\n", "data: cleared\n\nid:\ndata: no cursor\n\n"]
+            ["\u{feff}: heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\nid: cursor-8\ndata: next\n\n", "data: cleared\n\nid:\ndata: no cursor\n\n"]
                 .into_iter()
                 .map(String::from)
                 .collect(),
@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "a test calls .stream(), but the answer was 404 Not Found with content type Some(\"text/html")")]
+    #[should_panic(expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html")"#)]
     async fn opening_a_non_stream_answer_is_refused() {
         let _ = client().get(&local("/missing")).stream().await;
     }
