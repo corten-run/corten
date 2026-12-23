@@ -5082,6 +5082,16 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
 
+The service worker asks for the offline page without cookies or HTTP credentials, since it shows
+the one copy to everyone who uses the browser: a layout that draws who is asking draws nobody
+there, and a language or theme a cookie holds is not in it. Behind a login proxy, or a bot check
+that answers a request without cookies with a `403`, let the page's path through: where a request
+without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
+without a client certificate, or the network fails the new connection the request needs while the
+page's own still answers, the worker is installed with no offline page, and offline the browser
+shows its own error until the next deploy's worker asks again. Chromium offers a client certificate
+it has even here, so do not draw on that page who holds one.
+
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
 leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
