@@ -835,6 +835,16 @@ fn forwarded(name: &HeaderName) -> bool {
 /// use corten::prelude::*;
 /// #[derive(ToJson)] struct Answer { ok: bool }
 /// async fn page() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
+/// async fn save(Json(body): Json<Answer>) -> JsonResult<Answer> { Ok(Json(body)) }
+/// #[corten::routes]
+/// mod routes { #[route("/customers", get = page, post = save, tool(get) = "customers.search", tool(get) = "customers.find", tool_output(get) = Answer)] pub struct Customers; }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// #[derive(ToJson)] struct Answer { ok: bool }
+/// async fn page() -> JsonResult<Answer> { Ok(Json(Answer { ok: true })) }
 /// #[corten::routes]
 /// mod routes { #[route("/customers", get = page, tool(get) = "customers.search", tool_output(get) = Answer)] pub struct Customers; }
 /// # fn main() {}
