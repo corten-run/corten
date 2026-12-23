@@ -1442,6 +1442,11 @@ impl<T: Id> Render for Remove<T> {
 /// page of results) gets only its new rows: the server reads and renders one page, and the rows
 /// the page has stay as they are, with what the user did to them.
 ///
+/// It does not look at the ids already in the list: a row the page shows is added a second time.
+/// Send only rows the page does not have, by a cursor: the id of the last row shown for Load more,
+/// and [`Fragment::cursor`](crate::Fragment::cursor) for a live stream, which resumes after it
+/// ([`LiveSince`](crate::LiveSince)). To draw a row again, send the row itself, by its own id.
+///
 /// ```
 /// use corten::{prelude::*, view::{Append, Id}};
 ///
