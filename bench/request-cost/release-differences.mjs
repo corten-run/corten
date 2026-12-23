@@ -226,7 +226,7 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
 const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact",
   "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
 // Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
-// the error page has a layout of its own.
+// the probe's error page has a layout of its own.
 const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "error-page", "error-page-private", "error-page-relayed"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
 const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
