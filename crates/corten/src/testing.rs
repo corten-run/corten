@@ -165,8 +165,7 @@ impl Parser {
     }
 
     fn lines(&mut self, end: bool) -> Result<(), String> {
-        loop {
-            let Some((line, consumed)) = self.next_line(end) else { break };
+        while let Some((line, consumed)) = self.next_line(end) {
             self.bytes.drain(..consumed);
             self.line(&line)?;
         }
