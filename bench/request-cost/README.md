@@ -380,6 +380,13 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
+The three error-page cases use a route whose handler fails and an app error page that draws the
+same small HTML body. `error-page` leaves caching unspecified in the failing handler,
+`error-page-private` marks that failure `private`, and `error-page-relayed` calls an inner Corten
+app for one visitor and passes its failure through the outer app. Each case checks the 500 status,
+the rendered body and the resulting `Cache-Control` value. Generated shell and date values remain
+covered by the existing answer checks; the cases do not declare a release-specific wire difference.
+
 The eight head turnover cases also count accepting the connection and closing it. The client
 reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
 bytes are left for the server to discard. Each case adds one answer capture, three
