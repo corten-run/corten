@@ -1082,7 +1082,7 @@ mod tests {
         let mut stream = app.get(&local("/events")).stream().await;
         let event = stream.next().await;
         assert_eq!(stream.status(), StatusCode::ACCEPTED);
-        assert_eq!(stream.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(stream.headers()[header::CACHE_CONTROL], "private, no-cache");
         assert_eq!(stream.headers()[header::SET_COOKIE], "token=v7; Path=/");
         let event = event.expect("the first event");
         assert_eq!(event.id(), Some("cursor-7"));
@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html")"#)]
+    #[should_panic(expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html; charset=utf-8")"#)]
     async fn opening_a_non_stream_answer_is_refused() {
         let _ = client().get(&local("/missing")).stream().await;
     }
