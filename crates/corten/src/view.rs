@@ -2322,8 +2322,9 @@ fn push_float(value: impl zmij::Float, out: &mut String) {
 }
 
 /// An attribute value. `true` prints the bare name and `false` nothing, but in `value`, which HTML
-/// reads as text, they are the words `true` and `false`, as a form's `bool` field reads them;
-/// `None` leaves the attribute out; text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
+/// reads as text, they are the words `true` and `false`, as a form's `bool` field reads them, on a
+/// custom element too (`value={on.then_some("")}` is there or not); `None` leaves the attribute out;
+/// text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
 /// Types that implement only `Display` work in an `html!` attribute too, but not inside an
 /// `Option` (`Option<T>` needs `T: AttrValue`): write `.map(|v| v.to_string())` for one.
 pub trait AttrValue {

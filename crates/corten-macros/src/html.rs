@@ -492,14 +492,20 @@ struct Step {
 
 impl Hole {
     /// The `<input>` property this hole is, when a script should read what the user changed:
-    /// `value` (text or a number) or `checked` (a bool).
+    /// `value` (text, a number or the word a bool is there) or `checked` (a bool).
     fn live(&self, kind: Kind) -> Option<&'static str> {
         let Target::Attribute(attr) = &self.target else { return None };
         match (self.tag.as_str(), attr.as_str(), kind) {
-            ("input", "value", Kind::Number | Kind::Text) => Some("value"),
+            ("input", "value", _) => Some("value"),
             ("input", "checked", Kind::Bool) => Some("checked"),
             _ => None,
         }
+    }
+
+    /// Whether this hole is a `value`, where the server writes a bool as the word `true` or `false`
+    /// (`AttrValue for bool`), not as an attribute that is there or not.
+    fn is_value(&self) -> bool {
+        matches!(&self.target, Target::Attribute(attr) if attr.eq_ignore_ascii_case("value"))
     }
 }
 
@@ -668,6 +674,7 @@ pub fn view_of(
         let at = access("this.el", &first.path);
         let get = match (first.live(kind), &first.target, kind) {
             (Some(prop), _, Kind::Number) => format!("Number({at}.{prop})"),
+            (Some(prop), _, Kind::Bool) if first.is_value() => format!("{at}.{prop} === \"true\""),
             (Some(prop), ..) => format!("{at}.{prop}"),
             (None, Target::Text, Kind::Number) => format!("Number({})", text_of(&at, &first.tag)),
             (None, Target::Text, _) => text_of(&at, &first.tag),
@@ -677,6 +684,9 @@ pub fn view_of(
             }
             (None, Target::Attribute(attr), Kind::Text) => {
                 format!("{} ?? \"\"", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
+            }
+            (None, Target::Attribute(attr), Kind::Bool) if first.is_value() => {
+                format!("{} === \"true\"", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
             }
             (None, Target::Attribute(attr), Kind::Bool) => attr_call(&at, &first.tag, "hasAttribute", &format!("{attr:?}")),
         };
@@ -688,6 +698,9 @@ pub fn view_of(
                 .iter()
                 .map(|h| {
                     let at = access(base, &h.path);
+                    let word = format!("String({value})");
+                    let (value, kind) =
+                        if kind == Kind::Bool && h.is_value() { (word.as_str(), Kind::Text) } else { (value, kind) };
                     match (h.live(kind), &h.target, kind) {
                         // `value(..)` and `checked(..)` write the property (what is shown, even
                         // after the user typed) and the attribute (what a form reset goes back to).

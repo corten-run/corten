@@ -1388,7 +1388,7 @@ component that takes such a ref as a prop names its type
 | In the markup | In the view |
 |---|---|
 | `{label}`, the only child of an element | `label`: reads and writes that element's text |
-| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it) |
+| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it, but in `value` it is the word `true` or `false`) |
 | `class={selected.then_some(Selected)}` or `class={selected.then_some("danger")}` | `selected`: a boolean that reads and switches just that class |
 | `value={qty}` or `checked={on}` on an `<input>` | `qty`, `on`: what the input shows now (the user's edit), and its default |
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |

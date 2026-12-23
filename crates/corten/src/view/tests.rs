@@ -74,6 +74,9 @@ fn a_bool_in_value_is_written_as_the_word_a_form_reads() {
         r#"<input name="on" value="true" checked><input name="on" value="false"><button value="false">Off</button><button>None</button>"#
     );
     assert_eq!(html! { <option value={true}>"Yes"</option> }.to_html(), r#"<option value="true">Yes</option>"#);
+    // Spread as a pair, and in another case, it is the same attribute.
+    assert_eq!(html! { <input {..[("value", off), ("hidden", on)]}> }.to_html(), r#"<input value="false" hidden>"#);
+    assert_eq!(html! { <input {..[("VALUE", on)]}> }.to_html(), r#"<input VALUE="true">"#);
     #[derive(crate::Fields)]
     struct Switch {
         #[serde(default)]
