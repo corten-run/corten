@@ -158,12 +158,12 @@ test("production builder recomputes candidate-specific latest targets without in
   ]);
   const solid = result.candidates.find((r) => r.app === "solid");
   assert.equal(solid.reason, null);
-  assert.ok(solid.dependencies.some((d) => d.path === "node_modules/@solidjs/signals" && d.version === "2.0.5"));
+  assert.ok(solid.dependencies.some((d) => d.path === "node_modules/@solidjs/signals" && d.version === "2.0.6"));
   assert.equal(solid.targets.includes("@solidjs/signals"), false);
   assert.equal(result.groupComparisonEligible, false);
   const { packages } = result.observation;
-  for (const [name, version] of Object.entries({ "@babel/core": "8.1.7", "@babel/parser": "8.1.7", "solid-js": "2.0.5",
-    "@solidjs/web": "2.0.5", "@solidjs/compiler": "2.0.4", vue: "3.5.48", "@vue/compiler-sfc": "3.5.48", svelte: "5.62.0", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
+  for (const [name, version] of Object.entries({ "@babel/core": "8.1.7", "@babel/parser": "8.1.7", "solid-js": "2.0.6",
+    "@solidjs/web": "2.0.6", "@solidjs/compiler": "2.0.5", vue: "3.5.48", "@vue/compiler-sfc": "3.5.48", svelte: "5.62.0", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
     assert.equal(packages[name].version, version, name);
   const esbuilds = (row) => row.dependencies.filter((d) => d.package === "esbuild");
   const root = { path: "node_modules/esbuild", package: "esbuild", version: "0.28.2" };
