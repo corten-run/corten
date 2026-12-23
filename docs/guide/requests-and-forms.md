@@ -2485,8 +2485,10 @@ patches the page it was sent from: a `target` or `formtarget` on it is not follo
 Write `autocomplete="off"` on a filter form, as here. After Back, a browser puts
 back what the user had last ticked or typed in a form, and so does the runtime. A filter's page is
 drawn from its address, so without it the box can say one thing and the list another: tick "In
-stock", go Back, and the whole list is there with the box still ticked. With it the controls are
-drawn as the server draws them, which is what the address says.
+stock", go Back, and the whole list is there with the box still ticked. With it a page that is
+loaded again, or drawn again by the runtime, has its controls as the server drew them, which is what
+the address says. Without JavaScript a browser can also show the page it kept as it was left, and
+then the box stays ticked until the page is loaded again.
 
 `apply` is the component's script; the runtime has no attribute for it, since a behavior is a
 function the markup calls ([scripts](scripts.md)). On the form, `change` from any control applies
@@ -2603,13 +2605,15 @@ A list that grows (Load more, the next page of results) answers with only the ne
 the page has stay as they are. Load more is a GET form with `data-patch`, so without JavaScript
 it loads the page with one page more. `req.patch_or` answers both: the patch with JavaScript, and
 the page otherwise (its closure runs only then). `Append` does not look at what the list has, so a
-row the page already shows is drawn a second time (a second click before the first answer, or a new
-row that pushed the others onto the next page). Ask for the rows after the last one shown (`?after=`
-with its id) rather than for page 2:
+row the page already shows is drawn a second time. That happens when a new row at the top has pushed
+the others down, onto page 2. Ask for the rows after the last one shown (`?after=` with its id)
+rather than for page 2:
 
 ```rust,ignore
-let more = html! { {Append(ResultsId, html! { for r in &page { <Result r={r} /> } })} <LoadMore next={next} /> };
-req.patch_or(more, || async { req.page(results_page(&req, &q, next)) }).await
+let rows = store.results_after(&q, at.after).await?; // the rows after the one with that id
+let last = rows.last().map(|r| r.id);
+let more = html! { {Append(ResultsId, html! { for r in &rows { <Result r={r} /> } })} <LoadMore after={last} /> };
+req.patch_or(more, || async { req.page(results_page(&req, &q, last)) }).await // every row up to `last`
 ```
 
 The address does not change with an appended page, so a reload shows the first page again;

@@ -237,7 +237,7 @@ A stream's handler refuses as a page's does: return `corten::Result<LiveResponse
 
 ### The examples
 
-[examples/watchlist](../../examples/watchlist) has this running for everyone.
+[examples/watchlist](../../examples/watchlist) streams the last trade to everyone, with `live_watch`.
 [examples/auction-room](../../examples/auction-room) also streams each bidder's own notices (you
 were outbid, you won): the route takes the `Caller`, so each stream is that caller's own `watch`
 channel.
