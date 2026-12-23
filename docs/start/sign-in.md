@@ -12,6 +12,34 @@ argon2 = { version = "0.5", features = ["std"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 ```
 
+SQLx builds its own SQLite into the app, a release affected by
+[RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html): a database file and its
+`-wal` file crafted by someone else can make queries return stale memory. This app opens only its
+own database. Do not open one a user uploads or another party could write
+([Choice 51](../design.md#choice-msrv)).
+
+The database holds password hashes and sessions, so keep it out of git and out of an image: add the
+line `/.data` to `.gitignore` and `.data` to `.dockerignore`. `corten dev` does not watch a
+directory whose name starts with a dot, so a sign-in does not rebuild the app. `src/main.rs`:
+
+```rust,ignore
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let database = match std::env::var("DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            std::fs::create_dir_all(".data")?;
+            "sqlite:.data/app.db?mode=rwc".to_string()
+        }
+    };
+    let db = my_app::open(&database).await.map_err(std::io::Error::other)?;
+    corten::serve(my_app::app(db)).await
+}
+```
+
+In production set `DATABASE_URL` to a file on a disk that outlives the server, such as
+`sqlite:/app/data/app.db?mode=rwc` on a volume the server's user may write to.
+
 Checking a password is slow on purpose, so `src/password.rs` does it away from the threads that
 answer requests. An address with no account takes as long, so the time does not give it away:
 
@@ -42,7 +70,7 @@ pub async fn matches(password: String, hash: Option<String>) -> corten::Result<b
 }
 ```
 
-The rest goes in `src/lib.rs`, below `mod password;` and `mod views;`, once you have
+Everything else goes in `src/lib.rs`, below `mod password;` and `mod views;`, once you have
 [cleared the example](README.md#begin):
 
 ```rust,test_harness,edition2024
@@ -61,8 +89,6 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user INTEGER, until INTEGER);";
 const MONTH: i64 = 30 * 24 * 60 * 60;
 
-/// In `main`: `let db = my_app::open("sqlite:app.db?mode=rwc").await.map_err(std::io::Error::other)?;`
-/// and then `corten::serve(my_app::app(db)).await`.
 pub async fn open(database: &str) -> sqlx::Result<SqlitePool> {
     let db = SqlitePool::connect(database).await?;
     sqlx::raw_sql(TABLES).execute(&db).await?;
@@ -77,6 +103,9 @@ pub fn app(db: SqlitePool) -> App {
 pub mod url {
     #[route("/", get = home)]
     pub struct Home;
+
+    #[route("/account", get = account)]
+    pub struct Account { pub tab: Option<u32> }
 
     /// `next` is where to go afterwards.
     #[route("/sign-in", get = sign_in_page, post = sign_in)]
@@ -101,14 +130,27 @@ impl Identify<SqlitePool> for Viewer {
             return Ok(Viewer { id, email });
         }
         // A page is come back to afterwards. A post is not: its address may have no page.
-        let next = (parts.method == Method::GET).then_some(parts.uri.path());
+        let at = parts.uri.path_and_query().map(|at| at.as_str());
+        let next = at.filter(|_| parts.method == Method::GET);
         Err(Refused::sign_in(&url::SignIn { next }))
     }
 }
 
-async fn home(req: Req, Caller(viewer): Caller<Viewer>) -> HtmlResult {
+/// For everyone: an `Option` of the caller sends no one to sign in.
+async fn home(req: Req, viewer: Option<Caller<Viewer>>) -> HtmlResult {
+    let name = viewer.as_ref().map_or("a guest", |viewer| &viewer.email);
     req.page(html! {
         <Layout req={&req} title="Home">
+            <p>"Hello, "{name}"."</p>
+            <a href={url::Account { tab: None }}>"Your account"</a>
+        </Layout>
+    })
+}
+
+/// Only for someone signed in. Anyone else goes to sign in first and then comes here.
+async fn account(req: Req, Caller(viewer): Caller<Viewer>) -> HtmlResult {
+    req.page(html! {
+        <Layout req={&req} title="Account">
             <p>"Signed in as "{&viewer.email}</p>
             <form method="post" action={url::SignOut}><button>"Sign out"</button></form>
         </Layout>
@@ -126,6 +168,7 @@ async fn sign_in(
     req: Req,
     State(db): State<SqlitePool>,
     Params(at): Params<url::SignIn<'_>>,
+    headers: HeaderMap,
     Form(input): Form<Credentials>,
 ) -> HtmlResult {
     let sql = "SELECT id, password FROM users WHERE email = ?";
@@ -139,6 +182,10 @@ async fn sign_in(
         let page = || async { req.page(sign_in_view(&req, next, &input.email, &errors)) };
         return req.invalid(&errors, form, page).await;
     }
+    // The session this browser had, and everyone's that have run out.
+    let old = cookie::get(&headers, "session").unwrap_or_default();
+    let sql = "DELETE FROM sessions WHERE token = ? OR until <= unixepoch()";
+    sqlx::query(sql).bind(old).execute(&db).await?;
     let token = Nonce::generate().0.to_string(); // 128 random bits, new for each sign-in
     let sql = "INSERT INTO sessions (token, user, until) VALUES (?, ?, unixepoch() + ?)";
     sqlx::query(sql).bind(&token).bind(id).bind(MONTH).execute(&db).await?;
@@ -185,16 +232,23 @@ async fn signing_in_goes_on_to_the_page_that_was_wanted() {
     let ada = "INSERT INTO users VALUES (1, 'ada@example.com', ?)";
     sqlx::query(ada).bind(password::hash("tea")).execute(&db).await.unwrap();
     let (app, f) = (app(db).test(), Credentials::FIELDS);
-    assert_eq!(app.get(&url::Home).await.location().unwrap().to_string(), "/sign-in?next=%2F");
-    let sign_in = |password| {
-        let at = url::SignIn { next: Some("/") };
+    let account = url::Account { tab: Some(2) };
+    let sent = app.get(&account).await;
+    assert_eq!(sent.location().unwrap().to_string(), "/sign-in?next=%2Faccount%3Ftab%3D2");
+    let sign_in = |password, next| {
+        let at = url::SignIn { next: Some(next) };
         app.post(&at).field(f.email, "ada@example.com").field(f.password, password)
     };
-    assert_eq!(sign_in("coffee").await.status(), 422);
-    let signed_in = sign_in("tea").await;
-    assert_eq!(signed_in.location().unwrap().to_string(), "/");
+    assert_eq!(sign_in("coffee", "/account").await.status(), 422);
+    let signed_in = sign_in("tea", "/account?tab=2").await;
+    assert_eq!(signed_in.location().unwrap().to_string(), "/account?tab=2");
     let session = signed_in.cookie("session").unwrap();
-    assert!(app.get(&url::Home).cookie("session", session).await.text().contains("ada@example.com"));
+    let page = app.get(&account).cookie("session", session).await;
+    assert!(page.text().contains("ada@example.com"));
+    // Another site is not followed, and signing in again ends the session before.
+    let elsewhere = sign_in("tea", "//evil.example").cookie("session", session).await;
+    assert_eq!(elsewhere.location().unwrap().to_string(), "/");
+    assert_eq!(app.get(&account).cookie("session", session).await.status(), 303);
 }
 # mod password { // in place of the one above, so this page is tested without `argon2`
 #     pub async fn matches(password: String, hash: Option<String>) -> corten::Result<bool> {
@@ -217,8 +271,8 @@ async fn signing_in_goes_on_to_the_page_that_was_wanted() {
 ```
 
 There is no sign-up here: an account is a row in `users` with `password::hash(..)`, as the test adds.
-CI runs that test with a stand-in for `src/password.rs`, the one block of these pages it does not
-compile.
+CI runs that test with a stand-in for `src/password.rs`. That file and `src/main.rs` are the only
+Rust on these pages that it does not compile.
 
 Before real people use it, limit how often a password can be tried, for each account and address
 (`Refused::too_many`), and consider keeping a hash of the token in `sessions` rather than the token,

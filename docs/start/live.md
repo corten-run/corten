@@ -50,7 +50,7 @@ pub fn app(boards: Boards) -> App {
     App::new(url::router(boards)).assets(Static).error_page(error_page, ())
 }
 
-/// One board, number 1. `main` serves `app(boards())`.
+/// One board, number 1.
 pub fn boards() -> Boards {
     Boards(Arc::new(HashMap::from([(1, watch::Sender::default())])))
 }
@@ -70,7 +70,7 @@ async fn board(req: Req, State(boards): State<Boards>, Params(at): Params<url::P
                 <Notes notes={&board.notes} />
             </corten-live>
             <form method="post" action={url::Page { id: at.id }} data-patch>
-                <label>"Note " <input name={f.text} required maxlength="200" autocomplete="off"></label>
+                <label>"Note " <input name={f.text} required autocomplete="off"></label>
                 <button>"Add"</button>
             </form>
         </Layout>
@@ -151,6 +151,9 @@ async fn an_open_page_gets_a_note_someone_else_wrote() {
 # }
 ```
 
+`main` serves `app(boards())`. Open `http://localhost:3000/boards/1` in two windows and add a note in
+one. There is no page at `/`, so the link in `Layout` goes to `url::Page { id: 1 }`.
+
 After a lost connection the browser asks again by itself, with the version it last got. When it
 cannot get back, `<corten-live>` says so in its `status` attribute, so the page can show it.
 
@@ -159,6 +162,8 @@ proxy that speaks HTTP/2 in front before many tabs use it.
 
 More about each part:
 
+- [A list, a form and a save that can conflict](forms.md): refuse a note with a message. This page
+  leaves out a blank one and takes any length.
 - [A chat or a log](../guide/live-data.md#a-chat-or-a-log): send only the new rows of a long list.
 - [Connection](../guide/live-data.md#connection): say on the page that it is reconnecting.
 - [Rows: feeds](../guide/live-data.md#rows-feeds): when a script needs the data, not the markup.

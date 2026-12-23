@@ -5,12 +5,8 @@
 Routes that answer JSON to a client with a token, a document that describes them, and the same
 routes as tools an AI assistant can call. There are no pages here; an app can have both.
 
-In `Cargo.toml`, `corten` needs the feature `agent`, which turns on `json` and `types`. The test needs
-`serde_json = "1"` as a dev-dependency.
-
-```toml
-corten = { package = "corten-run", version = "0.7", features = ["agent", "compress"] }
-```
+In `Cargo.toml`, add `"agent"` to the features of `corten`; it turns on `json` and `types` too. The
+test needs `serde_json = "1"` as a dev-dependency.
 
 ```rust,test_harness,edition2024
 use std::sync::{Arc, Mutex};
@@ -98,11 +94,17 @@ impl Identify<Stock> for Client {
     async fn identify(parts: &Parts, stock: &Stock) -> Result<Self, Refused> {
         let challenge = Challenge::bearer("stock");
         match bearer(&parts.headers) {
-            Some(token) if token == &*stock.token => Ok(Client),
+            Some(token) if same(token, &stock.token) => Ok(Client),
             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
             None => Err(Refused::unauthorized(challenge)),
         }
     }
+}
+
+/// Compares every byte. `==` stops at the first that differs, so the time it takes would tell someone
+/// guessing how much of the token is right.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 /// How the document says it.
@@ -149,6 +151,7 @@ async fn a_client_and_an_assistant_use_the_same_routes() {
 
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "items.read", "arguments": { "id": 0 } } });
+    assert_eq!(app.call(Method::POST, &assistant::Mcp).json(&call).await.status(), 401);
     let told = app.call(Method::POST, &assistant::Mcp).header(AUTHORIZATION, "Bearer secret").json(&call).await;
     assert!(told.text().contains("Moss bowl"), "{}", told.text());
     assert!(app.get(&v1::Description).await.text().contains("/api/v1/items/{id}"));

@@ -2,8 +2,8 @@
 
 [Back to the guides](../../README.md#documentation)
 
-Each page here is one small app, complete enough to run, with a test. CI compiles its code and runs
-its test, so it works with this version of Corten. Take the one nearest to what you are building.
+Each page here is one small app, complete enough to run, with a test. CI runs each page's test, so
+its app works with this version of Corten. Take the one nearest to what you are building.
 
 ## Begin
 
@@ -12,12 +12,14 @@ to build something of your own, clear it:
 
 1. In `src/lib.rs`, keep only the comment at the top and `mod views;`.
 2. In `src/views.rs`, keep `Static`, `Layout` and `error_page`, and delete `home`, `ClickCounter`,
-   `Greeting` and `GreetingId`. At the top, `use crate::url;` is enough. The link in `Layout`'s
-   header goes to `url::Home`: write the route it should go to, as `url::Home::default()` for a
-   route with fields.
+   `Greeting` and `GreetingId`. Change `use crate::{GreetForm, url};` to `use crate::url;`, and keep
+   the other `use` line. The link in `Layout`'s header goes to `url::Home`: write the route it
+   should go to, as `url::Home::default()` for a route with fields.
 3. Delete `src/click_counter.css` and `src/click_counter.js`.
+4. Paste the page's code, and run `corten fmt`. The pages put more on a line than rustfmt does, and
+   `corten check` starts with the format.
 
-`src/main.rs` calls `app()`; where a page's `app` takes something, such as a database, pass it there.
+`src/main.rs` calls `app()`; where a page's `app` takes something, such as a token, pass it there.
 
 ## A page for each kind of app
 
