@@ -954,16 +954,19 @@ test("release comparisons normalize only build markers proved by each side's pag
   // `mapped` names the sides whose pages carry an import map, as builds did before scripts
   // imported Corten's modules by URL.
   // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
-  // when `worse` (four more bytes on the wire for the same page).
-  function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false) {
+  // when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
+  // a key of its own, and the two sides' keys compress to different lengths.
+  const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
+  function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
     for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
       const asset = `/corten/${digit.repeat(12)}/corten.js`;
-      const shell = digit.repeat(16);
+      const pageShell = digit.repeat(16);
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
-      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
       for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
+        const shell = name.startsWith("page-caller-") ? keys[side] : pageShell;
+        const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
         const file = join(paths[side], "answers", `${name}.http`);
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
@@ -972,13 +975,13 @@ test("release comparisons normalize only build markers proved by each side's pag
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
         const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
-        const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
+        const checksum = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1, [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
         const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
         const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
         // A revalidated page has the same two lines and no document.
         const sent = name === "page-304-browser" ? "" : body;
         const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
-        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
+        writeFileSync(file, side === "head" && name === altered ? alter(captured) : captured, "latin1");
       }
     }
   }
@@ -986,6 +989,9 @@ test("release comparisons normalize only build markers proved by each side's pag
   const report = releaseReport(at.root, RELEASE);
   assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]);
   assert.equal(report.importMap, undefined);
+  // The same document but for the caller's key, and yet a different length on the wire.
+  const sent = ["base", "head"].map((side) => /content-length: (\d+)/.exec(readFileSync(join(at[side], "answers", "page-caller-browser.http"), "latin1"))[1]);
+  assert.notEqual(sent[0], sent[1]);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
@@ -1001,6 +1007,22 @@ test("release comparisons normalize only build markers proved by each side's pag
     const worse = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, mapped, true) });
     assert.throws(() => releaseReport(worse.root, RELEASE), /page-browser: unexplained wire difference/);
   }
+  // A caller's key is its document's own, and is not the page's: a header that names another key,
+  // a document that does, or a caller's page keyed as a page with no caller is a wire difference.
+  for (const alter of [
+    (text) => text.replace(`corten-shell: ${callerKeys.head}`, "corten-shell: cccccccccccccccc"),
+    (text) => text.replace(`content="${callerKeys.head}"`, 'content="cccccccccccccccc"'),
+    (text) => text.replace("default-src 'none'", "default-src 'self'"),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, undefined, false, "page-caller-cookie") });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page-caller-cookie: unexplained wire difference/);
+  }
+  const shared = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, undefined, false, "page", { ...callerKeys, head: "b".repeat(16) }) });
+  assert.throws(() => releaseReport(shared.root, RELEASE), /page-caller-(browser|cookie): unexplained wire difference/);
   for (const alter of [
     // A hash left in script-src, or the map's tag left in the page, is not the change.
     (text) => text.replace("script-src 'self';", "script-src 'self' 'sha256-left';"),

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { zstdDecompressSync } from "node:zlib";
+import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { Answers, casesFor, FILE_TAG, HSTS, prefill, recorded } from "./requests.mjs";
 
 const cases = casesFor(false);
@@ -224,6 +224,10 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
 }
 
 const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
+// Their handler reads its `Caller`, so their shell key names the caller and is not `page`'s.
+const CALLER_DOCUMENTS = new Set(["page-caller-browser", "page-caller-cookie"]);
+// The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
+const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
   ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
@@ -397,7 +401,7 @@ export const mapRemoved = ([base, head]) => base.hash !== null && head.hash === 
  * with an import map, the map and its hash, which are taken out, so a release with the map and a
  * candidate without it compare equal when nothing else differs ([`IMPORT_MAP_REMOVED`]).
  */
-export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, removed = false) {
+export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, hash }, removed = false) {
   if (!POLICY.has(name)) return bytes;
   let [head, body] = parts(bytes);
   const fields = head.match(/^content-security-policy: [^\r\n]*$/gim);
@@ -407,17 +411,24 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, rem
     once(policy, hash ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';", "script-src 'self';"));
   if (DOCUMENTS.has(name)) {
     const headers = head.match(/^corten-shell: [^\r\n]*$/gim);
+    const caller = CALLER_DOCUMENTS.has(name);
+    const shell = caller ? /^corten-shell: ([0-9a-f]{16})$/.exec(headers?.[0] ?? "")?.[1] : pageShell;
     assert.ok(headers?.length === 1 && headers[0] === `corten-shell: ${shell}`, "document shell differs from page");
+    assert.ok(!caller || shell !== pageShell, "a caller's document has the shell key of a page with no caller");
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
     // A revalidated page sends its shell key and no document.
     if (cases[name].status === 304) return Buffer.from(head + "\r\n\r\n", "latin1");
     const coded = cases[name].encoding === "zstd";
     if (coded) {
-      // The retained header proves the encoded length, the same on both sides, except across the
-      // map's removal, which changes it: then the decompressed body is compared byte for byte and
-      // the case's oracle has proved the framing, so only that pair leaves the length out.
-      if (removed) head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, "\r\ncontent-length: coded\r\n").slice(0, -2);
+      // Two builds' keys compress to lengths a few bytes apart, so the length kept is what the
+      // build sent beyond this Node's own zstd of the same document: a build that compresses worse
+      // still differs. Across the map's removal the document itself changes: then the decompressed
+      // body is compared byte for byte and the case's oracle has proved the framing, so only that
+      // pair leaves the length out.
+      const sent = body.length;
       body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
+      const over = removed ? "" : ` ${sent - zstdCompressSync(body, ZSTD).length}`;
+      head = once(head + "\r\n", `\r\ncontent-length: ${sent}\r\n`, `\r\ncontent-length: coded${over}\r\n`).slice(0, -2);
     }
     let html = body.latin1Slice();
     html = once(html, `<meta name="corten-shell" content="${shell}">`, '<meta name="corten-shell" content="build">');
