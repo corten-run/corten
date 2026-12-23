@@ -63,7 +63,7 @@ note comes first.
 - A `Public` answer the app keeps is now given past its lifetime: at once within
   `stale_while_revalidate`, while its handler makes it again, and in place of a failure within
   `stale_if_error`. Answers with `shared` are never given stale
-  ([#1796 stale-while-revalidate and stale-if-error are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
+  ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
 
 - A page route's failure names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
 
