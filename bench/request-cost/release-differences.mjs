@@ -422,8 +422,9 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, 
     if (coded) {
       // Two builds' keys compress to lengths a few bytes apart, so the length kept is what the
       // build sent beyond this Node's own zstd of the same document, with the frame's descriptor
-      // (its fifth byte: checksum, window and size fields). A build that compresses worse or frames
-      // otherwise still differs, and a Node whose zstd parts from Corten's can only refuse a pair.
+      // (its fifth byte, which says which fields and checksum the frame has). A build that sends
+      // more bytes for the document, or frames it otherwise, still differs. A Node whose zstd is
+      // not Corten's gives both sides an offset, and may refuse a pair whose offsets are not equal.
       // Across the map's removal the document itself changes: then the decompressed body is compared
       // byte for byte and the case's oracle has proved the framing, so only that pair leaves both out.
       const sent = body.length;
