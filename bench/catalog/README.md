@@ -446,9 +446,14 @@ this is not an increase in container memory. There is no respawn, retry,
 adaptive worker count, proxy allocation or app/load budget change. JSON API uses
 the same worker protocol for each payload.
 
-Record GETs retain the encoded-byte fast path and local exact counters. Cluster
-distributes connections, not individual HTTP requests over IPC. Administrative
-operations alone cross worker IPC. Reset/status/override freezes both workers,
+Record GETs retain the encoded-byte fast path and local exact counters. The
+coordinator accepts connections and hands them to the two workers in strict turns,
+so the workers' open connections start equal; how evenly reads follow depends on how each app
+reuses its connections. Node's cluster round robin does not take strict turns: a worker gets the
+next waiting connection as soon as it acknowledges its last, and in one measured burst of 64 one
+worker ended up with 38. The coordinator passes
+connections, never individual HTTP requests; otherwise only administrative
+operations cross worker IPC. Reset/status/override freezes both workers,
 applies one shared epoch, requires both acknowledgements, then releases queued
 requests. GET control takes a frozen snapshot and sums each worker once. The
 control response adds the epoch, coordinator identity and both worker receipts;
