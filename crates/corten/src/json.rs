@@ -2515,12 +2515,7 @@ mod tests {
     }
 
     async fn problem_body(rejection: BodyRejection) -> String {
-        let response = crate::api::render_json_failure(
-            crate::http::IntoResponse::into_response(rejection),
-            false,
-            None,
-            false,
-        );
+        let response = crate::api::render_json_failure(crate::http::IntoResponse::into_response(rejection), false, None, false);
         String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
     }
 
@@ -2727,7 +2722,10 @@ mod tests {
         assert_eq!(named::<QuotedInput>(r#"{"odd\"key":"x"}"#).map(|(name, _)| name), Some("odd\"key".into()));
         assert_eq!(named::<Known>(r#"{"value":1,"extra":2}"#).map(|(name, _)| name), Some("extra".into()));
         assert_eq!(named::<Known>(r#"{"value":1,"value":2}"#).map(|(name, _)| name), Some("value".into()));
-        assert_eq!(named::<MapInput>(r#"{"values":{"odd.key":{"qty":"x"}}}"#).map(|(name, _)| name), Some("values.odd.key.qty".into()));
+        assert_eq!(
+            named::<MapInput>(r#"{"values":{"odd.key":{"qty":"x"}}}"#).map(|(name, _)| name),
+            Some("values.odd.key.qty".into())
+        );
         assert_eq!(named::<Choice>(r#"{"Move":{"target":"x"}}"#).map(|(name, _)| name), Some("Move.target".into()));
     }
 
@@ -2804,7 +2802,10 @@ mod tests {
         let planned = read_problem::<Input>("application/json", body, usize::MAX, true).await;
         assert_eq!(staged, direct);
         assert_eq!(planned, direct);
-        assert_eq!(staged, r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#);
+        assert_eq!(
+            staged,
+            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
+        );
 
         let body = br#"{"ship_to":{"street":7}}"#.to_vec();
         let direct = problem_body(from_bytes::<SerdeOnlyInput>(&body).map(|_| ()).unwrap_err()).await;
@@ -2812,7 +2813,10 @@ mod tests {
         let planned = read_problem::<SerdeOnlyInput>("application/json", body, usize::MAX, true).await;
         assert_eq!(staged, direct);
         assert_eq!(planned, direct);
-        assert_eq!(staged, r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#);
+        assert_eq!(
+            staged,
+            r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: ship_to.street: invalid type: integer `7`, expected a string at line 1 column 24","fields":{"ship_to.street":"invalid type: integer `7`, expected a string"}}"#
+        );
     }
 
     #[test]

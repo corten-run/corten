@@ -306,10 +306,8 @@ async fn json_fields(crate::Json(input): crate::Json<JsonFieldsInput>) -> crate:
 #[tokio::test]
 async fn a_json_body_422_names_the_wrong_top_level_field() {
     let router = App::new(Routes::new()).api(json_fields_api::api).router();
-    let req = Request::post("/fields/submit")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"email":7}"#))
-        .unwrap();
+    let req =
+        Request::post("/fields/submit").header("content-type", "application/json").body(Body::from(r#"{"email":7}"#)).unwrap();
     let res = router.oneshot(req).await.unwrap();
     let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert_eq!(
@@ -328,9 +326,7 @@ struct JsonBodyErrorShape {
 #[tokio::test]
 async fn a_json_body_error_shape_does_not_gain_problem_fields() {
     let router = App::new(Routes::new())
-        .api(|routes| {
-            shaped_json_fields_api::api(routes).errors(|_, message| JsonBodyErrorShape { error: message.to_owned() })
-        })
+        .api(|routes| shaped_json_fields_api::api(routes).errors(|_, message| JsonBodyErrorShape { error: message.to_owned() }))
         .router();
     let req = Request::post("/shaped-fields/submit")
         .header("content-type", "application/json")
@@ -338,7 +334,10 @@ async fn a_json_body_error_shape_does_not_gain_problem_fields() {
         .unwrap();
     let res = router.oneshot(req).await.unwrap();
     let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert_eq!(body, r#"{"error":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 10"}"#);
+    assert_eq!(
+        body,
+        r#"{"error":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 10"}"#
+    );
     assert!(!body.contains("fields"));
 }
 
@@ -346,40 +345,25 @@ async fn a_json_body_error_shape_does_not_gain_problem_fields() {
 #[tokio::test]
 async fn non_data_json_body_rejections_do_not_have_problem_fields() {
     async fn body(router: crate::Router, content_type: &str, value: &str) -> (StatusCode, String) {
-        let req = Request::post("/fields/submit")
-            .header("content-type", content_type)
-            .body(Body::from(value.to_owned()))
-            .unwrap();
+        let req =
+            Request::post("/fields/submit").header("content-type", content_type).body(Body::from(value.to_owned())).unwrap();
         let res = router.oneshot(req).await.unwrap();
         let status = res.status();
         let text = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
         (status, text)
     }
 
-    let malformed = body(
-        App::new(Routes::new()).api(json_fields_api::api).router(),
-        "application/json",
-        "{nope",
-    )
-    .await;
+    let malformed = body(App::new(Routes::new()).api(json_fields_api::api).router(), "application/json", "{nope").await;
     assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
     assert!(!malformed.1.contains("fields"), "{}", malformed.1);
 
-    let wrong_type = body(
-        App::new(Routes::new()).api(json_fields_api::api).router(),
-        "text/plain",
-        r#"{"email":7}"#,
-    )
-    .await;
+    let wrong_type = body(App::new(Routes::new()).api(json_fields_api::api).router(), "text/plain", r#"{"email":7}"#).await;
     assert_eq!(wrong_type.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert!(!wrong_type.1.contains("fields"), "{}", wrong_type.1);
 
-    let too_large = body(
-        App::new(Routes::new()).body_limit(1).api(json_fields_api::api).router(),
-        "application/json",
-        r#"{"email":7}"#,
-    )
-    .await;
+    let too_large =
+        body(App::new(Routes::new()).body_limit(1).api(json_fields_api::api).router(), "application/json", r#"{"email":7}"#)
+            .await;
     assert_eq!(too_large.0, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(!too_large.1.contains("fields"), "{}", too_large.1);
 }
