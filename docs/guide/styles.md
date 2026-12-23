@@ -106,7 +106,7 @@ to upgrade the copy while retaining nonconflicting local edits.
 
 Variants are Rust: `match tone { Tone::Danger => Danger, Tone::Neutral => Neutral }` picks the
 class, so adding a variant without a rule does not compile. A component library is a crate that
-exports `pub const COMPONENTS: &[Component]`; the app passes it to `App::components`.
+exports `pub const COMPONENTS: &[corten::Component]`; the app passes it to `App::components`.
 
 A misspelled token (`var(--color-primary-contrast)` where the file has
 `--color-primary-foreground`) would make the declaration invalid and the property inherit, which

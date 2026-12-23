@@ -1261,7 +1261,7 @@ page `corten new` writes shows (so a status assert that prints the body names th
 prints it to stderr too: a test that asks for each screen (a step behind a query string included) checks them
 all. A component no test draws is not missed for that: before the tests, `corten check` fails,
 naming the file and line, for a component with a stylesheet, script or view that no array names
-(`pub const COMPONENTS: &[Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
+(`pub const COMPONENTS: &[corten::Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
 it), by its name or a `use .. as` one, in its own crate or in a workspace member that depends on
 it, directly or through another, so an app may list a shared crate's component, whether the check
 runs at the root or in one member's directory. It reads each target's root and the files its
@@ -4566,6 +4566,10 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 2. Reading one makes the answer private (`Cache-Control: private`) and puts the caller in the
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
+   A page that takes a caller, even an `Option<Caller<Viewer>>` that is `None`, and a page that
+   takes none have different keys, so a link between the two always loads the page in full. Where
+   that shows (a script's state in the header, music that should go on playing), let both pages
+   take the same `Option<Caller<Viewer>>`.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.
