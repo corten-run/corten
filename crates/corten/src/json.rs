@@ -2736,7 +2736,7 @@ mod tests {
             qty: u8,
         }
 
-        #[derive(serde::Deserialize)]
+        #[derive(Debug, serde::Deserialize)]
         struct Input {
             values: HashMap<u8, Value>,
         }
