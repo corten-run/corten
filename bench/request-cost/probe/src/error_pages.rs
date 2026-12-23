@@ -26,7 +26,10 @@ mod inner {
 struct Visitor;
 
 impl<S: Sync> corten::Identify<S> for Visitor {
-    async fn identify(parts: &corten::http::request::Parts, _: &S) -> std::result::Result<Self, corten::Refused> {
+    async fn identify(
+        parts: &corten::http::request::Parts,
+        _: &S,
+    ) -> std::result::Result<Self, corten::Refused> {
         if parts.headers.contains_key("x-probe-visitor") {
             Ok(Self)
         } else {
@@ -36,7 +39,9 @@ impl<S: Sync> corten::Identify<S> for Visitor {
 }
 
 async fn failure() -> Result<&'static str, corten::Error> {
-    Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
+    Err(corten::Error::status(
+        corten::http::StatusCode::INTERNAL_SERVER_ERROR,
+    ))
 }
 
 async fn private_failure(req: corten::http::Request) -> PrivateFailure {
@@ -44,22 +49,38 @@ async fn private_failure(req: corten::http::Request) -> PrivateFailure {
 }
 
 async fn inner_failure() -> Result<&'static str, corten::Error> {
-    Err(corten::Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR))
+    Err(corten::Error::status(
+        corten::http::StatusCode::INTERNAL_SERVER_ERROR,
+    ))
 }
 
 async fn relayed_failure(req: corten::http::Request) -> PrivateFailure {
     call_inner(req, "/failure", true).await
 }
 
-async fn call_inner(req: corten::http::Request, path: &'static str, visitor: bool) -> PrivateFailure {
+async fn call_inner(
+    req: corten::http::Request,
+    path: &'static str,
+    visitor: bool,
+) -> PrivateFailure {
     let (mut parts, body) = req.into_parts();
     parts.uri = path.parse().unwrap();
     if visitor {
-        parts.headers.insert("x-probe-visitor", corten::http::HeaderValue::from_static("one"));
+        parts.headers.insert(
+            "x-probe-visitor",
+            corten::http::HeaderValue::from_static("one"),
+        );
     }
     let mut inner = inner_router().clone();
-    std::future::poll_fn(|cx| inner.poll_ready(cx)).await.unwrap();
-    PrivateFailure(inner.call(corten::http::Request::from_parts(parts, body)).await.unwrap())
+    std::future::poll_fn(|cx| inner.poll_ready(cx))
+        .await
+        .unwrap();
+    PrivateFailure(
+        inner
+            .call(corten::http::Request::from_parts(parts, body))
+            .await
+            .unwrap(),
+    )
 }
 
 async fn error_page(_: Failure, req: Req) -> HtmlResult {
@@ -83,7 +104,8 @@ impl Middleware for MarkVisitor {
     async fn call(&self, req: corten::http::Request, next: impl Next) -> corten::http::Response {
         let (parts, body) = req.into_parts();
         let _ = Caller::<Visitor>::find(&parts, &()).await;
-        next.run(corten::http::Request::from_parts(parts, body)).await
+        next.run(corten::http::Request::from_parts(parts, body))
+            .await
     }
 }
 
@@ -94,7 +116,10 @@ impl Middleware for InnerFailureHeaders {
         let private = req.uri().path() == "/private";
         let mut response = next.run(req).await;
         if private {
-            response.headers_mut().insert(corten::http::header::CACHE_CONTROL, corten::http::HeaderValue::from_static("private"));
+            response.headers_mut().insert(
+                corten::http::header::CACHE_CONTROL,
+                corten::http::HeaderValue::from_static("private"),
+            );
         }
         response
     }
@@ -119,7 +144,11 @@ impl corten::Answer for PrivateFailure {
 
 fn inner_router() -> &'static corten::Router {
     static INNER: std::sync::OnceLock<corten::Router> = std::sync::OnceLock::new();
-    INNER.get_or_init(|| App::new(inner::router()).middleware((MarkVisitor, InnerFailureHeaders)).router())
+    INNER.get_or_init(|| {
+        App::new(inner::router())
+            .middleware((MarkVisitor, InnerFailureHeaders))
+            .router()
+    })
 }
 
 pub fn app() -> App {
