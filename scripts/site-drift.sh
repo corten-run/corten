@@ -175,6 +175,7 @@ if [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
 fi
 
 redeploy_suppressed=0
+trigger_workflow=
 if [[ ${GITHUB_EVENT_NAME:-} == workflow_run && -n ${GITHUB_EVENT_PATH:-} && -f $GITHUB_EVENT_PATH ]]; then
   trigger_workflow=$(jq -r '.workflow_run.name // ""' "$GITHUB_EVENT_PATH")
   trigger_event=$(jq -r '.workflow_run.event // ""' "$GITHUB_EVENT_PATH")
@@ -182,22 +183,6 @@ if [[ ${GITHUB_EVENT_NAME:-} == workflow_run && -n ${GITHUB_EVENT_PATH:-} && -f 
     redeploy_suppressed=1
     echo "the completed Site redeploy was itself a workflow dispatch; a second dispatch is suppressed"
   fi
-fi
-
-if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
-  now=$(date +%s)
-  while IFS= read -r started_at; do
-    [[ -n $started_at ]] || continue
-    started=$(date --date="$started_at" +%s)
-    if (( now >= started && now - started < 10800 )); then
-      redeploy_suppressed=1
-      echo "a Site workflow_dispatch run on main started within the last three hours; a second dispatch is suppressed"
-      break
-    fi
-  done < <(
-    gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 20 \
-      --json startedAt --jq '.[].startedAt // empty'
-  )
 fi
 
 git rev-parse --verify "${main_ref}^{commit}" >/dev/null 2>&1 \
@@ -232,8 +217,11 @@ served_release=${served_release//$'\r'/}
 [[ $served_release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the live site returned an invalid release: $served_release"
 
 latest_tag=${SITE_DRIFT_LATEST_TAG:-}
+released_at=
 if [[ -z $latest_tag ]]; then
-  latest_tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+  latest_release=$(gh api "repos/$repo/releases/latest" --jq '[.tag_name, .published_at] | @tsv')
+  IFS=$'\t' read -r latest_tag released_at <<< "$latest_release"
+  released_at=${released_at//$'\r'/}
 fi
 [[ $latest_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the latest GitHub release has an invalid tag: $latest_tag"
 expected_release=${latest_tag#v}
@@ -242,28 +230,6 @@ served_commit=$(git rev-parse --verify "$served_heat^{commit}" 2>/dev/null) || f
 git merge-base --is-ancestor "$served_commit" "$main_ref" \
   || fail "the live site heat is not on the main branch history: $served_heat"
 
-compare_versions() {
-  local left=$1 right=$2
-  local left_major left_minor left_patch right_major right_minor right_patch
-  IFS=. read -r left_major left_minor left_patch <<< "$left"
-  IFS=. read -r right_major right_minor right_patch <<< "$right"
-  if (( 10#$left_major < 10#$right_major )); then
-    echo -1
-  elif (( 10#$left_major > 10#$right_major )); then
-    echo 1
-  elif (( 10#$left_minor < 10#$right_minor )); then
-    echo -1
-  elif (( 10#$left_minor > 10#$right_minor )); then
-    echo 1
-  elif (( 10#$left_patch < 10#$right_patch )); then
-    echo -1
-  elif (( 10#$left_patch > 10#$right_patch )); then
-    echo 1
-  else
-    echo 0
-  fi
-}
-
 heat_behind=0
 if ! git merge-base --is-ancestor "$expected_commit" "$served_commit"; then
   echo "site heat is behind: served $served_heat, expected $expected_heat ($expected_commit)"
@@ -271,13 +237,14 @@ if ! git merge-base --is-ancestor "$expected_commit" "$served_commit"; then
 else
   echo "site heat is current or newer: served $served_heat, expected $expected_heat ($expected_commit)"
 fi
-release_comparison=$(compare_versions "$served_release" "$expected_release")
-release_behind=0
-if [[ $release_comparison == -1 ]]; then
-  echo "site release is behind: served $served_release, expected $expected_release ($latest_tag)"
-  release_behind=1
+# The page names the last published release: the Site workflow asks GitHub for it at each build. One
+# behind it was built before the release, one ahead before the release was withdrawn, or by hand.
+release_wrong=0
+if [[ $served_release != "$expected_release" ]]; then
+  echo "the site names release $served_release; the last one published is $expected_release ($latest_tag)"
+  release_wrong=1
 else
-  echo "site release is current or newer: served $served_release, expected $expected_release ($latest_tag)"
+  echo "site release is current: $served_release ($latest_tag)"
 fi
 if git merge-base --is-ancestor "$release_commit" "$main_ref"; then
   if ! git merge-base --is-ancestor "$release_commit" "$served_commit"; then
@@ -287,43 +254,56 @@ if git merge-base --is-ancestor "$release_commit" "$main_ref"; then
     echo "site heat includes the latest main release commit: $release_commit"
   fi
 else
-  echo "latest release tag $latest_tag is not on main; release version comparison is authoritative"
+  echo "latest release tag $latest_tag is not on main; the release the site names is compared by version alone"
 fi
 
-if (( release_behind && !heat_behind )); then
-  main_has_release=0
-  if git cat-file -e "$main_ref:CHANGELOG.md" 2>/dev/null \
-    && git show "$main_ref:CHANGELOG.md" | awk -v release="$expected_release" \
-      'index($0, "## " release " (") == 1 { found = 1 } END { exit !found }'; then
-    main_has_release=1
-  fi
-  if (( !main_has_release )); then
-    fail "site release is behind, but main's CHANGELOG.md has no section for the latest release $latest_tag; the site heat is current, so no Site dispatch was made"
-  fi
-  fail "site release is behind while the site heat is current or newer; a redeploy cannot fix release-only drift, so no Site dispatch was made"
-fi
-
-if (( heat_behind )); then
+if (( heat_behind || release_wrong )); then
+  drift="served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release"
   if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
-    # A dispatch that succeeded from a commit holding everything expected, while the site is still
-    # behind, would only be repeated: stop there. An older dispatch (one before the expected
-    # commit) does not stop a redeploy, so a later failed push run is still recovered.
-    last_dispatch_head=$(gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 1 \
-      --json status,conclusion,headSha --jq '.[] | select(.status == "completed" and .conclusion == "success") | .headSha')
-    if [[ $last_dispatch_head =~ ^[0-9a-f]{40}$ ]] \
-      && git merge-base --is-ancestor "$expected_commit" "$last_dispatch_head" 2>/dev/null; then
-      redeploy_suppressed=1
-      echo "the most recent Site workflow_dispatch succeeded from $last_dispatch_head, which holds the expected commit, and the site is still behind; a second dispatch is suppressed"
+    now=$(date +%s)
+    # A deploy from before the release was published could not name it, so it stops no redeploy.
+    since=0
+    if (( release_wrong )) && [[ -n $released_at ]]; then
+      since=$(date --date="$released_at" +%s)
     fi
+    newest=1
+    while IFS=, read -r started_at outcome head; do
+      [[ -n $started_at ]] || continue
+      started=$(date --date="$started_at" +%s)
+      (( started >= since )) || continue
+      if (( now >= started && now - started < 10800 )); then
+        redeploy_suppressed=1
+        echo "a Site workflow_dispatch run on main started within the last three hours; a second dispatch is suppressed"
+        break
+      fi
+      # A dispatch that succeeded from a commit holding everything expected, while the site is still
+      # behind, would only be repeated: stop there. An older dispatch (one before the expected
+      # commit) does not stop a redeploy, so a later failed push run is still recovered.
+      if (( newest )) && [[ $outcome == success ]] && git merge-base --is-ancestor "$expected_commit" "$head" 2>/dev/null; then
+        redeploy_suppressed=1
+        echo "the most recent Site workflow_dispatch succeeded from $head, which holds the expected commit, and the site is still behind; a second dispatch is suppressed"
+        break
+      fi
+      newest=0
+    done < <(
+      gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 20 \
+        --json startedAt,conclusion,headSha --jq '.[] | [.startedAt, .conclusion, .headSha] | join(",")'
+    )
   fi
   if (( redeploy_suppressed )); then
-    fail "the live site is still behind after an earlier Site workflow_dispatch; no second dispatch was made (served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release)"
+    fail "the live site is still behind after an earlier Site workflow_dispatch; no second dispatch was made ($drift)"
   fi
   if [[ ${SITE_DRIFT_NO_DISPATCH:-} == 1 ]]; then
-    fail "the live site is behind (dispatch suppressed for a local dry run): served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release"
+    fail "the live site is behind (dispatch suppressed for a local dry run): $drift"
   fi
   gh workflow run site.yml --repo "$repo" --ref main
-  fail "the live site is behind; Site was dispatched once to redeploy it (served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release)"
+  # A release is published minutes before this check, so the page cannot name it yet. The check that
+  # follows the deploy reads whether it does.
+  if (( release_wrong )) && [[ $trigger_workflow == Release ]]; then
+    notice "Site was dispatched to name the release just published ($drift)"
+    exit 0
+  fi
+  fail "the live site is behind; Site was dispatched once to redeploy it ($drift)"
 fi
 
 echo "the live site is current: heat=$served_heat release=$served_release"

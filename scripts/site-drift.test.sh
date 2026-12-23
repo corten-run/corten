@@ -96,8 +96,77 @@ run_case() {
 run_case 'newer heat on main is accepted' 0 "$newer_heat" 0.5.0 'the live site is current' v0.5.0 HEAD
 run_case 'older heat is flagged' 1 "$older_heat" 0.5.0 'site heat is behind'
 run_case 'patch release version is accepted without main ancestry' 0 "$expected_heat" 0.3.2 'the live site is current' v0.3.2
-run_case 'served release ahead is accepted' 0 "$expected_heat" 0.3.3 'the live site is current' v0.3.2
-run_case 'served release behind with current heat is not dispatched' 1 "$expected_heat" 0.3.1 'no Site dispatch was made' v0.3.2
-patch_expected_commit=$(git -C "$repo_root" log -1 --first-parent --format=%H v0.4.0 -- "${pathspecs[@]}")
-patch_expected_heat=${patch_expected_commit:0:7}
-run_case 'release behind with current heat names the missing changelog' 1 "$patch_expected_heat" 0.4.0 "main's CHANGELOG.md has no section for the latest release" v0.5.0 v0.4.0
+run_case 'a release that is not published is flagged' 1 "$expected_heat" 0.3.3 'the site names release 0.3.3; the last one published is 0.3.2' v0.3.2
+run_case 'an older release than the last published one is flagged' 1 "$expected_heat" 0.3.1 'the site names release 0.3.1; the last one published is 0.3.2' v0.3.2
+
+# The redeploys, against a `gh` that answers from files and records what it was asked to start.
+mkdir "$fixture_dir/bin"
+cat > "$fixture_dir/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+filter=
+arguments=("$@")
+for (( i = 0; i < ${#arguments[@]}; i++ )); do
+  [[ ${arguments[i]} != --jq ]] || filter=${arguments[i + 1]}
+done
+case "$1 $2 $*" in
+  "api repos/"*) jq -r "$filter" "$GH_FIXTURES/release.json" ;;
+  "run list "*"--json status "*) echo false ;;
+  "run list "*) jq -r "$filter" "$GH_FIXTURES/dispatches.json" ;;
+  "workflow run "*) echo "$*" >> "$GH_FIXTURES/started" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$fixture_dir/bin/gh"
+
+ago() {
+  date --utc --date="$1 ago" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# name, status, starts a deploy (1 or 0), the workflow that ran before the check, the heat and
+# release served, how long ago 0.3.2 was published, how long ago Site was last dispatched (none: -)
+redeploy_case() {
+  local name=$1 expected_status=$2 expected_starts=$3 trigger=$4 heat=$5 release=$6 published=$7 dispatched=$8
+  write_json "$heat" "$release"
+  printf '{"tag_name":"v0.3.2","published_at":"%s"}\n' "$(ago "$published")" > "$fixture_dir/release.json"
+  if [[ $dispatched == - ]]; then
+    echo '[]' > "$fixture_dir/dispatches.json"
+  else
+    printf '[{"startedAt":"%s","conclusion":"success","headSha":"%s"}]\n' "$(ago "$dispatched")" "$newer_commit" > "$fixture_dir/dispatches.json"
+  fi
+  printf '{"workflow_run":{"name":"%s","event":"push"}}\n' "$trigger" > "$fixture_dir/event.json"
+  : > "$fixture_dir/started"
+  local output status starts
+  set +e
+  output=$(
+    cd "$repo_root"
+    PATH="$fixture_dir/bin:$PATH" \
+    GH_FIXTURES="$fixture_dir" \
+    GITHUB_EVENT_NAME=workflow_run \
+    GITHUB_EVENT_PATH="$fixture_dir/event.json" \
+    SITE_HOST=corten.run \
+    SITE_DOMAIN=corten.run \
+    GITHUB_REPOSITORY=corten-run/corten \
+    SITE_DRIFT_JSON_FILE="$fixture_dir/site.json" \
+    bash "$script" 2>&1
+  )
+  status=$?
+  set -e
+  starts=$(wc -l < "$fixture_dir/started")
+  if [[ $status -ne $expected_status || $starts -ne $expected_starts ]]; then
+    printf 'not ok - %s (status %s, expected %s; %s deploys started, expected %s)\n%s\n' \
+      "$name" "$status" "$expected_status" "$starts" "$expected_starts" "$output"
+    exit 1
+  fi
+  printf 'ok - %s\n' "$name"
+}
+
+redeploy_case 'a release just published starts a deploy and passes' 0 1 Release "$expected_heat" 0.3.1 '1 minute' -
+redeploy_case 'a deploy from before the release was published stops no redeploy' 0 1 Release "$expected_heat" 0.3.1 '1 minute' '1 hour'
+redeploy_case 'an old deploy from before the release stops none either' 1 1 Site "$expected_heat" 0.3.1 '4 hours' '5 hours'
+redeploy_case 'a site that names an unpublished release is redeployed' 1 1 Site "$expected_heat" 0.3.3 '2 days' -
+redeploy_case 'a deploy since the release is not repeated within three hours' 1 0 Site "$expected_heat" 0.3.1 '2 hours' '1 hour'
+redeploy_case 'a deploy that did not help is not repeated' 1 0 Site "$expected_heat" 0.3.1 '2 days' '1 day'
+redeploy_case 'a heat behind is redeployed' 1 1 Site "$older_heat" 0.3.2 '2 days' -
+redeploy_case 'a heat behind is not redeployed twice in three hours' 1 0 Site "$older_heat" 0.3.2 '2 days' '1 hour'
+redeploy_case 'a current site starts nothing' 0 0 Release "$expected_heat" 0.3.2 '1 minute' -

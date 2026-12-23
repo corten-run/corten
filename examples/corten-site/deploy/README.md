@@ -434,10 +434,11 @@ then does not know it: that one replacement moves the address first.
 6. Run the Site workflow (`gh workflow run site.yml`). It starts the service for the first time.
    The Site drift workflow checks the live JSON after Site, Site machine and Release runs, and
    every three hours. It also checks the newest main commit that touches the Site workflow's
-   own path filter and the newest GitHub release. When the site's heat is behind, it dispatches
-   Site at most once per three hours. If only the release is behind, it fails without dispatching
-   because a redeploy cannot add a missing latest-release section to main's `CHANGELOG.md`; those
-   checks leave the condition visible.
+   own path filter and the newest GitHub release. When the site's heat is behind, or the release
+   it names is not that one, it dispatches Site, which builds the page with the published
+   release's name, and fails; after a Release run published one it passes, since the check that
+   follows the deploy reads the new name. It dispatches at most once per three hours, and once
+   more when a release was published since.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
 skips any ref but `main`.
@@ -448,9 +449,9 @@ visited; serve the site from a name whose subdomains are all HTTPS, or from a su
 
 ## Every change
 
-A push to `main` that touches the site, one of the six examples, the crates, the workspace's
-manifests or the changelog runs the workflow. It runs the site's tests, builds the site with the
-commit's name in it, and then the six examples on their own, so the site is built with only the
+A push to `main` that touches the site, one of the six examples, the crates or the workspace's
+manifests runs the workflow. It runs the site's tests, builds the site with the commit's name and
+the last published release's in it, and then the six examples on their own, so the site is built with only the
 features of Corten its tests ran with. It copies the seven binaries to a directory of its own,
 `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks every uploaded
 SHA-256 before it points `/opt/corten-site/current` at the release and restarts the site and each
