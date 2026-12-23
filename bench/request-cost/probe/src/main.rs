@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|answers|prose|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -358,6 +358,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
         let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
+    }
+    #[cfg(corten_words)]
+    if args.get(2).is_some_and(|name| name == "error-pages") {
+        let (app, own) = switched(error_pages::app(), own_http1()?)?;
+        let listener = listen(port, "error-pages", own, false)?;
+        return Ok(corten::serve_on(vec![listener], app.middleware(error_pages::Relays)).await?);
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
@@ -468,6 +474,11 @@ mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
+// error-pages: GET /failure, /private-failure and /relayed-failure fail, and the app draws its
+// error page. The other app's route goes without the error page by a word, so a commit without the
+// words has no such configuration.
+#[cfg(corten_words)]
+mod error_pages;
 
 #[corten::routes]
 mod answers {

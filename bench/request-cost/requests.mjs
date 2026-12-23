@@ -183,6 +183,7 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
 // Same URL, without Accept. Used only before recording the screen's answer, never counted.
 export const screenDocument = get("/listing");
 const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<\/head><body><main>Ashen<\/main><\/body><\/html>$/s;
+const ERROR_PAGE = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Error<\/title>.*<\/head><body><main><p>error<\/p><\/main><\/body><\/html>$/s;
 
 // This probe renders a literal body/main/label. Only complete double-quoted attributes
 // may vary in its generated head tags; the two setup scripts contain no literal '<'.
@@ -213,7 +214,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * it must get: the body (as Latin-1 text, the whole of it or what it matches) and the
  * `Content-Encoding`, none unless given. A body sent with an encoding is the case's once decoded.
  * `status` overrides the ordinary 200; `allow` is the method list on the bodyless 204.
- * `setCookie` and `location` require the exact UTF-8 bytes of one field value.
+ * `cache`, `setCookie` and `location` require the exact UTF-8 bytes of one field value.
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); otherwise the probe selects hyper.
@@ -232,7 +233,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -254,6 +255,9 @@ const off = {
   page: { configuration: "pages", request: get("/page"), body: PAGE },
   "page-prose": { configuration: "prose", request: get("/prose"), type: "text/html; charset=utf-8", body: PROSE_PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
+  "error-page": { configuration: "error-pages", request: get("/failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
+  "error-page-private": { configuration: "error-pages", request: get("/private-failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
+  "error-page-relayed": { configuration: "error-pages", request: get("/relayed-failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
   "prefill-f32": {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
     body: prefill(/<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05">/),
@@ -625,9 +629,9 @@ function isImfFixdate(value) {
   return date.length === 29 && new Date(date).toUTCString() === date;
 }
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "cache" | "allow" | "setCookie" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
  * @param {{ kept?: boolean, saved?: boolean }} [options] */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, cache, allow, setCookie, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -692,6 +696,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if (cache !== undefined && !one("cache-control:", cache)) return "wrong Cache-Control";
   if (compressedJson && !one("vary:", "accept-encoding", true)) return "wrong compressed JSON Vary";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");

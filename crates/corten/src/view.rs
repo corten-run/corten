@@ -73,6 +73,22 @@ use std::{
 
 /// JSX-like markup that compiles to string pushes. See the [module docs](self).
 ///
+/// The braces of a `for`, an `if` or a `match` arm hold markup, so an expression in them has braces
+/// of its own:
+///
+/// ```
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let view = html! { <p>match left { Some(n) => { {n}" left" } None => { {left.unwrap_or(0)} } }</p> };
+/// assert_eq!(view.to_html(), "<p>0</p>");
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let _ = html! { <p>match left { Some(n) => { {n}" left" } None => { left.unwrap_or(0) } }</p> };
+/// ```
+///
 /// A name assistive technology would drop does not compile: `aria-label` or `aria-labelledby` on
 /// a `<div>` or `<span>` with no `role`, or on an `<a>` with no `href` (ARIA prohibits a name
 /// on an element with no role). The name goes in the element as text instead, or the element gets
@@ -2551,6 +2567,16 @@ pub mod __private {
     )]
     pub trait PostNotLink {}
 
+    /// A value whose type is not known, since an error elsewhere hides it (`href={url::Item { id }}` where
+    /// `url` did not compile), could be a post's as far as the compiler can tell. With no impl it
+    /// would be refused as one; with two, the compiler waits for the type, and says nothing more
+    /// when an error it has reported is why it never comes.
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, [Untyped]> {}
+    pub enum Untyped {}
+
     /// An attribute value that may write nothing.
     pub trait MayWriteNone {}
     impl<T> MayWriteNone for Option<T> {}
@@ -2563,6 +2589,12 @@ pub mod __private {
         note = "put the name in the link as text instead, `<span class={{VisuallyHidden {{}}}}>\"..\"</span>`, which stays when there is no href"
     )]
     pub trait HrefWritten {}
+
+    /// As for [`PostNotLink`].
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, [Untyped]> {}
 
     /// The attributes a start tag writes besides its spread, lowercase.
     pub trait Written {

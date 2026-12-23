@@ -69,7 +69,19 @@ pub fn derive_href(input: TokenStream) -> TokenStream {
 /// A module of routes and the trait of their handlers. Documented at `corten::route::routes`.
 #[proc_macro_attribute]
 pub fn routes(args: TokenStream, item: TokenStream) -> TokenStream {
-    routes::expand(args, item).unwrap_or_else(|(span, message)| tokens::compile_error(span, &message))
+    routes::expand(args.clone(), item.clone()).unwrap_or_else(|(span, message)| {
+        let mut out = tokens::compile_error(span, &message);
+        out.extend(routes::stand_in(args, item));
+        out
+    })
+}
+
+/// What `routes` leaves beside its error for a module it refuses, without the error, for a test of
+/// what the rest of an app can still name.
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __refused_routes(args: TokenStream, item: TokenStream) -> TokenStream {
+    routes::stand_in(args, item)
 }
 
 /// An enum of unit variants written in URLs as the words serde reads. Documented at

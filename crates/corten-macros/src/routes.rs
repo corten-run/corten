@@ -158,7 +158,8 @@ struct Args {
     area: Option<TokenStream>,
     api: Option<TokenStream>,
     caller: Option<TokenStream>,
-    /// The API's route that serves its OpenAPI document (`openapi = ApiDoc`).
+    /// The route that serves the API's OpenAPI document: one of this module's (`openapi = ApiDoc`),
+    /// or another module's by its path (`openapi = crate::api::ApiDoc`).
     openapi: Option<TokenStream>,
 }
 
@@ -169,10 +170,10 @@ enum Kind {
     Api,
 }
 
-fn parse_args(args: TokenStream) -> Result<Args, Error> {
+/// Reads the arguments into `out`, which keeps those before a mistake.
+fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
     const USAGE: &str = "#[corten::routes] takes the state the handlers share, the area or API the routes are in, the caller every handler takes and an API's OpenAPI document route, if any: #[corten::routes(state = Db, area = Admin, caller = Staff)] or #[corten::routes(api = ApiRoot, openapi = ApiDoc)]";
     let tokens: Vec<TokenTree> = args.into_iter().collect();
-    let mut out = Args::default();
     for part in tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
         match part {
             [] => {}
@@ -207,16 +208,18 @@ fn parse_args(args: TokenStream) -> Result<Args, Error> {
             "a module's routes are in an area or in an API, not both: an API's routes have no pages, so no stylesheet",
         );
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error> {
-    let Args { state, area, api, caller, openapi } = parse_args(args)?;
+    let mut given = Args::default();
+    parse_args(args, &mut given)?;
+    let Args { state, area, api, caller, openapi } = given;
     let document_name = openapi.as_ref().map(|d| d.to_string().replace(' ', ""));
     // The routes' container: an area or an API, with the struct at its prefix.
     let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
     let prefix_name = within.as_ref().map(|(_, p)| p.to_string().replace(' ', ""));
-    let mut tokens: Vec<TokenTree> = item.into_iter().collect();
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else {
         let span = tokens.first().map_or(Span::call_site(), TokenTree::span);
         return err(
@@ -236,14 +239,16 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         }
     }
     // The document's route: one of the module's, serving nothing but the document.
+    // Another module's is named by its path, and this module's operations go in that document.
     let mut document = None;
-    if let (Some(name), Some(given)) = (&document_name, &openapi) {
+    let elsewhere = openapi.clone().filter(|_| document_name.as_ref().is_some_and(|name| name.contains("::")));
+    if let (Some(name), Some(given), None) = (&document_name, &openapi, &elsewhere) {
         let span = given.clone().into_iter().next().map_or(Span::call_site(), |t| t.span());
         match routed.iter().find(|r| &r.name.to_string() == name) {
             None => {
                 return err(
                     span,
-                    format!("openapi = {name} names a route of this module, with no handler, where the document is served: #[route(\"/api/openapi.json\")] pub struct {name};"),
+                    format!("openapi = {name} names a route of this module, with no handler, where the document is served: #[route(\"/api/openapi.json\")] pub struct {name}; a module whose routes go in another module's document names that route by its path: openapi = crate::api::{name}"),
                 )
             }
             Some(route) if !route.handlers.is_empty() || route.path.contains('{') || prefix_name.as_deref() == Some(name.as_str()) => {
@@ -255,6 +260,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             Some(route) => document = Some(route.name.clone()),
         }
     }
+    let described = document.is_some() || elsewhere.is_some();
     let mut operations = TokenStream::new();
     // Handlers are named from where the module is declared, so one a `use` inside it brings in is
     // not found there: say so at the `use`, not as "cannot find value" at each handler.
@@ -445,7 +451,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     at,
                 )
             };
-            if let (Some(_), Some(args)) = (&document, &route.args) {
+            if let (true, Some(args)) = (described, &route.args) {
                 // The operation, described by the handler's argument and answer types: one the
                 // document cannot describe is an error at the handler's name, as `call` is.
                 let id = handler.clone().into_iter().last().map(|t| t.to_string()).unwrap_or_default();
@@ -461,7 +467,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 describe.extend([TokenTree::Group(Group::new(
                     Delimiter::Parenthesis,
                     q(
-                        "&mut __document, __A0, __A1, __A2, __A3, __A4",
+                        "&mut *__document, __A0, __A1, __A2, __A3, __A4",
                         &[
                             TokenTree::Literal(proc_macro::Literal::string(&method.to_string())).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&id)).into(),
@@ -473,7 +479,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 ))]);
                 operations.extend(describe);
                 operations.extend(q(";", &[]));
-            } else if document.is_some() {
+            } else if described {
                 return err(
                     route.span,
                     format!(
@@ -742,28 +748,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         // Each action's address, a method of the route named for it: `page.save()`, for a form's
         // `action` or a button's `formaction` (`scan` refused actions on a route it cannot name).
         if let (false, Some(args)) = (route.actions.is_empty(), &route.args) {
-            let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("a route's type parses");
-            let mut addresses = TokenStream::new();
-            for (action, handler) in &route.actions {
-                let doc = format!(
-                    " Where this page's post `{action}` goes (`post({action}) = {}`): the page's own address with `do={action}`, for a form's `action` or a button's `formaction`. Not a link, and nothing redirects to it.",
-                    handler.to_string().replace(' ', "")
-                );
-                addresses.extend(q(
-                    "#[doc = __A0]
-                    #[inline]
-                    #[allow(dead_code)]
-                    pub fn __A1(&self) -> ::corten::route::Action<'_, Self> {
-                        ::corten::route::Action::__new(self, __A2)
-                    }",
-                    &[
-                        TokenTree::Literal(proc_macro::Literal::string(&doc)).into(),
-                        TokenTree::Ident(action.clone()).into(),
-                        TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into(),
-                    ],
-                ));
-            }
-            feeds.extend(q("#[automatically_derived] impl __A0 { __A1 }", &[ty, addresses]));
+            feeds.extend(addresses(&module, &route.name, args, &route.actions));
         }
         // A route that says `patches`, its `get` handler checked above: what `ReadAgain::from`
         // takes.
@@ -778,19 +763,172 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     }
     if let Some(name) = &document {
         // Built once, with the routes, from the handlers' types; titled by the app's crate.
+        let names = [TokenTree::Ident(module.clone()).into(), TokenTree::Ident(name.clone()).into(), operations];
         calls.extend(q(
             ".__openapi::<__A0::__A1>(::corten::__openapi_document!({
-                let mut __document = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
+                let mut __built = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
+                let __document = &mut __built;
                 __A2
-                __document
+                __built
             }))",
-            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(name.clone()).into(), operations],
+            &names,
+        ));
+        feeds.extend(q(
+            "#[automatically_derived]
+            impl ::corten::route::__private::ServesDocument for __A0::__A1 {}",
+            &names,
+        ));
+    } else if let Some(document) = elsewhere {
+        // Named in the module, so its path is read from there, as `api = ..` is; and at the path as
+        // written, so a route that serves no document is an error there.
+        let at = document.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
+        items.extend(q("#[doc(hidden)] pub type __CortenDocument = __A0;", &[document]));
+        let name = respan(q("__A0::__CortenDocument", &[TokenTree::Ident(module.clone()).into()]), at);
+        calls.extend(respan(q(".__more_operations::", &[]), at));
+        calls.extend(q(
+            "<__A0>(::corten::__openapi_document!(|__document: &mut ::corten::openapi::Document| { __A1 }))",
+            &[name, operations],
+        ));
+    } else if in_api && routed.iter().any(|r| !r.handlers.is_empty()) {
+        // Only an API with a document says anything of it.
+        calls.extend(q(
+            ".__undescribed(::core::concat!(::core::module_path!(), \"::\", __A0))",
+            &[TokenTree::Literal(proc_macro::Literal::string(&module.to_string())).into()],
         ));
     }
+    let mut out = finish(within, tokens, &body, items, &module, calls, state);
+    out.extend(feeds);
+    Ok(out)
+}
+
+/// What stands in for a module that is refused, beside its error: its structs as routes and the
+/// function that gives its routes, with none in them, so the app's links and the call that adds the
+/// module are not reported as wrong too. What it does not stand in for is still reported where the
+/// app uses it: a route's tool (`Tools::from_route`), and a module argument after a wrong one.
+pub fn stand_in(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut given = Args::default();
+    let _ = parse_args(args, &mut given);
+    let Args { state, area, api, .. } = given;
+    let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
+    let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else { return TokenStream::new() };
+    let TokenTree::Ident(module) = tokens[tokens.len() - 2].clone() else { unreachable!("is_mod checked") };
+    let (items, actions) = bare(body.stream(), &module);
+    let mut out = finish(within, tokens, &body, items, &module, TokenStream::new(), state);
+    out.extend(actions);
+    out
+}
+
+/// The items of `module` with each `#[route("/..", ..)]` cut to its path and its struct deriving
+/// `Route`, and the addresses of the posts those routes name.
+fn bare(body: TokenStream, module: &Ident) -> (TokenStream, TokenStream) {
+    let tokens: Vec<TokenTree> = body.into_iter().collect();
+    let (mut out, mut actions) = (Vec::new(), TokenStream::new());
+    let mut derives = false;
+    // Where the item's `#[route(..)]` is in `out`, and the posts it names.
+    let mut route = None;
+    let mut named: Vec<(Ident, TokenStream)> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match (&tokens[i], tokens.get(i + 1)) {
+            (TokenTree::Punct(p), Some(TokenTree::Group(attr)))
+                if p.as_char() == '#' && attr.delimiter() == Delimiter::Bracket =>
+            {
+                derives |= derives_route(attr);
+                if let Some((path, rest)) = route_path(attr) {
+                    (route, named) = (Some(out.len()), posts(&rest));
+                    out.extend(q("#[route(__A0)]", &[TokenTree::Literal(path).into()]));
+                } else {
+                    out.extend([tokens[i].clone(), tokens[i + 1].clone()]);
+                }
+                i += 2;
+                continue;
+            }
+            (TokenTree::Ident(id), Some(TokenTree::Ident(name))) if id.to_string() == "struct" => {
+                if let (false, Some(args)) = (named.is_empty(), lifetime_args(tokens.get(i + 2..).unwrap_or_default())) {
+                    actions.extend(addresses(module, name, &args, &named));
+                }
+                if let (Some(at), false) = (route, derives) {
+                    out.splice(at..at, q("#[derive(::corten::Route)]", &[]));
+                }
+                (derives, route, named) = (false, None, Vec::new());
+            }
+            _ => {}
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    (out.into_iter().collect(), actions)
+}
+
+/// The path of a `#[route("/..", ..)]`, and what follows it. `None` for another attribute, and for
+/// one whose path is not a string.
+fn route_path(attr: &Group) -> Option<(proc_macro::Literal, Vec<TokenTree>)> {
+    let inner: Vec<TokenTree> = attr.stream().into_iter().collect();
+    let [TokenTree::Ident(name), TokenTree::Group(args)] = inner.as_slice() else { return None };
+    if name.to_string() != "route" || args.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let mut args = args.stream().into_iter();
+    let Some(TokenTree::Literal(path)) = args.next() else { return None };
+    crate::tokens::string_value(&path)?;
+    Some((path, args.collect()))
+}
+
+/// The posts a refused route names that can be methods of it, each once.
+fn posts(route: &[TokenTree]) -> Vec<(Ident, TokenStream)> {
+    let mut out: Vec<(Ident, TokenStream)> = Vec::new();
+    for part in route.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+        let [TokenTree::Ident(method), TokenTree::Group(name), TokenTree::Punct(_), handler @ ..] = part else { continue };
+        let name: Vec<TokenTree> = name.stream().into_iter().collect();
+        let [TokenTree::Ident(name)] = name.as_slice() else { continue };
+        let text = name.to_string();
+        if method.to_string() == "post" && refused_action(&text).is_none() && out.iter().all(|(n, _)| n.to_string() != text) {
+            out.push((name.clone(), stream(handler.iter().cloned())));
+        }
+    }
+    out
+}
+
+/// The address of each of a page's posts, a method of its route `module::name` named for it.
+fn addresses(module: &Ident, name: &Ident, args: &str, actions: &[(Ident, TokenStream)]) -> TokenStream {
+    let ty: TokenStream = format!("{module}::{name}{args}").parse().expect("a route's type parses");
+    let mut addresses = TokenStream::new();
+    for (action, handler) in actions {
+        let doc = format!(
+            " Where this page's post `{action}` goes (`post({action}) = {}`): the page's own address with `do={action}`, for a form's `action` or a button's `formaction`. Not a link, and nothing redirects to it.",
+            handler.to_string().replace(' ', "")
+        );
+        addresses.extend(q(
+            "#[doc = __A0]
+            #[inline]
+            #[allow(dead_code)]
+            pub fn __A1(&self) -> ::corten::route::Action<'_, Self> {
+                ::corten::route::Action::__new(self, __A2)
+            }",
+            &[
+                TokenTree::Literal(proc_macro::Literal::string(&doc)).into(),
+                TokenTree::Ident(action.clone()).into(),
+                TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into(),
+            ],
+        ));
+    }
+    q("#[automatically_derived] impl __A0 { __A1 }", &[ty, addresses])
+}
+
+/// The module with `items` and the function that gives its routes, which `calls` adds: `router`, or
+/// `area` or `api` for one `within` an area or an API.
+fn finish(
+    within: Option<(Kind, TokenStream)>,
+    mut tokens: Vec<TokenTree>,
+    body: &Group,
+    mut items: TokenStream,
+    module: &Ident,
+    calls: TokenStream,
+    state: Option<TokenStream>,
+) -> TokenStream {
     if let Some((kind, prefix)) = within {
-        let mut out = expand_within(kind, tokens, body, items, &module, calls, prefix, state);
-        out.extend(feeds);
-        return Ok(out);
+        return expand_within(kind, tokens, body, items, module, calls, prefix, state);
     }
     let router = match &state {
         None => q(
@@ -842,8 +980,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         }",
         &[TokenTree::Ident(module.clone()).into(), calls, state],
     ));
-    out.extend(feeds);
-    Ok(out)
+    out
 }
 
 /// The module of an area's or an API's routes: `area(area)` (or `area(area, state)`) adds each
@@ -853,7 +990,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 fn expand_within(
     kind: Kind,
     mut tokens: Vec<TokenTree>,
-    body: Group,
+    body: &Group,
     mut items: TokenStream,
     module: &Ident,
     calls: TokenStream,
@@ -1642,17 +1779,8 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                     return err(named.span(), format!("post(..) names one action, a word: #[route(\"{path}\", get = show, post(sku) = set_sku)]"));
                 };
                 let text = action.to_string();
-                if text.starts_with("r#") || RESERVED_ACTIONS.contains(&text.as_str()) {
-                    return err(
-                        action.span(),
-                        format!("{text} cannot name an action: the route's {text}() would be the action's address, not what a route's {text}() is; name it for what it does, post(save_draft) = .."),
-                    );
-                }
-                if !text.is_ascii() {
-                    return err(
-                        action.span(),
-                        format!("{text} cannot name an action: its address carries the name as written, which a browser sends percent-encoded; name it in ASCII"),
-                    );
+                if let Some(why) = refused_action(&text) {
+                    return err(action.span(), why);
                 }
                 if serves.actions.iter().any(|(a, _)| a.to_string() == text) {
                     return err(action.span(), format!("post({text}) is named twice: a page has one handler per action"));
@@ -1834,6 +1962,33 @@ fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStrea
 /// `Display`), which the action's method of the same name would hide.
 const RESERVED_ACTIONS: &[&str] = &["href", "at", "may_prefetch", "write_href", "render", "write_attr", "fmt", "to_string"];
 
+/// Why a post cannot be named `text`, if it cannot: `post(move)`, `post(r#type)`, `post(href)`.
+fn refused_action(text: &str) -> Option<String> {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    // `gen` is a keyword since edition 2024 alone, and a macro cannot see the edition: in an older one
+    // `post(gen)` is a name as any other.
+    let keyword = crate::names::KEYWORDS.contains(&name) && text != "gen";
+    if keyword || ["self", "Self", "super", "crate", "true", "false"].contains(&name) {
+        return Some(format!(
+            "{name} is a Rust keyword, so it cannot name a post: the post's address is a method of that name on the route; name the post with another word for what it does, post(save_draft) = .."
+        ));
+    }
+    if name != text {
+        return Some(format!("a post is named without r#: post({name}) = .."));
+    }
+    if RESERVED_ACTIONS.contains(&text) {
+        return Some(format!(
+            "{text} cannot name an action: the route's {text}() would be the action's address, not what a route's {text}() is; name it for what it does, post(save_draft) = .."
+        ));
+    }
+    if !text.is_ascii() {
+        return Some(format!(
+            "{text} cannot name an action: its address carries the name as written, which a browser sends percent-encoded; name it in ASCII"
+        ));
+    }
+    None
+}
+
 /// `show`, `items::show`, `crate::items::show`, `::items::show`: identifiers joined by `::`.
 pub(crate) fn is_path(tokens: &[TokenTree]) -> bool {
     let colons = |a: &TokenTree, b: &TokenTree| matches!((a, b), (TokenTree::Punct(a), TokenTree::Punct(b)) if a.as_char() == ':' && b.as_char() == ':');
@@ -1963,7 +2118,26 @@ fn same_pattern(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::beside_catch_all;
+    use super::{beside_catch_all, refused_action};
+
+    #[test]
+    fn a_post_s_name_is_refused_for_what_is_wrong_with_it() {
+        for (name, why) in [
+            ("move", "move is a Rust keyword, so it cannot name a post"),
+            ("r#move", "move is a Rust keyword, so it cannot name a post"),
+            ("true", "true is a Rust keyword"),
+            ("r#gen", "gen is a Rust keyword"),
+            ("r#save", "a post is named without r#: post(save) = .."),
+            ("href", "href cannot name an action: the route's href()"),
+            ("größe", "name it in ASCII"),
+        ] {
+            let said = refused_action(name).unwrap_or_default();
+            assert!(said.contains(why), "{name}: {said}");
+        }
+        for name in ["save", "place", "moved", "type_of", "gen"] {
+            assert_eq!(refused_action(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn a_parameter_beside_a_catch_all_is_found() {
