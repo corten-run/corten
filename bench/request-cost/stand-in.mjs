@@ -306,7 +306,9 @@ function serve() {
         requests += 1;
         if (byteCounters !== undefined) {
           const counters = [16, 96, 128, worker, 16 * worker, 32 * worker, 0];
-          writeSync(byteCounters, Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer), 0, undefined, 0);
+          const bytes = Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer);
+          // A short write would leave the last request's counters after the new ones.
+          if (writeSync(byteCounters, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error("short write of the byte counters");
         }
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);
