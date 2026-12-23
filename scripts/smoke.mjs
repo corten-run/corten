@@ -18,7 +18,7 @@ import { queuedPage, submitQueue } from "./smoke/submit-queue.mjs";
 import { busyForms } from "./smoke/busy.mjs";
 import { sectionNavigation, redirects, guardedNavigation, shellChanges, navigationMarks, currentLinks, fragmentTargets, earlyNavigation } from "./smoke/navigation.mjs";
 import { scroll } from "./smoke/scroll.mjs";
-import { appendPatches, retainedPatchState } from "./smoke/patches.mjs";
+import { appendPatches, patchAddress, retainedPatchState } from "./smoke/patches.mjs";
 import { history, backToLink } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
@@ -64,6 +64,7 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, busyRedirect, openFeeds, holdWatch, abandoned, openStreams, swaps);
   await scroll(swaps, page, errors, browser, noSwaps);
   await appendPatches(browser, swaps, noSwaps);
+  await patchAddress(browser);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);
   await history(swaps, browser, noSwaps, errors);
   await backToLink(swaps, browser, noSwaps);

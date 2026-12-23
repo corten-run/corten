@@ -158,6 +158,77 @@ export async function appendPatches(browser, swaps, noSwaps) {
   });
 }
 
+/** A filter that redraws one part of its page: the part a patch draws puts its address in place of
+ * the page's, from the app's own `on:connect` (#1406). In a page of its own, in every engine.
+ * @param {import("@playwright/test").Browser} browser */
+export async function patchAddress(browser) {
+  await withPage(browser, "patch address", async (page) => {
+    const at = () => page.evaluate(() => ({
+      path: location.pathname + location.search,
+      text: document.querySelector("#shelf p")?.textContent ?? "",
+      field: /** @type {HTMLInputElement | null} */ (document.querySelector("main input[name=size]"))?.value,
+      entries: history.length,
+      kept: /** @type {any} */ (window).__kept === true,
+    }));
+    const show = async (/** @type {string} */ size) => {
+      await page.fill("main input[name=size]", size);
+      await page.click("main form button");
+    };
+    const shows = (/** @type {string} */ size) =>
+      page.waitForFunction((text) => Array.from(document.querySelectorAll("main p"), (p) => p.textContent).includes(text), `Size ${size}`, { timeout: 10_000 });
+    await page.goto(`${base}/smoke/shelf?size=1&from=mail`);
+    await shows("1");
+    const first = await at();
+    check("a part the page draws leaves the address the visitor came with", first.path === "/smoke/shelf?size=1&from=mail", first.path);
+    await page.evaluate(() => void (/** @type {any} */ (window).__kept = true));
+    await show("3");
+    await shows("3");
+    await page.waitForFunction(() => location.search === "?size=3", undefined, { timeout: 5000 });
+    const drawn = await at();
+    check(
+      "a part a patch draws puts its address in place of the page's, in the same document and history entry",
+      drawn.path === "/smoke/shelf?size=3" && drawn.kept && drawn.entries === first.entries,
+      JSON.stringify({ first, drawn }),
+    );
+    // An answer that draws nothing: the address stays with the part on screen.
+    const four = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "4";
+    await page.route(four, (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "down" }));
+    await page.evaluate(() => {
+      /** @type {any} */ (window).__failed = new Promise((resolve) => document.addEventListener("corten:error", (event) => resolve(/** @type {CustomEvent} */ (event).detail.status), { once: true }));
+    });
+    await show("4");
+    const status = await page.evaluate(() => /** @type {any} */ (window).__failed);
+    const failed = await at();
+    check("a patch that fails leaves the address with the part on screen", status === 502 && failed.path === "/smoke/shelf?size=3" && failed.kept, JSON.stringify({ status, ...failed }));
+    await page.unroute(four);
+    await page.reload();
+    await shows("3");
+    const again = await at();
+    check("a reload shows the part at the address the patch left", again.path === "/smoke/shelf?size=3" && again.field === "3" && !again.kept, JSON.stringify(again));
+    // Left while the answer is on its way: it is not drawn, so it does not touch the next page's address.
+    const { promise: held, release } = holdReply(page);
+    const five = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "5";
+    await page.route(five, async (route) => {
+      await held;
+      await route.continue().catch(() => {});
+    });
+    const asked = page.waitForRequest((r) => five(new URL(r.url())), { timeout: 10_000 });
+    await show("5");
+    await asked;
+    await page.evaluate(() => /** @type {HTMLAnchorElement} */ (document.querySelector('header a[href="/news"]')).click());
+    await page.waitForFunction(() => location.pathname === "/news" && document.querySelectorAll("#stories > li").length > 0, undefined, { timeout: 10_000 });
+    release();
+    await page.waitForTimeout(300);
+    const left = await page.evaluate(() => location.pathname + location.search);
+    check("a patch left for another page does not change that page's address", left === "/news", left);
+    await page.unroute(five);
+    await page.evaluate(() => history.back());
+    await shows("3");
+    const back = await at();
+    check("Back shows the part at the address the patch left", back.path === "/smoke/shelf?size=3", JSON.stringify(back));
+  });
+}
+
 export async function retainedPatchState(page, browser, errors) {
   // A patch replaces markup but keeps what the user is doing: edited fields keep their state,
   // untouched ones take the server's, and focus and caret stay put (here a <corten-live> style
