@@ -964,14 +964,16 @@ test("release comparisons normalize only build markers proved by each side's pag
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
         const shell = name.startsWith("page-caller-") ? keys[side] : pageShell;
         const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
         const file = join(paths[side], "answers", `${name}.http`);
+        // A build without the switch refuses the own-connection case.
+        if (!existsSync(file)) continue;
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
         const head = raw.latin1Slice(0, end);
-        const coded = name === "page-browser" || name === "page-caller-browser";
+        const coded = name.startsWith("page-browser") || name === "page-caller-browser";
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
         const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
@@ -1007,6 +1009,15 @@ test("release comparisons normalize only build markers proved by each side's pag
     const worse = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, mapped, true) });
     assert.throws(() => releaseReport(worse.root, RELEASE), /page-browser: unexplained wire difference/);
   }
+  // The same page in as many bytes, in a frame with another descriptor (its unused bit set).
+  const reframed = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+    const at = text.indexOf("\r\n\r\n") + 8;
+    return text.slice(0, at) + String.fromCharCode(text.charCodeAt(at) | 0x10) + text.slice(at + 1);
+  }, undefined, false, "page-browser") });
+  assert.throws(() => releaseReport(reframed.root, RELEASE), /page-browser: unexplained wire difference/);
+  // The own connection's compressed page is compared the same way when both builds have it.
+  const both = releaseReport(releaseBuilds(t, { baseOwn: true, beforeAnswers: markPages }).root, RELEASE);
+  assert.ok(both.buildMarkerDifferences.some((row) => row.case === "page-browser-own"));
   // A caller's key is its document's own, and is not the page's: a header that names another key,
   // a document that does, or a caller's page keyed as a page with no caller is a wire difference.
   for (const alter of [

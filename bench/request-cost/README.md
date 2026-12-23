@@ -701,7 +701,8 @@ and the import-map hash in its CSP against that page's actual map. A page that r
 its `Caller` has a key of its own, checked against its own document. It reports
 those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
-the build sent beyond the kit's own zstd of the same document. Every
+the build sent beyond the kit's own zstd of the same document, and the frame's
+descriptor must match. Every
 planned reading must be valid. A deadline, missing reading or unexplained
 difference does not establish readiness. As with
 ordinary readings, retry a refused reading, not a figure you did not like.

@@ -421,13 +421,15 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, 
     const coded = cases[name].encoding === "zstd";
     if (coded) {
       // Two builds' keys compress to lengths a few bytes apart, so the length kept is what the
-      // build sent beyond this Node's own zstd of the same document: a build that compresses worse
-      // still differs. Across the map's removal the document itself changes: then the decompressed
-      // body is compared byte for byte and the case's oracle has proved the framing, so only that
-      // pair leaves the length out.
+      // build sent beyond this Node's own zstd of the same document, with the frame's descriptor
+      // (its fifth byte: checksum, window and size fields). A build that compresses worse or frames
+      // otherwise still differs, and a Node whose zstd parts from Corten's can only refuse a pair.
+      // Across the map's removal the document itself changes: then the decompressed body is compared
+      // byte for byte and the case's oracle has proved the framing, so only that pair leaves both out.
       const sent = body.length;
+      const frame = body[4];
       body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
-      const over = removed ? "" : ` ${sent - zstdCompressSync(body, ZSTD).length}`;
+      const over = removed ? "" : ` ${sent - zstdCompressSync(body, ZSTD).length} ${frame}`;
       head = once(head + "\r\n", `\r\ncontent-length: ${sent}\r\n`, `\r\ncontent-length: coded${over}\r\n`).slice(0, -2);
     }
     let html = body.latin1Slice();
