@@ -73,6 +73,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `error-page` | `error-pages`: an app whose route handler fails | `GET /failure` | `500`, the app's error page, `Cache-Control: private, no-cache` |
+| `error-page-private` | `error-pages` | `GET /private-failure`: the handler failure says `Cache-Control: private` before the app draws its error page | `500`, the same error page, `Cache-Control: private, no-cache` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`: one Corten app calls an inner app in-process for one visitor's failing route and relays that failure | `500`, the outer app's error page, `Cache-Control: private, no-cache` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |

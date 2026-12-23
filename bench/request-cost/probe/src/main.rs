@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|answers|prose|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -371,6 +371,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("caller-page") => App::new(caller_pages::router()),
+        Some("error-pages") => error_pages::app(),
         Some("answers") => App::new(answers::router()),
         Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
@@ -468,6 +469,7 @@ mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
+mod error_pages;
 
 #[corten::routes]
 mod answers {
