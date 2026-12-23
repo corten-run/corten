@@ -1130,6 +1130,12 @@ impl Signal {
         (usize::from(known & LOCALE_INDEX)).checked_sub(1)
     }
 
+    /// [`Signal::locale`] as a kept answer's key holds it, in two bytes: its index plus one.
+    pub(crate) fn chosen_locale(&self) -> Option<std::num::NonZeroU16> {
+        let known = self.0.locale.load(Ordering::Relaxed);
+        std::num::NonZeroU16::new(if known & CHOSEN == 0 { 0 } else { known & LOCALE_INDEX })
+    }
+
     /// The app's error page is answering the request.
     pub(crate) fn mark_error_page(&self) {
         self.0.error_page.store(true, Ordering::Relaxed);

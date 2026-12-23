@@ -3071,7 +3071,9 @@ not `/items`. Where the request's language chooses the page's (`App::messages`, 
 with `req.t()` without it, before or after the page was built) it is also kept for the `Accept-Language` it was asked with, as the
 header was sent, so `fr` and `fr-FR` are two copies of one page, and a copy given for it names
 `accept-language` in `Vary` as it leaves the app, whatever `Vary` a middleware put on it; a page whose locale is in its
-URL ([Views](views.md#a-locale-in-the-url)) is one. A URL has at most eight copies, and a new
+URL ([Views](views.md#a-locale-in-the-url)) is one. A locale a middleware chose (`req.set_locale`
+before the handler ran) has a copy of its own too, so an app whose middleware sets one on every
+request keeps a page once for each locale. A URL has at most eight copies, and a new
 one takes the place of one not read since it was kept or since room was last made (the oldest
 of those, else the oldest of all), so a way of asking seen once does not push out one seen
 often.

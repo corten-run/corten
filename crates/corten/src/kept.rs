@@ -44,7 +44,9 @@
 //! a locale negotiated from it, before or after the page was made, which a copy given says again
 //! as it leaves the app, whatever `Vary` a middleware put on it): a page for `/items?page=2` is
 //! not the one for `/items`. The headers are compared as they were sent, so `fr` and `fr-FR`
-//! each have a copy. An answer is
+//! each have a copy. A locale a middleware chose before the handler ran (`Req::set_locale`) is in
+//! the key too, so each locale it chooses has a copy; one the handler chooses comes from its URL.
+//! An answer is
 //! kept only when it is a `200` of a known size with a lifetime, sets no cookie, drew no nonce
 //! and no value made for this request alone, varies on nothing but what the key covers, and has
 //! at most [`NAMES`] header names.
@@ -126,6 +128,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::task::Poll;
@@ -157,9 +160,9 @@ pub(crate) const BOUND: usize = 32 << 20;
 /// The share of the bound one answer may take: a larger one is not kept.
 const SHARE: usize = 8;
 
-/// The copies kept for one URL, one for each `Host`, `Accept-Language` and way of asking (a
-/// whole body's, for a data client or not) it was asked with: a new one past this takes the
-/// place of the oldest.
+/// The copies kept for one URL, one for each `Host`, `Accept-Language`, locale a middleware chose
+/// and way of asking (a whole body's, for a data client or not) it was asked with: a new one past
+/// this takes the place of the oldest.
 const COPIES: usize = 8;
 
 /// What an entry counts for beside its key, its headers and its bytes: itself and its places in
@@ -961,6 +964,8 @@ pub(crate) struct Entry {
     by_language: bool,
     /// Asked for as data (`Accept: application/json` first): what [`Mode`] its handler saw.
     data: bool,
+    /// The locale a middleware chose before its handler ran, if one did.
+    locale: Option<NonZeroU16>,
     made: Instant,
     head: Head,
     /// How many names `head` has, each counted once: what its map is made with room for
@@ -1149,8 +1154,9 @@ impl Entry {
         self.by_language.then(|| self.key.language())
     }
 
-    fn is_for(&self, host: Option<&HeaderValue>, language: Option<&HeaderValue>, data: bool) -> bool {
+    fn is_for(&self, host: Option<&HeaderValue>, language: Option<&HeaderValue>, data: bool, locale: Option<NonZeroU16>) -> bool {
         self.data == data
+            && self.locale == locale
             && self.key.host() == host.map(HeaderValue::as_bytes)
             && self.language().is_none_or(|kept| kept == language.map(HeaderValue::as_bytes))
     }
@@ -1301,7 +1307,7 @@ impl Answers {
         language: Option<&HeaderValue>,
         data: bool,
     ) -> Option<(Arc<Entry>, u64)> {
-        self.found(self.0.keys.hash_one(at), at, host, language, data)
+        self.found(self.0.keys.hash_one(at), at, host, language, data, None)
     }
 
     /// The answer kept for a request for `at`, whose hash by the store's keys is `hash`, with its
@@ -1314,17 +1320,16 @@ impl Answers {
         host: Option<&HeaderValue>,
         language: Option<&HeaderValue>,
         data: bool,
+        locale: Option<NonZeroU16>,
     ) -> Option<(Arc<Entry>, u64)> {
         let inner = self.0.inner.read().unwrap_or_else(PoisonError::into_inner);
         let now = now();
         let copies = inner.at.get(&hash)?;
+        let asked = |entry: &Entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data, locale);
         // The copy that stands: one that no longer does is in no other's way until it goes.
-        let stands = copies
-            .iter()
-            .find(|entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data) && entry.stands(&self.0, now));
-        let entry = match stands {
+        let entry = match copies.iter().find(|entry| asked(entry) && entry.stands(&self.0, now)) {
             Some(entry) => entry,
-            None => self.lasting(copies, now, |entry| entry.key.at() == at.as_bytes() && entry.is_for(host, language, data))?,
+            None => self.lasting(copies, now, asked)?,
         };
         let age = entry.age(now);
         // Stored only when it changes: a page read often is marked once for each pass of the hand.
@@ -1390,7 +1395,10 @@ impl Answers {
         let mut replaced: Vec<_> = copies
             .clone()
             .filter(|copy| {
-                (copy.key.host() == entry.key.host() && copy.language() == entry.language() && copy.data == entry.data)
+                (copy.key.host() == entry.key.host()
+                    && copy.language() == entry.language()
+                    && copy.data == entry.data
+                    && copy.locale == entry.locale)
                     || !copy.lasts(store, now)
             })
             .cloned()
@@ -1469,6 +1477,8 @@ pub(crate) struct Asked<'a> {
     host: Option<&'a HeaderValue>,
     language: Option<&'a HeaderValue>,
     data: bool,
+    /// The locale a middleware chose, read before the handler may choose one of its own.
+    locale: Option<NonZeroU16>,
 }
 
 /// What a request's headers say of whether a kept answer can stand for it, and what of them its
@@ -1596,13 +1606,14 @@ impl<'a> Asked<'a> {
             return Err(if TELL { Some(Verdict::Rewritten) } else { None });
         }
         let hash = answers.0.keys.hash_one(at.as_str());
-        Ok(Asked { answers, signal, at, hash, host, language, data })
+        Ok(Asked { answers, signal, at, hash, host, language, data, locale: signal.chosen_locale() })
     }
 
     /// The kept answer for this request, as its handler gave it, with its age; or the one that is
     /// past its lifetime and may be given for some requests still.
     pub(crate) fn find(&self) -> Result<Response, Option<Expired>> {
-        let (entry, age) = self.answers.found(self.hash, self.at.as_str(), self.host, self.language, self.data).ok_or(None)?;
+        let (entry, age) =
+            self.answers.found(self.hash, self.at.as_str(), self.host, self.language, self.data, self.locale).ok_or(None)?;
         match entry.window(age) {
             None => Ok(given(entry, age, self.signal)),
             Some(window) => Err(Some(Expired { entry, age, window, signal: self.signal.clone() })),
@@ -1635,6 +1646,7 @@ impl<'a> Asked<'a> {
             language: self.language.cloned(),
             hash: self.hash,
             data: self.data,
+            locale: self.locale,
             told: Told(route, false),
         }
     }
@@ -1958,6 +1970,7 @@ pub(crate) struct Missed {
     language: Option<HeaderValue>,
     hash: u64,
     data: bool,
+    locale: Option<NonZeroU16>,
     /// Of a route of whole bodies, which is told whether this request's answer was kept.
     told: Told,
 }
@@ -2119,7 +2132,7 @@ impl Missed {
         // which is a copy with more work around it (`docs/design.md#choice-kept-pages`).
         let body = Bytes::copy_from_slice(&body);
         let key = Key::new(self.at.as_str(), self.host.as_ref(), sent);
-        let Missed { hash, data, asked: made, written, mut told, .. } = self;
+        let Missed { hash, data, locale, asked: made, written, mut told, .. } = self;
         let make = |place, written| Entry {
             key,
             hash,
@@ -2127,6 +2140,7 @@ impl Missed {
             written,
             by_language: language,
             data,
+            locale,
             made,
             head: head_of(&parts.headers),
             // At most `NAMES`, as checked above.
@@ -2633,6 +2647,7 @@ mod tests {
             written,
             by_language: false,
             data: false,
+            locale: None,
             made: now(),
             head: Head::default(),
             names: 0,
@@ -3245,14 +3260,14 @@ mod tests {
         };
         let a = keep("/a", 10);
         keep("/b", 20);
-        assert_eq!(answers.found(7, "/a", None, None, false).expect("kept").0.body.len(), 10);
-        assert_eq!(answers.found(7, "/b", None, None, false).expect("kept").0.body.len(), 20);
-        assert!(answers.found(7, "/c", None, None, false).is_none());
+        assert_eq!(answers.found(7, "/a", None, None, false, None).expect("kept").0.body.len(), 10);
+        assert_eq!(answers.found(7, "/b", None, None, false, None).expect("kept").0.body.len(), 20);
+        assert!(answers.found(7, "/c", None, None, false, None).is_none());
         keep("/b", 30);
         assert_eq!(answers.bytes(), 40 + OVERHEAD * 2, "the second /b took the first /b's place alone");
         answers.0.change(|inner| answers.0.drop_entry(inner, &a));
-        assert!(answers.found(7, "/a", None, None, false).is_none());
-        assert_eq!(answers.found(7, "/b", None, None, false).expect("still kept").0.body.len(), 30);
+        assert!(answers.found(7, "/a", None, None, false, None).is_none());
+        assert_eq!(answers.found(7, "/b", None, None, false, None).expect("still kept").0.body.len(), 30);
         assert_eq!(answers.bytes(), 30 + OVERHEAD);
 
         // `/b`, never read, then a copy of `/a` for as many hosts as a URL keeps: none is in
@@ -3270,8 +3285,8 @@ mod tests {
         assert_eq!(answers.bytes(), 20 + 10 * COPIES + OVERHEAD * (COPIES + 1), "no copy went");
         keep("/a", Some(hosts[COPIES]), 10);
         assert_eq!(answers.bytes(), 20 + 10 * COPIES + OVERHEAD * (COPIES + 1), "one went for the new one");
-        assert_eq!(answers.found(7, "/b", None, None, false).expect("still kept").0.body.len(), 20);
-        let found = |host| answers.found(7, "/a", Some(&HeaderValue::from_static(host)), None, false);
+        assert_eq!(answers.found(7, "/b", None, None, false, None).expect("still kept").0.body.len(), 20);
+        let found = |host| answers.found(7, "/a", Some(&HeaderValue::from_static(host)), None, false, None);
         assert!(found(hosts[0]).is_none(), "the oldest /a not read");
         for &host in &hosts[1..] {
             assert!(found(host).is_some(), "{host}");

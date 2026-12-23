@@ -9187,6 +9187,83 @@ async fn a_page_made_again_is_kept_for_the_language_a_middleware_read() {
     assert!(headers[header::VARY].to_str().unwrap().to_ascii_lowercase().contains("accept-language"), "{headers:?}");
 }
 
+/// A page or a body made after a middleware chose a locale (`Req::set_locale`, here from the country a
+/// proxy names) is kept for the visitors it chooses that locale for: each locale has a copy of its
+/// own, which stands beside the others, is given to a `HEAD`, and is made again in its own locale.
+#[tokio::test(start_paused = true)]
+async fn a_locale_a_middleware_chose_has_a_kept_copy_of_its_own() {
+    use crate::i18n::Messages as _;
+    crate::i18n::messages! { struct CountryMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    struct ByCountry;
+
+    impl crate::Middleware for ByCountry {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            use crate::extract::FromRequestParts;
+            let (mut parts, body) = req.into_parts();
+            // A visitor of no country is negotiated with, as in an app with no such middleware.
+            let tag = parts.headers.get("x-country").map(|country| if country == "FR" { "fr" } else { "en" });
+            if let Some(tag) = tag {
+                let chosen = Req::from_request_parts(&mut parts, &()).await.unwrap();
+                chosen.set_locale(crate::i18n::Locale::of(CountryMsg::for_locale(tag)));
+            }
+            let mut res = next.run(Request::from_parts(parts, body)).await;
+            res.headers_mut().append(header::VARY, HeaderValue::from_static("x-country"));
+            res
+        }
+    }
+
+    let runs = Runs::default();
+    let (page, text) = (runs.clone(), runs.clone());
+    let page = move |req: Req| {
+        page.ran();
+        async move {
+            let listings = req.t::<CountryMsg>().item_listings().to_string();
+            let page = req.test_page_for("Words", html! { <p>{listings}</p> });
+            Public::new(Duration::from_secs(10), page).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let text = move |req: Req| {
+        text.ran();
+        async move {
+            let words = format!("{} ", req.t::<CountryMsg>().item_listings()).repeat(200);
+            Public::new(Duration::from_secs(10), words).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let routes = Table::new().route("/", crate::route::get(page).0).route("/text", crate::route::get(text).0);
+    let app = App::new(Routes::from(routes)).messages::<CountryMsg>().middleware(ByCountry);
+    let finishing = app.finishing();
+    let router = app.router();
+    let french = |body: &[u8]| String::from_utf8_lossy(body).contains("Annonces");
+    // Asked with one `Accept-Language`, so only the country tells the three apart.
+    let from = |country: &'static str| [("accept-language", "en"), ("x-country", country)];
+    let nowhere = [("accept-language", "en")];
+    for path in ["/", "/text"] {
+        let before = runs.count();
+        for age in [None, Some(0)] {
+            for (sent, expected) in [(&from("FR")[..], true), (&from("GB")[..], false), (&nowhere[..], false)] {
+                let (status, headers, body) = fetch(&router, "GET", path, sent).await;
+                assert_eq!((status, age_of(&headers), french(&body)), (StatusCode::OK, age, expected), "{path} {sent:?}");
+            }
+        }
+        assert_eq!(runs.count() - before, 3, "{path}: one run for each");
+        for (country, tag) in [("FR", "fr"), ("GB", "en")] {
+            let (_, head, _) = fetch(&router, "HEAD", path, &from(country)).await;
+            // A page says its language; a text answer says none.
+            let said = head.get(header::CONTENT_LANGUAGE).map(|tag| tag.to_str().unwrap());
+            assert_eq!((age_of(&head), said), (Some(0), (path == "/").then_some(tag)), "{path} {country}: a HEAD");
+        }
+        // Past its lifetime each is given to its own visitors, and made again for them.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for age in [Some(10), Some(0)] {
+            for (country, expected) in [("FR", true), ("GB", false)] {
+                let (_, headers, body) = fetch(&router, "GET", path, &from(country)).await;
+                assert_eq!((age_of(&headers), french(&body)), (age, expected), "{path} {country}");
+            }
+            assert_eq!(settled(&finishing).await, 0);
+        }
+    }
+}
+
 /// A page made again draws a nonce of its own: the request given the old page meanwhile, whose
 /// middleware still has it when the run draws one, says none in its policy.
 #[tokio::test(start_paused = true)]

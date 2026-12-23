@@ -9500,7 +9500,9 @@ rules something out.
     cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
-    it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
+    it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read), and the locale a
+    middleware chose before the handler ran (`Req::set_locale`), which no header of the request
+    may say. The header is compared as it was
     sent, as a CDN compares it ([Choice 22](#choice-locale-in-url)), with at most eight copies
     for a URL, a new one in the place of one not read since it was kept or since room was last
     made. The request must be at the URL the router matched (a route's parameters are read
@@ -10419,7 +10421,12 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-22 for an answer past its lifetime, `e28a3e780` against main `b18c6eaa4c`,
+    Last checked: 2026-12-23 for the locale a middleware chose, on main `f9c83febc9` with that part
+    of the key added: `tests::cache::a_locale_a_middleware_chose_has_a_kept_copy_of_its_own` fails
+    before it and passes with it, and with `tests/router_cost.rs` under callgrind (release, 1,200
+    requests less 200) a kept page given again took 13,291 instructions (13,514 before), one made
+    and kept 26,128 (26,107) and one made and not kept 19,292 (19,281); 2026-12-22 for an answer
+    past its lifetime, `e28a3e780` against main `b18c6eaa4c`,
     rustc 1.100.1, release, all features: with `tests/router_cost.rs` under callgrind (valgrind
     3.26.0, 1,200 requests less 200), a kept page given again took 14,219 instructions (14,212
     before), one made and kept 27,208 (27,197), one made and not kept 20,303 (20,297), an
