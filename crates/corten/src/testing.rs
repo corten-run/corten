@@ -802,10 +802,8 @@ mod tests {
         let routes = crate::router::Table::new().route(
             "/header-events",
             crate::router::get(|headers: HeaderMap| async move {
-                let id = headers
-                    .get(HeaderName::from_static("last-event-id"))
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or("none");
+                let id =
+                    headers.get(HeaderName::from_static("last-event-id")).and_then(|value| value.to_str().ok()).unwrap_or("none");
                 let body = Body::from(format!("id: {id}\ndata: ready\n\n"));
                 crate::http::Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
             }),
