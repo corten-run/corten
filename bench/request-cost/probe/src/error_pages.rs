@@ -1,6 +1,7 @@
 // error-pages: page routes whose handler fails, so the app draws its error page in the failure's
 // place: a failure that says nothing of caching, one whose own `Cache-Control` names `private`,
-// and one visitor's failure from another Corten app in this process, relayed as it came.
+// and one visitor's failure from another Corten app in this process, which a middleware relays as
+// it came.
 use std::sync::LazyLock;
 
 use corten::{
@@ -17,7 +18,7 @@ mod url {
     #[route("/private-failure", get = crate::error_pages::fails_privately)]
     pub struct Private;
 
-    #[route("/relayed-failure", get = crate::error_pages::relays)]
+    #[route("/relayed-failure", get = crate::error_pages::fails)]
     pub struct Relayed;
 }
 
@@ -52,14 +53,22 @@ impl Middleware for ReadsTheVisitor {
     }
 }
 
-/// The visitor is on the request to the other app alone: only the mark on its answer says whose the
-/// failure is.
-async fn relays() -> Whole {
-    static OTHER: LazyLock<corten::Router> = LazyLock::new(|| App::new(other::router()).middleware(ReadsTheVisitor).router());
-    let asked = Request::builder().uri("/failure").header(header::COOKIE, "visitor=ann");
-    match OTHER.clone().call(asked.body(Body::empty()).expect("a request")).await {
-        Ok(answer) => Whole(answer),
-        Err(never) => match never {},
+/// Answers `/relayed-failure` with the other app's failure. The visitor is on the request to that
+/// app alone, and a middleware's work is not taken for the route's, as a handler's would be: only
+/// the mark on the answer says whose the failure is.
+struct Relays;
+
+impl Middleware for Relays {
+    async fn call(&self, req: Request, next: impl corten::Next) -> Response {
+        static OTHER: LazyLock<corten::Router> = LazyLock::new(|| App::new(other::router()).middleware(ReadsTheVisitor).router());
+        if req.uri().path() != "/relayed-failure" {
+            return next.run(req).await;
+        }
+        let asked = Request::builder().uri("/failure").header(header::COOKIE, "visitor=ann");
+        match OTHER.clone().call(asked.body(Body::empty()).expect("a request")).await {
+            Ok(answer) => answer,
+            Err(never) => match never {},
+        }
     }
 }
 
@@ -95,5 +104,5 @@ async fn error_page(_: Failure, req: Req) -> HtmlResult {
 }
 
 pub fn app() -> App {
-    App::new(url::router()).error_page(error_page, ())
+    App::new(url::router()).error_page(error_page, ()).middleware(Relays)
 }

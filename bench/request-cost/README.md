@@ -75,7 +75,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
-| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, whose handler asks another Corten app in the process and hands on its answer: a failure of an app whose middleware read a `Caller` | As `error-page` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -380,11 +380,13 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
-The three `error-page` cases count a page route whose handler fails and the small error page the
-app draws in its place. They differ in what the failure says of caching, which the page keeps:
-nothing, `private` in its own `Cache-Control`, or the mark another Corten app put on one visitor's
-failure. The last counts both apps' work. All three answers have the same status, body and
-`Cache-Control`, so a check of the answer does not show which way it was made.
+The three `error-page` cases count a page route's failure and the small error page the app draws in
+its place, in an app with one middleware. They differ in what the failure says of caching, which
+the page keeps: nothing, `private` in its own `Cache-Control`, or the mark another Corten app put
+on one visitor's failure. The last counts both apps' work. A middleware relays it because an app
+that relays in a route's handler takes the visitor the other app read for one its own route read,
+and marks the page itself. All three answers have the same status, body and `Cache-Control`, so a
+check of the answer does not show which way it was made.
 
 The eight head turnover cases also count accepting the connection and closing it. The client
 reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
