@@ -667,7 +667,7 @@ impl Answer {
 mod tests {
     use super::*;
     use crate::{prelude::*, ClientIp};
-    use futures_util::{Stream, StreamExt};
+    use futures_util::Stream;
     use std::{
         convert::Infallible,
         sync::{
@@ -695,15 +695,6 @@ mod tests {
 
         #[route("/live", get = live)]
         pub struct Live;
-
-        #[route("/events")]
-        pub struct Events;
-
-        #[route("/header-events")]
-        pub struct HeaderEvents;
-
-        #[route("/publish")]
-        pub struct Publish;
 
         #[route("/ip", get = ip)]
         pub struct Ip;
@@ -751,6 +742,10 @@ mod tests {
 
     fn client() -> Client {
         App::new(url::router()).test()
+    }
+
+    fn local(path: &str) -> Local {
+        Local::parse(path).unwrap()
     }
 
     fn event_client(chunks: Vec<String>) -> Client {
@@ -877,7 +872,7 @@ mod tests {
                 .map(String::from)
                 .collect(),
         );
-        let mut stream = app.get(&url::Events).stream().await;
+        let mut stream = app.get(&local("/events")).stream().await;
         let event = stream.next().await;
         assert_eq!(event.id(), Some("cursor-7"));
         assert_eq!(event.event(), Some("notice"));
@@ -888,12 +883,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_reader_sends_last_event_id_and_reads_one_app_post() {
-        let mut headers = header_event_client().get(&url::HeaderEvents).header(header::LAST_EVENT_ID, "cursor-7").stream().await;
+        let mut headers = header_event_client().get(&local("/header-events")).header(header::LAST_EVENT_ID, "cursor-7").stream().await;
         assert_eq!(headers.next().await.id(), Some("cursor-7"));
 
         let app = bus_client();
-        let mut stream = app.get(&url::Events).stream().await;
-        assert_eq!(app.post(&url::Publish).await.text(), "published");
+        let mut stream = app.get(&local("/events")).stream().await;
+        assert_eq!(app.post(&local("/publish")).await.text(), "published");
         assert_eq!(stream.next().await.text(), Some(r#"<p id="message">published</p>"#));
     }
 
@@ -901,7 +896,7 @@ mod tests {
     #[should_panic(expected = "a test's live stream .next() timed out")]
     async fn a_stream_reader_has_a_bounded_next() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let mut stream = pending_client(dropped).get(&url::Events).stream().await.timeout(Duration::from_secs(5));
+        let mut stream = pending_client(dropped).get(&local("/events")).stream().await.timeout(Duration::from_secs(5));
         let _ = stream.next().await;
     }
 
@@ -914,7 +909,7 @@ mod tests {
     #[tokio::test]
     #[should_panic(expected = "a test's live stream is malformed")]
     async fn malformed_stream_data_is_refused() {
-        let mut stream = malformed_client().get(&url::Events).stream().await;
+        let mut stream = malformed_client().get(&local("/events")).stream().await;
         let _ = stream.next().await;
     }
 
@@ -931,14 +926,14 @@ mod tests {
                     .unwrap()
             }),
         );
-        let mut stream = App::new(Routes::from(routes)).test().get(&url::Events).stream().await;
+        let mut stream = App::new(Routes::from(routes)).test().get(&local("/events")).stream().await;
         let _ = stream.next().await;
     }
 
     #[tokio::test]
     async fn dropping_a_stream_reader_drops_its_body() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let stream = pending_client(dropped.clone()).get(&url::Events).stream().await;
+        let stream = pending_client(dropped.clone()).get(&local("/events")).stream().await;
         drop(stream);
         assert!(dropped.load(Ordering::SeqCst), "dropping the reader closes its body");
     }
