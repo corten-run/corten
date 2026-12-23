@@ -1003,21 +1003,13 @@ struct Tags {
     wire: [OnceLock<HeaderValue>; 2],
 }
 
-fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
-    let mut hasher = key.build_hasher();
-    // The length first, so no body and headers read as another body and fewer headers.
-    hasher.write_usize(body.len());
-    hasher.write(body);
-    hasher
-}
-
 impl Entry {
     fn has_body(&self, bytes: &Bytes) -> bool {
         self.body.as_ptr() == bytes.as_ptr() && self.body.len() == bytes.len()
     }
 
-    fn tags<S: BuildHasher<Hasher = DefaultHasher>>(&self, key: &S) -> &Tags {
-        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), wire: Default::default() }))
+    fn tags(&self, key: &crate::cache::TagKey) -> &Tags {
+        self.tags.get_or_init(|| Box::new(Tags { body: key.read(&self.body), wire: Default::default() }))
     }
 }
 
@@ -1046,7 +1038,7 @@ impl Kept {
             HeaderValue::from_bytes(&crate::cache::tagged(hash, headers, ready, opted_out)).expect("hex is a header value")
         };
         let key = &*crate::cache::TAG_KEY;
-        let Some(entry) = Self::of(extensions, body) else { return make(body_hash(body, key)) };
+        let Some(entry) = Self::of(extensions, body) else { return make(key.read(body)) };
         let tags = entry.tags(key);
         let make = || make(tags.body.clone());
         let original = entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v));
