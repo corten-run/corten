@@ -2754,7 +2754,8 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 ///
 /// Where one enum of every page's route would join code that should stay apart (a shared
 /// component whose pages live in separate feature modules), its prop is a function that returns a
-/// boxed link, and `href={..}` takes the box as it is:
+/// boxed link, and `href={..}` takes the box as it is. The link's own lifetime (`'h`) lets it borrow
+/// what the page's data holds, apart from the function's:
 ///
 /// ```
 /// use corten::{prelude::*, Href};
@@ -2762,7 +2763,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// #[derive(Route)] #[route("/pull-sheet")] struct PullSheet<'a> { sort: Option<&'a str> }
 ///
 /// #[component]
-/// fn SortLinks<'a>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'a>) -> impl Render {
+/// fn SortLinks<'a, 'h>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'h>) -> impl Render {
 ///     html! { <a href={link("price")}>"Price"</a> <a href={&link("name")}>"Name"</a> }
 /// }
 ///

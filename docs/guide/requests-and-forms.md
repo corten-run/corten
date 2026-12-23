@@ -640,7 +640,8 @@ the page and runs nothing.
 
 The compiler checks the rest: a page names only the posts it has (`at.sell()` is no method),
 each has one handler, a page with posts has a `get` and is in no API's module, none of its query
-parameters is `do`, a name is an ASCII identifier and not one of the route's own methods (`href`,
+parameters is `do`, a name is an ASCII identifier, not a Rust keyword (`post(move)` does not compile,
+and neither does `post(r#move)`: name it `move_card`) and not one of the route's own methods (`href`,
 `at`), and a route with a type parameter cannot have posts. A post's address is not a link
 (`route::Action` is not an `Href`), so `req.redirect(&at.price())` does not compile: a write goes
 back to the page, not to its own address.
@@ -694,9 +695,10 @@ The same struct reads JSON too (feature `json`): `Fields` makes it a `FromJson` 
 so a data client's `Json<Input>` body or an agent tool's input is the form's struct, with its
 rules (derive nothing beside it for that; a generic struct is one wherever its `Deserialize`
 applies, read by serde_json).
-`FieldName`, `Errors` and `Form` are all in the prelude, and so is `Result`, whose error type
-defaults to `corten::Error`: a handler returns `Result`, and a helper that checks one field
-returns `Result<u32, Errors>`, both under `use corten::prelude::*`.
+`FieldName`, `Errors` and `Form` are all in the prelude. `Result` is not, so `Result<u32, Errors>`,
+what a helper that checks one field returns, is Rust's own under `use corten::prelude::*`. Write
+`corten::Result<T>` for one whose error is `corten::Error`; a page's handler returns `HtmlResult`,
+which is in the prelude.
 
 ```rust,ignore
 if let Err(errors) = check(&input) {
@@ -1018,6 +1020,12 @@ module a route with a parameter in its path holds each of its handlers to taking
 `Params`: one that reads the path another way (axum's `Path`), or reads another route's, does
 not compile.
 
+A `bool` in a query follows the same rule: `pub open: bool` alone makes the plain address a 400,
+since a missing parameter is not `false`. Write `#[serde(default)] pub open: bool`, which reads
+`?open=true` and the `?open=on` a ticked checkbox in a `method="get"` form sends. A link still
+writes `?open=false`. For an address that says nothing when the box is not ticked, use
+`Option<bool>` and link with `None`.
+
 A path parameter matches a nonempty value: `/items//edit` does not match
 `/items/{id}/edit`, and `/shelves//` does not match `/shelves/{id}/`. A catch-all must
 also be nonempty, but may contain empty segments (`/files/a//b`); it can answer a path such as
@@ -1228,8 +1236,8 @@ a field each need an id of their own, so each takes `name={f.size}`. Each checkb
 `{..e.aria(f.size)}`. A radio does not, since ARIA does not allow `aria-invalid` on one: the
 element around the radios takes it, as a `role="radiogroup"` (a plain `<fieldset>` may not
 carry `aria-invalid` either).
-The runtime focuses the first invalid field and scrolls it into view (unless the user has moved
-on to another part of the page while waiting).
+After a 422 the runtime focuses the first invalid field and scrolls it into view (unless the user
+has moved on to another part of the page while waiting).
 
 A group of fields several forms share (an address) is a `Fields` struct of its own, put in a form
 with `#[fields(group)]`. Its fields post under the field's name, `ship_to.street`, so a form can
@@ -1369,6 +1377,12 @@ verified with NVDA or VoiceOver. The alert is a live region of its own, so it go
 For the UI kit's look use `<FormAlert errors={&errors} .. />`, the destructive `Alert` around the message, not
 `form_message()` inside an `Alert`. JSON clients get it first in
 `message` and as `form`; an agent tool gets it first in its error.
+
+The runtime does not scroll to the form's own message. On a form taller than the screen, a user who
+presses the button at its end can then see nothing change, so draw `{errors.form_message()}` beside
+that button there instead of at the top. When one field is what the user should change, put the
+message on it (`errors.add(f.seats, "Choose fewer seats.")`): after a 422 the runtime goes to the
+first field with a message. After a refusal with another status (`refuse`, below) it goes to none.
 
 A submit refused for the state it was made against rather than its input (a stale revision, a step
 already taken or out of order, a record deleted meanwhile), or while another request acts on the
@@ -2466,11 +2480,19 @@ page's outer handlers, and the runtime still sends it. Its answer always
 patches the page it was sent from: a `target` or `formtarget` on it is not followed.
 
 ```rust,ignore
-<form method="get" action={url::Search} data-keep-place on:change={js::apply(target)}>
+<form method="get" action={url::Search} autocomplete="off" data-keep-place on:change={js::apply(target)}>
     <label><input type="checkbox" name={f.in_stock} checked={q.in_stock}>"In stock"</label>
     <button>"Apply"</button>
 </form>
 ```
+
+Write `autocomplete="off"` on a filter form, as here. After Back, a browser puts
+back what the user had last ticked or typed in a form, and so does the runtime. A filter's page is
+drawn from its address, so without it the box can say one thing and the list another: tick "In
+stock", go Back, and the whole list is there with the box still ticked. With it a page that is
+loaded again, or drawn again by the runtime, has its controls as the server drew them, which is what
+the address says. Without JavaScript a browser can also show the page it kept as it was left, and
+then the box stays ticked until the page is loaded again.
 
 `apply` is the component's script; the runtime has no attribute for it, since a behavior is a
 function the markup calls ([scripts](scripts.md)). On the form, `change` from any control applies
@@ -2515,7 +2537,7 @@ a category can clear the old search and leave the search field ready to type:
 // Inside a #[component(js)] component, with the form's fields and current query:
 let form = refs();
 html! {
-    <form ref={form} method="get" action={url::Search} data-keep-place>
+    <form ref={form} method="get" action={url::Search} autocomplete="off" data-keep-place>
         <label>"Category"
             <select name={f.category} on:change={js::applyToSearch(form, f.search)}>
                 // The category options, with the current one selected.
@@ -2586,11 +2608,16 @@ A list that grows (Load more, the next page of results) answers with only the ne
 `view::Append(ResultsId, rows)` adds them at the end of the element with that id, and the rows
 the page has stay as they are. Load more is a GET form with `data-patch`, so without JavaScript
 it loads the page with one page more. `req.patch_or` answers both: the patch with JavaScript, and
-the page otherwise (its closure runs only then):
+the page otherwise (its closure runs only then). `Append` does not look at what the list has, so a
+row the page already shows is drawn a second time. That happens when a new row at the top has pushed
+the others down, onto page 2. Ask for the rows after the last one shown (`?after=` with its id)
+rather than for page 2:
 
 ```rust,ignore
-let more = html! { {Append(ResultsId, html! { for r in &page { <Result r={r} /> } })} <LoadMore next={next} /> };
-req.patch_or(more, || async { req.page(results_page(&req, &q, next)) }).await
+let rows = store.results_after(&q, at.after).await?; // the rows after the one with that id
+let last = rows.last().map(|r| r.id);
+let more = html! { {Append(ResultsId, html! { for r in &rows { <Result r={r} /> } })} <LoadMore after={last} /> };
+req.patch_or(more, || async { req.page(results_page(&req, &q, last)) }).await // every row up to `last`
 ```
 
 The address does not change with an appended page, so a reload shows the first page again;

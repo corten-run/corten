@@ -140,7 +140,107 @@ A cursor the app no longer knows (too old, another deploy's) is the handler's to
 the part as it is now is always correct. A cursor with a line break or NUL would end its event,
 so `cursor` refuses it (a panic in debug builds; in release the fragment goes without it).
 
-[examples/watchlist](../../examples/watchlist) has this running for everyone.
+### A chat or a log
+
+A list that only grows is sent a piece at a time: each event adds the rows the page does not have
+with `view::Append`, and its cursor is the number of the last one. `Append` does not check what the
+list has already, so the cursor is what keeps a row from being shown twice after a reconnect.
+
+```rust
+use std::{collections::HashMap, sync::Arc};
+
+use corten::{prelude::*, view::Append, Error, Fragment, LiveResponse, LiveSince};
+use futures_util::stream;
+use tokio::sync::watch;
+
+/// Each room's messages, oldest first. An app keeps them in its database; its channel then holds
+/// the newest one's number, and the stream reads the rows after the one the page has.
+#[derive(Clone)]
+struct Rooms(Arc<HashMap<u32, watch::Sender<Vec<String>>>>);
+
+#[corten::routes(state = Rooms)]
+mod url {
+    #[route("/rooms/{id}", get = room)]
+    pub struct Room { pub id: u32 }
+
+    #[route("/rooms/{id}/live", get = room_live)]
+    pub struct RoomLive { pub id: u32 }
+}
+
+#[derive(Id)]
+struct MessagesId;
+
+#[component]
+fn Messages(texts: &[String]) -> impl Patch {
+    html! { <ol id={MessagesId}>for text in texts { <li>{text}</li> }</ol> }
+}
+
+async fn room(req: Req, State(rooms): State<Rooms>, Params(at): Params<url::Room>) -> HtmlResult {
+    let texts = rooms.0.get(&at.id).ok_or_else(Error::not_found)?.borrow().clone();
+    req.page(html! {
+        <Layout title="Room">
+            // The list and its cursor come from one read, so no message falls between them.
+            <corten-live src={url::RoomLive { id: at.id }} since={texts.len()}>
+                <Messages texts={&texts} />
+            </corten-live>
+        </Layout>
+    })
+}
+
+async fn room_live(
+    State(rooms): State<Rooms>,
+    Params(at): Params<url::RoomLive>,
+    since: LiveSince,
+) -> corten::Result<LiveResponse> {
+    // No such room: a 404, and the browser does not ask again.
+    let room = rooms.0.get(&at.id).ok_or_else(Error::not_found)?.subscribe();
+    // How many messages the page has. `None` for a cursor this server does not know.
+    let has: Option<usize> = since.0.and_then(|n| n.parse().ok()).filter(|n| *n <= room.borrow().len());
+    Ok(corten::live(stream::unfold((room, has), |(mut room, has)| async move {
+        // A reference, since the markup below takes what it names.
+        let texts = &room.wait_for(|texts| has.is_none_or(|n| n < texts.len())).await.ok()?.clone();
+        let html = match has {
+            Some(n) => Append(MessagesId, html! { for text in &texts[n..] { <li>{text}</li> } }).to_html(),
+            None => Messages { texts }.to_html(), // the whole list, in place of the one shown
+        };
+        Some((Fragment::new(html).cursor(texts.len().to_string()), (room, Some(texts.len()))))
+    })))
+}
+# #[component]
+# fn Layout(title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang="en"><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::http::{Body, Request};
+#     use http_body_util::BodyExt;
+#     use tower::ServiceExt;
+#     let sender = watch::Sender::new(vec!["Hello".to_string(), "Anyone?".to_string()]);
+#     let rooms = Rooms(Arc::new(HashMap::from([(1, sender)])));
+#     let app = App::new(url::router(rooms.clone())).test();
+#     assert!(app.get(&url::Room { id: 1 }).await.text().contains(r#"since="2""#));
+#     assert_eq!(app.get(&url::RoomLive { id: 2 }).await.status(), 404);
+#     for (last, sent) in [
+#         ("1", r#"<template id="messages" data-append><li>Anyone?</li></template>"#),
+#         ("9", r#"<ol id="messages"><li>Hello</li><li>Anyone?</li></ol>"#),
+#     ] {
+#         let ask = Request::get("/rooms/1/live").header("host", "localhost").header("last-event-id", last);
+#         let answer = App::new(url::router(rooms.clone())).router().oneshot(ask.body(Body::empty()).unwrap()).await.unwrap();
+#         let event = answer.into_body().frame().await.unwrap().unwrap().into_data().unwrap();
+#         let event = String::from_utf8(event.to_vec()).unwrap();
+#         assert!(event.contains(sent) && event.lines().any(|line| line.replace(' ', "") == "id:2"), "{event}");
+#     }
+# }
+```
+
+A stream's handler refuses as a page's does: return `corten::Result<LiveResponse>`, and an
+`Error::not_found()` or a `Refused::forbidden()` is the answer instead of the stream. The element's
+`status` is then `closed` and it does not ask again, so give it something to show in that state
+([Connection](#connection)).
+
+### The examples
+
+[examples/watchlist](../../examples/watchlist) streams the last trade to everyone, with `live_watch`.
 [examples/auction-room](../../examples/auction-room) also streams each bidder's own notices (you
 were outbid, you won): the route takes the `Caller`, so each stream is that caller's own `watch`
 channel.
@@ -841,7 +941,8 @@ Corten has two kinds of push of its own, chosen by who keeps what is sent:
 
 1. The server can draw the part: `<corten-live>`. A job's progress is a `<progress value max>`
    the stream draws again as the job moves; a growing log or a generated answer is a
-   `view::Append(id, lines)` per piece, so each event carries only what is new.
+   `view::Append(id, lines)` per piece, so each event carries only what is new
+   ([A chat or a log](#a-chat-or-a-log)).
 2. A script keeps the data: a feed, whose rows are typed from the route to the script. One job
    followed by a script is a feed of one row, keyed by the job. A feed does not end on its own:
    the script subscribes with `AbortSignal.any([signal, done.signal])`, a controller `done` of its
