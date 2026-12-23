@@ -74,13 +74,15 @@ Everything else goes in `src/lib.rs`, below `mod password;` and `mod views;`, on
 [cleared the example](README.md#begin):
 
 ```rust,test_harness,edition2024
+use std::time::Duration;
+
 use corten::{
     Local,
     http::{HeaderMap, Method, request::Parts},
     prelude::*,
     security::{Nonce, cookie::{self, SetCookie}},
 };
-use sqlx::SqlitePool;
+use sqlx::{SqlitePool, sqlite::{SqliteConnectOptions, SqliteJournalMode}};
 
 use crate::views::{Layout, Static, error_page};
 
@@ -90,7 +92,11 @@ const TABLES: &str = "
 const MONTH: i64 = 30 * 24 * 60 * 60;
 
 pub async fn open(database: &str) -> sqlx::Result<SqlitePool> {
-    let db = SqlitePool::connect(database).await?;
+    let options = database
+        .parse::<SqliteConnectOptions>()?
+        .journal_mode(SqliteJournalMode::Wal) // a page is read while another request writes
+        .busy_timeout(Duration::from_secs(30)); // one writes at a time, and the others wait this long
+    let db = SqlitePool::connect_with(options).await?;
     sqlx::raw_sql(TABLES).execute(&db).await?;
     Ok(db)
 }
