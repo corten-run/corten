@@ -2526,7 +2526,6 @@ mod tests {
             <Json<T> as FromRequest<()>>::__from_planned(&headers, Body::from(body), limit, &())
                 .await
                 .map(|_| ())
-                .map_err(|error| error)
         } else {
             let req = Request::post("/")
                 .extension(crate::Signal::with_body_limit(limit))
