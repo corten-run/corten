@@ -2649,6 +2649,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(dead_code)]
     fn json_field_names_follow_serde_paths_and_own_field_messages() {
         #[derive(serde::Deserialize)]
         struct Address {
@@ -2730,6 +2731,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(dead_code)]
     fn an_unknown_serde_path_does_not_name_a_field() {
         #[derive(Debug, serde::Deserialize)]
         struct Value {
@@ -2773,6 +2775,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(dead_code)]
     async fn json_body_problem_fields_are_identical_for_staged_and_planned_readers() {
         #[derive(Debug, FromJson)]
         struct Input {
