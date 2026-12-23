@@ -269,3 +269,37 @@ async fn a_json_body_that_does_not_parse_is_a_json_400() {
         "{body}"
     );
 }
+
+#[cfg(feature = "json")]
+#[crate::routes(api = JsonFieldsRoot)]
+mod json_fields_api {
+    #[route("/fields", post = json_fields)]
+    pub struct Fields;
+}
+
+#[cfg(feature = "json")]
+#[derive(crate::FromJson)]
+struct JsonFieldsInput {
+    email: String,
+}
+
+#[cfg(feature = "json")]
+async fn json_fields(crate::Json(_: JsonFieldsInput)) -> crate::Json<&'static str> {
+    crate::Json("ok")
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_body_422_names_the_wrong_top_level_field() {
+    let router = App::new(Routes::new()).api(json_fields_api::api).router();
+    let req = Request::post("/api/fields")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"email":7}"#))
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert_eq!(
+        body,
+        r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 11","fields":{"email":"invalid type: integer `7`, expected a string"}}"#
+    );
+}
