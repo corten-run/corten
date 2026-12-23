@@ -287,7 +287,8 @@ struct JsonFieldsInput {
 }
 
 #[cfg(feature = "json")]
-async fn json_fields(crate::Json(_): crate::Json<JsonFieldsInput>) -> crate::Json<&'static str> {
+async fn json_fields(crate::Json(input): crate::Json<JsonFieldsInput>) -> crate::Json<&'static str> {
+    let _ = input.email;
     crate::Json("ok")
 }
 
@@ -303,6 +304,6 @@ async fn a_json_body_422_names_the_wrong_top_level_field() {
     let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert_eq!(
         body,
-        r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 11","fields":{"email":"invalid type: integer `7`, expected a string"}}"#
+        r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 10","fields":{"email":"invalid type: integer `7`, expected a string"}}"#
     );
 }

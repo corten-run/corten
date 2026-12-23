@@ -355,6 +355,15 @@ pub(crate) async fn whole(body: Body, limit: usize) -> Result<Bytes, BodyRejecti
 pub struct BodyRejection {
     status: StatusCode,
     text: std::borrow::Cow<'static, str>,
+    #[cfg(feature = "json")]
+    fields: Option<Box<JsonBodyField>>,
+}
+
+#[cfg(feature = "json")]
+#[derive(Debug)]
+pub(crate) struct JsonBodyField {
+    pub(crate) name: String,
+    pub(crate) message: String,
 }
 
 impl BodyRejection {
@@ -365,7 +374,18 @@ impl BodyRejection {
     }
 
     pub(crate) fn new(status: StatusCode, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        BodyRejection { status, text: text.into() }
+        BodyRejection {
+            status,
+            text: text.into(),
+            #[cfg(feature = "json")]
+            fields: None,
+        }
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn with_field(mut self, name: String, message: String) -> Self {
+        self.fields = Some(Box::new(JsonBodyField { name, message }));
+        self
     }
 
     /// The status it answers with.
@@ -395,7 +415,18 @@ impl crate::http::IntoResponse for BodyRejection {
     }
 
     fn into_response(self) -> crate::http::Response {
-        crate::cache::unshared(crate::http::IntoResponse::into_response((self.status, self.text)))
+        let BodyRejection {
+            status,
+            text,
+            #[cfg(feature = "json")]
+            fields,
+        } = self;
+        let mut res = crate::cache::unshared(crate::http::IntoResponse::into_response((status, text)));
+        #[cfg(feature = "json")]
+        if let Some(fields) = fields {
+            res.extensions_mut().insert(*fields);
+        }
+        res
     }
 }
 

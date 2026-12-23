@@ -720,10 +720,25 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
         detail
     };
     let shown = shown(status, detail, dev);
+    let members = if shape.is_none() {
+        #[cfg(feature = "json")]
+        {
+            res.extensions()
+                .get::<crate::extract::JsonBodyField>()
+                .map(|field| format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message)))
+                .unwrap_or_default()
+        }
+        #[cfg(not(feature = "json"))]
+        {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
         // Only a detail the client may see: a hidden 5xx's message is not replaced by a stand-in.
-        None => problem(status, detail.filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
+        None => problem(status, detail.filter(|_| dev || !status.is_server_error()).unwrap_or(""), &members).into_bytes(),
     };
     let (mut parts, _) = res.into_parts();
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));

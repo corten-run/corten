@@ -1717,12 +1717,64 @@ fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, BodyRej
     let value = serde_path_to_error::deserialize(&mut json).map_err(|error| match error.inner().classify() {
         serde_json::error::Category::Data => {
             let text = format!("Failed to deserialize the JSON body into the target type: {error}");
-            BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text)
+            let rejection = BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text);
+            field(error.path(), error.inner())
+                .map(|(name, message)| rejection.with_field(name, message))
+                .unwrap_or(rejection)
         }
         _ => syntax(error),
     })?;
     json.end().map_err(syntax)?;
     Ok(value)
+}
+
+/// The field named by a serde data error, when its path and message name one honestly. Serde's
+/// path is the source of the nested part; only its three own field messages supply a missing name.
+#[cfg(feature = "json")]
+fn field(path: &serde_path_to_error::Path, error: &serde_json::Error) -> Option<(String, String)> {
+    use serde_path_to_error::Segment;
+
+    if path.iter().any(|segment| matches!(segment, Segment::Unknown)) {
+        return None;
+    }
+    let parent = path.iter().next().map(|_| path.to_string());
+    let message = serde_message(error);
+    let name = match parent {
+        Some(parent) => match serde_field_name(&message) {
+            Some(field) if parent != field && !parent.ends_with(&format!(".{field}")) => format!("{parent}.{field}"),
+            _ => parent,
+        },
+        None => serde_field_name(&message)?,
+    };
+    Some((name, message))
+}
+
+/// `serde_json::Error` exposes its position separately, but not its message without it.
+#[cfg(feature = "json")]
+fn serde_message(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let position = format!(" at line {} column {}", error.line(), error.column());
+    text.strip_suffix(&position).unwrap_or(&text).to_owned()
+}
+
+/// The three serde messages that put a client's field name in the error rather than its path.
+#[cfg(feature = "json")]
+fn serde_field_name(message: &str) -> Option<String> {
+    for prefix in ["missing field `", "unknown field `", "duplicate field `"] {
+        let Some(rest) = message.strip_prefix(prefix) else { continue };
+        let (name, suffix) = rest.split_once('`')?;
+        if name.is_empty() {
+            return None;
+        }
+        let valid_suffix = match prefix {
+            "unknown field `" => suffix.starts_with(", expected "),
+            _ => suffix.is_empty(),
+        };
+        if valid_suffix {
+            return Some(name.to_owned());
+        }
+    }
+    None
 }
 
 #[cold]
