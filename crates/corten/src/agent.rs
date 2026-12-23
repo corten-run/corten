@@ -822,6 +822,20 @@ fn forwarded(name: &HeaderName) -> bool {
 pub trait RouteTool: crate::Route {
     /// The tool's name.
     const __NAME: &'static str;
+    /// Whether the route names the primary tool (`tool = ..`).
+    const __HAS_TOOL: bool;
+    /// The optional tool derived from the route's `GET`.
+    const __READ_NAME: Option<&'static str>;
+    const __READ_DESCRIPTION: &'static str;
+    const __READ_INPUT_NAME: &'static str;
+    const __READ_IDEMPOTENT: bool;
+    const __READ_SCREEN: bool;
+    const __READ_URL_DOCS: &'static [(&'static str, &'static str)];
+    fn __read_method() -> http::Method;
+    fn __read_describe(parameters: &mut crate::route::__private::Parameters);
+    fn __read_body(generator: &mut Generator) -> Option<(bool, Value)>;
+    fn __read_output_schema() -> Value;
+    fn __read_output_type(generator: &mut Generator) -> Value;
     /// `tool_description = ".."`, or the route's doc comment.
     const __DESCRIPTION: &'static str;
     /// The name its input's type is declared by (`ItemInput` for `Item`).
@@ -1110,13 +1124,17 @@ fn pieces(written: &'static str) -> Vec<Piece> {
 /// beside a `get`, is a query parameter a request may leave out, which the page reads: the call
 /// sends neither. Panics where two have one name (a flattened body field's, which the build's check does not
 /// see).
-fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
+fn route_input_for<R: RouteTool>(generator: &mut Generator, read: bool) -> (Value, BTreeMap<String, Place>, Option<bool>) {
     let mut parameters = crate::route::__private::Parameters {
         generator: std::mem::take(generator),
-        required_only: R::__BESIDE_GET,
+        required_only: if read { false } else { R::__BESIDE_GET },
         ..Default::default()
     };
-    R::__describe(&mut parameters);
+    if read {
+        R::__read_describe(&mut parameters);
+    } else {
+        R::__describe(&mut parameters);
+    }
     *generator = std::mem::take(&mut parameters.generator);
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
@@ -1125,7 +1143,8 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
         let name = parameter["name"].as_str().expect("a parameter has a name").to_owned();
         let place = if parameter["in"] == "path" { Place::Path } else { Place::Query };
         let mut schema = parameter["schema"].clone();
-        if let Some((_, doc)) = R::__URL_DOCS.iter().find(|(field, _)| *field == name) {
+        let docs = if read { R::__READ_URL_DOCS } else { R::__URL_DOCS };
+        if let Some((_, doc)) = docs.iter().find(|(field, _)| *field == name) {
             schema = crate::json::schema::__private::described(schema, doc);
         }
         if parameter.get("required") == Some(&Value::Bool(true)) {
@@ -1134,7 +1153,7 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
         assert!(properties.insert(name.clone(), schema).is_none(), "tool {}: its route reads {name} twice", R::__NAME);
         places.insert(name, place);
     }
-    let body = R::__body(generator);
+    let body = if read { R::__read_body(generator) } else { R::__body(generator) };
     let form = body.as_ref().map(|(form, _)| *form);
     if let Some((_, schema)) = body {
         let Some(fields) = schema.get("properties").and_then(Value::as_object) else {
@@ -1159,9 +1178,17 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
     (input, places, form)
 }
 
+fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
+    route_input_for::<R>(generator, false)
+}
+
 /// `R`'s input as `corten::types` declares it (`Types::tools`).
 fn route_input_type<R: RouteTool>(generator: &mut Generator) -> Value {
     generator.define::<R>(true, R::__INPUT_NAME, |generator| route_input::<R>(generator).0)
+}
+
+fn read_route_input_type<R: RouteTool>(generator: &mut Generator) -> Value {
+    generator.define::<R>(true, R::__READ_INPUT_NAME, |generator| route_input_for::<R>(generator, true).0)
 }
 
 /// The text a scalar argument is written as in a path or a query: a string's own, a number's or a
@@ -2515,10 +2542,18 @@ impl<A: Send + 'static> Tools<A> {
     /// When a tool of its name is added already, when its route's body is not a struct, or when a
     /// path or query parameter and a body field have one name (a flattened field, which the build
     /// cannot see).
-    pub fn from_route<R: RouteTool>(mut self) -> Self {
-        let name = R::__NAME;
+    fn add_route_tool<R: RouteTool>(mut self, read: bool) -> Self {
+        let name = if read {
+            R::__READ_NAME.expect("add a named read route tool")
+        } else {
+            R::__NAME
+        };
         let mut generator = Generator::new();
-        let (input, places, form) = route_input::<R>(&mut generator);
+        let (input, places, form) = if read {
+            route_input_for::<R>(&mut generator, true)
+        } else {
+            route_input::<R>(&mut generator)
+        };
         generator.missing(&format!("tool {name}'s input"));
         let definitions = generator.definitions();
         let mut input_schema = input;
@@ -2528,29 +2563,39 @@ impl<A: Send + 'static> Tools<A> {
         let route = RouteInput {
             tool: name,
             written: R::WRITTEN,
-            method: R::__method(),
+            method: if read { R::__read_method() } else { R::__method() },
             pattern: R::PATH,
             path: pieces(R::WRITTEN),
             places,
             body: form.map(|form| if form { FORM } else { crate::api::JSON }),
-            screen: R::__SCREEN,
+            screen: if read { R::__READ_SCREEN } else { R::__SCREEN },
         };
         let handler: RouteHandler = Arc::new(move |args, forward, routes| Box::pin(route_call(&route, args, forward, routes)));
         let idempotent = R::__IDEMPOTENT || keyed(&input_schema);
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
         let tool = Tool {
-            description: R::__DESCRIPTION.into(),
+            description: if read { R::__READ_DESCRIPTION } else { R::__DESCRIPTION }.into(),
             input_schema,
-            output_schema: R::__output_schema(),
-            input_type: route_input_type::<R>,
-            output_type: R::__output_type,
-            read_only: R::__method() == http::Method::GET,
-            idempotent,
+            output_schema: if read { R::__read_output_schema() } else { R::__output_schema() },
+            input_type: if read { read_route_input_type::<R> } else { route_input_type::<R> },
+            output_type: if read { R::__read_output_type } else { R::__output_type },
+            read_only: if read { R::__read_method() == http::Method::GET } else { R::__method() == http::Method::GET },
+            idempotent: if read { R::__READ_IDEMPOTENT } else { idempotent },
             // The call parsed it where it had to ([`route_call`]), so not again.
             well_formed: true,
             handler: ToolHandler::Route(handler),
         };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
+        self
+    }
+
+    pub fn from_route<R: RouteTool>(mut self) -> Self {
+        if R::__READ_NAME.is_some() {
+            self = self.add_route_tool::<R>(true);
+        }
+        if R::__HAS_TOOL {
+            self = self.add_route_tool::<R>(false);
+        }
         self
     }
 
