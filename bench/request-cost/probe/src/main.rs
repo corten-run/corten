@@ -10,8 +10,6 @@
 //          GET /json-prose returns the same descriptions as JSON.
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
-//   error-pages: GET /failure, /private-failure and /relayed-failure fail, and the app draws its
-//     error page (error_pages.rs).
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
 use corten::prelude::*;
@@ -476,8 +474,9 @@ mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
-// error-pages: page routes whose failure the app draws its error page for. The other app's route
-// goes without the error page by a word, so a commit without the words has no such configuration.
+// error-pages: GET /failure, /private-failure and /relayed-failure fail, and the app draws its
+// error page. The other app's route goes without the error page by a word, so a commit without the
+// words has no such configuration.
 #[cfg(corten_words)]
 mod error_pages;
 
