@@ -143,6 +143,9 @@ function serve() {
     JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null, byteObserver: Boolean(byteFile) }),
   );
   if (byteFile && process.env.STAND_IN_REFUSE_BYTE_PROBE) process.exit(1);
+  // Kept open and written in place, as the probe maps its own. A write that empties the file first
+  // can wait for the disk: 1,240 of them ran past the window's 15 s deadline on a busy one.
+  const byteCounters = byteFile ? openSync(byteFile, "w") : undefined;
   // As the probe built without its own-http1 feature refuses the switch. It does not
   // recognize the feature-gated fin-reply mode at all.
   if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {
@@ -301,9 +304,11 @@ function serve() {
         if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
-        if (byteFile) {
+        if (byteCounters !== undefined) {
           const counters = [16, 96, 128, worker, 16 * worker, 32 * worker, 0];
-          writeFileSync(byteFile, Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer));
+          const bytes = Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer);
+          // A short write would leave the last request's counters after the new ones.
+          if (writeSync(byteCounters, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error("short write of the byte counters");
         }
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);

@@ -2624,7 +2624,13 @@ test("the hosted commands agree on the exact merge, pair and attempt", { skip: p
   mkdirSync(tools);
   writeFileSync(join(tools, "valgrind"), "#!/bin/sh\nprintf '%s\\n' 'fixture-valgrind'\n", { mode: 0o755 });
   const env = fixtureGitEnv({ PATH: tools + ":" + process.env.PATH, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" });
-  const run = (program, args, vars = {}) => spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 10_000 });
+  // Only stops a command that hangs. Sealing copies hundreds of small files, which took more than
+  // 10 s on a busy disk.
+  const run = (program, args, vars = {}) => {
+    const result = spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 60_000 });
+    assert.ifError(result.error);
+    return result;
+  };
   const git = (...args) => {
     const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
     assert.equal(result.status, 0, result.stderr);
