@@ -1085,9 +1085,9 @@ mod tests {
         assert_eq!(stream.headers()[header::CACHE_CONTROL], "no-cache");
         assert_eq!(stream.headers()[header::SET_COOKIE], "token=v7; Path=/");
         let event = event.expect("the first event");
-        assert_eq!(event.as_ref().unwrap().id(), Some("cursor-7"));
-        assert_eq!(event.as_ref().unwrap().name(), "notice");
-        assert_eq!(event.as_ref().unwrap().text(), "first\nsecond");
+        assert_eq!(event.id(), Some("cursor-7"));
+        assert_eq!(event.name(), "notice");
+        assert_eq!(event.text(), "first\nsecond");
         let event = stream.next().await.expect("the second event");
         assert_eq!(event.id(), Some("cursor-8"));
         let event = stream.next().await.expect("the cleared event");
