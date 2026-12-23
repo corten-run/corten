@@ -223,7 +223,8 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact",
+  "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
 // Their handler reads its `Caller`, so their shell key names the caller and is not `page`'s.
 const CALLER_DOCUMENTS = new Set(["page-caller-browser", "page-caller-cookie"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).

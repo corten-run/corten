@@ -2151,20 +2151,24 @@ rules something out.
     the same head without the move (19,625.0; by function, `hashbrown`'s insert, rehash and drop,
     `malloc` and `free`). Taking the map before the page is drawn kept it in the request's
     future across that await and cost the plain page 12 (`memcpy`), so it is taken once the page
-    is drawn. In place of another Corten app's failure that a middleware relays, marked there as one
-    visitor's or as holding a submit key, the page takes the map too, emptied first. Keeping that
-    mark, since `d7ba133c9f`, had cost two allocations a request: Request Cost's
-    `error-page-relayed` makes 54 at `0a927b5e60`, against 56 at `55ec86b1ee` and 54 at
-    `d666701dc2`, which lost the mark, in 45,228 instructions against 45,441 and 43,546; the
-    router's `404` with that page costs 7 more (22,260 against 22,253). In this Choice's own
-    harness (step 2's, ported to the API of today's `App`), against axum's router at `7e897bd68` in
-    the same container, the PR's head counts a page's `404` at 17,417 against axum's 19,980 and an
-    API's `404` at 11,932 against 14,101 (main `a138e2391`: 16,284 and 11,128), a page 12,991, one
-    with a middleware 13,208, an API request 11,882 and an unstaged route 6,474 against 21,216,
-    21,465, 15,726 and 8,479: fewer than axum's on each of these, so Revisit when is not met by
-    them. Card-market's item page and its JSON, which step 2 also counted, were not counted again:
-    this conclusion is about the six shapes counted, and the two left are neither met nor cleared by it until they are counted against a comparable
+    is drawn. In this Choice's own harness (step 2's, ported to the API of today's `App`), against
+    axum's router at `7e897bd68` in the same container, the PR's head counts a page's `404` at
+    17,417 against axum's 19,980 and an API's `404` at 11,932 against 14,101 (main `a138e2391`:
+    16,284 and 11,128), a page 12,991, one with a middleware 13,208, an API request 11,882 and an
+    unstaged route 6,474 against 21,216, 21,465, 15,726 and 8,479: fewer than axum's on each of
+    these, so Revisit when is not met by them. Card-market's item page and its JSON, which step 2
+    also counted, were not counted again: this conclusion is about the six shapes counted, and
+    the two left are neither met nor cleared by it until they are counted against a comparable
     axum run.
+
+    Request Cost now counts an error page three ways, and the app's error page in place of a
+    failure marked as one visitor's (another Corten app's, relayed by a middleware) or as having
+    drawn a submit key takes that failure's map too, emptied first. `d7ba133c9f` made that page
+    keep the mark, which had cost two allocations a request: counted by hand, `error-page-relayed`
+    makes 54 at `d666701dc2`, which lost the mark, 56 at main `55ec86b1ee` and 54 at `0a927b5e60`,
+    in 43,546, 45,441 and 45,228 instructions. The other two cases and the router's `404` with that
+    page (a scratch case, not in the kit) cost 12, 12 and 7 instructions more at `0a927b5e60` than
+    at `55ec86b1ee` (26,120, 27,291 and 22,260), with as many allocations.
 
     Stands on: platform (RFC 9110 9.1: an origin server SHOULD answer `501` to a method it does
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
@@ -2374,8 +2378,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-22, at `0561029779`, `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only
-    as a dev-dependency of `corten`; 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    Last checked: 2026-12-23, at `0a927b5e60`, the error page's instructions and allocations, by
+    `bench/request-cost`'s `error-page` cases (callgrind, by hand); 2026-12-22, at `0561029779`,
+    `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only as a dev-dependency of `corten`;
+    2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
     `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
     extra values and collision state together on demand;
     2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`

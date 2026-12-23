@@ -5131,8 +5131,8 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 /// [`carried`], for the error page drawn in the place of the failed answer whose extensions are
 /// `answer`: when they hold its `Unshared` mark alone and the page has none (the router's `404`
 /// with the error page), the page takes that map, rather than a new one made for the same mark. In
-/// place of a relayed failure that is one visitor's or drew a key, it takes the map emptied, for
-/// the same reason. Nothing else of the failed answer's is carried. `answer` is borrowed after the
+/// place of a failure marked as one visitor's (another Corten app's, relayed) or as having drawn a
+/// submit key, it takes the map emptied, for the same reason. Nothing else of the failed answer's is carried. `answer` is borrowed after the
 /// page is drawn, so the request's future holds nothing more across that await.
 fn carried_from(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response, answer: &mut http::Extensions) -> Response {
     if marks.unshared && !marks.no_store && answer.len() == 1 && res.extensions().is_empty() {
@@ -6251,11 +6251,11 @@ mod carried_tests {
         assert_eq!(vary, [&b"corten, accept"[..], b"Origin", b"cookie", b"caf\xe9"]);
     }
 
-    /// The page in place of a relayed failure takes the failure's map for its marks and nothing else
-    /// the map held; one that has an extension of its own keeps it.
+    /// The page in place of a marked failure has the failure's marks and nothing else its map held;
+    /// one that has an extension of its own keeps it.
     #[test]
-    fn a_page_takes_a_relayed_failure_s_marks_and_nothing_else_of_its_extensions() {
-        use crate::cache::{Marks, Personal, Unrepeatable, Unshared};
+    fn a_page_takes_a_failure_s_marks_and_nothing_else_of_its_extensions() {
+        use crate::cache::{Cache, Marks, Personal, Unrepeatable, Unshared};
         #[derive(Clone)]
         struct TheApps;
         let take = |fill: fn(&mut Extensions), page: Response| {
@@ -6266,17 +6266,29 @@ mod carried_tests {
             let res = carried_from(HeaderMap::new(), marks, page, &mut failed);
             assert!(res.extensions().get::<TheApps>().is_none(), "the failure's own");
             let has = Marks::of(res.extensions());
-            (has.unshared, has.personal, has.keyed, res.extensions().len())
+            (has.unshared, has.personal, has.keyed, has.no_store, res.extensions().len())
         };
         let page = || Response::new(Body::empty());
         let personal: fn(&mut Extensions) = |failed| _ = failed.insert(Personal);
-        assert_eq!(take(personal, page()), (false, true, false, 1));
-        assert_eq!(take(|failed| _ = failed.insert(Unrepeatable), page()), (false, false, true, 1));
-        assert_eq!(take(|failed| _ = failed.insert(Unshared), page()), (true, false, false, 1));
-        assert_eq!(take(|_| {}, page()), (false, false, false, 0));
+        let both: fn(&mut Extensions) = |failed| {
+            failed.insert(Personal);
+            failed.insert(Unrepeatable);
+        };
+        let not_stored: fn(&mut Extensions) = |failed| {
+            let mut answer = Response::new(Body::empty());
+            Cache::no_store().apply(&mut answer);
+            failed.extend(std::mem::take(answer.extensions_mut()));
+            failed.insert(Personal);
+        };
+        assert_eq!(take(personal, page()), (false, true, false, false, 1));
+        assert_eq!(take(|failed| _ = failed.insert(Unrepeatable), page()), (false, false, true, false, 1));
+        assert_eq!(take(both, page()), (false, true, true, false, 2));
+        assert_eq!(take(not_stored, page()), (false, true, false, true, 2));
+        assert_eq!(take(|failed| _ = failed.insert(Unshared), page()), (true, false, false, false, 1));
+        assert_eq!(take(|_| {}, page()), (false, false, false, false, 0));
         let mut own = page();
         own.extensions_mut().insert(AsIs);
-        assert_eq!(take(personal, own), (false, true, false, 2));
+        assert_eq!(take(personal, own), (false, true, false, false, 2));
     }
 
     /// A runtime says it draws a write's own page whole as an HTTP preference (RFC 7240): the first

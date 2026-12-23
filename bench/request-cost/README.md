@@ -499,8 +499,9 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
 
-Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
-and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
+Compiling the probe does not mean an older commit can answer every case. A commit whose routes
+cannot say `without(error_pages)` has no `error-pages` configuration, so its three cases get no
+figure there. For example, v0.3.0 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
 selects the known v0.3.1 answers by source history. For older tags without a release oracle, use the

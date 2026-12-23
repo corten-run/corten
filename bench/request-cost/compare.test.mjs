@@ -964,7 +964,7 @@ test("release comparisons normalize only build markers proved by each side's pag
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
+      for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
         const shell = name.startsWith("page-caller-") ? keys[side] : pageShell;
         const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
         const file = join(paths[side], "answers", `${name}.http`);
@@ -989,7 +989,8 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]);
+  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"];
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), marked);
   assert.equal(report.importMap, undefined);
   // The same document but for the caller's key, and yet a different length on the wire.
   const sent = ["base", "head"].map((side) => /content-length: (\d+)/.exec(readFileSync(join(at[side], "answers", "page-caller-browser.http"), "latin1"))[1]);
@@ -998,7 +999,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), marked);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });

@@ -837,6 +837,14 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
   for (const policy of ["", "Cache-Control: private, no-cache\r\n", "Cache-Control: public, max-age=60\r\nCache-Control: private\r\n"]) {
     assert.match(String(unexpected("page-public", answer(page, policy))), /Cache-Control/);
   }
+  const failed = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Error</title></head><body><main><p>error</p></main></body></html>';
+  for (const name of ["error-page", "error-page-private", "error-page-relayed"]) {
+    const sent = (fields) => unexpected(name, answer(failed, `content-type: text/html; charset=utf-8\r\n${fields}`, "500 Internal Server Error"));
+    assert.equal(sent("cache-control: private, no-cache\r\n"), null, name);
+    for (const fields of ["", "cache-control: public, max-age=60\r\n", "cache-control: private\r\n", "cache-control: private, no-cache\r\ncache-control: private, no-cache\r\n"]) {
+      assert.equal(sent(fields), "wrong Cache-Control", `${name}: ${fields}`);
+    }
+  }
   assert.equal(unexpected("page-browser", answer(zstd(page), "content-encoding: zstd\r\n")), null);
   assert.equal(unexpected("page-browser-own", answer(zstd(page), "content-encoding: zstd\r\n")), null);
   assert.match(String(unexpected("page-browser-own", answer(page))), /^Content-Encoding none, not zstd$/);
