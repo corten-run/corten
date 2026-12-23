@@ -1761,6 +1761,128 @@ async fn an_error_page_that_reads_the_address_first_finds_no_caller() {
     }
 }
 
+/// Takes the app's `Signal` out of the request, as an extractor or a middleware of an app's own may.
+struct TakesSignal;
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for TakesSignal {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+        parts.extensions.remove::<crate::Signal>();
+        Ok(TakesSignal)
+    }
+}
+
+impl crate::Middleware for TakesSignal {
+    async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+        req.extensions_mut().remove::<crate::Signal>();
+        next.run(req).await
+    }
+}
+
+/// An app whose routes hand their request on to `inner`, at the URL its `to` header names.
+fn forwards_to(inner: Router) -> Router {
+    async fn forward(inner: Router, mut req: crate::http::Request) -> Response {
+        *req.uri_mut() = req.headers()["to"].to_str().unwrap().parse().unwrap();
+        inner.oneshot(req).await.unwrap()
+    }
+    let (taken, tried, first, kept) = (inner.clone(), inner.clone(), inner.clone(), inner);
+    let routes = Table::new()
+        .route(
+            "/t/{team}/taken",
+            get(move |_: TakesSignal, _: Caller<Teammate>, req: crate::http::Request| forward(taken.clone(), req)),
+        )
+        .route(
+            "/t/{team}/tried",
+            get(move |_: TakesSignal, req: crate::http::Request| {
+                let inner = tried.clone();
+                async move {
+                    let (mut parts, body) = req.into_parts();
+                    let _ = <Caller<Teammate> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    forward(inner, crate::http::Request::from_parts(parts, body)).await
+                }
+            }),
+        )
+        .route(
+            "/t/{team}/first",
+            get(move |_: Caller<Teammate>, _: TakesSignal, req: crate::http::Request| forward(first.clone(), req)),
+        )
+        .route("/t/{team}/kept", get(move |_: Caller<Teammate>, req: crate::http::Request| forward(kept.clone(), req)));
+    App::new(Routes::from(routes)).router()
+}
+
+/// A handler that hands its request on to another app never hands on the team it found, whether
+/// the request still has its `Signal` or an extractor took it before or after the caller was read.
+#[tokio::test]
+async fn a_caller_found_without_the_signal_is_not_another_address_s() {
+    let router = forwards_to(team_app().router());
+    const REFUSED: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
+    for (from, to, status, asked) in [
+        ("taken", "/t/red", REFUSED, &[][..]),
+        ("taken", "/team/x", REFUSED, &[]),
+        ("tried", "/t/red", REFUSED, &[]),
+        ("tried", "/team/x", REFUSED, &[]),
+        ("first", "/t/red", StatusCode::NOT_FOUND, &["blue", "red"]),
+        ("first", "/team/x", REFUSED, &["blue"]),
+        ("first", "/t/blue/board/7", StatusCode::OK, &["blue", "blue"]),
+        ("kept", "/t/red", StatusCode::NOT_FOUND, &["blue", "red"]),
+        ("kept", "/team/x", REFUSED, &["blue"]),
+        ("kept", "/t/blue/board/7", StatusCode::OK, &["blue", "blue"]),
+    ] {
+        let (got, _, body) = guarded(&router, "GET", &format!("/t/blue/{from}"), Some("bob"), &[("to", to)]).await;
+        assert_eq!(got, status, "{from} to {to}: {body}");
+        assert!(status != StatusCode::OK || body == "bob in blue, board 7", "{from} to {to}: {body}");
+        assert_eq!(teams_asked(), asked, "{from} to {to}");
+    }
+}
+
+/// Without the `Signal` the address as the app writes it is not known (`{name}.txt` is matched
+/// as `{name}`), so none is read.
+#[tokio::test]
+async fn an_address_is_not_read_without_the_signal() {
+    let router = App::new(typed_url::router()).middleware(TakesSignal).router();
+    for uri in ["/f/acme.txt/bare", "/f/acme.txt/lines", "/n/7"] {
+        let (status, _, body) = guarded(&router, "GET", uri, None, &[]).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
+    }
+}
+
+/// An app that another app's handler hands a request to: a layer outside it reads the other app's
+/// address, and so does its middleware where no route of its own is matched.
+#[tokio::test]
+async fn an_inner_app_reads_the_outer_address_until_its_own_route_is_matched() {
+    fn team(parts: &http::request::Parts) -> http::HeaderValue {
+        let team = crate::Params::<team_url::Team<'_>>::of(parts).map_or("none".to_string(), |at| at.0.team);
+        team.parse().unwrap()
+    }
+    struct Notes;
+    impl crate::Middleware for Notes {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (parts, body) = req.into_parts();
+            let team = team(&parts);
+            let mut res = next.run(crate::http::Request::from_parts(parts, body)).await;
+            res.headers_mut().insert("x-middleware", team);
+            res
+        }
+    }
+    let inner = team_app()
+        .middleware(Notes)
+        .layer(OuterFn(|req: crate::http::Request, next: crate::Router| async move {
+            let (parts, body) = req.into_parts();
+            let team = team(&parts);
+            let mut res = next.oneshot(crate::http::Request::from_parts(parts, body)).await.unwrap();
+            res.headers_mut().insert("x-layer", team);
+            res
+        }))
+        .router();
+    let router = forwards_to(inner);
+    for (to, status, middleware) in [("/t/red", StatusCode::OK, "red"), ("/nope", StatusCode::NOT_FOUND, "blue")] {
+        let (got, headers, body) = guarded(&router, "GET", "/t/blue/kept", Some("ada"), &[("to", to)]).await;
+        assert_eq!(got, status, "{to}: {body}");
+        assert_eq!((&headers["x-layer"], &headers["x-middleware"]), (&"blue".parse().unwrap(), &middleware.parse().unwrap()), "{to}");
+    }
+}
+
 /// A layout's read of the caller is for the page's own team, and shares the handler's lookup.
 #[tokio::test]
 async fn a_layout_read_finds_the_caller_of_its_page_s_address() {
@@ -1783,7 +1905,10 @@ async fn a_layout_read_finds_the_caller_of_its_page_s_address() {
     fn page(req: &Req) -> HtmlResult {
         req.page(html! {
             <html>
-                <head><title>"Team"</title><Corten /></head>
+                <head>
+                    <title>"Team"</title>
+                    <Corten />
+                </head>
                 <body>
                     <header>{crate::later::<TeamName>()}</header>
                     <main>"team page"</main>
@@ -1808,4 +1933,16 @@ async fn a_layout_read_finds_the_caller_of_its_page_s_address() {
         assert!(body.contains(&format!("<b>{team}</b>")), "{uri} {viewer}: {body}");
         assert_eq!(teams_asked(), [uri.split('/').nth(2).unwrap()], "{uri} {viewer}");
     }
+
+    // A navigation's answer has no header, and its key says whether the header on the page may
+    // stay: only a handler that takes the caller puts the team in it.
+    let mut keys = Vec::new();
+    for uri in ["/t/red", "/t/blue", "/t/red/open", "/t/blue/open"] {
+        let (status, headers, body) = guarded(&router, "GET", uri, Some("ada"), &[("corten", "nav")]).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(body.contains("team page") && !body.contains("<header>"), "{uri}: {body}");
+        keys.push(headers["corten-shell"].clone());
+    }
+    assert_ne!(keys[0], keys[1], "the handler's caller holds the team");
+    assert_eq!(keys[2], keys[3], "a layout's read alone keys no page");
 }

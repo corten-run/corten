@@ -3958,8 +3958,11 @@ where
     ///
     /// 1. On a route that is not under `R` it is a refusal no request can mend, the app's mistake:
     ///    a 500 that `Option<Caller<T>>` answers too, with the reason in the log. So it is in a
-    ///    layer outside the app, which runs before a route is matched, and for an `R` that needs a
-    ///    query field.
+    ///    layer outside the app, which runs before a route is matched, for an `R` that needs a
+    ///    query field, and on a request whose [`Signal`](crate::Signal) an extractor or a
+    ///    middleware took out or replaced. In an app that another app's handler hands its request
+    ///    to, a layer reads the other app's address, and so does a middleware when no route of its
+    ///    own app is matched: read it there only for an app that is not served that way.
     /// 2. A value that is not its parameter's type (`/orgs/seven` for a `u32`) names nothing, so
     ///    it is [`Refused::not_found`](crate::Refused::not_found), as a value that names no record
     ///    is. A handler whose own `Params` comes before its `Caller` answers its 400 first.
@@ -3992,9 +3995,16 @@ where
                 )),
             });
         };
+        // Without it a lookup is kept with the request, which another app may be handed next, and
+        // the route is not known as the app writes it.
+        let Some(shared) = signal.and_then(crate::Signal::shared) else {
+            return Err(crate::Refused::misplaced(format!(
+                "Params::of reads the parameters of {:?} from a request that has its app's Signal, and this one's is gone: an extractor or a middleware took it out or replaced it, or the route's handler runs outside the app's stages",
+                R::WRITTEN
+            )));
+        };
         // As the app writes it: the router matches a route without the text after its parameters.
-        let text_after = signal.and_then(crate::Signal::shared).map_or(&[][..], |shared| &shared.text_after);
-        let route = text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
+        let route = shared.text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
         let Some(own) = matched.under(R::WRITTEN, route) else {
             return Err(crate::Refused::misplaced(format!(
                 "Params::of reads the parameters of {:?} on the route {route:?}, which is not under it: a caller found by an address is for the routes that start with it",
