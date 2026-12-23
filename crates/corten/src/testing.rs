@@ -667,6 +667,15 @@ impl Answer {
 mod tests {
     use super::*;
     use crate::{prelude::*, ClientIp};
+    use futures_util::{Stream, StreamExt};
+    use std::{
+        convert::Infallible,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        task::{Context, Poll},
+    };
 
     // Only its field names are used: the form a test fills.
     #[derive(crate::Fields)]
@@ -686,6 +695,15 @@ mod tests {
 
         #[route("/live", get = live)]
         pub struct Live;
+
+        #[route("/events")]
+        pub struct Events;
+
+        #[route("/header-events")]
+        pub struct HeaderEvents;
+
+        #[route("/publish")]
+        pub struct Publish;
 
         #[route("/ip", get = ip)]
         pub struct Ip;
@@ -735,10 +753,191 @@ mod tests {
         App::new(url::router()).test()
     }
 
+    fn event_client(chunks: Vec<String>) -> Client {
+        let chunks = Arc::new(chunks);
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let chunks = chunks.clone();
+                async move {
+                    let chunks = (*chunks).clone();
+                    let body = futures_util::stream::iter(
+                        chunks.into_iter().map(|chunk| Ok::<_, Infallible>(Bytes::from(chunk))),
+                    );
+                    crate::http::Response::builder()
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(body))
+                        .unwrap()
+                }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn header_event_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/header-events",
+            crate::router::get(|headers: HeaderMap| async move {
+                let id = headers.get(header::LAST_EVENT_ID).and_then(|value| value.to_str().ok()).unwrap_or("none");
+                let body = Body::from(format!("id: {id}\ndata: ready\n\n"));
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(body)
+                    .unwrap()
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn bus_client() -> Client {
+        let sender = Arc::new(Mutex::new(None));
+        let stream_sender = sender.clone();
+        let publish_sender = sender.clone();
+        let routes = crate::router::Table::new()
+            .route(
+                "/events",
+                crate::router::get(move || {
+                    let sender = stream_sender.clone();
+                    async move {
+                        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                        *sender.lock().unwrap() = Some(tx);
+                        let fragments = futures_util::stream::unfold(rx, |mut rx| async move {
+                            Some((crate::Fragment::new(rx.recv().await?), rx))
+                        });
+                        crate::live(fragments)
+                    }
+                }),
+            )
+            .route(
+                "/publish",
+                crate::router::post(move || {
+                    let sender = publish_sender.clone();
+                    async move {
+                        sender.lock().unwrap().take().unwrap().send(r#"<p id="message">published</p>"#.into()).unwrap();
+                        "published"
+                    }
+                }),
+            );
+        App::new(Routes::from(routes)).test()
+    }
+
+    struct PendingBody(Arc<AtomicBool>);
+
+    impl Stream for PendingBody {
+        type Item = Result<Bytes, Infallible>;
+
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingBody {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn pending_client(dropped: Arc<AtomicBool>) -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let dropped = dropped.clone();
+                async move {
+                    crate::http::Response::builder()
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(PendingBody(dropped)))
+                        .unwrap()
+                }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
     #[tokio::test]
     #[should_panic(expected = "the answer is a live stream")]
     async fn awaiting_a_live_answer_has_the_old_refusal() {
         let _ = client().get(&url::Live).await;
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
+        let app = event_client([
+            ": heartbeat\r",
+            "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r",
+            "\n",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect());
+        let mut stream = app.get(&url::Events).stream().await;
+        let event = stream.next().await;
+        assert_eq!(event.id(), Some("cursor-7"));
+        assert_eq!(event.event(), Some("notice"));
+        assert_eq!(event.text(), Some("first\nsecond"));
+        assert!(!event.ended());
+        assert!(stream.next().await.ended(), "a finite stream reports its end");
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_sends_last_event_id_and_reads_one_app_post() {
+        let mut headers = header_event_client()
+            .get(&url::HeaderEvents)
+            .header(header::LAST_EVENT_ID, "cursor-7")
+            .stream()
+            .await;
+        assert_eq!(headers.next().await.id(), Some("cursor-7"));
+
+        let app = bus_client();
+        let mut stream = app.get(&url::Events).stream().await;
+        assert_eq!(app.post(&url::Publish).await.text(), "published");
+        assert_eq!(stream.next().await.text(), Some(r#"<p id="message">published</p>"#));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "a test's live stream .next() timed out")]
+    async fn a_stream_reader_has_a_bounded_next() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut stream = pending_client(dropped).get(&url::Events).stream().await.timeout(Duration::from_secs(5));
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test calls .stream(), but the answer is not a live stream")]
+    async fn opening_a_non_stream_answer_is_refused() {
+        let _ = client().get(&url::Echo).stream().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream is malformed")]
+    async fn malformed_stream_data_is_refused() {
+        let app = event_client(vec![String::from_utf8_lossy(&[b'd', 0xff, b'\n', b'\n']).into_owned()]);
+        let mut stream = app.get(&url::Events).stream().await;
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream failed while reading")]
+    async fn a_stream_body_error_is_refused() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::once(async { Err::<Bytes, _>(std::io::Error::other("broken")) });
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
+            }),
+        );
+        let mut stream = App::new(Routes::from(routes)).test().get(&url::Events).stream().await;
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_a_stream_reader_drops_its_body() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let stream = pending_client(dropped.clone()).get(&url::Events).stream().await;
+        drop(stream);
+        assert!(dropped.load(Ordering::SeqCst), "dropping the reader closes its body");
     }
 
     #[tokio::test]
