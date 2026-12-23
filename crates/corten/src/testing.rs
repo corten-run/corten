@@ -1090,7 +1090,10 @@ mod tests {
         assert_eq!(event.text(), "first\nsecond");
         let event = stream.next().await.expect("the second event");
         assert_eq!(event.id(), Some("cursor-8"));
-        let event = stream.next().await.expect("the cleared event");
+        let event = stream.next().await.expect("the event before clearing the cursor");
+        assert_eq!(event.id(), Some("cursor-8"));
+        assert_eq!(event.text(), "cleared");
+        let event = stream.next().await.expect("the event after clearing the cursor");
         assert_eq!(event.id(), None);
         assert_eq!(event.text(), "no cursor");
         assert!(stream.next().await.is_none(), "a finite stream reports its end");
