@@ -1568,7 +1568,10 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 serves.data = Some(stream(data.iter().cloned()));
             }
             [TokenTree::Ident(key), TokenTree::Group(flags), TokenTree::Punct(eq), TokenTree::Literal(name)]
-                if key.to_string() == "tool" && eq.as_char() == '=' && flags.delimiter() == Delimiter::Parenthesis =>
+                if key.to_string() == "tool"
+                    && eq.as_char() == '='
+                    && flags.delimiter() == Delimiter::Parenthesis
+                    && matches!(flags.stream().into_iter().collect::<Vec<_>>().as_slice(), [TokenTree::Ident(get)] if get.to_string() == "get") =>
             {
                 let inside: Vec<TokenTree> = flags.stream().into_iter().collect();
                 let [TokenTree::Ident(get)] = inside.as_slice() else {
