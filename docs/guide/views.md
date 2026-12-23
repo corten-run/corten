@@ -32,13 +32,17 @@ render of that component reserves that size once (a 1-byte render right after a 
 The view `html!` makes is a closure that runs when the page is drawn. Like any `move` closure it
 takes each local it names, the one in `{&name}` too. A local that is already a reference is copied,
 so the original stays usable. Most errors the compiler gives about an `html!` come from this, and
-they say "closure":
+they say "closure".
+
+One kind of `html!` is different: one that is a single component, `html! { <Card text={&text} /> }`.
+Its props are evaluated where the `html!` is written, so `&text` there is an ordinary borrow of a
+local. The markup inside the component, its children, is still a closure.
 
 | The compiler says | What to write |
 |---|---|
 | "borrow of moved value: `said`", "variable moved due to use in closure" (E0382) | The markup took `said` and a later line uses it. Make a reference before the `html!`, `let said = &said;`, and both use that. |
 | "cannot move out of `found` because it is borrowed", "move occurs due to use in closure" (E0505) | The markup names `found` and also something borrowed from it. Put `let found = &found;` before the line that borrows. |
-| "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
+| "cannot return value referencing local variable `text`", "cannot return value referencing temporary value" (E0515). With no lifetime in the return type (`-> impl Render`): "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
 | "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function hands two borrowed arguments to one component. Give both one named lifetime: `fn page<'a>(req: &'a Req, board: &'a Board) -> impl Document + 'a`. |
 | "use of moved value", "does not implement the `Copy` trait" (E0382), for a route | A route is used up by the first component it is given to. Add `#[derive(Clone, Copy)]` to the route's struct. |
 
@@ -507,6 +511,9 @@ async fn cart_count(req: Req, State(shop): State<Shop>, shopper: Option<Caller<S
     req.patch_or(CartBadge { count }, || async { req.redirect(&url::Cart) }).await
 }
 ```
+
+The route `ReadAgain::now` reads is often the page's own, for a slow part of that page. The count is
+in the layout, on every page, so it has a route of its own.
 
 `CartBadge` is a component whose root element has the id `CartCountId`. The caller is an `Option`,
 since a refused `Caller` would send a visitor who has none to sign in. Give the cart's cookie the
