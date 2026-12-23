@@ -3,7 +3,7 @@
 //! a page whose handler is given text with an apostrophe, quotes, `&` and `<` in it, as an
 //! argument and as the value an element gives its ref, a patch drawn with this area's
 //! stylesheet, which a form on a page outside the area is answered with, a write that answers with its own
-//! page, and a dialog and a
+//! page, a filter whose form redraws one part and whose answer changes the address, and a dialog and a
 //! `<details>` drawn closed that a form outside each asks for again, a screen whose data a
 //! script reads (`corten/read`), a form whose fields a handler is given as its controls, and view
 //! classes (`corten/views`) whose holes are in a form, past one and a form's whole text, beside
@@ -87,6 +87,13 @@ pub mod url {
     /// The dialog drawn open, as the answer to a form that asks for it.
     #[route("/smoke/sheet/open", get = open_sheet)]
     pub struct OpenSheet;
+
+    /// A filter whose form redraws one part of the page, and whose answer puts its address in
+    /// place of the page's (#1406).
+    #[route("/smoke/shelf", get = shelf)]
+    pub struct Shelf {
+        pub size: Option<u32>,
+    }
 
     /// The page's `<details>` drawn open, as the answer to a form that asks for it.
     #[route("/smoke/sheet/more", get = open_more)]
@@ -394,6 +401,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     FormText,
     ScopedPage,
     SharedRefsPage,
+    ShelfPart,
     shared_ref_scope::COMPONENT,
     HandlersOnly,
     HandlersRow,
@@ -734,6 +742,36 @@ async fn open_sheet(req: Req) -> HtmlResult {
 /// Answers with the `<details>` drawn open; without JavaScript, the sheet's page with it open.
 async fn open_more(req: Req) -> HtmlResult {
     req.patch_or(More {}, || async { sheet(&req, false, true) }).await
+}
+
+#[derive(Id)]
+struct ShelfId;
+
+/// The part the filter redraws, with the form, whose choice is the address's. In a patch
+/// (`patched`) it puts the address it is drawn for in place of the page's; the page has it already,
+/// with whatever else the visitor's link carried.
+#[component(js)]
+fn ShelfPart(size: u32, patched: bool) -> impl Patch {
+    html! {
+        <section id={ShelfId} on:connect={patched.then(|| js::address(url::Shelf { size: Some(size) }))}>
+            <form method="get" action={url::Shelf { size: None }} data-patch>
+                <label>"Size" <input name="size" inputmode="numeric" value={size}></label>
+                <button>"Show"</button>
+            </form>
+            <p>"Size " {size}</p>
+        </section>
+    }
+}
+
+/// The part as a patch, or the page with it: both are the page at the address the form asked for.
+async fn shelf(req: Req, Params(at): Params<url::Shelf>) -> HtmlResult {
+    let size = at.size.unwrap_or(1);
+    req.patch_or(ShelfPart { size, patched: true }, || async {
+        req.page(html! {
+            <Layout req={&req} title="Shelf" viewer={None} head=""><ShelfPart size={size} patched={false} /></Layout>
+        })
+    })
+    .await
 }
 
 /// A shipment's package: drawn by `PackageFields`, which knows nothing of the script that fills it.
@@ -1156,5 +1194,18 @@ mod tests {
             assert!(!to.headers().contains_key("corten-patch"), "a page: {}", to.text());
             assert!(to.text().contains(" open>") && to.text().contains(open), "drawn open: {}", to.text());
         }
+    }
+
+    /// The filter's part puts its address in the page's place only in a patch: the page at that
+    /// address has it already.
+    #[tokio::test]
+    async fn the_shelf_changes_the_address_only_in_a_patch() {
+        let app = crate::app::app_with(Market::new(), crate::alerts::AlertStore::new(crate::alerts::LAG), true).test();
+        let page = app.get(&url::Shelf { size: Some(3) }).await;
+        let page = page.text();
+        assert!(page.contains("<p>Size 3</p>") && !page.contains("shelf_part.address"), "{page}");
+        let patch = app.get(&url::Shelf { size: Some(3) }).mode(Mode::Action).await;
+        let patch = patch.text();
+        assert!(patch.contains(r#"shelf_part.address("/smoke/shelf?size=3")"#) && patch.contains("<p>Size 3</p>"), "{patch}");
     }
 }
