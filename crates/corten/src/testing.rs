@@ -761,14 +761,29 @@ mod tests {
                 let chunks = chunks.clone();
                 async move {
                     let chunks = (*chunks).clone();
-                    let body = futures_util::stream::iter(
-                        chunks.into_iter().map(|chunk| Ok::<_, Infallible>(Bytes::from(chunk))),
-                    );
+                    let body =
+                        futures_util::stream::iter(chunks.into_iter().map(|chunk| Ok::<_, Infallible>(Bytes::from(chunk))));
                     crate::http::Response::builder()
                         .header(header::CONTENT_TYPE, "text/event-stream")
                         .body(Body::from_stream(body))
                         .unwrap()
                 }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn malformed_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::once(async {
+                    Ok::<_, Infallible>(Bytes::from_static(b"data: \xff\n\n"))
+                });
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
             }),
         );
         App::new(Routes::from(routes)).test()
@@ -780,10 +795,7 @@ mod tests {
             crate::router::get(|headers: HeaderMap| async move {
                 let id = headers.get(header::LAST_EVENT_ID).and_then(|value| value.to_str().ok()).unwrap_or("none");
                 let body = Body::from(format!("id: {id}\ndata: ready\n\n"));
-                crate::http::Response::builder()
-                    .header(header::CONTENT_TYPE, "text/event-stream")
-                    .body(body)
-                    .unwrap()
+                crate::http::Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
             }),
         );
         App::new(Routes::from(routes)).test()
@@ -861,14 +873,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
-        let app = event_client([
-            ": heartbeat\r",
-            "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r",
-            "\n",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect());
+        let app = event_client(
+            [": heartbeat\r", "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r", "\n"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        );
         let mut stream = app.get(&url::Events).stream().await;
         let event = stream.next().await;
         assert_eq!(event.id(), Some("cursor-7"));
@@ -880,11 +890,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_reader_sends_last_event_id_and_reads_one_app_post() {
-        let mut headers = header_event_client()
-            .get(&url::HeaderEvents)
-            .header(header::LAST_EVENT_ID, "cursor-7")
-            .stream()
-            .await;
+        let mut headers = header_event_client().get(&url::HeaderEvents).header(header::LAST_EVENT_ID, "cursor-7").stream().await;
         assert_eq!(headers.next().await.id(), Some("cursor-7"));
 
         let app = bus_client();
@@ -910,8 +916,7 @@ mod tests {
     #[tokio::test]
     #[should_panic(expected = "a test's live stream is malformed")]
     async fn malformed_stream_data_is_refused() {
-        let app = event_client(vec![String::from_utf8_lossy(&[b'd', 0xff, b'\n', b'\n']).into_owned()]);
-        let mut stream = app.get(&url::Events).stream().await;
+        let mut stream = malformed_client().get(&url::Events).stream().await;
         let _ = stream.next().await;
     }
 
