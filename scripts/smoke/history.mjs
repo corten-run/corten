@@ -376,22 +376,6 @@ const drawnAgain = () => !!document.querySelector("#stories:not([data-smoke-left
 
 /** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
 const backToLinkCases = [
-  // A link followed before the page's `load` is the browser's own full load, and so is the way back:
-  // the link outlives the document it was in (#3613).
-  .../** @type {[string, boolean][]} */ ([["followed before the page loaded", true], ["marked data-reload", false]]).map(([what, early]) => /** @type {(typeof backToLinkCases)[number]} */ ([
-    `Back to a page loaded in full again focuses its link ${what}, once`,
-    async (page, name) => {
-      const { to, before, back, now, full } = await throughFullLoad(page, name, { early });
-      check(name, full && back.on && back.href === to && back.y === before && now.kept === "[]", JSON.stringify({ to, before, back, now, full }));
-    },
-  ])),
-  ["Back to a page loaded in full again leaves a focus of the page's own", async (page, name) => {
-    const { back, now, full } = await throughFullLoad(page, name, {
-      early: true,
-      first: () => addEventListener("DOMContentLoaded", () => /** @type {HTMLElement | null} */ (document.querySelector("header nav a"))?.focus()),
-    });
-    check(name, full && !back.on && !back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
-  }],
   ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
     await withRoutes(page, name, async (routes) => {
       await overflowingResults(page, name, routes);
@@ -605,6 +589,22 @@ const backToLinkCases = [
       const ahead = await focusIn(page, name, second, "read focus on the sector's page");
       check(name, back.on && !ahead.on && ahead.body, JSON.stringify({ back, ahead }));
     }, wait.release);
+  }],
+  // A link followed before the page's `load` is the browser's own full load, and so is the way back:
+  // the link outlives the document it was in (#3613).
+  .../** @type {[string, boolean][]} */ ([["followed before the page loaded", true], ["marked data-reload", false]]).map(([what, early]) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    `Back to a page loaded in full again focuses its link ${what}, once`,
+    async (page, name) => {
+      const { to, before, back, now, full } = await throughFullLoad(page, name, { early });
+      check(name, full && back.on && back.href === to && back.y === before && now.kept === "[]", JSON.stringify({ to, before, back, now, full }));
+    },
+  ])),
+  ["Back to a page loaded in full again leaves a focus of the page's own", async (page, name) => {
+    const { back, now, full } = await throughFullLoad(page, name, {
+      early: true,
+      first: () => addEventListener("DOMContentLoaded", () => /** @type {HTMLElement | null} */ (document.querySelector("header nav a"))?.focus()),
+    });
+    check(name, full && !back.on && !back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
   }],
 ];
 
