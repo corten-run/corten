@@ -223,9 +223,9 @@ can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
 ticks and the recorder's short tail. The runner requires both ticks and at least 1,300 ms.
 The final, possibly merged interval must start after load so it cannot hide a peak.
 Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
-cannot offset a busy one. This per-process bound is what covers an uneven split: Node's cluster
-hands each worker whole connections, not requests, so with few long-lived k6 connections one worker
-can serve most or all reads. That worker then reaches its own bound first. A busy upstream row received
+cannot offset a busy one. This per-process bound is what covers an uneven split: the coordinator
+hands the workers whole connections in turn, not requests, so an app that reads mostly over a few of
+its connections can still leave one worker with most or all reads. That worker then reaches its own bound first. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
 The runner refuses, before it creates a result folder or container, a `JSON_API_API_CPUS`
 naming fewer than two CPUs, or an unpinned host with fewer than two: two workers sharing

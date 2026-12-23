@@ -1,6 +1,7 @@
 // Exactly two request processes. Only administration crosses IPC, never a record read.
 import assert from "node:assert/strict";
 import cluster from "node:cluster";
+import { createServer } from "node:net";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
@@ -83,8 +84,9 @@ export async function startWorkers(catalogServer) {
     },
   };
   const server = catalogServer(JSON.parse(readFileSync(process.env.CATALOG_FIXTURE_PATH ?? "/fixtures/catalog.json", "utf8")), admin);
-  process.on("message", (m) => {
+  process.on("message", (m, socket) => {
     try {
+      if (m.type === "connection") { if (socket) { server.emit("connection", socket); socket.resume(); } return; }
       if (m.type === "result") { const done = pending.get(m.token); assert.ok(done); pending.delete(m.token); done(m.result); return; }
       if (m.type === "ready") { ready = true; return; }
       if (m.type === "stop") { observe.stop(); server.close(() => process.disconnect()); server.closeAllConnections(); return; }
@@ -99,16 +101,22 @@ export async function startWorkers(catalogServer) {
   });
   process.on("disconnect", () => { observe.stop(); server.close(); server.closeAllConnections(); process.exit(pending.size ? 1 : 0); });
   server.on("error", fatal);
-  server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0", () => process.send({ type: "listening", identity: id }));
+  // The coordinator accepts the real port and hands each connection over. This listener gets none;
+  // without one, Node never starts the check behind this server's request and header timeouts.
+  server.listen({ port: 0, host: "127.0.0.1", exclusive: true }, () => process.send({ type: "listening", identity: id }));
 }
 
 function coordinator() {
-  cluster.schedulingPolicy = cluster.SCHED_RR;
   const id = identity(roles[0]), observe = recorder(id), workers = [], identities = [], awaiting = new Map();
+  // Strict alternation. Node's own cluster scheduling gives a connection to whichever worker took
+  // its last one first, so a burst of connections can leave one worker with most of the reads.
+  let turn = 0;
+  const listener = createServer({ pauseOnConnect: true }, (socket) => workers[turn++ % 2].send({ type: "connection" }, socket));
+  listener.on("error", () => fatal());
   let seq = 0, epoch = 0, ready = false, stopping = false, busy = 0, tail = Promise.resolve();
   const stop = (code) => {
     if (stopping) return;
-    stopping = true; process.exitCode = code; clearTimeout(startup); observe.stop();
+    stopping = true; process.exitCode = code; clearTimeout(startup); observe.stop(); listener.close();
     for (const pending of awaiting.values()) clearTimeout(pending.timer);
     for (const w of workers) { if (code) w.kill(); else if (w.isConnected()) w.send({ type: "stop" }); }
     const force = setTimeout(() => { for (const w of workers) if (!w.isDead()) w.kill("SIGKILL"); }, 2000);
@@ -135,7 +143,8 @@ function coordinator() {
           if (identities.filter(Boolean).length === 2) {
             ready = true; clearTimeout(startup);
             for (const child of workers) child.send({ type: "ready" });
-            process.send?.({ type: "catalog-ready", identities: [id, ...identities.filter(Boolean)] });
+            listener.listen(Number(process.env.PORT ?? 8080), "0.0.0.0", () =>
+              process.send?.({ type: "catalog-ready", identities: [id, ...identities.filter(Boolean)] }));
           }
           return;
         }
