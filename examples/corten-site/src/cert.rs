@@ -11,7 +11,13 @@ pub struct CertificateId;
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::new(|| {
+/// The release the site names, and its day: the last one published, which the Site workflow gives
+/// its build as `X.Y.Z YYYY-MM-DD`. A build given none names the changelog's newest, whose heading
+/// is there from the release's preparation, before it is published.
+pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> =
+    LazyLock::new(|| option_env!("CORTEN_SITE_RELEASE").and_then(|given| given.split_once(' ')).or_else(newest));
+
+fn newest() -> Option<(&'static str, &'static str)> {
     CHANGELOG.lines().find_map(|line| {
         let (version, date) = line.strip_prefix("## ")?.split_once(" (")?;
         let date = date.strip_suffix(')')?;
@@ -19,7 +25,7 @@ pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::n
             && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
         numbered.then_some((version, date))
     })
-});
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workload {
@@ -337,7 +343,7 @@ mod tests {
 
     #[test]
     fn the_release_is_the_changelogs_newest() {
-        let (version, date) = RELEASE.expect("CHANGELOG.md records a release");
+        let (version, date) = newest().expect("CHANGELOG.md records a release");
         assert!(CHANGELOG.contains(&format!("## {version} ({date})")));
     }
 

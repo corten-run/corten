@@ -131,7 +131,7 @@ test("a registry observation time must be text, not a value that parses as one",
 test("each observed package reports when it was observed, not only the batch time", () => {
   const input = candidateInputs(), policy = JSON.parse(input.policy), { observation } = evaluateLatestStable(input);
   assert.equal(observation.observedAt, policy.observedAt);
-  assert.equal(policy.observations.packages.svelte.observedAt, "2026-12-22T14:06:23.000Z");
+  assert.equal(policy.observations.packages.svelte.observedAt, "2026-12-23T18:53:06.361Z");
   for (const [name, { observedAt }] of Object.entries(observation.packages))
     assert.equal(observedAt, (policy.observations.packages[name] ?? policy.solid2).observedAt, name);
   assert.notEqual(observation.packages.esbuild.observedAt, policy.observedAt);
@@ -163,7 +163,7 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.equal(result.groupComparisonEligible, false);
   const { packages } = result.observation;
   for (const [name, version] of Object.entries({ "@babel/core": "8.1.7", "@babel/parser": "8.1.7", "solid-js": "2.0.6",
-    "@solidjs/web": "2.0.6", "@solidjs/compiler": "2.0.5", vue: "3.5.48", "@vue/compiler-sfc": "3.5.48", svelte: "5.62.0", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
+    "@solidjs/web": "2.0.6", "@solidjs/compiler": "2.0.5", vue: "3.5.48", "@vue/compiler-sfc": "3.5.48", svelte: "5.63.0", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
     assert.equal(packages[name].version, version, name);
   const esbuilds = (row) => row.dependencies.filter((d) => d.package === "esbuild");
   const root = { path: "node_modules/esbuild", package: "esbuild", version: "0.28.2" };
