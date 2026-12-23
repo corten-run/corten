@@ -448,6 +448,15 @@ fn is_stream(res: &Response<Body>) -> bool {
 }
 
 /// One event read from a [`LiveStream`], or the stream's clean end.
+///
+/// ```
+/// let event = corten::testing::LiveEvent::Event {
+///     id: Some("v7".into()),
+///     event: "patch".into(),
+///     text: "<p id=\"n\">7</p>".into(),
+/// };
+/// assert_eq!(event.id(), Some("v7"));
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub enum LiveEvent {
     /// An event with its last cursor, name and data text.
@@ -498,6 +507,13 @@ impl LiveEvent {
 
 /// A bounded reader for a server-sent event response opened with [`Call::stream`]. Dropping it
 /// drops the response body, like a browser closing its live connection.
+///
+/// ```no_run
+/// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+/// let mut stream = app.get(route).stream().await;
+/// let _event = stream.next().await;
+/// # }
+/// ```
 pub struct LiveStream {
     body: BodyDataStream,
     parser: crate::sse::Parser,
@@ -862,8 +878,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "the answer is a live stream")]
-    async fn awaiting_a_live_answer_has_the_old_refusal() {
+    #[should_panic(expected = "use .stream() to read its events")]
+    async fn awaiting_a_live_answer_names_the_stream_call() {
         let _ = client().get(&url::Live).await;
     }
 

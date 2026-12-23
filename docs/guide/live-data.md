@@ -4,6 +4,16 @@
 
 Corten has two ways to keep a page current, both over server-sent events.
 
+### Testing a stream
+
+An app test can read its live response through the same `testing::Client` that posts the change:
+`app.get(&url::Updates).stream().await` opens a bounded `LiveStream`, and `next().await` gives a
+`LiveEvent` with its `id()`, event name and joined `text()`. It skips comment heartbeats, accepts
+CRLF and body chunks, and returns `LiveEvent::Ended` when a finite stream ends. Each `next` waits
+five seconds by default; `.timeout(duration)` changes it. A timeout, malformed event or body error
+panics with its cause, while dropping the reader closes the response. A reconnect can send
+`Last-Event-ID` with the call's `.header(..)`.
+
 ## Fragments: `<corten-live>`
 
 For server-rendered parts that change (a status line, a notification count), stream views:

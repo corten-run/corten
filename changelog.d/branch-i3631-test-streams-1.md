@@ -1,0 +1,1 @@
+- `corten::testing::Client` can open a bounded live stream and read server-sent events, including their cursors, without building a second app ([#3631 The test client cannot read a live stream](https://github.com/corten-run/corten/issues/3631)).
