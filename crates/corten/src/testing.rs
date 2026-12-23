@@ -543,6 +543,9 @@ mod tests {
         #[route("/echo", get = echo, post = echo, delete = echo)]
         pub struct Echo;
 
+        #[route("/live", get = live)]
+        pub struct Live;
+
         #[route("/ip", get = ip)]
         pub struct Ip;
 
@@ -575,6 +578,10 @@ mod tests {
         )
     }
 
+    async fn live() -> crate::LiveResponse {
+        crate::live(futures_util::stream::iter([String::from(r#"<p id="live">live</p>"#)]))
+    }
+
     async fn ip(ClientIp(ip): ClientIp) -> String {
         ip.to_string()
     }
@@ -585,6 +592,12 @@ mod tests {
 
     fn client() -> Client {
         App::new(url::router()).test()
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "the answer is a live stream")]
+    async fn awaiting_a_live_answer_has_the_old_refusal() {
+        let _ = client().get(&url::Live).await;
     }
 
     #[tokio::test]
