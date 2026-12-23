@@ -5129,18 +5129,18 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 }
 
 /// [`carried`], for the error page drawn in the place of the failed answer whose extensions are
-/// `answer`: when it takes a mark of theirs and has none of its own, it takes their map rather than
-/// have a new one made for the mark: as it is when it holds the `Unshared` mark alone (the router's
-/// `404` with the error page), else emptied. Nothing else of the failed answer's is carried.
-/// `answer` is borrowed after the page is drawn, so the request's future holds nothing more across
-/// that await.
-fn carried_from(kept: HeaderMap, mut marks: crate::cache::Marks, mut res: Response, answer: &mut http::Extensions) -> Response {
-    if marks.any() && res.extensions().is_empty() {
-        if marks.unshared && !marks.no_store && answer.len() == 1 {
-            marks = crate::cache::Marks::default();
-        } else {
-            answer.clear();
-        }
+/// `answer`: when they hold its `Unshared` mark alone and the page has none (the router's `404`
+/// with the error page), the page takes that map, rather than a new one made for the same mark. In
+/// place of a relayed failure that is one visitor's or drew a key, it takes the map emptied, for
+/// the same reason. Nothing else of the failed answer's is carried. `answer` is borrowed after the
+/// page is drawn, so the request's future holds nothing more across that await.
+fn carried_from(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response, answer: &mut http::Extensions) -> Response {
+    if marks.unshared && !marks.no_store && answer.len() == 1 && res.extensions().is_empty() {
+        *res.extensions_mut() = std::mem::take(answer);
+        return carried(kept, crate::cache::Marks::default(), res);
+    }
+    if (marks.personal || marks.keyed) && res.extensions().is_empty() {
+        answer.clear();
         *res.extensions_mut() = std::mem::take(answer);
     }
     carried(kept, marks, res)
