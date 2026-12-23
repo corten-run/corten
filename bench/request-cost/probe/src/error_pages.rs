@@ -93,6 +93,7 @@ impl corten::http::IntoResponse for PrivateFailure {
 
 impl corten::Answer for PrivateFailure {
     const FORMAT: corten::answer::Format = corten::answer::Format::Html;
+    const PAGE: bool = true;
     const KEEPS_STAGES: bool = false;
     type Inputs = corten::answer::AnyInputs;
     type Rows = corten::answer::NotAFeed;
