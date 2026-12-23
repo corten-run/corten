@@ -108,10 +108,11 @@ export async function startWorkers(catalogServer) {
 
 function coordinator() {
   const id = identity(roles[0]), observe = recorder(id), workers = [], identities = [], awaiting = new Map();
-  // Strict alternation. Node's own cluster scheduling gives a connection to whichever worker took
-  // its last one first, so a burst of connections can leave one worker with most of the reads.
+  // Strict turns. Node's cluster round robin hands a worker the next waiting connection as soon as
+  // it acknowledges its last, so in a burst the quicker worker ends up with more of them. An HTTP
+  // server sets noDelay on what it accepts; a plain one has to be told.
   let turn = 0;
-  const listener = createServer({ pauseOnConnect: true }, (socket) => workers[turn++ % 2].send({ type: "connection" }, socket));
+  const listener = createServer({ pauseOnConnect: true, noDelay: true }, (socket) => workers[turn++ % 2].send({ type: "connection" }, socket));
   listener.on("error", () => fatal());
   let seq = 0, epoch = 0, ready = false, stopping = false, busy = 0, tail = Promise.resolve();
   const stop = (code) => {

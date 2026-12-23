@@ -449,8 +449,9 @@ the same worker protocol for each payload.
 Record GETs retain the encoded-byte fast path and local exact counters. The
 coordinator accepts connections and hands them to the two workers in strict turns,
 so the workers' open connections start equal; how evenly reads follow depends on how each app
-reuses its connections. Node's own cluster scheduling favors the worker that took its last
-connection first, and gave one worker 38 of 64 connections in one run. The coordinator passes
+reuses its connections. Node's cluster round robin does not take strict turns: a worker gets the
+next waiting connection as soon as it acknowledges its last, and in one measured burst of 64 one
+worker ended up with 38. The coordinator passes
 connections, never individual HTTP requests; otherwise only administrative
 operations cross worker IPC. Reset/status/override freezes both workers,
 applies one shared epoch, requires both acknowledgements, then releases queued
