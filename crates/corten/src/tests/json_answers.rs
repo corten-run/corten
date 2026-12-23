@@ -295,7 +295,7 @@ async fn json_fields(crate::Json(_): crate::Json<JsonFieldsInput>) -> crate::Jso
 #[tokio::test]
 async fn a_json_body_422_names_the_wrong_top_level_field() {
     let router = App::new(Routes::new()).api(json_fields_api::api).router();
-    let req = Request::post("/api/fields/submit")
+    let req = Request::post("/fields/submit")
         .header("content-type", "application/json")
         .body(Body::from(r#"{"email":7}"#))
         .unwrap();
