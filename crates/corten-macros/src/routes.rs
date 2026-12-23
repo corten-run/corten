@@ -664,16 +664,9 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     .read_tool_description
                     .clone()
                     .unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
-                let read_docs = if route.unit {
-                    q("&[]", &[])
-                } else {
-                    q("<Self as ::corten::route::FromUrl>::__URL_DOCS", &[])
-                };
-                let read_describe = if route.unit {
-                    TokenStream::new()
-                } else {
-                    q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[])
-                };
+                let read_docs = if route.unit { q("&[]", &[]) } else { q("<Self as ::corten::route::FromUrl>::__URL_DOCS", &[]) };
+                let read_describe =
+                    if route.unit { TokenStream::new() } else { q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]) };
                 q(
                     "const __READ_NAME: ::core::option::Option<&'static str> = ::core::option::Option::Some(__A0);
                     const __READ_DESCRIPTION: &'static str = __A1;
@@ -1930,7 +1923,10 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     } else if let Some(description) = &serves.tool_description {
         return err(description.span(), "tool_description belongs to a route with tool = \"name\"");
     } else if let Some(output) = &serves.read_tool_output {
-        return err(output.clone().into_iter().next().map_or(Span::call_site(), |token| token.span()), "tool_output(get) belongs to a route with tool(get) = \"name\"");
+        return err(
+            output.clone().into_iter().next().map_or(Span::call_site(), |token| token.span()),
+            "tool_output(get) belongs to a route with tool(get) = \"name\"",
+        );
     } else if let Some(description) = &serves.read_tool_description {
         return err(description.span(), "tool_description(get) belongs to a route with tool(get) = \"name\"");
     }

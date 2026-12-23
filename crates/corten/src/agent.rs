@@ -2584,17 +2584,10 @@ impl<A: Send + 'static> Tools<A> {
     /// path or query parameter and a body field have one name (a flattened field, which the build
     /// cannot see).
     fn add_route_tool<R: RouteTool>(mut self, read: bool) -> Self {
-        let name = if read {
-            R::__READ_NAME.expect("add a named read route tool")
-        } else {
-            R::__NAME
-        };
+        let name = if read { R::__READ_NAME.expect("add a named read route tool") } else { R::__NAME };
         let mut generator = Generator::new();
-        let (input, places, form) = if read {
-            route_input_for::<R>(&mut generator, true)
-        } else {
-            route_input::<R>(&mut generator)
-        };
+        let (input, places, form) =
+            if read { route_input_for::<R>(&mut generator, true) } else { route_input::<R>(&mut generator) };
         generator.missing(&format!("tool {name}'s input"));
         let definitions = generator.definitions();
         let mut input_schema = input;
@@ -3330,7 +3323,9 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: format!("{agent} {} {} {:?}", item.id, body.note, body.count) }))
     }
 
-    async fn derived_customers_get(crate::Params(customers): crate::Params<derived_routes::DerivedCustomers>) -> crate::JsonResult<DerivedValue> {
+    async fn derived_customers_get(
+        crate::Params(customers): crate::Params<derived_routes::DerivedCustomers>,
+    ) -> crate::JsonResult<DerivedValue> {
         Ok(crate::Json(DerivedValue { value: format!("GET {:?}", customers.tag) }))
     }
 
