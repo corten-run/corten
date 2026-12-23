@@ -734,6 +734,19 @@ test("each idle feed waits after writing, reads FIN and closes before descriptor
     await assert.rejects(checkFeedClose([...head, row, write(), park, wake, eof, close], 37, 1), /idle feed/);
     await assert.rejects(checkFeedClose([...head, notify, row, write(), park, wake, park, wake, eof, close], 37, 1), /idle feed/);
   }
+  // Told to stop after the last close, the process writes to its signal pipe and its log. Before
+  // another connection the same writes fail.
+  const stop = ["SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, -1 ) --> [async] ...",
+    "SYSCALL[7,1](232) ... [async] --> Failure(0x4)",
+    "SYSCALL[7,1](44) sys_sendto ( 7, 0x123, 1, 16384, 0x0, 0 ) --> [async] ...",
+    "SYSCALL[7,1](44) ... [async] --> Success(0x1)",
+    "SYSCALL[7,1](1) sys_write ( 1, 0x123, 56 ) --> [async] ...",
+    "SYSCALL[7,1](1) ... [async] --> Success(0x38)"];
+  for (const one of [good, noWake]) {
+    await checkFeedClose([...one, ...stop], 37, 1);
+    await assert.rejects(checkFeedClose([...one, ...stop, ...one], 37, 2), /idle feed/);
+    await assert.rejects(checkFeedClose([...one, notify, ...one], 37, 2), /idle feed/);
+  }
   // The wake is the whole eight bytes, to a descriptor that is not the reactor, listener or socket.
   const listener = /** @type {RegExpExecArray} */ (/accept4? *\( *(\d+)/.exec(accept))[1];
   for (const bad of [notify.replace(", 8 )", ", 4 )").replace("(8)", "(4)"), notify.replace("0x123, 8 )", "0x123, 4 )"),

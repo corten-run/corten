@@ -746,9 +746,10 @@ reading the request, the log must show two post-write turns. A coalesced wake ma
 that write and has one post-write turn instead. The first counted connection selects the
 choice, and every connection in the window must show the same choice. The whole request
 must still be read in one read, followed by one write, EOF and close on that socket before
-the next accept. The answer-only capture checks the wire without the reactor waits. The wake
-and its extra turn are the serving thread's work, so they are in the count. The two choices can be
-compared because the request, the answer and the order on the socket are the same in both.
+the next accept, and nothing else may be written before it. The process writes its signal pipe
+and log only after the last close, when it is told to stop. The answer-only capture checks the
+wire without the reactor waits. The wake and its extra turn are the serving thread's work, so
+they are in the count. The two choices can be compared because the request, the answer and the order on the socket are the same in both.
 An extra event, a keep-alive comment, a chunk terminator or a reset is not the expected answer.
 
 The handler checks that no previous reader or guard remains. In each warm and counted

@@ -70,7 +70,7 @@ function socketReads(onAccept, closing) {
   };
 }
 
-/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: string, invalid?: true, eof?: true, closed?: true}} CloseRead */
+/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: string, strayWrite?: true, invalid?: true, eof?: true, closed?: true}} CloseRead */
 
 /** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result @param {boolean} [parked] */
 function closeRead(close, asked, ok, result, parked) {
@@ -130,7 +130,7 @@ function feedTrace(requestBytes) {
   let close = /** @type {CloseRead} */ ({});
   const fail = () => { throw new Error("expected idle feed write, reactor wait, FIN and close on connection " + accepted); };
   const read = socketReads((fd, from) => {
-    if (accepted && !close.closed) fail();
+    if (accepted && (!close.closed || close.strayWrite)) fail();
     accepted++;
     socket = fd;
     listener = from;
@@ -178,7 +178,10 @@ function feedTrace(requestBytes) {
       if (polled) reactor = Number(polled[1]);
       // Besides the answer, the one write a feed may make is the whole eventfd wake.
       const wake = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(writev?|sendto|sendmsg)\s*\(\s*(\d+)\s*,(?:\s*[^,]+\s*,\s*(\d+)\s*\))?/.exec(line);
-      if (wake && Number(wake[3]) !== socket && accepted && received === requestBytes) {
+      // After a close no feed is open. Only a process told to stop writes there, and only after
+      // the last connection: the next accept refuses such a write.
+      if (wake && close.closed) close.strayWrite = true;
+      else if (wake && Number(wake[3]) !== socket && accepted && received === requestBytes) {
         const fd = Number(wake[3]);
         if (written || close.wakeWrite || wake[2] !== "write" || wake[4] !== "8" || fd === listener || fd === reactor || (wakeFd && wakeFd !== fd)) fail();
         wakeFd = fd;
