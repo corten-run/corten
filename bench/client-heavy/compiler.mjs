@@ -16,7 +16,7 @@ const manifests = {
   "solid-js/package.json": "7183c4f7c66fbbce299f0f918e50ab79a38b2f1b08c4143ef83be886455ded0e",
   "@solidjs/web/package.json": "22c391dbd433a6866462016ad796df3fc66e9d79bcd21b69e0ac7e1f513c50a0",
   "@solidjs/signals/package.json": "e1aa31f87aad49988f89d6c870037b355ce19b4ca8bc60c0c3bb97a938b73fb4",
-  "@solidjs/compiler/package.json": "1274bafde1be4843d1d4b8d565dce99fe96227b98bee1da5d80a7d6f9452aa7d",
+  [`${compilerPackage}/package.json`]: "1274bafde1be4843d1d4b8d565dce99fe96227b98bee1da5d80a7d6f9452aa7d",
   "@solidjs/compiler-darwin-arm64/package.json": "767f57c5ce2832c25e68e73efaa6d3fff4255507e850e63c507a28ed2af725d4",
   "@solidjs/compiler-darwin-x64/package.json": "7ec1114dc974e20377e09c233f1bb6e1b8bac1f85331f8028fea76ddc50cb505",
   "@solidjs/compiler-linux-arm64-gnu/package.json": "6626ca722f44242d768c572959ad272f9a22737b7e16148f14c7b5dd6b1ca9ef",
