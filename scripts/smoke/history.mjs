@@ -223,6 +223,50 @@ async function follow(page, name, selector, { href, from, scroll = 100 } = {}) {
 }
 
 /**
+ * Follows News's second story's link by a full document load, then goes back to News, which the
+ * browser loads in a new document: `early`, before News's own `load` (an image is on its way),
+ * else by a `data-reload` link. `first` runs in the new News before its markup is parsed. Returns
+ * where focus and the scroll were and are, and whether each load was of the kind the case is for.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {{ early: boolean, first?: () => void }} how
+ */
+function throughFullLoad(page, name, { early, first }) {
+  const image = holdReply(page);
+  return withRoutes(page, name, async (routes) => {
+    if (early) {
+      await routes.install((url) => url.pathname === "/smoke-slow.png", async (route) => {
+        await image.promise;
+        await settleReply(`${name}: answer the image`, route.fulfill({ status: 204 }));
+      });
+      await driverStep(`${name}: give the next News a slow image`, page.addInitScript(() => addEventListener("DOMContentLoaded", () => {
+        if (sessionStorage.getItem("smoke-slow")) return;
+        sessionStorage.setItem("smoke-slow", "1");
+        document.body.append(Object.assign(new Image(), { src: "/smoke-slow.png" }));
+      })));
+      await driverStep(`${name}: open News with the image pending`, page.goto(`${base}/news`, { waitUntil: "domcontentloaded" }));
+    } else await driverStep(`${name}: mark the link data-reload`, page.$eval(story(2, "p"), (el) => el.setAttribute("data-reload", "")));
+    const state = await driverStep(`${name}: mark this document`, page.evaluate(() => {
+      /** @type {any} */ (window).smokeOld = true;
+      return document.readyState;
+    }));
+    const { to, before } = await follow(page, name, story(2, "p"));
+    await reach(page, name, "the sector's page", onSector);
+    image.release();
+    if (first) await driverStep(`${name}: run the page's own code first`, page.addInitScript(first));
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    // The runtime takes the link it kept as it starts, and focuses it once the modules are in.
+    await reach(page, name, "a focused element", () => document.activeElement !== document.body);
+    await driverStep(`${name}: let what is due run`, page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))));
+    const now = await driverStep(`${name}: read the document`, page.evaluate(() => ({
+      fresh: !(/** @type {any} */ (window).smokeOld),
+      kept: sessionStorage.getItem("corten-followed"),
+    })));
+    return { to, before, back: await focusIn(page, name, story(2, "p")), now, full: now.fresh && state === (early ? "interactive" : "complete") };
+  }, image.release);
+}
+
+/**
  * The server's answer to a link it sends to another address (`corten-location`), for the runtime's
  * read alone: `fragment`, the sector's page at its briefing; else Alerts.
  * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {boolean} fragment
@@ -332,6 +376,22 @@ const drawnAgain = () => !!document.querySelector("#stories:not([data-smoke-left
 
 /** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
 const backToLinkCases = [
+  // A link followed before the page's `load` is the browser's own full load, and so is the way back:
+  // the link outlives the document it was in (#3613).
+  .../** @type {[string, boolean][]} */ ([["followed before the page loaded", true], ["marked data-reload", false]]).map(([what, early]) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    `Back to a page loaded in full again focuses its link ${what}, once`,
+    async (page, name) => {
+      const { to, before, back, now, full } = await throughFullLoad(page, name, { early });
+      check(name, full && back.on && back.href === to && back.y === before && now.kept === "[]", JSON.stringify({ to, before, back, now, full }));
+    },
+  ])),
+  ["Back to a page loaded in full again leaves a focus of the page's own", async (page, name) => {
+    const { back, now, full } = await throughFullLoad(page, name, {
+      early: true,
+      first: () => addEventListener("DOMContentLoaded", () => /** @type {HTMLElement | null} */ (document.querySelector("header nav a"))?.focus()),
+    });
+    check(name, full && !back.on && !back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
+  }],
   ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
     await withRoutes(page, name, async (routes) => {
       await overflowingResults(page, name, routes);
