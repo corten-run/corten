@@ -2055,7 +2055,10 @@ mod layout_reads {
                 get(move |req: Req| async move {
                     req.page::<ForOne>(html! {
                         <html>
-                            <head><title>"Shop"</title><Corten /></head>
+                            <head>
+                                <title>"Shop"</title>
+                                <Corten />
+                            </head>
                             <body>
                                 <header>{drawn.then(later::<Reads<T>>)}</header>
                                 <main></main>
