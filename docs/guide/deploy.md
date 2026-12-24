@@ -76,6 +76,9 @@ corten::serve_wrapped_with(corten::listeners(3000).await?, move |tcp| {
 }, app).await?;
 ```
 
+An app that also connects `corten-cluster` to NATS over TLS chooses the cryptography for that
+connection in `main`, or it panics ([Live data](live-data.md#nats-crypto-provider)).
+
 A handler takes `ConnectionInfo<ClientCertificate>`. An `Identify` implementation borrows
 the same value with `ConnectionInfo::<ClientCertificate>::of(parts)` and maps the certificate
 to the app's account and permissions, refusing an unknown or unauthorized certificate with

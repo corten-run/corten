@@ -683,6 +683,20 @@ signs the server's nonce), or uses key-value, object store, the service API or W
 those features (`nkeys`, `kv`, `object-store`, `service`, `websockets`) to that line itself.
 Without `nkeys`, a signing auth callback still compiles but its connection is refused.
 
+<a id="nats-crypto-provider"></a>
+**Choose the cryptography when the build has two.** The line above turns on rustls's `ring`.
+Another crate can turn on its `aws_lc_rs`, as tokio-rustls does by default. rustls then chooses
+neither, and connecting to NATS over TLS panics with "Could not automatically determine the
+process-level CryptoProvider"
+([nats.rs #1705 TLS connect panics when ring and aws-lc-rs are both built and no default provider is installed](https://github.com/nats-io/nats.rs/issues/1705)).
+In such an app, choose first thing in `main`:
+
+```rust,ignore
+async_nats::rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no provider is installed yet");
+```
+
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
 `add_root_certificates()`, `add_client_certificate()`, `tls_client_config()`, or a `tls://` URL
