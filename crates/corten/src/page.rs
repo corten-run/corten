@@ -5917,7 +5917,7 @@ impl ReadAgain {
     }
 
     /// A part the page draws waiting for a read of its own (a slow one), read at once from `route`,
-    /// the page's own route, once the page is on the screen. The tag goes in the element drawn
+    /// usually the page's own, once the page is on the screen. The tag goes in the element drawn
     /// waiting, whose id the patch replaces, so the tag and its part leave and arrive together:
     /// `<p id={PicksId}>"Finding picks..." {ReadAgain::now(url::Home::default())}</p>`. The
     /// runtime fetches `route` as [`ReadAgain::from`] does (`corten: action`), whether the tab

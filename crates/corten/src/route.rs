@@ -1347,7 +1347,7 @@ pub trait Route {
     /// fetch the URL: every link to the route follows it, wherever it is written.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/reports/suggested", prefetch = false)]
@@ -1391,7 +1391,7 @@ pub trait Route {
     /// fetches it, and its other steps are prefetched.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/export", prefetch = cheap)]
@@ -2727,7 +2727,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// whose variants each hold a route (an app's screens) derives it:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 /// #[derive(Route)] #[route("/pull-sheet/{id}")] struct PullSheet<'a> { id: &'a str, sort: Option<&'a str> }
@@ -2752,7 +2752,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Each variant holds one link; a unit variant has no URL:
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2764,7 +2764,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Nor is a variant that holds a link and more (the data belongs in the route):
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2807,7 +2807,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Text is not a link, so a `&str` is not a `&dyn Href`:
 ///
 /// ```compile_fail,E0277
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[component]
 /// fn Filter<'a>(action: &'a dyn Href) -> impl Render {
