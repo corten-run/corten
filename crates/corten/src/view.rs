@@ -844,6 +844,43 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// Elided lifetimes are a function's: each parameter that has one gets a lifetime of its own, so a
+/// function can give a component two of its arguments. The struct has them in the parameters'
+/// order, `Line<'_, '_>` here:
+///
+/// ```edition2024
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Line(name: &str, note: &str) -> impl Render {
+///     html! { <p title={note}>{name}</p> }
+/// }
+/// fn line(name: &str, note: &str) -> impl Render {
+///     html! { <Line name={name} note={note} /> }
+/// }
+/// fn first<'n, 't>(line: &Line<'n, 't>) -> &'n str {
+///     line.name
+/// }
+///
+/// assert_eq!(line("Pikachu", "Sold").to_html(), r#"<p title="Sold">Pikachu</p>"#);
+/// assert_eq!(first(&Line { name: "Pikachu", note: "Sold" }), "Pikachu");
+/// ```
+///
+/// Elided ones come before named ones: `C<'_, '_, 'a>`. One in an `impl` type is not another: it is
+/// the first other parameter's, or one for all the `impl` types where no other parameter leaves one
+/// out. One in the arguments of a `fn(..)` pointer is the pointer's own and does not count.
+///
+/// An `impl` type may borrow without `+ '_`, which alone does not compile:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Frame(children: impl Render + '_) -> impl Render {
+///     html! { <div>{children}</div> }
+/// }
+/// ```
+///
 /// A single tag is a view holding its props and construction scope. Borrow it as a view
 /// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
 /// `&view.props` when you explicitly want the fields rather than the view.
@@ -2777,6 +2814,7 @@ pub mod __private {
     }
 
     use super::{escape_display, AttrValue, Render};
+    use crate::route::{write_link_attr, Href};
 
     thread_local! {
         static HEAD_SCRATCH: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
@@ -3071,58 +3109,78 @@ pub mod __private {
         }
     }
 
+    // `html!` writes `(&&&&&Attr(&value)).__attr(..)`, which takes the first of these that fits, the
+    // one for the most `&`s first: an `AttrValue`, `Display` text, a link, a reference to one.
     pub struct Attr<'a, T: ?Sized>(pub &'a T);
 
     pub trait AttrViaValue {
         fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: AttrValue + ?Sized> AttrViaValue for Attr<'_, T> {
+    impl<T: AttrValue + ?Sized> AttrViaValue for &&&&Attr<'_, T> {
         #[inline]
         fn __attr(&self, name: &str, out: &mut String) {
             self.0.write_attr(name, out)
         }
     }
 
-    // Tried when the value is no `AttrValue`: text written with `Display`. It matches any value,
-    // so one that is neither is an error about attributes (`AttrText`), not a private method.
     pub trait AttrViaDisplay {
-        fn __attr(&self, name: &str, out: &mut String)
-        where
-            Self: AttrText;
+        fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: ?Sized> AttrViaDisplay for &Attr<'_, T> {
+    impl<T: Display + ?Sized> AttrViaDisplay for &&&Attr<'_, T> {
         #[inline]
-        fn __attr(&self, name: &str, out: &mut String)
-        where
-            Self: AttrText,
-        {
-            self.__text(name, out)
-        }
-    }
-
-    #[diagnostic::on_unimplemented(
-        message = "this value cannot be written in an attribute",
-        label = "not text, a link, an id or an attribute value",
-        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href` or `Box<dyn Href>`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
-        note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
-    )]
-    pub trait AttrText {
-        fn __text(&self, name: &str, out: &mut String);
-    }
-
-    // Not named in the error: a value that is not text is told what an attribute takes, not that
-    // it lacks `Display`.
-    #[diagnostic::do_not_recommend]
-    impl<T: Display + ?Sized> AttrText for &Attr<'_, T> {
-        fn __text(&self, name: &str, out: &mut String) {
+        fn __attr(&self, name: &str, out: &mut String) {
             out.push_str(name);
             out.push_str("=\"");
             escape_display(self.0, out);
             out.push('"');
         }
     }
+
+    // A link not known to be either: in a component generic over it (`R: Route`, `L: Href`), given
+    // by value or, as a prop is, by reference.
+    pub trait AttrViaLink {
+        fn __attr(&self, name: &str, out: &mut String);
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &&Attr<'_, T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(self.0, name, out)
+        }
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &Attr<'_, &T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(*self.0, name, out)
+        }
+    }
+
+    // Tried when the value is none of those. It matches any value, so one that cannot be written is an
+    // error about attributes (`AttrText`), not about a private method.
+    pub trait AttrViaNothing {
+        fn __attr(&self, name: &str, out: &mut String)
+        where
+            Self: AttrText;
+    }
+
+    impl<T: ?Sized> AttrViaNothing for Attr<'_, T> {
+        fn __attr(&self, _: &str, _: &mut String)
+        where
+            Self: AttrText,
+        {
+        }
+    }
+
+    #[diagnostic::on_unimplemented(
+        message = "this value cannot be written in an attribute",
+        label = "not text, a link, an id or an attribute value",
+        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href`, `Box<dyn Href>`, or a value of a type parameter bound by `Href` or `Route`, itself or behind one `&`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
+        note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
+    )]
+    pub trait AttrText {}
 
     // A component parameter that is Copy arrives as its own type; anything else by reference.
     pub struct Param<'a, T: ?Sized>(pub &'a T);

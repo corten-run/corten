@@ -139,6 +139,12 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # the server tests Handle::id.
 tokio = { version = "1.53", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
+# A real TLS connection for the tests of Corten's own under `serve_wrapped` (src/tests/h1_tls.rs): a
+# stand-in cannot show what a TLS library does with a `close_notify`, a missing one, or bytes it has
+# read ahead of the connection. tokio-rustls is what the guides use, and it and ring, which does its
+# cryptography, are in the lock file already, for corten-cluster's NATS client. ring compiles C, so
+# this crate's tests need a C compiler; the crate itself needs one only with `compress`, for zstd.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower = { version = "0.5", features = ["limit", "util"] }
 # `rc` for the tests that read an `Arc` or `Rc` as an app with that feature does.
 serde = { version = "1", features = ["derive", "rc"] }

@@ -1138,6 +1138,101 @@ async fn the_bytes_behind_a_body_are_the_next_request() {
     }
 }
 
+/// A body of bytes that are not text comes to its handler as it was sent, on both connections and
+/// with either framing: every value a byte has, and NUL, CR and LF where they would end a line, a
+/// head, a chunk or the body, were they read as framing. A read of the body is made to end at each
+/// byte of it, framing included, by sending what is behind that byte only once the connection has
+/// nothing left to do: the handler then holds exactly the bytes before it. All of a framing's
+/// requests are on one connection, so each body also ends where the next request begins. Then a
+/// body longer than either connection reads at once.
+#[tokio::test(start_paused = true)]
+async fn a_binary_body_reaches_its_handler_as_sent_wherever_a_read_ends() {
+    use super::h1::{several, BOTH};
+
+    /// The size of the long body's chunks, longer than a read of 8 KiB.
+    const CHUNK: usize = 9001;
+
+    /// `payload` in chunks of `size`, and how many of its bytes are before each byte sent.
+    fn chunked(payload: &[u8], size: usize) -> (Vec<u8>, Vec<usize>) {
+        let (mut sent, mut before) = (Vec::new(), Vec::new());
+        for (index, chunk) in payload.chunks(size).enumerate() {
+            let at = index * size;
+            sent.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            before.resize(sent.len(), at);
+            sent.extend_from_slice(chunk);
+            before.extend(at..at + chunk.len());
+            sent.extend_from_slice(b"\r\n");
+            before.resize(sent.len(), at + chunk.len());
+        }
+        sent.extend_from_slice(b"0\r\n\r\n");
+        before.resize(sent.len(), payload.len());
+        (sent, before)
+    }
+
+    let mut short = b"\0\r\n\r\n0\r\n\r\nGET / HTTP/1.1\r\n\r\n\r\0\n".to_vec();
+    short.extend(0..=u8::MAX);
+    let long: Vec<u8> = (0..40_000usize).map(|at| (at.wrapping_mul(31) ^ (at >> 7)) as u8).collect();
+    assert!(std::str::from_utf8(&short).is_err() && std::str::from_utf8(&long).is_err());
+    for own in BOTH {
+        let (give, mut given) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+        let read = move |req: Request<Body>| {
+            let give = give.clone();
+            async move {
+                let mut body = req.into_body();
+                while let Some(frame) = body.frame().await {
+                    give.send(frame.unwrap().into_data().unwrap()).unwrap();
+                }
+                "read"
+            }
+        };
+        let connect = serve_app(App::new(Routes::from(Table::new().route("/", crate::router::post(read)))), own, HEAD);
+        // The pieces the handler has been given since this was last asked, joined, and their count.
+        let mut taken = || {
+            let pieces: Vec<Bytes> = std::iter::from_fn(|| given.try_recv().ok()).collect();
+            (pieces.concat(), pieces.len())
+        };
+        for in_chunks in [false, true] {
+            let what = format!("own: {own}, chunked: {in_chunks}");
+            let framed = |payload: &[u8], size: usize| {
+                let ((body, before), line) = match in_chunks {
+                    true => (chunked(payload, size), CHUNKED.to_owned()),
+                    false => ((payload.to_vec(), (0..payload.len()).collect()), format!("content-length: {}\r\n", payload.len())),
+                };
+                (format!("POST / HTTP/1.1\r\nhost: localhost\r\n{line}\r\n").into_bytes(), body, before)
+            };
+            let (head, body, before) = framed(&short, 7);
+            let (mut client, server) = tokio::io::duplex(WIDE);
+            connect.send(server).expect("the server is listening");
+            for cut in 0..body.len() {
+                client.write_all(&[&head, &body[..cut]].concat()).await.unwrap();
+                // The clock is paused, so this ends only when nothing else can run.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let first = taken().0;
+                assert_eq!(first, short[..before[cut]], "{what}: before byte {cut} of the body sent");
+                client.write_all(&body[cut..]).await.unwrap();
+                let answer = several(&mut client, 1).await;
+                assert!(
+                    answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("\r\n\r\nread"),
+                    "{what}, cut at {cut}: {answer}"
+                );
+                assert_eq!([first, taken().0].concat(), short, "{what}, cut at {cut}");
+            }
+            // One write, which each connection reads in several.
+            let (head, body, _) = framed(&long, CHUNK);
+            let (mut client, server) = tokio::io::duplex(WIDE);
+            client.write_all(&[head, body].concat()).await.unwrap();
+            connect.send(server).expect("the server is listening");
+            let answer = several(&mut client, 1).await;
+            assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("\r\n\r\nread"), "{what}: {answer}");
+            let (all, pieces) = taken();
+            assert!(all == long, "{what}: the {} bytes read are not the {} sent", all.len(), long.len());
+            // Read whole, it would come in one piece, or in one for each chunk.
+            let whole = if in_chunks { long.len().div_ceil(CHUNK) } else { 1 };
+            assert!(pieces > whole, "{what}: no read ended inside the body or a chunk: {pieces} pieces");
+        }
+    }
+}
+
 /// The first bytes behind the last piece of a body may be just the start of a new head. Its
 /// end search finds the last LF across reads at the head limit, whether the app reads the
 /// body or the connection reads past it after the app drops it.
