@@ -858,6 +858,8 @@ async fn a_cross_site_write_to_a_named_stack_is_refused_with_its_scope_s_full_li
             assert_eq!(status, StatusCode::FORBIDDEN, "{at}: {answer}");
             let (_, mut full, expected) = words_send(&router, "POST", kept, site, body).await;
             let (vary, mut full_vary) = (varies(&mut headers), varies(&mut full));
+            // A build that codes nothing names no coding.
+            #[cfg(feature = "compress-rust")]
             for name in gone {
                 assert!(full_vary.iter().any(|each| each == name), "{at}: {kept} names no {name} to take out");
             }
