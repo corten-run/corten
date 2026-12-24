@@ -1488,9 +1488,9 @@ Smallest first, each pull request reviewable and readable alone.
       every stage, held because no other value could write; kept, it would have made a planned
       `POST` that names a word cost more than the same `POST` naming none.
    3. The step asked for a cross-site write refused "on a route without security headers". There
-      is no such route since step 5 left that stage without a word, so the test refuses one on a
-      route naming each word and each set of them that a write can name, and holds the refusal's
-      lines to those of the route that names none.
+      is no such route since step 5 left that stage without a word, so the test refuses one on
+      routes naming each word alone and several at once, and holds the refusal's lines to those of
+      the route that names none.
 
    Tests: the doctests in `corten::stage`; in `tests::words`, the refusal above, a write from an
    API's origin with and without the word, each method's handlers held to the words, the body
