@@ -12270,6 +12270,25 @@ rules something out.
     The rule then required identical answers against the previous head, so no pilot ran.
     Neither a release pass nor subtracting two rows supplies that missing reading.
 
+    The eight-row review, 2026-12-24. Keep +2%. The next four rows, read as above:
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-12-15 | `plain` | 42 | +0.02% to +0.60% | -0.59% to -0.02% | -0.72% to +0.07% |
+    | 2026-12-15 | `unstaged` | 30 | -0.51% to +0.33% | -0.32% to +0.52% | -0.97% to -0.20% |
+    | 2026-12-20 | `plain` | 53 | -0.41% to +0.62% | -0.62% to +0.41% | -2.69% to -1.99% |
+    | 2026-12-20 | `unstaged` | 21 | -0.16% to +0.69% | -0.68% to +0.17% | -1.95% to -0.87% |
+    | 2026-12-22 | `plain` | 26 | -0.26% to +0.37% | -0.37% to +0.26% | -0.59% to +0.09% |
+    | 2026-12-22 | `unstaged` | 13 | -0.15% to +0.81% | -0.80% to +0.15% | -0.02% to +0.82% |
+    | 2026-12-23 | `plain` | 11 | -0.81% to +0.44% | -0.44% to +0.82% | -0.89% to -0.39% |
+    | 2026-12-23 | `unstaged` | 11 | -0.83% to +0.67% | -0.67% to +0.84% | -0.69% to +0.32% |
+
+    All eight A/As resolved, on three CPU models. Over the eight rows the largest A/A bound is
+    +0.84%, so +2% is still more than twice what the kit reads between two builds that are the
+    same. No release comparison has a lower bound above zero and the largest upper bound is
+    +0.82%, so no row tests +2%, as none did at four. More rows of this kind would not either,
+    so the count of rows is no longer a reason to come back; a lower bound above zero is.
+
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
     The page's `corten-shell` key now includes a hash of the running executable. Even a
     padded relink changes the key, so an unmodified comparison would reject `plain` against
@@ -12496,12 +12515,12 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Four runs are kept. Against the release all but the second read both
-    workloads; only the fourth ran the previous-head comparison, and it read only `unstaged`
-    there. This does not establish that coverage; its threshold, `main` at least +2% over the
-    release on a workload by the lower bound of its cycles, which the maintainer settled on
-    2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    the four rows' release A/A bounds are what the kit resolved and not what rise a
+    release can carry. Eight runs are kept. Against the release all but the second read both
+    workloads; the previous-head comparison began with the fourth, which read only `unstaged`
+    there, and the four since read both. This does not establish that coverage; its threshold,
+    `main` at least +2% over the release on a workload by the lower bound of its cycles, which
+    the maintainer settled on 2026-11-27, is the rise worth an issue, and a smaller one is not,
+    which no run shows: the eight rows' release A/A bounds are what the kit resolved and not what rise a
     release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
@@ -12668,10 +12687,9 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; the trend reaches eight rows or a release
-    comparison first has a lower bound above zero, whichever comes first, to reconsider +2%
-    against the A/As and any measured rise; another row leaves the same workload unread, or
-    one row leaves all workloads unread, so check what accumulated costs the trend misses
+    last release counted inside the budget; a release comparison of the trend first has a
+    lower bound above zero, to reconsider +2% against the A/As and that rise; another row
+    leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
     on 2026-12-14);
     a release from `main` ships without a candidate trend record that meets the release policy,
@@ -12722,7 +12740,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-18, the exception for a change that keeps an atomic's operations, read
+    Last checked: 2026-12-24, the eight-row review against the gated `results/report.json` files at
+    `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
+    2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
     count of room left, which keeps its one compare-and-swap loop and one release. No new run;
     2026-12-18, the spans of one binary's idle readings with the freeing of idle buffers at

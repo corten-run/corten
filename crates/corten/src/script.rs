@@ -2678,6 +2678,27 @@ pub trait DomEvent {
 /// handler. Both renders write the owner-qualified name. The part must be under the owner's
 /// root, and its patch ID must identify the instance, not just the component type.
 ///
+/// In the owner itself the name is the plain ref its declaration says, so it also fits a child's
+/// `Ref<El>` prop:
+///
+/// ```
+/// use corten::{prelude::*, script::Ref};
+///
+/// #[component]
+/// fn Total(total: Ref<el::HTMLOutputElement>) -> impl Render {
+///     html! { <output ref={total}></output> }
+/// }
+///
+/// #[component(js)]
+/// fn CountBadge() -> impl Render {
+///     let out: Ref<el::HTMLOutputElement> = refs();
+///     html! { <div><Total total={out} /></div> }
+/// }
+/// # fn main() {
+/// assert_eq!(CountBadge {}.to_html(), r#"<div data-scope="count-badge"><output data-ref="out"></output></div>"#);
+/// # }
+/// ```
+///
 /// Only the declaring component's bundle fits a part that takes it:
 ///
 /// ```compile_fail,E0308
@@ -4305,6 +4326,12 @@ pub mod __private {
     #[inline]
     pub const fn new_exported_ref<T, V, W, K>(scope: &'static str, name: &'static str) -> Ref<T, V, W, K, true> {
         Ref { scope, name, kind: PhantomData, value: PhantomData }
+    }
+
+    /// An exported ref as its owner holds it: the plain `Ref` its declaration says.
+    #[inline]
+    pub const fn own_ref<T, V, W, K>(exported: Ref<T, V, W, K, true>) -> Ref<T, V, W, K> {
+        new_ref(exported.scope, exported.name)
     }
 
     /// A ref of another component's markup is written with its component: `offer-list/rows`.

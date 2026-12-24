@@ -793,7 +793,7 @@ fn refs(
                         literal(&name),
                     ],
                 ));
-                out.extend(q("let __A0 = __A1.__A0()", &[ident.into(), bundle()]));
+                out.extend(q("let __A0 = ::corten::script::__private::own_ref(__A1.__A0())", &[ident.into(), bundle()]));
                 found = true;
                 i = eq + 3;
                 continue;

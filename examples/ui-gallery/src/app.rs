@@ -12,6 +12,7 @@
 //! | `GET /help`, `POST /help` | the menu's link, with plain number inputs showing a precise discount and checking exclusive ends |
 //! | `GET /orders?page=2` | the seller's orders, a page of them: the kit's other components |
 //! | `POST /orders/settings` | the shipping settings: back to the orders, whose toaster says they were saved |
+//! | `GET /packing`, `POST /packing` | a list the seller puts in order, by dragging or with a button |
 use corten::{Component, Refusal, form::HintId, i18n::Currency, prelude::*};
 use std::time::{Duration, SystemTime};
 
@@ -83,6 +84,9 @@ pub mod url {
     #[route("/orders/settings", post = settings)]
     pub struct Settings;
 
+    #[route("/packing", get = crate::packing::show, post = crate::packing::reorder)]
+    pub struct Packing;
+
     #[derive(Clone, Copy)]
     #[route(
         "/dialog-draw/{case}", get = crate::dialog_draw::page, patches,
@@ -120,7 +124,8 @@ pub mod url {
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.
-pub const COMPONENTS: &[Component] = &[Gallery, crate::gallery::Sku, Orders, crate::dialog_draw::HANDLERS];
+pub const COMPONENTS: &[Component] =
+    &[Gallery, crate::gallery::Sku, Orders, crate::packing::Tasks, crate::packing::Said, crate::dialog_draw::HANDLERS];
 
 pub fn app() -> App {
     App::new(url::router())
@@ -441,6 +446,19 @@ async fn settings(req: Req, Form(form): Form<SettingsForm>) -> HtmlResult {
     )
 }
 
+/// The packing steps in the layout, with the region that says where a moved one is now.
+pub fn packing_page(req: &Req, order: &crate::packing::Order, said: &str) -> HtmlResult {
+    let t: Msg = req.t();
+    req.page(html! {
+        <Layout req={req} title="Packing | corten-ui" toast={QUIET}>
+            <h1>{t.packing()}</h1>
+            <p>{t.packing_hint()}</p>
+            <div role="status"><crate::packing::Said text={said} /></div>
+            <crate::packing::Tasks t={t} order={order} />
+        </Layout>
+    })
+}
+
 #[derive(Id)]
 struct ExampleDiscountId;
 
@@ -531,6 +549,7 @@ fn help_page(req: &Req, ratios: impl Render, result: &str) -> HtmlResult {
             </form>
             {ratios}
             <p role="status"><OrderResult text={result} /></p>
+            <p><a href={url::Packing}>"Put your packing steps in order"</a></p>
             <p><a href={url::Home { tab: None, sale: None, period: None, sold: None, sales: None }}>"Back to the draft"</a></p>
         </Layout>
     })
