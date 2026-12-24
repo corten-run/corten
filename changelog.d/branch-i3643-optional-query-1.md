@@ -1,0 +1,1 @@
+- An MCP tool made from a route's write no longer refuses to compile because an optional query field, such as a list's `name` filter, has the name of a body field ([#3643 A write's MCP tool refuses an optional query field with a body field's name, though the tool leaves that field out](https://github.com/corten-run/corten/issues/3643)).

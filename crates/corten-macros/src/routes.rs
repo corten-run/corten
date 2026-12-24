@@ -688,16 +688,16 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     TokenTree::Ident(method_name).into(),
                     describe,
                     body,
-                    TokenTree::Ident(beside).into(),
+                    TokenTree::Ident(beside.clone()).into(),
                     which.clone(),
                 ],
             );
-            // A path or query name its body also reads is an error when the crate compiles.
+            // A name of the tool's path or query its body also reads is an error when the crate compiles.
             if !get {
                 tool_impl.extend(respan(
                     q(
-                        "const _: () = ::corten::agent::__route_input_check::<_, _, __A0>(__A1, &__A2);",
-                        &[state_ty.clone(), keys, handler.clone()],
+                        "const _: () = ::corten::agent::__route_input_check::<_, _, __A0>(__A1, __A3, &__A2);",
+                        &[state_ty.clone(), keys, handler.clone(), TokenTree::Ident(beside).into()],
                     ),
                     *at,
                 ));
