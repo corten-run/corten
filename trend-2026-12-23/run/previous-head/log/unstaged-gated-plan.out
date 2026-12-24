@@ -1,0 +1,19 @@
+plan trend-2026-12-23, sha256 3855351566bd4d9fa1ef9cdb52555539e789cbfc4fbfed09f6e84514df442229: base 6f9c562ea181e8c0319b916b88441c8e40febd91, head d7ba133c9f929ec71b6db745e5b92b47db789505
+sizing: K = 5: normal 43606 (the 5th), smoothed 55124 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 51040 (the 6th), smoothed 64154 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 58150 (the 7th), smoothed 72650 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 5852 (the 7th), smoothed 9851 (the 7th) failing draws of 200000, against at most 10000
+sizing from pilot-unstaged of run sealed-v2-895d7914-0ddc-40c3-b283-7008ba61a41e (plan 3855351566bd4d9fa1ef9cdb52555539e789cbfc4fbfed09f6e84514df442229): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -1.8e-3, p 0.938; Spearman's correlation with run order rho -9.6e-2, p 0.345; zero inside -0.14% to +0.08%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 0.51%; Shapiro-Wilk p 0.682, Anderson-Darling p 0.661; models kept: normal and smoothed
+K = 8, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 5852 (the 7th), smoothed 9851 (the 7th); at the K's before it: 5: normal 43606 (the 5th), smoothed 55124 (the 5th); 6: normal 51040 (the 6th), smoothed 64154 (the 6th); 7: normal 58150 (the 7th), smoothed 72650 (the 7th)
+gated unstaged: K = 8 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-unstaged and change-unstaged
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 7th smallest of the 8 placement medians, the lower bound the 2nd; the order is drawn from seed 2026122302
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680
+16 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 2, 2, 2, 2, by quarter of a page: 2, 2, 3, 1; q: 4, 4, 0, 0 and 1, 2, 2, 3
+the pairs: 8 ordered combinations of the line phases of p and q; q - p mod 4096 takes 8 distinct values, 2, 2, 2, 2 by quarter of a page (at least 1 asked in each)
+inputs: sha256 48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878 over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: [evidence directory]/run/previous-head/unstaged-gated/plan

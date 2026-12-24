@@ -1,0 +1,3 @@
+bodies differ: 6035 and 6035 bytes, sha256 4a069bd303e80c6c8919af6840ecaecb66742aee696873cadabe447eeda6503c and 8740f3c0da9229f0c20fd80b494c0d52a33522e714b6a1d2c15058617d5d3a2a
+turns: plain: A and B answer differently; both servers ended and nothing accepted on either port when checked
+turns: plain: handoff sha256 7151f4708a77019ba2d98f921aa41238de967e4d1b872cc2b767f896bf0d2126

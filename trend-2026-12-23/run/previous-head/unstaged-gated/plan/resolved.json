@@ -1,0 +1,259 @@
+{
+ "name": "trend-2026-12-23",
+ "part": "gated",
+ "workload": "unstaged",
+ "dry": null,
+ "K": 8,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026122302,
+ "rank": 7,
+ "lowerRank": 2,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    2,
+    2,
+    2,
+    2
+   ],
+   "pageQuarters": [
+    2,
+    2,
+    3,
+    1
+   ],
+   "pages": [
+    1,
+    1,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    4,
+    0,
+    0
+   ],
+   "pageQuarters": [
+    1,
+    2,
+    2,
+    3
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    1
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 8,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936
+  ],
+  "distinctDiffs": 8,
+  "diffQuarters": [
+   2,
+   2,
+   2,
+   2
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-unstaged",
+  "change-unstaged"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-unstaged",
+   "i": 6
+  },
+  {
+   "seq": 2,
+   "comparison": "change-unstaged",
+   "i": 6
+  },
+  {
+   "seq": 3,
+   "comparison": "change-unstaged",
+   "i": 7
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-unstaged",
+   "i": 7
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-unstaged",
+   "i": 3
+  },
+  {
+   "seq": 6,
+   "comparison": "change-unstaged",
+   "i": 3
+  },
+  {
+   "seq": 7,
+   "comparison": "change-unstaged",
+   "i": 5
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-unstaged",
+   "i": 5
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-unstaged",
+   "i": 2
+  },
+  {
+   "seq": 10,
+   "comparison": "change-unstaged",
+   "i": 2
+  },
+  {
+   "seq": 11,
+   "comparison": "change-unstaged",
+   "i": 1
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-unstaged",
+   "i": 1
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-unstaged",
+   "i": 4
+  },
+  {
+   "seq": 14,
+   "comparison": "change-unstaged",
+   "i": 4
+  },
+  {
+   "seq": 15,
+   "comparison": "change-unstaged",
+   "i": 8
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-unstaged",
+   "i": 8
+  }
+ ],
+ "base": "6f9c562ea181e8c0319b916b88441c8e40febd91",
+ "head": "d7ba133c9f929ec71b6db745e5b92b47db789505",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /unstaged to the probe's configuration plain, no request header of its own: a route that says unstaged, a short str out. In the trend because it is the least a request can be: the connection, the routing and the answer written, with no stage and no page, so a cost added around the handler is the largest share of this request that it is of any. Not read by it: a stage's cost, a page's rendering, and every path neither workload takes; two requests to one probe do not show every cost a change counts.",
+ "plan": "3855351566bd4d9fa1ef9cdb52555539e789cbfc4fbfed09f6e84514df442229",
+ "inputs": "48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878",
+ "sized": {
+  "from": "sealed-v2-895d7914-0ddc-40c3-b283-7008ba61a41e",
+  "K": 8,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 5852,
+    "rank": 7
+   },
+   {
+    "model": "smoothed",
+    "failing": 9851,
+    "rank": 7
+   }
+  ],
+  "model": "INTEL(R) XEON(R) GOLD 6548N"
+ },
+ "request": {
+  "path": "/unstaged",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

@@ -1,0 +1,6 @@
+model INTEL(R) XEON(R) GOLD 6548N
+microcode 0x1
+kernel 6.12.122+deb13-amd64
+os Debian GNU/Linux 13 (trixie)
+machine-id b8da986dd1fb32351ce9bdfcc8655962dea0c563abf82d4ce49fcd3b9b649a65
+boot-id 37b9e7e2-b956-4fb3-9b65-00f42fa37037

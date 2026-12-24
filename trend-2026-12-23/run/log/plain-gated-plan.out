@@ -1,0 +1,22 @@
+plan trend-2026-12-23, sha256 e69458247c699e8f473f3132112a1455fa7223dd348f6b77c804dee66ec37ba2: base 7ac04ffbc3d53ccda1479daab908396d757c1ee6, head d7ba133c9f929ec71b6db745e5b92b47db789505
+sizing: K = 5: normal 72743 (the 5th), smoothed 67618 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 83543 (the 6th), smoothed 77952 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 93721 (the 7th), smoothed 87543 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 17605 (the 7th), smoothed 19171 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 21841 (the 8th), smoothed 23605 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 26206 (the 9th), smoothed 28186 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 4172 (the 9th), smoothed 6219 (the 9th) failing draws of 200000, against at most 10000
+sizing from pilot-plain of run sealed-v2-37a5dc72-6101-487b-affa-d314e2d11bf9 (plan e69458247c699e8f473f3132112a1455fa7223dd348f6b77c804dee66ec37ba2): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.019, p 0.774; Spearman's correlation with run order rho -9.6e-2, p 0.342; zero inside -0.14% to +0.20%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 0.58%; Shapiro-Wilk p 0.074, Anderson-Darling p 0.166; models kept: normal and smoothed
+K = 11, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 4172 (the 9th), smoothed 6219 (the 9th); at the K's before it: 8: normal 17605 (the 7th), smoothed 19171 (the 7th); 9: normal 21841 (the 8th), smoothed 23605 (the 8th); 10: normal 26206 (the 9th), smoothed 28186 (the 9th)
+gated plain: K = 11 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-plain and change-plain
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 9th smallest of the 11 placement medians, the lower bound the 3rd; the order is drawn from seed 2026122301
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496
+22 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 3, 3, 3, 2, by quarter of a page: 3, 2, 4, 2; q: 4, 4, 3, 0 and 2, 3, 3, 3
+the pairs: 11 ordered combinations of the line phases of p and q; q - p mod 4096 takes 11 distinct values, 2, 3, 3, 3 by quarter of a page (at least 1 asked in each)
+inputs: sha256 5b728c8c0a6e2db14edb034c307732232d4225732089f3dae0927d76bc3562d5 over the 4 files the plan names by path (the probe's, the request script, the expected answer), each listed with its own
+written: [evidence directory]/run/plain-gated/plan

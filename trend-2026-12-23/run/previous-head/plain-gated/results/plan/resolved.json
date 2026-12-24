@@ -1,0 +1,324 @@
+{
+ "name": "trend-2026-12-23",
+ "part": "gated",
+ "workload": "plain",
+ "dry": null,
+ "K": 13,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026122301,
+ "rank": 10,
+ "lowerRank": 4,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    4,
+    3,
+    3,
+    3
+   ],
+   "pageQuarters": [
+    3,
+    3,
+    4,
+    3
+   ],
+   "pages": [
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    4,
+    4,
+    1
+   ],
+   "pageQuarters": [
+    2,
+    4,
+    3,
+    4
+   ],
+   "pages": [
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1,
+    2
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 13,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632
+  ],
+  "distinctDiffs": 13,
+  "diffQuarters": [
+   3,
+   3,
+   3,
+   4
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-plain",
+  "change-plain"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-plain",
+   "i": 12
+  },
+  {
+   "seq": 2,
+   "comparison": "change-plain",
+   "i": 12
+  },
+  {
+   "seq": 3,
+   "comparison": "change-plain",
+   "i": 10
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-plain",
+   "i": 10
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-plain",
+   "i": 2
+  },
+  {
+   "seq": 6,
+   "comparison": "change-plain",
+   "i": 2
+  },
+  {
+   "seq": 7,
+   "comparison": "change-plain",
+   "i": 4
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-plain",
+   "i": 4
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-plain",
+   "i": 7
+  },
+  {
+   "seq": 10,
+   "comparison": "change-plain",
+   "i": 7
+  },
+  {
+   "seq": 11,
+   "comparison": "change-plain",
+   "i": 13
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-plain",
+   "i": 13
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-plain",
+   "i": 11
+  },
+  {
+   "seq": 14,
+   "comparison": "change-plain",
+   "i": 11
+  },
+  {
+   "seq": 15,
+   "comparison": "change-plain",
+   "i": 1
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-plain",
+   "i": 1
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-plain",
+   "i": 8
+  },
+  {
+   "seq": 18,
+   "comparison": "change-plain",
+   "i": 8
+  },
+  {
+   "seq": 19,
+   "comparison": "change-plain",
+   "i": 3
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-plain",
+   "i": 3
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-plain",
+   "i": 5
+  },
+  {
+   "seq": 22,
+   "comparison": "change-plain",
+   "i": 5
+  },
+  {
+   "seq": 23,
+   "comparison": "change-plain",
+   "i": 6
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-plain",
+   "i": 6
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-plain",
+   "i": 9
+  },
+  {
+   "seq": 26,
+   "comparison": "change-plain",
+   "i": 9
+  }
+ ],
+ "base": "6f9c562ea181e8c0319b916b88441c8e40febd91",
+ "head": "d7ba133c9f929ec71b6db745e5b92b47db789505",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /private to the probe's configuration plain, no request header of its own: the record page for one visitor, about 6 KB, not kept. In the trend because it is the whole of a page's request: the connection, the routing, the stages, the handler, the page rendered and its headers written, so a cost added to any of them on this request's path shows here. Not read by it: a cost on a path this request does not take (a request body, a compressed answer, a stream, a patch, a session), which the two workloads together do not show either.",
+ "plan": "3855351566bd4d9fa1ef9cdb52555539e789cbfc4fbfed09f6e84514df442229",
+ "inputs": "48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878",
+ "sized": {
+  "from": "sealed-v2-56069000-44e3-4c6e-ae6c-acfdaae309e7",
+  "K": 13,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 9284,
+    "rank": 10
+   },
+   {
+    "model": "smoothed",
+    "failing": 9194,
+    "rank": 10
+   }
+  ],
+  "model": "INTEL(R) XEON(R) GOLD 6548N"
+ },
+ "request": {
+  "path": "/private",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

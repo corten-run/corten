@@ -1,0 +1,10 @@
+comparison pilot-unstaged placement 45 workload unstaged
+A base-p11840 ca011fe07ed55d441fa2738ab367b7e8a00b7cf0c014d37034e864d90bd03b01
+B base-p12848 317ec98af2eabab45f742dec0a52ea9a79c38a56a8a4b3cbf4335b14934ad709
+run sealed-v2-8e8fcaf7-3aa9-4b96-8ce9-6b5cbb9260b6
+plan e69458247c699e8f473f3132112a1455fa7223dd348f6b77c804dee66ec37ba2
+seq 21
+started 2026-12-23T17:03:03Z
+answers sha256 a2f07dfeb62abe7e8cffb7270dc03b939fac686a02337fb11a45212a80a7fe42
+counts sha256 3b6e7d486bb9b3bbbfbf1d86ead4acc019bc4ff210e3a9231567599873551bff
+ended 2026-12-23T17:04:19Z
