@@ -1898,8 +1898,8 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     sku: String,
 /// }
 ///
-/// async fn pricing(req: Req, Params(p): Params<url::Pricing>) -> HtmlResult {
-///     let (at, f) = (url::Pricing { view: p.view }, Sku::FIELDS);
+/// async fn pricing(req: Req, Params(at): Params<url::Pricing>) -> HtmlResult {
+///     let f = Sku::FIELDS;
 ///     req.page(html! {
 ///         <html><head><title>"Pricing"</title><Corten /></head><body><main>
 ///             <form method="post" action={at.reprice()}>
@@ -1911,12 +1911,12 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     })
 /// }
 ///
-/// async fn reprice(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn reprice(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
-/// async fn hold(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn hold(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -2819,7 +2819,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a link",
     label = "a link goes here",
-    note = "a link is a `#[derive(Route)]` value or a reference to a route, `route.at(id)`, a `#[derive(Href)]` enum of routes, an `Elsewhere`, a `Uri` or a `Local`; another link held by reference is a `&dyn Href`",
+    note = "a link is a `#[derive(Route)]` value, `route.at(id)`, a `&dyn Href`, a `Box<dyn Href>`, an `Elsewhere`, a `Uri` or a `Local`, each itself or by reference, or a `#[derive(Href)]` enum of routes; of any other link a reference, as a component's prop is, is passed as `to as &dyn Href`",
     note = "text is not a link: a path from outside the code is `Local::parse(text)` (`None` when it is not a path on this site); a `Box` of a route is passed as the route itself, or boxed as `Box<dyn Href>`"
 )]
 pub trait Href {
@@ -2860,6 +2860,21 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
     }
 }
 
+/// `link`, known only by its bound, as the attribute `name` (with its leading space), escaped as a
+/// handler's argument is: its plain URL is written, and copied only if it needs an escape.
+pub(crate) fn write_link_attr(link: &(impl Href + ?Sized), name: &str, out: &mut String) {
+    out.push_str(name);
+    out.push_str("=\"");
+    let start = out.len();
+    link.write_link(out, false);
+    if crate::ascii::any(&out.as_bytes()[start..], crate::ascii::html) {
+        let url = out.split_off(start);
+        crate::view::escape_into(&url, out);
+    }
+    out.push('"');
+    no_prefetch(name, link.prefetch(), out);
+}
+
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
     // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
@@ -2881,20 +2896,11 @@ pub fn link(to: &(impl Href + ?Sized)) -> String {
     out
 }
 
-macro_rules! dyn_href {
-    ($($ty:ty),*) => {$(
-        impl crate::view::AttrValue for $ty {
-            fn write_attr(&self, name: &str, out: &mut String) {
-                out.push_str(name);
-                out.push_str("=\"");
-                self.write_link(out, true);
-                out.push('"');
-                no_prefetch(name, self.prefetch(), out);
-            }
-        }
-
-        /// A link held by reference (a component's prop), so an enum of links can hold one.
-        impl Href for &$ty {
+/// A link held by reference is one, as a component's prop is, so an enum of links can hold it and a
+/// handler's call can take it. Each type alone: one for every `&L` would meet the one for routes.
+macro_rules! held_by_reference {
+    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($generics)*> Href for &$ty {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
             }
@@ -2905,6 +2911,32 @@ macro_rules! dyn_href {
 
             fn prefetch(&self) -> bool {
                 (**self).prefetch()
+            }
+        }
+    )*};
+}
+held_by_reference!(
+    [] (dyn Href + '_),
+    [] (dyn Href + Send + '_),
+    [] (dyn Href + Send + Sync + '_),
+    [] Box<dyn Href + '_>,
+    [] Box<dyn Href + Send + '_>,
+    [] Box<dyn Href + Send + Sync + '_>,
+    [R: Route + ?Sized, I: crate::view::Id] At<'_, R, I>,
+    [] Local,
+    [] http::Uri,
+    [] Elsewhere<'_>,
+);
+
+macro_rules! dyn_href {
+    ($($ty:ty),*) => {$(
+        impl crate::view::AttrValue for $ty {
+            fn write_attr(&self, name: &str, out: &mut String) {
+                out.push_str(name);
+                out.push_str("=\"");
+                self.write_link(out, true);
+                out.push('"');
+                no_prefetch(name, self.prefetch(), out);
             }
         }
 
@@ -3599,6 +3631,11 @@ impl fmt::Write for Encode<'_> {
 /// enum does not have (an old bookmark) reads as missing, and a prefixed entry holding one is
 /// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
 ///
+/// A route that owns its fields comes as itself, with what it derives and its links:
+/// `req.redirect(&url::Items { page: None, ..at.clone() })`. One that borrows any (`&'static str`
+/// too) comes as a struct of the same fields. A request makes the route, its private fields included,
+/// so holding one proves nothing about who built it.
+///
 /// So the link and the handler cannot disagree about a parameter's name or type, and a handler
 /// of a route with a parameter in its path must take the route's `Params`: in a
 /// `#[corten::routes]` module, one that reads another route's, or none, does not compile.
@@ -4122,7 +4159,7 @@ impl crate::response::IntoResponse for ParamsRejection {
     note = "Params<R> reads the parameters of a #[derive(Route)] struct with fields, each owned or a reference (&'a str, &'a [T], &'a T)"
 )]
 pub trait FromUrl {
-    /// The route's fields, owned.
+    /// The route itself when it owns its fields, else a struct of them, owned.
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
