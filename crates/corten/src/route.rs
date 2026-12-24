@@ -2819,7 +2819,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a link",
     label = "a link goes here",
-    note = "a link is a `#[derive(Route)]` value or a reference to a route, `route.at(id)`, a `#[derive(Href)]` enum of routes, an `Elsewhere`, a `Uri` or a `Local`; another link held by reference is a `&dyn Href`",
+    note = "a link is a `#[derive(Route)]` value, `route.at(id)`, a `&dyn Href`, a `Box<dyn Href>`, an `Elsewhere`, a `Uri` or a `Local`, each itself or by reference, or a `#[derive(Href)]` enum of routes; of any other link a reference, as a component's prop is, is passed as `to as &dyn Href`",
     note = "text is not a link: a path from outside the code is `Local::parse(text)` (`None` when it is not a path on this site); a `Box` of a route is passed as the route itself, or boxed as `Box<dyn Href>`"
 )]
 pub trait Href {
@@ -2860,11 +2860,17 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
     }
 }
 
-/// `link` as the attribute `name` (with its leading space), and its opt-out from prefetching.
+/// `link`, known only by its bound, as the attribute `name` (with its leading space), escaped as a
+/// handler's argument is: its plain URL is written, and copied only if it needs an escape.
 pub(crate) fn write_link_attr(link: &(impl Href + ?Sized), name: &str, out: &mut String) {
     out.push_str(name);
     out.push_str("=\"");
-    link.write_link(out, true);
+    let start = out.len();
+    link.write_link(out, false);
+    if crate::ascii::any(&out.as_bytes()[start..], crate::ascii::html) {
+        let url = out.split_off(start);
+        crate::view::escape_into(&url, out);
+    }
     out.push('"');
     no_prefetch(name, link.prefetch(), out);
 }
@@ -2926,7 +2932,11 @@ macro_rules! dyn_href {
     ($($ty:ty),*) => {$(
         impl crate::view::AttrValue for $ty {
             fn write_attr(&self, name: &str, out: &mut String) {
-                write_link_attr(self, name, out)
+                out.push_str(name);
+                out.push_str("=\"");
+                self.write_link(out, true);
+                out.push('"');
+                no_prefetch(name, self.prefetch(), out);
             }
         }
 

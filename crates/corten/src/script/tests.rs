@@ -68,9 +68,9 @@ enum KitScreen<'a> {
     Kit(Kit<'a>),
 }
 
-/// Hands each link it is given to its script: an owned prop arrives as a reference.
+/// Hands each link it is given to its script: a prop that is not `Copy` arrives as a reference.
 #[component(js)]
-fn LinkOpener<'a, R: Route, L: Href>(
+fn LinkOpener<'a, R: Route, L: Href, C: Href + Copy>(
     kit: Kit<'a>,
     route: R,
     held: &'a dyn Href,
@@ -81,6 +81,7 @@ fn LinkOpener<'a, R: Route, L: Href>(
     uri: http::Uri,
     elsewhere: crate::route::Elsewhere<'a>,
     link: L,
+    copied: C,
 ) -> impl Render {
     html! {
         <div>
@@ -88,12 +89,13 @@ fn LinkOpener<'a, R: Route, L: Href>(
             <i on:click={js::open(route)}></i>
             <i on:click={js::open(held)}></i>
             <i on:click={js::open(boxed)}></i>
-            <i on:click={js::open(screen)}></i>
+            <i on:click={js::open(screen as &dyn Href)}></i>
             <i on:click={js::open(place)}></i>
             <i on:click={js::open(local)}></i>
             <i on:click={js::open(uri)}></i>
             <i on:click={js::open(elsewhere)}></i>
             <i on:click={js::open(link as &dyn Href)}></i>
+            <i on:click={js::open(copied)}></i>
         </div>
     }
 }
@@ -114,6 +116,7 @@ fn a_component_hands_each_link_it_is_given_to_its_script() {
         uri: uri.clone(),
         elsewhere: crate::route::Elsewhere::at(&uri, "fees"),
         link: KitScreen::Kit(kit()),
+        copied: &held as &dyn Href,
     }
     .to_html();
     let url = "/kits/a%20b?q=%27%26%3C";
@@ -128,6 +131,7 @@ fn a_component_hands_each_link_it_is_given_to_its_script() {
         "/a?b=1&amp;c=&#39;",
         "https://example.com/p?a=1&amp;b=&#39;2",
         "https://example.com/p?a=1&amp;b=&#39;2#fees",
+        url,
         url,
     ]
     .iter()

@@ -2639,6 +2639,78 @@ fn a_link_with_a_text_of_its_own_is_written_as_its_text() {
     assert_eq!(shown(Routed), text);
 }
 
+/// A link known only by its bound is escaped in an attribute whatever its type does with `html`, by
+/// value and by reference.
+#[test]
+fn a_link_known_only_by_its_bound_is_escaped_in_an_attribute() {
+    use crate::prelude::*;
+
+    /// Writes the same for an attribute as for a header.
+    struct Plain;
+    impl crate::Href for Plain {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/a?b=\"1\"&c=<'2'>")
+        }
+    }
+    fn given<L: Href>(to: impl Fn() -> L) -> String {
+        html! { <a href={to()}>"x"</a> }.to_html()
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to}>"x"</a> }
+    }
+
+    let escaped = r#"<a href="/a?b=&quot;1&quot;&amp;c=&lt;&#39;2&#39;&gt;">x</a>"#;
+    assert_eq!(given(|| Plain), escaped);
+    assert_eq!(To { to: Plain }.to_html(), escaped);
+    assert_eq!(html! { <a href={Plain}>"x"</a> }.to_html(), escaped);
+}
+
+/// `#[derive(Href)]` writes nothing about a reference to the enum: the enum compiles without a
+/// warning, over a borrowed link of any type, and beside the app's own `impl` for the reference.
+#[test]
+fn a_derived_link_leaves_a_reference_to_it_to_the_app() {
+    use crate::prelude::*;
+
+    #[deny(warnings)]
+    mod nav {
+        use crate::prelude::*;
+
+        #[derive(Route)]
+        #[route("/inventory")]
+        pub(crate) struct Inventory;
+
+        #[derive(Href)]
+        pub enum Screen {
+            Inventory(Inventory),
+        }
+    }
+    #[derive(Href)]
+    enum Held<'a, T>
+    where
+        &'a T: Href,
+    {
+        Link(&'a T),
+    }
+    trait Named {
+        fn name(&self) -> &'static str;
+    }
+    impl<L: Href> Named for L {
+        fn name(&self) -> &'static str {
+            "a link"
+        }
+    }
+    impl Named for &nav::Screen {
+        fn name(&self) -> &'static str {
+            "a screen"
+        }
+    }
+
+    let screen = nav::Screen::Inventory(nav::Inventory);
+    assert_eq!(<&nav::Screen as Named>::name(&&screen), "a screen");
+    assert_eq!(screen.with_href(str::to_owned), "/inventory");
+    assert_eq!(crate::route::link(&Held::Link(&nav::Inventory)), "/inventory");
+}
 /// A form two routes share holds its link across an await, as a refused write does, and the
 /// handler's future stays `Send`.
 #[tokio::test]

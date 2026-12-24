@@ -921,7 +921,7 @@ A component several pages draw (a filter and sortable table that two screens sha
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
 place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`, or
 passed on to a handler as its URL; a type parameter (`to: impl Href`) is written the same way, and
-passed on as `to as &dyn Href`. A form a page's handler holds across an await
+passed on as `to as &dyn Href` (as `to` if it is `Copy`). A form a page's handler holds across an await
 (`req.invalid(&errors, form, page).await`) takes
 `action: &'a (dyn Href + Send + Sync)`, or the handler does not compile as a route's. A
 value that is one of several routes (an app's screens, the links a shared list makes, one per

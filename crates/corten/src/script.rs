@@ -3276,7 +3276,8 @@ impl<T: Bind> Bind for Option<T> {
 #[diagnostic::on_unimplemented(
     message = "this argument does not match the handler's JSDoc type {P}",
     label = "the handler's JSDoc says {P}",
-    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type"
+    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type",
+    note = "a link for a `string` that is a reference, as a component's prop is, may need `to as &dyn Href`"
 )]
 pub trait Arg<P> {
     #[doc(hidden)]
@@ -4924,8 +4925,8 @@ pub mod __private {
         }
     }
 
-    /// A link as its URL: a typed route, a `&dyn Href`, an enum of links, each itself or by reference.
-    /// Of a type known only as an [`crate::Href`] a reference is not one: `to as &dyn Href` is.
+    /// A link as its URL. A reference to a route or to a link of Corten's own is one too; to any other
+    /// [`crate::Href`] (an enum of links, a type parameter) it is not: `to as &dyn Href` is.
     impl<L: crate::Href> Arg<ts::String> for L {
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_link(self, out)
