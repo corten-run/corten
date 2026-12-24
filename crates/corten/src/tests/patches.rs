@@ -180,6 +180,7 @@ async fn the_button_commands_module_is_served_beside_the_runtime() {
         assert!(runtime.contains("./commands.js") && runtime.contains("commandForElement"), "the runtime loads it");
     }
 }
+
 /// A route that says `patches` mounted by hand (`Area::route`) with a `get` handler that answers
 /// one, as its routes module would: the runtime's read of it still gets the patch. One that may
 /// answer the page does not compile (`Methods`'s doctest).
