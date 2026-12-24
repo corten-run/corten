@@ -20,7 +20,10 @@ const DIALOG = new Map(Object.entries({
   "show-modal": (dialog) => {
     try {
       if (!dialog.open) dialog.showModal();
-    } catch {} // One that is open as a popover: the browser's command does nothing there.
+    } catch (error) {
+      // One that is open as a popover: the browser's command does nothing there.
+      if (/** @type {DOMException} */ (error).name !== "InvalidStateError") throw error;
+    }
   },
   close: (dialog, value) => dialog.open && dialog.close(value),
   // `requestClose()` is newer than some browsers this runs in: a `cancel` the page may refuse, then
