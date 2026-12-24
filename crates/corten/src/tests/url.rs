@@ -2527,3 +2527,111 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// What a route owns is read from its types, however they are written: a path in a tuple, a type a
+/// macro is given and a struct with an empty `<>`. A `'static` borrow is one too, read as its owned form.
+#[test]
+fn a_route_owns_its_fields_however_their_types_are_written() {
+    use crate::route::FromUrl;
+    mod dim {
+        #[derive(Clone, serde::Deserialize)]
+        pub struct Of<T>(pub T);
+        impl<T: std::fmt::Display> std::fmt::Display for Of<T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    }
+    #[derive(Clone, crate::Route)]
+    #[route("/pairs")]
+    struct Pairs {
+        #[route(prefix = "a.")]
+        paths: Vec<(std::string::String, String)>,
+        #[route(prefix = "b.")]
+        generic: Vec<(String, dim::Of<u32>)>,
+    }
+    macro_rules! made {
+        ($name:ident, $t:ty) => {
+            #[derive(crate::Route)]
+            #[route("/made")]
+            struct $name {
+                sort: $t,
+            }
+        };
+    }
+    made!(Made, Option<String>);
+    made!(MadeStatic, Option<&'static str>);
+    #[derive(crate::Route)]
+    #[route("/empty")]
+    #[rustfmt::skip]
+    struct Empty<> {
+        page: Option<u32>,
+    }
+    #[derive(crate::Route)]
+    #[route("/static")]
+    struct Static {
+        q: Option<&'static str>,
+        name: Option<std::borrow::Cow<'static, str>>,
+    }
+
+    /// Compiles only where a route is its own `Params`.
+    fn itself<R: FromUrl<Params = R, Path = ()>>(query: &str) -> R {
+        R::__read((), query).unwrap()
+    }
+    let pairs = itself::<Pairs>("a.x=1&b.y=2");
+    assert_eq!(pairs.clone().href(), "/pairs?a.x=1&b.y=2");
+    assert_eq!(itself::<Made>("sort=new").href(), "/made?sort=new");
+    assert_eq!(itself::<Empty>("page=2").href(), "/empty?page=2");
+    let held = <Static as FromUrl>::__read((), "q=a&name=b").unwrap();
+    assert_eq!((held.q, held.name), (Some(String::from("a")), Some(String::from("b"))));
+    let held = <MadeStatic as FromUrl>::__read((), "sort=new").unwrap();
+    assert_eq!(held.sort, Some(String::from("new")));
+}
+
+/// A route that owns its fields is its own `Params`: a handler has its derives, its links and a
+/// redirect to it. One that borrows comes as its fields, owned.
+#[tokio::test]
+async fn a_route_that_owns_its_fields_is_its_own_params() {
+    async fn list(req: Req, Params(at): Params<url_owned::Items>) -> HtmlResult {
+        match at.page {
+            Some(1) => req.redirect(&url_owned::Items { page: None, ..at.clone() }),
+            _ => req.redirect(&at),
+        }
+    }
+    async fn find(req: Req, Params(at): Params<url_owned::Find<'_>>) -> HtmlResult {
+        let (q, shelf): (Option<String>, String) = (at.q, at.shelf);
+        req.redirect(&url_owned::Find { q: q.as_deref(), shelf: &shelf, page: Some(at.page.unwrap_or(1) + 1) })
+    }
+    #[crate::routes]
+    mod url_owned {
+        #[derive(Clone, crate::Route)]
+        #[route(query)]
+        pub struct View {
+            pub sort: Option<String>,
+        }
+        #[route("/items/{kind}", get = list)]
+        #[derive(Clone)]
+        pub struct Items {
+            pub kind: String,
+            pub page: Option<u32>,
+            pub tag: Vec<String>,
+            #[route(query)]
+            pub view: View,
+        }
+        #[route("/shelves/{shelf}", get = find)]
+        pub struct Find<'a> {
+            pub shelf: &'a str,
+            pub q: Option<&'a str>,
+            pub page: Option<u32>,
+        }
+    }
+    let app = App::new(url_owned::router()).router();
+    for (from, to) in [
+        ("/items/a%20b?page=1&tag=x&tag=y&sort=new", "/items/a%20b?tag=x&tag=y&sort=new"),
+        ("/items/a%20b?page=2&tag=x", "/items/a%20b?page=2&tag=x"),
+        ("/shelves/7?q=n%26m&page=2", "/shelves/7?q=n%26m&page=3"),
+    ] {
+        let res = app.clone().oneshot(Request::get(from).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()["location"], to, "{from}: {}", res.status());
+    }
+}
