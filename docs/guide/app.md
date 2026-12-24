@@ -2172,7 +2172,7 @@ async fn error_page(failure: Failure, req: Req) -> HtmlResult {
     req.page(html! {
         <Layout req={&req} title={title}>
             <p>{text}</p>
-            if let Some(Id(id)) = &id { <p>"Request "{&**id}</p> }
+            if let Some(Id(id)) = &id { <p>"Request "{id}</p> }
         </Layout>
     })
 }
