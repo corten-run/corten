@@ -39,6 +39,7 @@ import { stats } from "./smoke/stats.mjs";
 import { statusDot } from "./smoke/status-dot.mjs";
 import { previousNext } from "./smoke/previous-next.mjs";
 import { switchControl } from "./smoke/switch.mjs";
+import { packing } from "./smoke/packing.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
@@ -93,5 +94,6 @@ await runSmoke(async (browser) => {
   await previousNext(orders);
   await segmentedRadios(orders);
   await switchControl(orders, ordersErrors);
+  await packing(browser);
   await withoutJs(browser);
 });

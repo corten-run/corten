@@ -1,0 +1,187 @@
+import { base, check, engine, skip } from "./helpers.mjs";
+
+/** @typedef {import("@playwright/test").Page} Page */
+
+const at = `${base}/packing`;
+const saidAt = "[role=status] > p";
+/** The tasks, in the page's order. @param {Page} page */
+const tasks = (page) => page.locator("form li [class*=name]").allTextContents();
+/** @param {string[]} order @param {number} from @param {number} to */
+const placed = (order, from, to) => {
+  const rest = order.filter((_, i) => i !== from);
+  return [...rest.slice(0, to), order[from], ...rest.slice(to)].join();
+};
+/** The middle of row `n`'s handle. @param {Page} page @param {number} n */
+const handleAt = async (page, n) => {
+  const box = await page.locator("form li").nth(n).locator("[aria-hidden]").boundingBox();
+  if (!box) throw new Error(`row ${n} has no handle`);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+/** Drags row `from` by its handle to the place of row `to`. @param {Page} page @param {number} from @param {number} to */
+const drag = async (page, from, to) => {
+  const [start, end] = [await handleAt(page, from), await handleAt(page, to)];
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y + Math.sign(to - from) * 6, { steps: 8 });
+  await page.mouse.up();
+};
+/** What a full load shows: the saved order. @param {Page} page */
+const saved = async (page) => {
+  await page.reload();
+  return (await tasks(page)).join();
+};
+
+/** @param {import("@playwright/test").Browser} browser */
+export async function packing(browser) {
+  // An order saved by dragging and with buttons.
+  const page = await (await browser.newContext({ viewport: { width: 900, height: 700 } })).newPage();
+  /** @type {string[]} */
+  const posts = [];
+  page.on("request", (r) => r.method() === "POST" && posts.push(r.postData() ?? ""));
+  /** @param {number} n */
+  const posted = async (n) => {
+    for (let i = 0; i < 50 && posts.length < n; i += 1) await page.waitForTimeout(20);
+    await page.waitForFunction(() => !document.querySelector("form[aria-busy]"));
+    // One more would have been sent by now.
+    await page.waitForTimeout(100);
+    return posts.length === n;
+  };
+  await page.goto(at);
+  await page.waitForLoadState("networkidle");
+  let order = await tasks(page);
+
+  const still = await handleAt(page, 2);
+  await page.mouse.click(still.x, still.y);
+  await page.locator("form li").nth(2).click({ position: { x: 120, y: 20 } });
+  check("a list put in order: a click on a handle or a row sends nothing", (await posted(0)) && (await tasks(page)).join() === order.join());
+
+  await drag(page, 3, 1);
+  let sent = await posted(1);
+  const want = placed(order, 3, 1);
+  const said = await page.locator(saidAt).first().textContent();
+  check(
+    "a list put in order: a dragged row is saved, and its new place is said",
+    sent && (await tasks(page)).join() === want && said === `${order[3]} is now 2 of 5.` && (await saved(page)) === want,
+    `${posts.length} post(s), ${said}`,
+  );
+
+  // Three drags while the first one's answer is on its way.
+  posts.length = 0;
+  order = await tasks(page);
+  let held = 0;
+  await page.route(at, async (route) => {
+    if (route.request().method() === "POST" && held++ === 0) await new Promise((done) => setTimeout(done, 1500));
+    await route.continue();
+  });
+  await page.waitForLoadState("networkidle");
+  await drag(page, 0, 2);
+  await drag(page, 4, 3);
+  await drag(page, 1, 0);
+  const quick = (await tasks(page)).join();
+  await page.waitForTimeout(1600);
+  sent = await posted(2);
+  await page.unroute(at);
+  check(
+    "a list put in order: drags made before the answer to the first are all kept",
+    sent && quick !== order.join() && (await tasks(page)).join() === quick && (await saved(page)) === quick,
+    `${posts.length} post(s)`,
+  );
+
+  // The keyboard: the button keeps the focus while its row moves, and the row takes it at the top.
+  posts.length = 0;
+  order = await tasks(page);
+  await page.waitForLoadState("networkidle");
+  check("a list put in order: the first row offers no move", (await page.locator("form li").first().getByRole("button").count()) === 0);
+  await page.getByRole("button", { name: `Move up: ${order[2]}` }).focus();
+  await page.keyboard.press("Enter");
+  sent = await posted(1);
+  const kept = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  await page.keyboard.press("Enter");
+  sent = (await posted(2)) && sent;
+  const top = await page.evaluate(() => document.activeElement === document.querySelector("form li"));
+  check(
+    "a list put in order: a button moves its row from the keyboard and focus stays with it",
+    sent && kept === `Move up: ${order[2]}` && top && (await saved(page)) === placed(order, 2, 0),
+    `${posts.length} post(s), focus on ${kept}, then the row ${top}`,
+  );
+
+  // Someone else's order: a page only looked at leaves it, and a move made on the old one is refused.
+  const other = await page.context().newPage();
+  await other.goto(at);
+  await other.waitForLoadState("networkidle");
+  await drag(page, 1, 3);
+  await posted(3);
+  const theirs = (await tasks(page)).join();
+  const looked = await handleAt(other, 1);
+  await other.mouse.click(looked.x, looked.y);
+  await other.waitForTimeout(200);
+  const left = (await saved(page)) === theirs;
+  await drag(other, 4, 0);
+  await other.locator(saidAt, { hasText: "Your move was not saved" }).waitFor();
+  check(
+    "a list put in order: an order saved meanwhile is kept, and drawn where a move was refused",
+    left && (await tasks(other)).join() === theirs && (await saved(page)) === theirs,
+  );
+  await other.close();
+
+  // No answer: the toaster says so, and the next move sends both.
+  order = await tasks(page);
+  await page.waitForLoadState("networkidle");
+  await page.route(at, (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
+  await drag(page, 0, 1);
+  await page.getByText("That did not go through").waitFor();
+  await page.unroute(at);
+  await drag(page, 4, 3);
+  const both = (await tasks(page)).join();
+  await page.locator(saidAt, { hasText: "is now 4 of 5." }).waitFor();
+  check("a list put in order: a move that failed is said, and saved with the next", both !== order.join() && (await saved(page)) === both);
+  await page.context().close();
+
+  const byTouch = "a list put in order: a finger drags a row by its handle, and scrolls or taps without sending";
+  if (engine === "chromium") {
+    const touch = await (await browser.newContext({ viewport: { width: 390, height: 420 }, hasTouch: true, isMobile: true })).newPage();
+    let sends = 0;
+    touch.on("request", (r) => r.method() === "POST" && (sends += 1));
+    await touch.goto(at);
+    await touch.waitForLoadState("networkidle");
+    const cdp = await touch.context().newCDPSession(touch);
+    /** @param {{ x: number, y: number }} from @param {number} dy */
+    const swipe = async ({ x, y }, dy) => {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let i = 1; i <= 10; i += 1) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (dy * i) / 10 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await touch.waitForTimeout(300);
+    };
+    const was = await tasks(touch);
+    const handle = await handleAt(touch, 1);
+    await swipe({ x: handle.x + 120, y: handle.y }, -80);
+    const scrolled = await touch.evaluate(() => scrollY);
+    const now = await handleAt(touch, 1);
+    await touch.touchscreen.tap(now.x + 120, now.y);
+    await touch.touchscreen.tap(now.x, now.y);
+    await touch.waitForTimeout(200);
+    const early = sends;
+    const quiet = early === 0 && (await tasks(touch)).join() === was.join();
+    const [start, end] = [await handleAt(touch, 1), await handleAt(touch, 2)];
+    await swipe(start, end.y - start.y + 6);
+    check(
+      byTouch,
+      scrolled > 0 && quiet && sends === 1 && (await saved(touch)) === placed(was, 1, 2),
+      `scrolled ${scrolled}, ${early} post(s) before the drag, ${sends} after`,
+    );
+    await touch.context().close();
+  } else {
+    skip(byTouch, "Playwright drags by touch in Chromium alone");
+  }
+
+  const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
+  await plain.goto(at);
+  order = await tasks(plain);
+  await plain.getByRole("button", { name: `Move up: ${order[3]}` }).click();
+  await plain.waitForLoadState();
+  check(
+    "a list put in order, no script: the button moves its row and the page says so",
+    (await tasks(plain)).join() === placed(order, 3, 2) && (await plain.getByText(`${order[3]} is now 3 of 5.`).isVisible()) && plain.url() === at,
+  );
+  await plain.context().close();
+}

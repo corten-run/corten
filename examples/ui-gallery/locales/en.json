@@ -1,5 +1,15 @@
 {
   "discount_rule": "Enter a discount above {min} and below {max} percent, or none.",
   "minimum_ratio_rule": "Enter a ratio above {min} and at most {max}.",
-  "maximum_ratio_rule": "Enter a ratio of at least {min} and below {max}."
+  "maximum_ratio_rule": "Enter a ratio of at least {min} and below {max}.",
+  "packing": "How you pack an order",
+  "packing_hint": "Drag a step by its handle, or move it up with its button.",
+  "task_check": "Check the card against its photos",
+  "task_photograph": "Photograph both sides",
+  "task_sleeve": "Sleeve the card",
+  "task_box": "Close the box",
+  "task_label": "Print the label",
+  "move_up": "Move up: {task}",
+  "task_moved": "{task} is now {place} of {count}.",
+  "order_changed": "Your move was not saved: the order changed on another page. This is that order."
 }
