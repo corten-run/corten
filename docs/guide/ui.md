@@ -129,11 +129,12 @@ renders the dialog for its parent takes as a prop of any id type (`I: Id`). A sc
 `showModal()` only for what a click cannot do, below.
 
 Browsers have had these commands since Chrome and Edge 135, Firefox 144 and Safari 26.2. In an older
-one the runtime loads a module that does them, `commands.js` (1,060 bytes, 598 gzipped), which no other
+one the runtime loads a module that does them, `commands.js` (1,218 bytes, 663 gzipped), which no other
 browser fetches: `show-modal`, `close` and `request-close` on a `<dialog>`, and `show-popover`,
 `hide-popover` and `toggle-popover` on a popover. Write `type="button"`: in a form, an older browser
-takes a button without a `type` for its submit. The module does not make the `command` event, so an
-app's own command (`command="--name"`) does nothing there: use `on:click` for that. With JavaScript
+takes a button without a `type` for its submit. The dialog gets its `command` event, and any element
+an app's own (`command="--name"`), just after the click. A popover's button sends none there: listen
+for `beforetoggle` or `toggle` on the popover. With JavaScript
 off, and in [an agent's view](scripts.md#in-an-agents-host), which can fetch no module, the browser's
 own commands are all there is ([design Choice 97](../design.md#choice-command-fallback)).
 

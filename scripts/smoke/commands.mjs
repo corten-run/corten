@@ -4,7 +4,8 @@ import { driverStep, base, check, withPage } from "./helpers.mjs";
  * The buttons that open a dialog or a popover with no script (`command`, `commandfor`), in a browser
  * without Invoker Commands (js/commands.js). Playwright's browsers have them, so the page is made
  * one that does not: `commandForElement` is gone before the runtime runs, and the browser's own
- * command is refused at its `command` event. A browser that has them fetches none of it.
+ * command is refused at its `command` event, which is trusted as the module's is not. A browser that
+ * has them fetches none of it.
  * @param {import("@playwright/test").Browser} browser
  */
 export async function commandFallback(browser) {
@@ -19,7 +20,7 @@ export async function commandFallback(browser) {
   };
   const without = (/** @type {import("@playwright/test").Page} */ page) => driverStep("command fallback: take the commands away", page.addInitScript(() => {
     Reflect.deleteProperty(HTMLButtonElement.prototype, "commandForElement");
-    addEventListener("command", (event) => event.preventDefault(), true);
+    addEventListener("command", (event) => event.isTrusted && event.preventDefault(), true);
   }));
 
   await withPage(browser, "browser with commands", async (page) => {
@@ -48,7 +49,7 @@ export async function commandFallback(browser) {
       const dialog = add(main, "dialog", { id: "cmd-dialog" });
       button(main, "cmd-open", "show-modal", "cmd-dialog");
       button(main, "cmd-missing", "show-modal", "cmd-nowhere");
-      button(main, "cmd-own", "--mine", "cmd-dialog");
+      button(main, "cmd-own", "--Mine", "cmd-dialog");
       button(main, "cmd-off", "show-modal", "cmd-dialog", { disabled: "" });
       button(main, "cmd-refused", "show-modal", "cmd-dialog").addEventListener("click", (event) => event.preventDefault());
       button(main, "cmd-stopped", "show-modal", "cmd-dialog").addEventListener("click", (event) => event.stopImmediatePropagation());
@@ -75,6 +76,28 @@ export async function commandFallback(browser) {
       JSON.stringify({ fetched: fetched.length, opened, closed }),
     );
     if (path !== "/news") return;
+    // The `command` event: an app's own command reaches its target, and a target may refuse one.
+    await page.evaluate(() => {
+      const dialog = /** @type {HTMLElement} */ (document.querySelector("#cmd-dialog"));
+      dialog.addEventListener("command", (/** @type {any} */ event) => {
+        if (event.isTrusted) return;
+        dialog.dataset.said = `${dialog.dataset.said ?? ""}${event.command} from ${event.source.id};`;
+        if (dialog.dataset.refuse) event.preventDefault();
+      });
+      dialog.dataset.refuse = "yes";
+    });
+    const kept = await press("cmd-open");
+    await press("cmd-own");
+    const said = await page.evaluate(() => {
+      const { dataset } = /** @type {HTMLElement} */ (document.querySelector("#cmd-dialog"));
+      delete dataset.refuse;
+      return dataset.said;
+    });
+    check(
+      "without Invoker Commands the target still gets the command event, an app's own included, and may refuse it",
+      !kept.open && said === "show-modal from cmd-open;--Mine from cmd-own;",
+      JSON.stringify({ kept, said }),
+    );
     const quiet = [await press("cmd-missing"), await press("cmd-own"), await press("cmd-refused")];
     await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-off")).click());
     quiet.push(await state());
