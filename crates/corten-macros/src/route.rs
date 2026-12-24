@@ -507,11 +507,10 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
 fn describe_body(fields: &[(&Field, TokenStream)], in_path: &dyn Fn(&Field) -> bool) -> Result<TokenStream, Error> {
     let mut body = q(
         "#[allow(unused_imports)]
-        use ::corten::route::__private::{LeftOut as _, Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};",
+        use ::corten::route::__private::{SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};",
         &[],
     );
     for (field, ty) in fields {
-        let probe = q("(&&::corten::route::__private::Probe::<__A0>::new())", std::slice::from_ref(ty));
         let schema = q("(&&&&::corten::route::__private::Probe::<__A0>::new()).__schema()", std::slice::from_ref(ty));
         if in_path(field) {
             body.extend(q("__d.path(__A0, __A1);", &[string(&field.name).into(), schema]));
@@ -520,12 +519,7 @@ fn describe_body(fields: &[(&Field, TokenStream)], in_path: &dyn Fn(&Field) -> b
         } else if let Some((prefix, _)) = route_prefix(field)? {
             body.extend(q("__d.prefix(__A0);", &[string(&prefix).into()]));
         } else {
-            let required = if serde_default(field)?.is_some() {
-                q("false", &[])
-            } else {
-                q("__A0.__required()", std::slice::from_ref(&probe))
-            };
-            body.extend(q("__d.query(__A0, __A1, __A2);", &[string(&field.key).into(), required, schema]));
+            body.extend(q("__d.query(__A0, __A1, __A2);", &[string(&field.key).into(), is_required(field), schema]));
         }
     }
     Ok(q(
@@ -580,8 +574,9 @@ fn read_query(item: &Item, fields: &[Field]) -> Result<TokenStream, Error> {
     ))
 }
 
-/// Each query field's name as `Key`s: its key, its prefix, or its set's names (with each lifetime
-/// `'static` when `statics`, for a check outside the struct's impls).
+/// Each query field's name as `Key`s: its key, its prefix, or its set's names. `statics` is for a
+/// check of the names alone outside the struct's impls: a set's type with each lifetime `'static`,
+/// and no word of which names a request may leave out.
 fn query_keys(fields: &[&Field], statics: bool) -> TokenStream {
     let mut keys = TokenStream::new();
     for field in fields {
@@ -593,13 +588,27 @@ fn query_keys(fields: &[&Field], statics: bool) -> TokenStream {
             ));
         } else if let Ok(Some((prefix, _))) = route_prefix(field) {
             keys.extend(q("::corten::route::__private::Key::Prefix(__A0),", &[string(&prefix).into()]));
-        } else if is_read_only(field) {
-            keys.extend(q("::corten::route::__private::Key::ReadOnly(__A0),", &[string(&field.key).into()]));
         } else {
-            keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.key).into()]));
+            let kind = if is_read_only(field) { "ReadOnly" } else { "Name" };
+            let key = q(&format!("::corten::route::__private::Key::{kind}(__A0)"), &[string(&field.key).into()]);
+            if statics {
+                keys.extend(q("__A0,", &[key]));
+            } else {
+                keys.extend(q("::corten::route::__private::Key::when(__A0, &[__A1]),", &[is_required(field), key]));
+            }
         }
     }
     keys
+}
+
+/// Whether a request must send a query field, as a `const` expression with `Required` in scope: not
+/// one with a serde default, an `Option` or a list.
+fn is_required(field: &Field) -> TokenStream {
+    if matches!(serde_default(field), Ok(Some(_))) {
+        return q("false", &[]);
+    }
+    let ty = owned(&field.ty).unwrap_or_else(|| field.ty.iter().cloned().collect());
+    q("{ #[allow(unused_imports)] use ::corten::route::__private::Required as _; ::corten::route::__private::Probe::<__A0>::__REQUIRED }", &[ty])
 }
 
 /// A compile-time check that a struct's query names and its sets' could not be read back as each

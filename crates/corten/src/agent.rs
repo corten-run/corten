@@ -751,8 +751,9 @@ fn forwarded(name: &HeaderName) -> bool {
 /// # fn main() {}
 /// ```
 ///
-/// A path or query parameter and a body field of one name would be one argument with two meanings,
-/// so they do not compile, by the names the URL and the body read (a body field's serde rename):
+/// A path or query parameter of the tool's input and a body field of one name would be one argument
+/// with two meanings, so they do not compile, by the names the URL and the body read (a body field's
+/// serde rename):
 ///
 /// ```compile_fail,E0080
 /// use corten::prelude::*;
@@ -797,6 +798,57 @@ fn forwarded(name: &HeaderName) -> bool {
 /// mod routes {
 ///     #[route("/items/{id}", post = save, tool(idempotent) = "items.save", tool_output = Saved)]
 ///     pub struct Item { pub id: String }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A write beside a `get` takes no query parameter a request may leave out, since those are the
+/// page's or the read's, so one may have a body field's name:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name.unwrap_or_default() }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: Option<String> } // GET /customers?name=ada
+/// }
+/// # fn main() {}
+/// ```
+///
+/// One the route requires is the write's too, so it may not:
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: String }
 /// }
 /// # fn main() {}
 /// ```
@@ -1045,19 +1097,20 @@ where
     T::__body(generator)
 }
 
-/// Fails the build, as a `const _` the routes module writes, when one of a route tool's path or
-/// query names (`keys`, a `#[route(query)]` set's and a `#[route(prefix)]` family's included) is
-/// a name its handler's body reads.
+/// Fails the build, as a `const _` the routes module writes, when a path or query name of a route
+/// tool's input (`keys`, a `#[route(query)]` set's included) is a name its handler's body reads:
+/// the names [`route_input`] takes, so not a `#[route(prefix)]` family's, nor, for a write beside
+/// a `get`, one a request may leave out.
 #[doc(hidden)]
-pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], _: &H)
+pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], beside_get: bool, _: &H)
 where
     H: crate::route::__private::RouteHandler<T, S>,
     T: RouteToolBodyArgs,
 {
-    no_body_name(keys, T::__FIELD_NAMES);
+    no_body_name(keys, beside_get, T::__FIELD_NAMES);
 }
 
-const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
+const fn no_body_name(keys: &[crate::route::__private::Key], beside_get: bool, body: &[&str]) {
     use crate::route::__private::Key;
     let mut at = 0;
     while at < keys.len() {
@@ -1065,30 +1118,23 @@ const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
             Key::Name(name) | Key::ReadOnly(name) => {
                 let mut field = 0;
                 while field < body.len() {
-                    if same_text(name.as_bytes(), body[field].as_bytes(), false) {
+                    if same_text(name.as_bytes(), body[field].as_bytes()) {
                         panic!("a route tool's path or query parameter and its body read one name, one argument with two meanings: rename one");
                     }
                     field += 1;
                 }
             }
-            Key::Prefix(prefix) => {
-                let mut field = 0;
-                while field < body.len() {
-                    if same_text(prefix.as_bytes(), body[field].as_bytes(), true) {
-                        panic!("a route tool's body reads a name its #[route(prefix)] family reads: rename one");
-                    }
-                    field += 1;
-                }
-            }
-            Key::Set(set) => no_body_name(set, body),
+            Key::Optional(_) if beside_get => {}
+            Key::Set(set) | Key::Optional(set) => no_body_name(set, beside_get, body),
+            Key::Prefix(_) => {}
         }
         at += 1;
     }
 }
 
-/// `a` is `b`, or with `prefix` starts it.
-const fn same_text(a: &[u8], b: &[u8], prefix: bool) -> bool {
-    if a.len() > b.len() || (!prefix && a.len() != b.len()) {
+/// `a` is `b`.
+const fn same_text(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
         return false;
     }
     let mut at = 0;
@@ -4945,6 +4991,7 @@ mod tests {
         crate::Params(item): crate::Params<beside_routes::Beside>,
         crate::Json(body): crate::Json<DerivedBody>,
     ) -> crate::JsonResult<DerivedValue> {
+        assert_eq!((item.note, item.least.count), (None, None), "the body's, not the query's");
         let value = format!("{} v{} {:?} {:?} {}", item.id, item.version, item.offers, item.tag, body.note);
         Ok(crate::Json(DerivedValue { value }))
     }
@@ -4968,8 +5015,19 @@ mod tests {
             /// Which offers the page shows.
             pub offers: Option<super::BesideOffers>,
             pub tag: Vec<String>,
+            /// Only offers with this note, which the write's body has a field for.
+            pub note: Option<String>,
+            #[route(query)]
+            pub least: Least,
             /// The version the write replaces.
             pub version: u32,
+        }
+
+        /// A set with another name of the body's.
+        #[derive(crate::Route)]
+        #[route(query)]
+        pub struct Least {
+            pub count: Option<u32>,
         }
 
         /// Saves a note alone.
@@ -4987,7 +5045,8 @@ mod tests {
 
     /// The tool of a write on a page's route says what the write does, not what the page is, and
     /// does not take what the page reads: a query parameter a request may leave out is the page's,
-    /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
+    /// and one it may not is the write's too. So the page's may have a body field's name. A write on
+    /// a route of its own takes its whole URL.
     #[tokio::test]
     async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
         let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();
