@@ -9,11 +9,8 @@
 // It does the built-in commands, and sends the `command` event for them and for an app's own
 // (`command="--name"`).
 
-/**
- * A popover's commands, each as the `popovertargetaction` that does it. In capitals, which means the
- * same to the browser and tells this module's from one the page wrote.
- */
-const POPOVER = new Map([["show-popover", "SHOW"], ["hide-popover", "HIDE"], ["toggle-popover", "TOGGLE"]]);
+/** A popover's commands, as the `popovertargetaction` that does each. */
+const POPOVER = new Map([["show-popover", "show"], ["hide-popover", "hide"], ["toggle-popover", "toggle"]]);
 
 /**
  * A dialog's commands, each as the browser does it.
@@ -38,27 +35,21 @@ const DIALOG = new Map(Object.entries({
   },
 }));
 
-/** The popover each button's `popovertarget` names, where this module wrote it. @type {WeakMap<HTMLButtonElement, HTMLElement>} */
-const lent = new WeakMap();
+/** The buttons whose `popovertarget` this module set. @type {WeakSet<HTMLButtonElement>} */
+const lent = new WeakSet();
 
 /**
  * Makes a button the platform's own for a popover (`popovertarget`), or takes that back when there is
- * none. One with a `popovertarget` of the page's own keeps it.
+ * no action for it. A `popovertarget` in the page's markup is the page's, and stays: setting the
+ * property, as here, leaves the attribute empty.
  * @param {HTMLButtonElement} button @param {HTMLElement | null} popover @param {string} [action]
  */
 function lend(button, popover, action) {
-  const was = lent.get(button);
-  // Naming an element by property leaves the attribute empty, and one that has left the page reads as none.
-  const ours = was && button.getAttribute("popovertarget") === "" && (button.popoverTargetElement ?? was) === was;
-  const own = !ours && button.hasAttribute("popovertarget");
-  if (was && (own || !popover)) {
-    lent.delete(button);
-    if (!own) button.removeAttribute("popovertarget");
-    if (button.getAttribute("popovertargetaction") === button.popoverTargetAction.toUpperCase()) button.removeAttribute("popovertargetaction");
-  }
-  if (own || !popover) return;
-  lent.set(button, popover);
-  Object.assign(button, { popoverTargetElement: popover, popoverTargetAction: action });
+  if (lent.has(button) ? button.getAttribute("popovertarget") : button.hasAttribute("popovertarget")) lent.delete(button);
+  else if (action) {
+    lent.add(button);
+    Object.assign(button, { popoverTargetElement: popover, popoverTargetAction: action });
+  } else if (lent.delete(button)) for (const name of ["popovertarget", "popovertargetaction"]) button.removeAttribute(name);
 }
 
 /**
@@ -71,7 +62,7 @@ function named(button) {
   const command = written.startsWith("--") ? written : written.toLowerCase();
   const target = /** @type {Document | ShadowRoot} */ (button.getRootNode()).getElementById?.(button.getAttribute("commandfor") ?? "");
   const popover = target instanceof HTMLElement && Element.prototype.hasAttribute.call(target, "popover") ? target : null;
-  return { command, target, popover, action: popover && POPOVER.get(command) };
+  return { command, target, popover, action: popover ? POPOVER.get(command) : undefined };
 }
 
 /** In a form only `type="button"` runs one. @param {HTMLButtonElement} button */
@@ -91,9 +82,9 @@ function invoke(event) {
   // press on it does not first dismiss the popover it is about to toggle, as any other press
   // outside does, and the browser runs it, by its own rules, after the click: a refused command
   // refuses the click.
-  lend(button, action ? popover : null, action ?? undefined);
+  lend(button, popover, action);
   if (popover && action) {
-    if (click && runs(button) && !asked(popover, command, button)) event.preventDefault();
+    if (click && !event.defaultPrevented && runs(button) && !asked(popover, command, button)) event.preventDefault();
     return;
   }
   // After every listener has had the click, one that stopped it included, as the browser runs a
@@ -104,7 +95,7 @@ function invoke(event) {
     if (event.defaultPrevented || !target || now.action || !runs(button)) return;
     const run = target instanceof HTMLDialogElement ? DIALOG.get(now.command) : undefined;
     // A popover's command for an element that is none is sent, and does nothing.
-    if (!run && !now.command.startsWith("--") && !POPOVER.has(now.command)) return;
+    if (!run && !now.command.startsWith("--") && !(POPOVER.has(now.command) && target instanceof HTMLElement)) return;
     if (asked(target, now.command, button) && target.isConnected) run?.(/** @type {HTMLDialogElement} */ (target), button.getAttribute("value") ?? undefined);
   });
 }

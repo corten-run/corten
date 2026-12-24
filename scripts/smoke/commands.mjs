@@ -100,7 +100,11 @@ export async function commandFallback(browser) {
       JSON.stringify({ kept, said }),
     );
     const quiet = [await press("cmd-missing"), await press("cmd-own"), await press("cmd-refused")];
-    await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-off")).click());
+    // `click()` does nothing on a disabled button, so the event is sent to it.
+    await page.evaluate(() => {
+      document.querySelector("#cmd-off")?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      return new Promise((resolve) => setTimeout(resolve));
+    });
     quiet.push(await state());
     check("a command for nothing, an app's own, a click its page refused and a disabled button open nothing", quiet.every((s) => !s.open), JSON.stringify(quiet));
     /** @type {string[]} */
@@ -123,6 +127,16 @@ export async function commandFallback(browser) {
       stopped.modal && refused.open && !asked.open && asked.value === "asked",
       JSON.stringify({ stopped, refused, asked }),
     );
+    // As in a browser from before `requestClose()`.
+    await page.evaluate(() => {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "requestClose");
+      const dialog = /** @type {HTMLDialogElement} */ (document.querySelector("#cmd-dialog"));
+      dialog.returnValue = "";
+      dialog.addEventListener("cancel", (event) => event.preventDefault(), { once: true });
+    });
+    await press("cmd-open");
+    const older = [await press("cmd-ask"), await press("cmd-ask")];
+    check("request-close asks the page where the browser has no requestClose()", Boolean(older[0]?.open && !older[1]?.open && older[1]?.value === "asked"), JSON.stringify(older));
     // A browser with the commands never runs `popovertarget` on a button with `commandfor`, so what
     // is checked is that the button was made one, before it is pressed.
     const popovers = [];
@@ -172,9 +186,9 @@ export async function commandFallback(browser) {
       left === "cmd-popover,none,cmd-popover,none,cmd-popover,none,cmd-popover,none",
       left,
     );
-    // A `popovertarget` of the page's own is its fallback, and stays: before the module has seen the
-    // button, and written over the module's. No pointer comes over the button here: a press by key
-    // brings none.
+    // A `popovertarget` in the page's markup stays, and one the module set goes with the command. No
+    // pointer comes over the button here: a press by key brings none. A browser with the commands
+    // runs `popovertarget` only once `commandfor` has gone.
     const owned = await page.evaluate(async () => {
       const other = Object.assign(document.createElement("div"), { id: "cmd-other", popover: "auto", textContent: "other" });
       const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
@@ -183,19 +197,21 @@ export async function commandFallback(browser) {
       for (const name of ["popovertarget", "popovertargetaction"]) button.removeAttribute(name);
       button.id = "cmd-owned";
       popover.after(button);
-      /** Clicks it, and says what it has then. */
+      /** Clicks it, and says what it has then and which popover that opened. */
       const press = () => {
         button.click();
-        for (const el of [popover, other]) if (el.matches(":popover-open")) el.hidePopover();
-        return `${button.popoverTargetElement?.id ?? "none"} ${button.popoverTargetAction}`;
+        const open = [popover, other].filter((el) => el.matches(":popover-open"));
+        for (const el of open) el.hidePopover();
+        return `${button.popoverTargetElement?.id ?? "none"} ${button.getAttribute("popovertargetaction")} opened ${open.map((el) => el.id).join("+") || "none"}`;
       };
       const seen = [press()];
       button.removeAttribute("commandfor");
-      seen.push(press(), String(button.hasAttribute("popovertargetaction")));
+      seen.push(press());
       button.setAttribute("commandfor", "cmd-popover");
       button.setAttribute("command", "hide-popover");
       seen.push(press());
       button.setAttribute("popovertarget", "cmd-other");
+      button.setAttribute("popovertargetaction", "toggle");
       seen.push(press());
       button.setAttribute("popovertargetaction", "show");
       seen.push(press());
@@ -207,7 +223,7 @@ export async function commandFallback(browser) {
     });
     check(
       "a button keeps a popovertarget of the page's own, and gives back only the module's",
-      owned === "cmd-popover toggle,none toggle,false,cmd-popover hide,cmd-other toggle,cmd-other show,cmd-other show",
+      owned === "cmd-popover toggle opened none,none null opened none,cmd-popover hide opened none,cmd-other toggle opened none,cmd-other show opened none,cmd-other show opened cmd-other",
       owned,
     );
     const late = await page.evaluate(async () => {
@@ -240,7 +256,7 @@ export async function commandFallback(browser) {
       await press();
       names("show-popover", "cmd-plain");
       await press();
-      names("show-modal", "cmd-dialog");
+      names("close", "cmd-dialog");
       button.addEventListener("click", () => names("show-modal", "cmd-late"), { once: true });
       await press();
       const open = [...document.querySelectorAll("dialog[open]")].map((el) => el.id).join();
@@ -267,6 +283,10 @@ export async function commandFallback(browser) {
       said.push(`went ${press()}`);
       popover.dataset.refuse = "yes";
       said.push(`went ${press()}`);
+      // One already refused, by a listener that ran before the module's, asks nothing.
+      const early = new MouseEvent("click", { bubbles: true, cancelable: true });
+      early.preventDefault();
+      button.dispatchEvent(early);
       return said.join();
     });
     check(

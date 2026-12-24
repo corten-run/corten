@@ -16963,8 +16963,8 @@ rules something out.
     popovers has, when a pointer comes over it or it is clicked. Toggling the popover from the
     click instead would open again the popover that the same press had just dismissed. The popover
     gets the `command` event too, and refusing it prevents the click. A button that stops naming
-    that command or that popover loses the `popovertarget` again. A `popovertarget` the page wrote
-    itself is that page's own fallback, and is left as it is.
+    that command or that popover loses the `popovertarget` again. A `popovertarget` in the
+    page's markup is the page's own fallback, and stays.
 
     Not chosen: the code in the runtime itself, which every page would load for browsers that are
     leaving; and saying in the guide which browsers the pattern needs, which leaves each app to
@@ -16973,12 +16973,12 @@ rules something out.
     Limits: a press before the module has arrived does nothing, as before. The command runs in a
     task just after the click, not at its end, since a script has no later moment in it that a
     stopped click also reaches. A popover's `command` event comes before the page's click listeners,
-    not after them, since `popovertarget` runs as the click ends; so a click listener that makes the
-    button name a popover's command, or another popover, or no longer one, changes the next press
-    and not this one. A button in a closed shadow root is not seen. The service worker does not fetch
-    the module at install, since most browsers never need it; one that does has it in its caches
-    from the first page. An MCP App's view can fetch no module, so it has the browser's own commands
-    or none.
+    not after them, since `popovertarget` runs as the click ends; so a click listener that changes
+    which popover the button names, or whether it names one, changes the next press and not this
+    one. A script that puts its own `popovertarget` on a button that has the module's must set the
+    attribute, not the property, and `popovertargetaction` with it. A button in a closed shadow root
+    is not seen. The service worker does not fetch the module at install, since most browsers never
+    need it. An MCP App's view can fetch no module, so it has the browser's own commands or none.
 
     Stands on: platform (the browser versions above; `popovertarget` runs after the click, and a
     press on such a button does not dismiss its popover first); measured (the check adds 81 bytes to
