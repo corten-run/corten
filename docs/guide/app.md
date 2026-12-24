@@ -2724,6 +2724,9 @@ async fn home(req: Req) -> Public<HtmlResult> {
 }
 ```
 
+The app itself may give that page until it is 11 minutes old, its 60 seconds and the 600 more, while
+the handler makes it again ([Past its lifetime](#past-its-lifetime)).
+
 Its handler may only take inputs that cannot tell who is asking (`Params`, `Form`,
 `State`, `Req`, `Signal`, `Json`, ..., marked `Anonymous`), so a `Caller`, a `HeaderMap` or a
 cookie in a public handler does not compile. Only a successful answer or a redirect is shared;
