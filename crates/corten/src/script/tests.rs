@@ -21,6 +21,38 @@ fn a_href_ref_value_uses_the_same_wire_as_text() {
     }
 }
 
+/// A handler's `string` takes what `href={..}` takes: a link a component was given as a
+/// `&dyn Href` or a box, an enum of links and a place on a page, each written as its route is.
+#[test]
+fn a_string_parameter_takes_any_link() {
+    #[derive(Route)]
+    #[route("/items/{id}")]
+    struct Item<'a> {
+        id: &'a str,
+        q: Option<&'a str>,
+    }
+    #[derive(Id)]
+    struct LinkedPlaceId;
+    #[derive(Href)]
+    enum Screen<'a> {
+        Item(Item<'a>),
+    }
+    fn written(link: impl script::Arg<script::ts::String>) -> String {
+        let mut out = String::new();
+        link.write_arg(&script::__private::Ctx::UNSCOPED, &mut out);
+        out
+    }
+    let item = || Item { id: "a b", q: Some("'x'&<") };
+    let url = r#""/items/a%20b?q=%27x%27%26%3C""#;
+    assert_eq!(written(item()), url);
+    assert_eq!(written(&item() as &dyn Href), url);
+    assert_eq!(written(&item() as &(dyn Href + Send + Sync)), url);
+    assert_eq!(written(Box::new(item()) as Box<dyn Href>), url);
+    assert_eq!(written(Screen::Item(item())), url);
+    assert_eq!(written(Item { id: "7", q: None }.at(LinkedPlaceId)), r##""/items/7#linked-place""##);
+    assert_eq!(written(crate::Local::parse("/a?b=1&c='").unwrap()), r#""/a?b=1&amp;c=&#39;""#);
+}
+
 crate::i18n::messages! { struct Msg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
 use crate::i18n::Messages as _;
 

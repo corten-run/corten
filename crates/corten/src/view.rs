@@ -2777,6 +2777,7 @@ pub mod __private {
     }
 
     use super::{escape_display, AttrValue, Render};
+    use crate::route::{write_link_attr, Href};
 
     thread_local! {
         static HEAD_SCRATCH: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
@@ -3071,20 +3072,42 @@ pub mod __private {
         }
     }
 
+    // `html!` writes `(&&&&Attr(&value)).__attr(..)`, which takes the first of these that fits, the
+    // one for the most `&`s first: an `AttrValue`, a link, a reference to one, `Display` text.
     pub struct Attr<'a, T: ?Sized>(pub &'a T);
 
     pub trait AttrViaValue {
         fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: AttrValue + ?Sized> AttrViaValue for Attr<'_, T> {
+    impl<T: AttrValue + ?Sized> AttrViaValue for &&&Attr<'_, T> {
         #[inline]
         fn __attr(&self, name: &str, out: &mut String) {
             self.0.write_attr(name, out)
         }
     }
 
-    // Tried when the value is no `AttrValue`: text written with `Display`. It matches any value,
+    // A link not known to be an `AttrValue`: in a component generic over it (`R: Route`,
+    // `L: Href`), given by value or, as a prop is, by reference.
+    pub trait AttrViaLink {
+        fn __attr(&self, name: &str, out: &mut String);
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &&Attr<'_, T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(self.0, name, out)
+        }
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &Attr<'_, &T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(*self.0, name, out)
+        }
+    }
+
+    // Tried when the value is none of those: text written with `Display`. It matches any value,
     // so one that is neither is an error about attributes (`AttrText`), not a private method.
     pub trait AttrViaDisplay {
         fn __attr(&self, name: &str, out: &mut String)
@@ -3092,7 +3115,7 @@ pub mod __private {
             Self: AttrText;
     }
 
-    impl<T: ?Sized> AttrViaDisplay for &Attr<'_, T> {
+    impl<T: ?Sized> AttrViaDisplay for Attr<'_, T> {
         #[inline]
         fn __attr(&self, name: &str, out: &mut String)
         where
@@ -3105,7 +3128,7 @@ pub mod __private {
     #[diagnostic::on_unimplemented(
         message = "this value cannot be written in an attribute",
         label = "not text, a link, an id or an attribute value",
-        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href` or `Box<dyn Href>`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
+        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href`, `Box<dyn Href>`, or a type parameter bound by `Href` or `Route`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
         note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
     )]
     pub trait AttrText {
@@ -3115,7 +3138,7 @@ pub mod __private {
     // Not named in the error: a value that is not text is told what an attribute takes, not that
     // it lacks `Display`.
     #[diagnostic::do_not_recommend]
-    impl<T: Display + ?Sized> AttrText for &Attr<'_, T> {
+    impl<T: Display + ?Sized> AttrText for Attr<'_, T> {
         fn __text(&self, name: &str, out: &mut String) {
             out.push_str(name);
             out.push_str("=\"");

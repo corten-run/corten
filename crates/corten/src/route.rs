@@ -2860,6 +2860,15 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
     }
 }
 
+/// `link` as the attribute `name` (with its leading space), and its opt-out from prefetching.
+pub(crate) fn write_link_attr(link: &(impl Href + ?Sized), name: &str, out: &mut String) {
+    out.push_str(name);
+    out.push_str("=\"");
+    link.write_link(out, true);
+    out.push('"');
+    no_prefetch(name, link.prefetch(), out);
+}
+
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
     // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
@@ -2885,11 +2894,7 @@ macro_rules! dyn_href {
     ($($ty:ty),*) => {$(
         impl crate::view::AttrValue for $ty {
             fn write_attr(&self, name: &str, out: &mut String) {
-                out.push_str(name);
-                out.push_str("=\"");
-                self.write_link(out, true);
-                out.push('"');
-                no_prefetch(name, self.prefetch(), out);
+                write_link_attr(self, name, out)
             }
         }
 
@@ -3399,7 +3404,11 @@ mod local_tests {
 
 impl Href for http::Uri {
     fn write_link(&self, out: &mut String, html: bool) {
-        write_text(&self.to_string(), out, html)
+        if html {
+            crate::view::escape_display(self, out)
+        } else {
+            let _ = std::fmt::Write::write_fmt(out, format_args!("{self}"));
+        }
     }
 }
 

@@ -2527,3 +2527,64 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// A component generic over its link writes it in `href={..}` as a typed route is written: a type
+/// parameter bound by `Route` or `Href`, given by value, as a prop (a reference) or by a function,
+/// with the opt-out of a route not to prefetch, in every URL attribute.
+#[test]
+fn a_component_generic_over_its_link_writes_it() {
+    use crate::prelude::*;
+
+    #[derive(Route)]
+    #[route("/orders")]
+    struct Orders<'a> {
+        page: Option<u32>,
+        q: Option<&'a str>,
+    }
+    #[derive(Route)]
+    #[route("/report", prefetch = false)]
+    struct Report;
+    #[derive(Href)]
+    enum Screen<'a> {
+        Orders(Orders<'a>),
+        Report(Report),
+    }
+
+    #[component]
+    fn Pager<R: Route>(at: impl Fn(u32) -> R) -> impl Render {
+        html! { <a href={at(2)}>"2"</a> }
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to} aria-label="To">"To"</a> }
+    }
+    #[component]
+    fn Shown(to: impl Route) -> impl Render {
+        html! { <form action={to}><img src={to} alt=""></form> }
+    }
+    #[component]
+    fn Titled<T: std::fmt::Display>(title: T) -> impl Render {
+        html! { <p title={title}></p> }
+    }
+
+    let orders = |page| Orders { page: Some(page), q: Some("a&b") };
+    assert_eq!(Pager { at: orders }.to_html(), r#"<a href="/orders?page=2&amp;q=a%26b">2</a>"#);
+    assert_eq!(To { to: orders(3) }.to_html(), r#"<a href="/orders?page=3&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: Report }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Report(Report) }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Orders(orders(4)) }.to_html(), r#"<a href="/orders?page=4&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: &Report as &dyn Href }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(
+        To { to: crate::Local::parse("/a?b=1&c=2").unwrap() }.to_html(),
+        r#"<a href="/a?b=1&amp;c=2" aria-label="To">To</a>"#
+    );
+    assert_eq!(Shown { to: Report }.to_html(), r#"<form action="/report"><img src="/report" alt=""></form>"#);
+    // Text of a type parameter is written as before, escaped.
+    assert_eq!(Titled { title: "a<\"b\"" }.to_html(), r#"<p title="a&lt;&quot;b&quot;"></p>"#);
+    // A link that is not an attribute value of its own.
+    let uri = crate::http::Uri::from_static("https://example.com/p?a=1&b=2");
+    let address = uri.clone();
+    assert_eq!(html! { <a href={address}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2">x</a>"#);
+    let place = crate::route::Elsewhere::at(&uri, "fees");
+    assert_eq!(html! { <a href={place}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2#fees">x</a>"#);
+}
