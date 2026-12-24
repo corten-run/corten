@@ -50,6 +50,7 @@ export async function commandFallback(browser) {
       button(main, "cmd-open", "show-modal", "cmd-dialog");
       button(main, "cmd-missing", "show-modal", "cmd-nowhere");
       button(main, "cmd-own", "--Mine", "cmd-dialog");
+      button(main, "cmd-unknown", "constructor", "cmd-popover");
       button(main, "cmd-off", "show-modal", "cmd-dialog", { disabled: "" });
       button(main, "cmd-refused", "show-modal", "cmd-dialog").addEventListener("click", (event) => event.preventDefault());
       button(main, "cmd-stopped", "show-modal", "cmd-dialog").addEventListener("click", (event) => event.stopImmediatePropagation());
@@ -102,6 +103,17 @@ export async function commandFallback(browser) {
     await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-off")).click());
     quiet.push(await state());
     check("a command for nothing, an app's own, a click its page refused and a disabled button open nothing", quiet.every((s) => !s.open), JSON.stringify(quiet));
+    /** @type {string[]} */
+    const thrown = [];
+    page.on("pageerror", (error) => thrown.push(String(error)));
+    await page.evaluate(() => {
+      const dialog = /** @type {HTMLDialogElement} */ (document.querySelector("#cmd-dialog"));
+      dialog.popover = "manual";
+      dialog.showPopover();
+    });
+    const asPopover = await press("cmd-open");
+    await page.evaluate(() => document.querySelector("#cmd-dialog")?.removeAttribute("popover"));
+    check("show-modal on a dialog that is open as a popover does nothing", !asPopover.open && thrown.length === 0, JSON.stringify({ asPopover, thrown }));
     const stopped = await press("cmd-stopped");
     await page.evaluate(() => document.querySelector("#cmd-dialog")?.addEventListener("cancel", (event) => event.preventDefault(), { once: true }));
     const refused = await press("cmd-ask");
@@ -122,6 +134,17 @@ export async function commandFallback(browser) {
       }));
     }
     check("a popover's button becomes the platform's own before it is pressed", popovers.join() === "cmd-popover show,cmd-popover hide,cmd-popover toggle", popovers.join());
+    // Without `commandfor` the browser runs the `popovertarget` it was given: what an old one does.
+    const shown = [];
+    for (const id of ["show-popover", "hide-popover", "toggle-popover", "toggle-popover", "unknown"]) {
+      const button = page.locator(`#cmd-${id}`);
+      await button.dispatchEvent("pointerover");
+      await button.evaluate((el) => el.removeAttribute("commandfor"));
+      await driverStep(`command fallback: press ${id}`, button.press("Enter"), 5000);
+      shown.push(await page.evaluate(() => document.querySelector("#cmd-popover")?.matches(":popover-open")));
+    }
+    check("and pressing it shows, hides and toggles the popover, and an unknown command does nothing", shown.join() === "true,false,true,false,false", shown.join());
+    await page.evaluate(() => document.querySelector("#cmd-toggle-popover")?.setAttribute("commandfor", "cmd-popover"));
     const sent = await page.evaluate(() => {
       const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
       const button = /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-toggle-popover"));

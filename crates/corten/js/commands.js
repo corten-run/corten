@@ -9,15 +9,19 @@
 // It does the built-in commands, and sends the `command` event for them and for an app's own
 // (`command="--name"`).
 
-/** A popover's commands, as the `popovertargetaction` that does each. @type {Record<string, string>} */
-const POPOVER = { "show-popover": "show", "hide-popover": "hide", "toggle-popover": "toggle" };
+/** A popover's commands, as the `popovertargetaction` that does each. */
+const POPOVER = new Map([["show-popover", "show"], ["hide-popover", "hide"], ["toggle-popover", "toggle"]]);
 
 /**
  * A dialog's commands, each as the browser does it.
- * @type {Record<string, (dialog: HTMLDialogElement, value?: string) => void>}
+ * @type {Map<string, (dialog: HTMLDialogElement, value?: string) => void>}
  */
-const DIALOG = {
-  "show-modal": (dialog) => dialog.open || dialog.showModal(),
+const DIALOG = new Map(Object.entries({
+  "show-modal": (dialog) => {
+    try {
+      if (!dialog.open) dialog.showModal();
+    } catch {} // One that is open as a popover: the browser's command does nothing there.
+  },
   close: (dialog, value) => dialog.open && dialog.close(value),
   // `requestClose()` is newer than some browsers this runs in: a `cancel` the page may refuse, then
   // the close.
@@ -26,7 +30,7 @@ const DIALOG = {
     if (typeof dialog.requestClose === "function") dialog.requestClose(value);
     else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close(value);
   },
-};
+}));
 
 /** @param {Event} event */
 function invoke(event) {
@@ -36,7 +40,7 @@ function invoke(event) {
   const written = button.getAttribute("command") ?? "";
   const own = written.startsWith("--");
   const command = own ? written : written.toLowerCase();
-  const action = POPOVER[command];
+  const action = POPOVER.get(command);
   // In a form only `type="button"` runs one.
   const runs = () => !button.matches(":disabled") && (!button.form || button.type === "button");
   // As a `CommandEvent`, which such a browser has no class for: its target may refuse the command.
@@ -51,7 +55,7 @@ function invoke(event) {
     if (event.type === "click" && runs() && !asked(target)) event.preventDefault();
     return;
   }
-  const run = DIALOG[command];
+  const run = DIALOG.get(command);
   if (event.type !== "click" || !target || !(own || (run && target instanceof HTMLDialogElement))) return;
   // After every listener has had the click, one that stopped it included, as the browser runs a
   // command: a listener may prevent it.

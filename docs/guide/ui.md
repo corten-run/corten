@@ -130,7 +130,7 @@ id type (`I: Id`). It opens a popover the same way, with `command="show-popover"
 cannot do, below.
 
 Browsers have had these commands since Chrome and Edge 135, Firefox 144 and Safari 26.2. In an older
-one the runtime loads a module that does them, `commands.js` (1,285 bytes, 702 gzipped), which no other
+one the runtime loads a module that does them, `commands.js` (1,347 bytes, 735 gzipped), which no other
 browser fetches: `show-modal`, `close` and `request-close` on a `<dialog>`, and `show-popover`,
 `hide-popover` and `toggle-popover` on a popover. Write `type="button"`: in a form, an older browser
 takes a button without a `type` for its submit. The target gets the `command` event there too, an
