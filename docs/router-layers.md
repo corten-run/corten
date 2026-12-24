@@ -1496,7 +1496,20 @@ Smallest first, each pull request reviewable and readable alone.
    API's origin with and without the word, each method's handlers held to the words, the body
    limit and the deadline while a body arrives on a named stack, and a write on one dropping
    what is kept at its path, answered or dropped; in `tests::h1`, a planned named write against
-   the same request through the stages. Reading: counted, with the kit's `words-write` case.
+   the same request through the stages.
+
+   Reading: counted, the kit's whole plan at `90e7ad2517` against `18247eb5ea` on a shared
+   machine. `words-write`, a text `POST` without `allowed_origins`, went from 16,686 instructions
+   a request to 9,866 (-40.9%) and from 10 allocations to 5, since it then takes the planned
+   write; its answer no longer says `Vary: origin`. `post` went from 9,865 to 9,864 and `get` from
+   11,862 to 11,863, no other case on a kept connection rose by more than 0.054%, and every other
+   allocation row and the idle readings were the same. The plan did not pass as counted: four
+   cases that open a connection a request, whose windows on one build differ by up to 411
+   instructions there, read over the +0.5% budget (`close` +310, `connect-tunnel` +259,
+   `post-long-method-byte` +289, `empty-leading-lines` +66). Read again in six alternated rounds
+   of three windows a build, their medians were 18,067.5 to 18,021, 17,891 to 17,888.5, 42,138 to
+   42,144.5 and 12,443 to 12,437, so none of the four rises. The second reading explains the
+   first and does not replace it: the hosted count decides.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for
@@ -1665,4 +1678,5 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     day; the readers, their word-trait impls and the `Answer` impls held to the tables by
     `tests::words`; the build and the kit's counts against `e5d11d62f9` in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).
 11. 2026-12-24, step 6: `App::secure`, the kept answers' write count, `App::plans` and the
-    macro's checks read at `18247eb5ea`, the merge this step was built on.
+    macro's checks read at `18247eb5ea`, the merge this step was built on, and the kit's plan
+    counted at `90e7ad2517` against it.

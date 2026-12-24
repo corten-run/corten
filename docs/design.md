@@ -3425,7 +3425,11 @@ rules something out.
     vector search, and requires the connection's scan (httparse 1.10.1) to accept the head
     exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
     reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
-    rather than drop the line unseen); value
+    rather than drop the line unseen); measured (a write that names words, `bench/request-cost`
+    at `90e7ad2517` against `18247eb5ea`: `words-write`, a text `POST` without `allowed_origins`,
+    16,686 to 9,866 instructions a request and 10 allocations to 5, `post` 9,865 to 9,864, and
+    the reading of the four cases that missed the budget and did not rise when read again, in
+    [Router layers](router-layers.md#the-order-it-is-built-in), step 6); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3586,7 +3590,9 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
+    Last checked: 2026-12-24, words on a write and beside a body reader, by `tests::words` and the
+    counts at `90e7ad2517` against `18247eb5ea`;
+    2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
     its counts at `d18f1f32ab` against `f47deb8bff`;
     2026-12-22, a coding offer's answer and one read from who asks given their scope's
     block, and what is sent with and without the blocks, at `3c31079f59` against `bc3997308a`;
