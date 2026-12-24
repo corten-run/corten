@@ -3961,8 +3961,9 @@ where
     ///    layer outside the app, which runs before a route is matched, for an `R` that needs a
     ///    query field, and on a request whose [`Signal`](crate::Signal) an extractor or a
     ///    middleware took out or replaced. In an app that another app's handler hands its request
-    ///    to, a layer reads the other app's address, and so does a middleware when no route of its
-    ///    own app is matched: read it there only for an app that is not served that way.
+    ///    to, a layer outside it reads the other app's address: read it there only for an app that
+    ///    is not served that way. An `unstaged` route of such an app has the other's signal, so an
+    ///    extractor of your own there reads no caller ([`Unstaged`](crate::answer::Unstaged)).
     /// 2. A value that is not its parameter's type (`/orgs/seven` for a `u32`) names nothing, so
     ///    it is [`Refused::not_found`](crate::Refused::not_found), as a value that names no record
     ///    is. A handler whose own `Params` comes before its `Caller` answers its 400 first.

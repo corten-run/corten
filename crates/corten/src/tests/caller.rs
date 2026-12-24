@@ -1848,9 +1848,10 @@ async fn an_address_is_not_read_without_the_signal() {
 }
 
 /// An app that another app's handler hands a request to: a layer outside it reads the other app's
-/// address, and so does its middleware where no route of its own is matched.
+/// address, and what is inside it never does. A URL it has no route for is answered as when the
+/// app is asked itself.
 #[tokio::test]
-async fn an_inner_app_reads_the_outer_address_until_its_own_route_is_matched() {
+async fn an_inner_app_reads_no_address_but_its_own() {
     fn team(parts: &http::request::Parts) -> http::HeaderValue {
         let team = crate::Params::<team_url::Team<'_>>::of(parts).map_or("none".to_string(), |at| at.0.team);
         team.parse().unwrap()
@@ -1875,10 +1876,11 @@ async fn an_inner_app_reads_the_outer_address_until_its_own_route_is_matched() {
             res
         }))
         .router();
-    let router = forwards_to(inner);
-    for (to, status, middleware) in [("/t/red", StatusCode::OK, "red"), ("/nope", StatusCode::NOT_FOUND, "blue")] {
+    let router = forwards_to(inner.clone());
+    for (to, status, middleware) in [("/t/red", StatusCode::OK, "red"), ("/nope", StatusCode::NOT_FOUND, "none")] {
         let (got, headers, body) = guarded(&router, "GET", "/t/blue/kept", Some("ada"), &[("to", to)]).await;
         assert_eq!(got, status, "{to}: {body}");
+        assert_eq!(body, guarded(&inner, "GET", to, Some("ada"), &[]).await.2, "{to}");
         assert_eq!(
             (&headers["x-layer"], &headers["x-middleware"]),
             (&"blue".parse().unwrap(), &middleware.parse().unwrap()),
