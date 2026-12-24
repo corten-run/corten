@@ -5409,9 +5409,22 @@ pub mod __private {
         Name(&'static str),
         Prefix(&'static str),
         Set(&'static [Key]),
+        /// Names a request may leave out: an `Option`'s, a list's, one with a serde default.
+        Optional(&'static [Key]),
         /// A name read and never written (`#[route(read_only)]`): no other parameter may have it,
         /// but a link does not write it.
         ReadOnly(&'static str),
+    }
+
+    impl Key {
+        /// `keys`, as names a request may leave out unless `required`.
+        pub const fn when(required: bool, keys: &'static [Key]) -> Key {
+            if required {
+                Key::Set(keys)
+            } else {
+                Key::Optional(keys)
+            }
+        }
     }
 
     /// The names a `#[route(query)]` set reads, which a route that includes it checks against its
@@ -5503,8 +5516,7 @@ pub mod __private {
     /// itself (the levels, first found first: an optional `UrlValue`'s words or a list of a
     /// `UrlValue`'s, a `UrlValue`'s words or an `Option`'s value's schema, the type's own schema,
     /// the miss; an `Option` of a list of a `UrlValue` takes the list's JSON schema); and
-    /// `(&&Probe::<T>::new()).__required()`, false for an `Option` or a list, which a request
-    /// may leave out.
+    /// `Probe::<T>::__REQUIRED`, false for an `Option` or a list, which a request may leave out.
     pub struct Probe<T: ?Sized>(std::marker::PhantomData<fn() -> T>);
 
     impl<T: ?Sized> Probe<T> {
@@ -5602,33 +5614,20 @@ pub mod __private {
         }
     }
 
+    /// Whether a request must send a parameter of this type: true for every type but the two whose
+    /// own constants below are found first.
     pub trait Required {
-        fn __required(&self) -> bool;
+        const __REQUIRED: bool = true;
     }
 
-    impl<T: ?Sized> Required for Probe<T> {
-        #[inline]
-        fn __required(&self) -> bool {
-            true
-        }
+    impl<T: ?Sized> Required for Probe<T> {}
+
+    impl<T> Probe<Option<T>> {
+        pub const __REQUIRED: bool = false;
     }
 
-    pub trait LeftOut {
-        fn __required(&self) -> bool;
-    }
-
-    impl<T> LeftOut for &Probe<Option<T>> {
-        #[inline]
-        fn __required(&self) -> bool {
-            false
-        }
-    }
-
-    impl<T> LeftOut for &Probe<Vec<T>> {
-        #[inline]
-        fn __required(&self) -> bool {
-            false
-        }
+    impl<T> Probe<Vec<T>> {
+        pub const __REQUIRED: bool = false;
     }
 
     /// How many names `keys` has, sets flattened; only those a link writes when `written`.
@@ -5636,7 +5635,7 @@ pub mod __private {
         let (mut n, mut i) = (0, 0);
         while i < keys.len() {
             n += match &keys[i] {
-                Key::Set(inner) => count(inner, written),
+                Key::Set(inner) | Key::Optional(inner) => count(inner, written),
                 Key::ReadOnly(_) if written => 0,
                 _ => 1,
             };
@@ -5650,7 +5649,7 @@ pub mod __private {
         let mut i = 0;
         while i < keys.len() {
             match &keys[i] {
-                Key::Set(inner) => {
+                Key::Set(inner) | Key::Optional(inner) => {
                     let c = count(inner, written);
                     if n < c {
                         return nth(inner, n, written);

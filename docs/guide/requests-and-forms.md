@@ -395,8 +395,10 @@ sends as that body. On a route with a `get` and a write, a query parameter a req
 write's tool leaves it out and its handler reads it as a request without it; put an option of the
 write's own in its body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
 `Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
-reads its body another way is no tool and does not compile; neither does a path or query parameter that has a body field's name
-(by the names the URL and the body read, serde renames included). A call with an argument the
+reads its body another way is no tool and does not compile; neither does a path or query parameter of the
+tool's input that has a body field's name (by the names the URL and the body read, serde renames
+included). A filter the write's tool leaves out may have one: `GET /customers?name=ada` beside a
+`POST` whose body has `name`. A call with an argument the
 input does not have, without a required one, or with an object where the URL takes text is
 refused as invalid before the route runs.
 

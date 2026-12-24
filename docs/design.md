@@ -16489,7 +16489,8 @@ rules something out.
     that answers `Mixed<T>`, since such a `get` answers a screen, never a patch the runtime
     applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
     tool: a handler for another method that reads its body another way, a path or query
-    parameter with a body field's wire name (its serde rename), a handler whose data is not the
+    parameter of the tool's input with a body field's wire name (its serde rename; one the input
+    leaves out may have it, as a collection's filter does: [#3643 A write's MCP tool refuses an optional query field with a body field's name, though the tool leaves that field out](https://github.com/corten-run/corten/issues/3643)), a handler whose data is not the
     named output, an `unstaged` route, another method, `tool` on a route with two writes,
     `tool(get)` on a route with no `get` or with nothing else, one name for a route's two tools,
     and a route generic over a type. A call writes the arguments into the route's URL and body, refusing as
