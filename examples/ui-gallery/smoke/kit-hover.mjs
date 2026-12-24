@@ -31,7 +31,10 @@ export async function kitHover(browser) {
   await touch.goto(`${base}/`);
   const hoverNone = await touch.evaluate(() => matchMedia("(hover: none)").matches);
   const touchName = "Kit hover: a touch tap does not leave hover styling on kit controls";
-  if (!hoverNone) {
+  if (!hoverNone && engine === "chromium") {
+    check(touchName, false, "Chromium's touch context no longer reports (hover: none), so nothing here tests a tap");
+    await touch.context().close();
+  } else if (!hoverNone) {
     skip(touchName, `${engine} does not report (hover: none) for its touch context`);
     await touch.context().close();
   } else {

@@ -3694,22 +3694,32 @@ mod tests {
         selectors
     }
 
-    /// The selectors containing `:hover` that are not under an `@media` asking whether the
-    /// device can hover, with nested rules and media blocks included.
-    fn hover_outside_hover_media(css: &str) -> Vec<String> {
+    /// The rules that would hover on a touch screen or lose another state there: one with `:hover`
+    /// that no `@media (hover: hover)` holds, written just so (`not` or a list would mean
+    /// something else), and one in that block that is not a hover rule alone (a selector of its
+    /// list without `:hover`, or `:focus` beside it). Nested rules and blocks are read too.
+    fn misplaced_hover(css: &str) -> Vec<String> {
         let code = code_of(css);
         let mut media = vec![false];
         let mut statement = String::new();
-        let mut outside = Vec::new();
+        let mut misplaced = Vec::new();
         for c in code.chars() {
             match c {
                 '{' => {
                     let header = statement.trim();
-                    if header.contains(":hover") && !*media.last().unwrap() {
-                        outside.push(header.to_string());
+                    let held = *media.last().unwrap();
+                    let mut depth = 0;
+                    let hovers = header
+                        .split(|c| {
+                            depth += i32::from(c == '(') - i32::from(c == ')');
+                            c == ',' && depth == 0
+                        })
+                        .all(|selector| selector.contains(":hover"));
+                    let alone = hovers && !header.contains(":focus");
+                    if !header.starts_with('@') && if held { !alone } else { header.contains(":hover") } {
+                        misplaced.push(header.to_string());
                     }
-                    let compact = header.split_whitespace().collect::<String>();
-                    media.push(*media.last().unwrap() || (compact.starts_with("@media") && compact.contains("(hover:hover)")));
+                    media.push(held || header.split_whitespace().eq(["@media", "(hover:", "hover)"]));
                     statement.clear();
                 }
                 '}' => {
@@ -3722,29 +3732,34 @@ mod tests {
                 c => statement.push(c),
             }
         }
-        outside
+        misplaced
     }
 
-    /// Every kit stylesheet keeps hover-only drawing behind the browser's hover capability, even
-    /// when a rule is nested in another at-rule. The small refused examples protect the walker
-    /// from accepting a top-level, unrelated media query or a nested one by accident.
+    /// Every kit stylesheet draws a hover look only where the device can hover, and nothing else
+    /// waits on that. A browser keeps `:hover` on the last thing tapped (#3670).
     #[test]
     fn kit_hover_rules_only_apply_where_the_device_can_hover() {
         for (file, css) in KIT.iter().flat_map(|p| p.files.iter()).filter(|(file, _)| file.ends_with(".css")) {
-            assert!(hover_outside_hover_media(css).is_empty(), "{file}: {:?}", hover_outside_hover_media(css));
+            assert!(misplaced_hover(css).is_empty(), "{file}: {:?}", misplaced_hover(css));
         }
         for css in [
             ".button:hover { color: red; }",
             "@media (pointer: coarse) { .button:hover { color: red; } }",
             "@supports (display: grid) { @media (pointer: fine) { .button:hover { color: red; } } }",
+            "@media not (hover: hover) { .button:hover { color: red; } }",
+            "@media (hover: hover), print { .button:hover { color: red; } }",
+            "@media (hover: hover) { .button:hover, .button:focus-visible { color: red; } }",
+            "@media (hover: hover) { .button:is(:hover, :focus-visible) { color: red; } }",
+            "@media (hover: hover) { .button:hover, .button[aria-expanded] { color: red; } }",
         ] {
-            assert!(!hover_outside_hover_media(css).is_empty(), "{css} passed");
+            assert!(!misplaced_hover(css).is_empty(), "{css} passed");
         }
         for css in [
             "@media (hover: hover) { .button:hover { color: red; } }",
+            "@media (hover: hover) { .button:not(:has(a, b)):hover, .link:hover { color: red; } }",
             "@supports (display: grid) { @media (hover: hover) { .button:hover { color: red; } } }",
         ] {
-            assert!(hover_outside_hover_media(css).is_empty(), "{css} refused");
+            assert!(misplaced_hover(css).is_empty(), "{css} refused");
         }
     }
 
