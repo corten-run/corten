@@ -1572,9 +1572,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// ```
 ///
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
-/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler, but
-/// for [`Failure::Offline`], which no one is asking for), `Accept-Language` and its mode; not its
-/// other headers or its body. An extractor's rejection
+/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
+/// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
+/// mode; not its other headers or its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1652,11 +1652,13 @@ where
 }
 
 /// The app's error page for `failure`, sent with its status.
-pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
+pub(crate) async fn error_page(shared: &Shared, mut asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
     let for_no_one = matches!(failure, Failure::Offline);
     if for_no_one {
         asked.signal.draw_for_no_one();
+        // Nor does an extractor that reads the headers itself, or parts without the signal, find one.
+        asked.credentials = Credentials::default();
     }
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted

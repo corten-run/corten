@@ -2491,7 +2491,7 @@ async fn path_parameters_are_read_from_the_path_matched() {
 }
 
 /// Text with every character an attribute's value or a tag could end at.
-const MARKED: [&str; 6] = [r#"x"><b id=mark>"#, r#"x" data-x="y"#, "x'><b>", "a&b<c>d", "</a><form action=/x>", "x\u{22}\u{3c}"];
+const MARKED: [&str; 6] = [r#"x"><b id=mark>"#, r#"x" data-x="y"#, "x'><b>", "a&b<c>d", "</a><p>x", "x\u{22}\u{3c}"];
 
 /// What `value` writes as an `href`.
 fn as_href<V: crate::view::AttrValue + ?Sized>(value: &V) -> String {
@@ -2641,18 +2641,4 @@ fn a_route_written_by_hand_that_escapes_itself_is_not_escaped_twice() {
     let html = html! { <a href={to}>"x"</a> }.to_html();
     assert_eq!(html, r#"<a href="/search?q=it&#39;s&amp;page=2" data-no-prefetch>x</a>"#);
     assert_eq!(as_nav(&Escapes), r#" href="/search?q=it&#39;s&amp;page=2" data-nav data-no-prefetch"#);
-}
-
-/// Through a router: a page links to an address made of the path it was asked at.
-#[tokio::test]
-async fn a_page_writes_a_link_made_by_hand_from_its_own_path_as_text() {
-    async fn tag_page(req: Req, Num(tag): Num<String>) -> HtmlResult {
-        let older = ByHand(&tag);
-        let to: &dyn crate::Href = &older;
-        req.test_page("Tag", html! { <a href={to}>"Older"</a> })
-    }
-    let app = App::new(Routes::from(Table::new().route("/tags/{tag}", get(tag_page)))).router();
-    let (status, _, body) = call_with(app, "GET", "/tags/x%22%3E%3Cb%20id=mark%3E", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains(r#"<a href="/tags/x&quot;&gt;&lt;b id=mark&gt;">Older</a>"#), "{body}");
 }

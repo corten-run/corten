@@ -1723,7 +1723,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
 
 /// An extractor of the app's own that takes the request's signal away. A reader of the scope's
 /// context then fails.
-struct DropsSignal;
+pub(super) struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
     type Rejection = std::convert::Infallible;
@@ -3463,9 +3463,10 @@ pub(super) async fn from_ann(
 /// The router's own answer for a request no route's handler takes (the `404` of an unknown URL, the
 /// `405` of a method the route lacks, the `501` of one no route has, and the PWA's offline page in
 /// place of its `404`) becomes the app's error page, which can greet Ann by her cookie without
-/// reading a caller. No handler said what it is, so it is never shared, as for a failure no handler
-/// answered: `private` whatever a staged middleware made of its `Cache-Control` (`private,
-/// no-store` where it names `no-store`), and none of the caching headers a CDN reads first. A
+/// reading a caller (but on the offline page, drawn for no one, which is given no cookie). No
+/// handler said what it is, so it is never shared, as for a failure no handler answered: `private`
+/// whatever a staged middleware made of its `Cache-Control` (`private, no-store` where it names
+/// `no-store`), and none of the caching headers a CDN reads first. A
 /// handler's own `404` is the handler's answer, settled by the usual rules: it keeps them, unless
 /// the middleware said `no-store` of it.
 #[tokio::test]
@@ -3483,15 +3484,15 @@ async fn the_router_s_own_failure_page_is_not_shared() {
         let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
         let router =
             App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).error_page(greeting_error_page, ()).pwa(pwa).router();
-        for (method, uri, status) in [
-            ("GET", "/nowhere", StatusCode::NOT_FOUND),
-            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-            ("GET", "/offline", StatusCode::OK),
+        for (method, uri, status, name) in [
+            ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+            ("GET", "/offline", StatusCode::OK, "stranger"),
         ] {
             let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
             assert_eq!(got, status, "{method} {uri} {cache:?}");
-            assert!(body.contains("Sorry, ann."), "{method} {uri} {cache:?}: {body}");
+            assert!(body.contains(&format!("Sorry, {name}.")), "{method} {uri} {cache:?}: {body}");
             for what in kept_from_cdns(&headers, sent) {
                 wrong.push(format!("{method} {uri}, {cache:?}: {what}"));
             }
@@ -3667,15 +3668,15 @@ async fn the_router_s_own_failure_page_is_not_shared_when_a_middleware_rebuilds_
             let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
             let steps = (CdnRecaches(cache), AnswersShort, how);
             let router = App::new(Routes::from(routes())).middleware(steps).error_page(greeting_error_page, ()).pwa(pwa).router();
-            for (method, uri, status) in [
-                ("GET", "/nowhere", StatusCode::NOT_FOUND),
-                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-                ("GET", "/offline", StatusCode::OK),
+            for (method, uri, status, name) in [
+                ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+                ("GET", "/offline", StatusCode::OK, "stranger"),
             ] {
                 let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
                 assert_eq!(got, status, "{how:?} {method} {uri} {cache:?}");
-                assert!(body.contains("Sorry, ann."), "{how:?} {method} {uri} {cache:?}: {body}");
+                assert!(body.contains(&format!("Sorry, {name}.")), "{how:?} {method} {uri} {cache:?}: {body}");
                 for what in kept_from_cdns(&headers, sent) {
                     wrong.push(format!("{how:?} {method} {uri}, {cache:?}: {what}"));
                 }

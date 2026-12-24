@@ -1344,17 +1344,18 @@ mod offline_page {
         }
     }
 
-    /// A [`Viewer`] whose lookup waits as many times as the `yields` header says.
+    /// A [`Viewer`] whose lookup, once it has found one, waits as many times as the `yields` header says.
     #[derive(Clone, Hash)]
     struct Slow(Viewer);
 
     impl<S: Sync> Identify<S> for Slow {
         async fn identify(parts: &Parts, state: &S) -> std::result::Result<Self, Refused> {
+            let found = Viewer::identify(parts, state).await.map(Slow);
             let yields = parts.headers.get("yields").map_or(0, |n| n.to_str().unwrap().parse().unwrap());
             for _ in 0..yields {
                 tokio::task::yield_now().await;
             }
-            Caller::<Viewer>::find(parts, state).await.map(|Caller(viewer)| Slow(viewer))
+            found
         }
     }
 
@@ -1476,6 +1477,7 @@ mod offline_page {
             assert_ne!(key, drawn(waits, yields, "/nope", Some("ann")).await.1, "{at}");
         }
     }
+
     /// Every other error page is drawn for who is asking, as before.
     #[tokio::test]
     async fn another_error_page_keeps_the_caller_a_middleware_found() {
@@ -1483,5 +1485,94 @@ mod offline_page {
         assert!(page.contains("viewer=ann;named=ann;visitor=ann;"), "{page}");
         assert!(page.contains("read=ann;") && page.contains("motto=open late;") && page.contains("provided=ann;"), "{page}");
         assert_ne!(key, drawn(true, 0, "/nope", Some("bob")).await.1);
+    }
+
+    /// A lookup that has found someone and still runs as the offline page begins finds no one, and
+    /// the page's key is that of a page drawn for no one.
+    #[tokio::test]
+    async fn a_lookup_still_running_leaves_the_offline_pages_key() {
+        use futures_util::FutureExt;
+        let asked = |signal: &Signal| {
+            let req = Request::get("/offline").header("viewer", "ann").header("yields", 1);
+            req.extension(signal.clone()).body(()).unwrap().into_parts().0
+        };
+        let (signal, for_no_one) = (Signal::default(), Signal::default());
+        let parts = asked(&signal);
+        let mut lookup = std::pin::pin!(Caller::<Slow>::find(&parts, &()));
+        assert!(lookup.as_mut().now_or_never().is_none());
+        signal.draw_for_no_one();
+        assert!(lookup.await.is_err());
+        for_no_one.draw_for_no_one();
+        assert!(Caller::<Slow>::find(&asked(&for_no_one), &()).await.is_err());
+        assert_eq!(signal.callers(), for_no_one.callers());
+    }
+
+    /// A caller type that expects the app's signal on every request.
+    #[derive(Clone, Hash)]
+    struct Needs(String);
+
+    impl<S: Sync> Identify<S> for Needs {
+        async fn identify(parts: &Parts, _: &S) -> std::result::Result<Self, Refused> {
+            let signal = parts.extensions.get::<Signal>().expect("a request of the app's");
+            signal.provided::<Connected>().map(|Connected(name)| Needs(name)).ok_or_else(Refused::forbidden)
+        }
+    }
+
+    fn app() -> App {
+        App::new(Routes::from(routes())).pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_panics_on_the_offline_page_finds_no_one() {
+        async fn optional(_: Failure, req: Req, needs: Option<Caller<Needs>>) -> HtmlResult {
+            let name = needs.map_or("no one".to_string(), |Caller(Needs(name))| name);
+            req.test_page("Not available", html! { <p>"needs="{name.as_str()}";"</p> })
+        }
+        async fn required(_: Failure, req: Req, Caller(Needs(name)): Caller<Needs>) -> HtmlResult {
+            req.test_page("Not available", html! { <p>"needs="{name.as_str()}";"</p> })
+        }
+        #[cfg(feature = "log")]
+        let lines = Lines(std::sync::Arc::default());
+        #[cfg(feature = "log")]
+        let _logs = log_to(&lines);
+        let (status, _, body) = call_with(app().error_page(optional, ()), "GET", "/offline", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("needs=no one;"), "{body}");
+        #[cfg(feature = "log")]
+        {
+            let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            assert!(
+                logged.contains("Needs panicked on the offline page") && logged.contains("a request of the app's"),
+                "{logged}"
+            );
+        }
+        // One that must have a caller cannot be drawn there: plain text in its place, as for a refusal.
+        let (_, headers, body) = call_with(app().error_page(required, ()), "GET", "/offline", None, Some("text/html")).await;
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
+        assert!(body.starts_with("The page could not be shown."), "{body}");
+    }
+
+    /// The offline page's own request holds neither `Cookie` nor `Authorization`, so a lookup after an
+    /// extractor took the request's signal away finds no one either. Another error page's holds both.
+    #[tokio::test]
+    async fn the_offline_pages_request_has_no_credentials() {
+        async fn page(
+            _: Failure,
+            req: Req,
+            headers: http::HeaderMap,
+            _: super::super::cache::DropsSignal,
+            viewer: Option<Caller<Viewer>>,
+        ) -> HtmlResult {
+            let viewer = viewer.map_or("no one", |Caller(Viewer(name))| name);
+            let held = ["cookie", "authorization"].iter().filter(|name| headers.contains_key(**name)).count();
+            req.test_page("Not available", html! { <p>"viewer="{viewer}";held="{held}";"</p> })
+        }
+        let router = app().error_page(page, ()).router();
+        for (path, drawn) in [("/offline", "viewer=no one;held=0;"), ("/nope", "viewer=ann;held=2;")] {
+            let req = Request::get(path).header("accept", "text/html").header("cookie", "viewer=ann");
+            let req = req.header("authorization", "Bearer x").body(Body::empty()).unwrap();
+            let body = router.clone().oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+            assert!(std::str::from_utf8(&body).unwrap().contains(drawn), "{path}: {body:?}");
+        }
     }
 }
