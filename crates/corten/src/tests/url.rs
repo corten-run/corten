@@ -2711,6 +2711,7 @@ fn a_derived_link_leaves_a_reference_to_it_to_the_app() {
     assert_eq!(screen.with_href(str::to_owned), "/inventory");
     assert_eq!(crate::route::link(&Held::Link(&nav::Inventory)), "/inventory");
 }
+
 /// A form two routes share holds its link across an await, as a refused write does, and the
 /// handler's future stays `Send`.
 #[tokio::test]
