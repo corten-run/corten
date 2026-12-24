@@ -2182,6 +2182,21 @@ impl MatchedPath {
         MatchedPath { route: Arc::from(route), params: Ranges::Few(0, HeadRoute::NotHead, [(0, 0); 4]), path }
     }
 
+    /// This match with only the parameters of `prefix`, for a route written `written` that is
+    /// `prefix` or whole segments under it, their parameters by the same names; `None` for another
+    /// route. The first parameters are then the prefix's, in its order.
+    pub(crate) fn under(&self, prefix: &str, written: &str) -> Option<MatchedPath> {
+        if !crate::api::under(prefix.trim_end_matches('/'), written) {
+            return None;
+        }
+        let len = prefix.matches('{').count();
+        let params = match &self.params {
+            Ranges::Few(_, head, few) => Ranges::Few(len as u8, *head, *few),
+            Ranges::Many(head, _) => Ranges::Many(*head, self.ranges().get(..len)?.into()),
+        };
+        Some(MatchedPath { route: self.route.clone(), params, path: self.path.clone() })
+    }
+
     fn ranges(&self) -> &[(u32, u32)] {
         match &self.params {
             Ranges::Few(len, _, few) => &few[..*len as usize],

@@ -1347,7 +1347,7 @@ pub trait Route {
     /// fetch the URL: every link to the route follows it, wherever it is written.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/reports/suggested", prefetch = false)]
@@ -1391,7 +1391,7 @@ pub trait Route {
     /// fetches it, and its other steps are prefetched.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/export", prefetch = cheap)]
@@ -2727,7 +2727,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// whose variants each hold a route (an app's screens) derives it:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 /// #[derive(Route)] #[route("/pull-sheet/{id}")] struct PullSheet<'a> { id: &'a str, sort: Option<&'a str> }
@@ -2752,7 +2752,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Each variant holds one link; a unit variant has no URL:
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2764,7 +2764,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Nor is a variant that holds a link and more (the data belongs in the route):
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2807,7 +2807,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Text is not a link, so a `&str` is not a `&dyn Href`:
 ///
 /// ```compile_fail,E0277
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[component]
 /// fn Filter<'a>(action: &'a dyn Href) -> impl Render {
@@ -3926,6 +3926,121 @@ impl<R: FromUrl + ?Sized> std::ops::Deref for Params<R> {
 impl<R: FromUrl + ?Sized> std::ops::DerefMut for Params<R> {
     fn deref_mut(&mut self) -> &mut R::Params {
         &mut self.0
+    }
+}
+
+impl<R: Route + FromUrl + ?Sized> Params<R>
+where
+    R::Path: __private::ReadPath,
+{
+    /// The path parameters of `R`, read from a request for `R` or for any route under it, for an
+    /// [`crate::Identify`] whose caller depends on the address (a member of the team in
+    /// `/t/{team}`, on every page of the team):
+    ///
+    /// ```
+    /// use corten::{http::request::Parts, prelude::*};
+    ///
+    /// #[corten::routes(caller = Member)]
+    /// mod url {
+    ///     #[route("/t/{team}", get = home)]
+    ///     pub struct Team<'a> { pub team: &'a str }
+    ///
+    ///     #[route("/t/{team}/board/{id}", get = board)]
+    ///     pub struct Board<'a> { pub team: &'a str, pub id: u32 }
+    /// }
+    ///
+    /// #[derive(Clone, Hash)]
+    /// struct Member { team: String }
+    ///
+    /// impl<S: Sync> Identify<S> for Member {
+    ///     async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+    ///         let Params(at) = Params::<url::Team<'_>>::of(parts)?;
+    ///         // A real app asks its store whether the viewer is in this team.
+    ///         if at.team == "red" { Ok(Member { team: at.team }) } else { Err(Refused::not_found()) }
+    ///     }
+    /// }
+    ///
+    /// async fn home(Caller(member): Caller<Member>, _: Params<url::Team<'_>>) -> String {
+    ///     member.team
+    /// }
+    ///
+    /// async fn board(Caller(member): Caller<Member>, board: Params<url::Board<'_>>) -> String {
+    ///     format!("{} {}", member.team, board.id)
+    /// }
+    /// # let _ = App::new(url::router()).router();
+    /// ```
+    ///
+    /// The route matched must be written as `R` is, then nothing or more segments, with the same
+    /// parameter names: `/t/{team}/board/{id}` is under `/t/{team}`, `/team/{x}` and
+    /// `/t/{slug}/board` are not. The values are the matched path's, as the handler's own
+    /// [`Params`] reads them, whatever a middleware did to `parts.uri` since, so read the address
+    /// with this and not from there. `R`'s query fields are read as if none were sent: the query is
+    /// the matched route's.
+    ///
+    /// 1. On a route that is not under `R` it is a refusal no request can mend, the app's mistake:
+    ///    a 500 that `Option<Caller<T>>` answers too, with the reason in the log. So it is in a
+    ///    layer outside the app, which runs before a route is matched, for an `R` that needs a
+    ///    query field, and on a request whose [`Signal`](crate::Signal) an extractor or a
+    ///    middleware took out or replaced. In an app that another app's handler hands its request
+    ///    to, a layer reads the other app's address, and so does a middleware when no route of its
+    ///    own app is matched: read it there only for an app that is not served that way.
+    /// 2. A value that is not its parameter's type (`/orgs/seven` for a `u32`) names nothing, so
+    ///    it is [`Refused::not_found`](crate::Refused::not_found), as a value that names no record
+    ///    is. A handler whose own `Params` comes before its `Caller` answers its 400 first.
+    /// 3. With no route matched (an unknown URL, which a middleware sees too) it is
+    ///    `Refused::not_found` as well. The error page's request has no matched route either: its
+    ///    `Option<Caller<T>>` is the caller the handler or a middleware found, and `None` when
+    ///    neither looked.
+    ///
+    /// A route with no parameters has none to read:
+    ///
+    /// ```compile_fail,E0599
+    /// use corten::{http::request::Parts, prelude::*};
+    ///
+    /// #[derive(Route)]
+    /// #[route("/teams")]
+    /// struct Teams;
+    ///
+    /// fn read(parts: &Parts) {
+    ///     let _ = Params::<Teams>::of(parts);
+    /// }
+    /// ```
+    pub fn of(parts: &http::request::Parts) -> Result<Self, crate::Refused> {
+        let signal = parts.extensions.get::<crate::Signal>();
+        let Some(matched) = parts.extensions.get::<crate::router::MatchedPath>() else {
+            return Err(match signal {
+                Some(_) => crate::Refused::not_found(),
+                None => crate::Refused::misplaced(format!(
+                    "Params::of reads the parameters of {:?} from the route the app matched, and this request has none: it was read in a layer outside the app",
+                    R::WRITTEN
+                )),
+            });
+        };
+        // Without it a lookup is kept with the request, which another app may be handed next, and
+        // the route is not known as the app writes it.
+        let Some(shared) = signal.and_then(crate::Signal::shared) else {
+            return Err(crate::Refused::misplaced(format!(
+                "Params::of reads the parameters of {:?} from a request that has its app's Signal, and this one's is gone: an extractor or a middleware took it out or replaced it, or the route's handler runs outside the app's stages",
+                R::WRITTEN
+            )));
+        };
+        // As the app writes it: the router matches a route without the text after its parameters.
+        let route =
+            shared.text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
+        let Some(own) = matched.under(R::WRITTEN, route) else {
+            return Err(crate::Refused::misplaced(format!(
+                "Params::of reads the parameters of {:?} on the route {route:?}, which is not under it: a caller found by an address is for the routes that start with it",
+                R::WRITTEN
+            )));
+        };
+        let path = <R::Path as __private::ReadPath>::from_match(&own).map_err(|_| crate::Refused::not_found())?;
+        R::__read(path, "").map(Params).map_err(|error| match error.is_in_path() {
+            true => crate::Refused::not_found(),
+            false => crate::Refused::misplaced(format!(
+                "Params::of reads the path of {:?} and not a query, which it needs: {error}",
+                R::WRITTEN
+            )),
+        })
     }
 }
 

@@ -2578,11 +2578,28 @@ rules something out.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
-    refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
-    to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. The first
-    value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
-    second value moves both into a list. A 401 from
+    refuses (sign in, 401, 403, 404, 429, 503), and a routes module's `caller = T` holds every
+    handler in it to that at compile time, so a route added later is covered. The lookup runs only
+    when a handler or middleware reads it, once per request, and reading it makes the answer
+    private. A caller may depend on a part of the address that every route of a module starts with
+    (a member of the team in `/t/{team}`): its `Identify` reads that part with
+    `Params::<R>::of(parts)`, `R` being any route struct with that path. It is compared with the
+    matched route's path as both are written, by whole segments and parameter names, and its values
+    are those the router matched, so it never reads another parameter's value or a URL a middleware
+    rewrote. A route not under `R` is a logged 500, the app's mistake, and so are an `R` with a
+    required query field, since only the path is read, and a request whose `Signal` the app took
+    out: a lookup would then be kept with the request, which a handler may hand to another app at
+    another address. A value that does not parse is a 404, as one that names no record is.
+    `Refused::not_found` is that 404: the answer `Error::not_found` is, so a lookup can refuse a
+    private team as it refuses a missing one. What is left of a refusal in it (it is never shared,
+    whatever a middleware says for a shared cache, and its page has the key of a refused caller) is
+    the same for both. Not chosen: a parameter in an area's prefix, which would make an area one per
+    team where its stylesheet, policy and deadline are one for all; the prefix as a type on
+    `Identify`, checked against every route of a module, which every caller type would name to serve
+    the few that read an address, and which would not see a middleware's or an unlisted route's read;
+    and a 400 for a value that does not parse, which would tell a team's name from what cannot be
+    one. The first value a request keeps on its `Signal` is inline (in practice, a route's one
+    caller lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
@@ -2674,7 +2691,9 @@ rules something out.
     handler reads anyway); bet (a challenge's realm and error code are literals, or configuration
     an app builds one `Challenge` from at startup, so checking them when a challenge is made finds
     a mistake in the first test that refuses a request or when the app starts, and a value from a
-    store or a request is the app's to clean); platform (RFC 9110 15.5.2: a 401 MUST send
+    store or a request is the app's to clean); bet (a caller read on a route outside its address is
+    a 500 on every request to it, so the first test of that route finds it, and a check at compile
+    time is not worth a second thing to declare); platform (RFC 9110 15.5.2: a 401 MUST send
     `WWW-Authenticate`; RFC 6750 (3) for Bearer's parameters and (2.1) for the credentials
     `caller::bearer` reads, with the scheme in any case (RFC 9110 11.1) and one `Authorization`
     line (RFC 9110 5.3); RFC 7617 (2) for Basic's realm;
@@ -2692,14 +2711,22 @@ rules something out.
     the bet above).
 
     Revisit when: an app needs an access rule a type cannot name and a handler cannot check
-    without repeating it in every handler of a module; or a way to give the `App` a route is
-    found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
+    without repeating it in every handler of a module (a rule on the address the module's routes
+    share was one, which
+    [#3633 A caller cannot read its route's address through a type, and a refusal cannot say "not found"](https://github.com/corten-run/corten/issues/3633)
+    reported and `Params::of` answers); or a caller on a route outside its address reaches
+    production, which a check at startup or compile time would then stop; or a way to give the `App`
+    a route is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
     two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer
     credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
     `caller::bearer` answers alike.
 
-    Last checked: 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
+    Last checked: 2026-12-23, the tests of the address read and the refused 404
+    (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
+    `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
+    with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`
+    concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
     callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
     that hold `caller = T`
@@ -16442,6 +16469,13 @@ rules something out.
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
     (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint;
     a route with a `get` and a write (a form's page and its submit) makes its tool of the write.
+    Beside one write or several, `tool(get) = "name"` makes the `get` a tool as well, and
+    `from_route` adds both. This Choice was reopened for it: a REST collection's `GET` and `POST`
+    share a path, so an app wrote its reads again as closures
+    ([#3632 A route with a read and a write cannot offer its read as an MCP tool](https://github.com/corten-run/corten/issues/3632)).
+    The read's tool is the one a `GET`-only route has: the whole query, no body, and `data = T` or
+    `tool_output(get) = T` for its output. `tool_description(get) = ".."` describes it where the
+    route's doc comment describes the write.
     A write's tool is marked `idempotentHint` by the rule `Tools::tool` follows: when its input
     requires a `SubmitKey`, or when the route says `tool(idempotent) = "name"`, a write a repeated
     call leaves as one would. The input is the route's path and query parameters (a
@@ -16465,8 +16499,9 @@ rules something out.
     applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
     tool: a handler for another method that reads its body another way, a path or query
     parameter with a body field's wire name (its serde rename), a handler whose data is not the
-    named output, an `unstaged` route, another method, two writes on one route, and a route
-    generic over a type. A call writes the arguments into the route's URL and body, refusing as
+    named output, an `unstaged` route, another method, `tool` on a route with two writes,
+    `tool(get)` on a route with no `get` or with nothing else, one name for a route's two tools,
+    and a route generic over a type. A call writes the arguments into the route's URL and body, refusing as
     invalid one the input does not have, a missing one and an object where the URL takes text,
     and is sent through the app's own routes, which the router gives an endpoint with a route tool
     as it is made (`Dispatch::bind_route_tools` and `Reentry` in `crates/corten/src/router.rs`): a
@@ -16658,7 +16693,8 @@ rules something out.
     that 401, which names what the endpoint asks in general, not what the refused call lacks;
     requiring `tool(idempotent)` of every write, which marked one that a retry
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
-    needs); letting the route's deadline stage tell the MCP request's connection its deadline,
+    needs); `tool(post) = ".."`, a second way to write `tool = ".."`; letting the route's deadline
+    stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; splicing a
     route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
@@ -16808,7 +16844,9 @@ rules something out.
     loop inserts and of an app with a layer; 2026-12-21, the
     counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
-    `fef01d5a32`.
+    `fef01d5a32`; 2026-12-23, at `366721c008`, `tool(get)`: `collection_routes` and its tests in
+    `crates/corten/src/agent.rs`, and what the build refuses in `crates/corten/tests/handler_message.rs`
+    (`a_read_tool_that_cannot_be_one_says_why`).
 
 96. <a id="choice-patch-address"></a>**A patch never changes the address; the app does, from the part the patch draws.**
     A GET `data-patch` filter whose part is the page at another address puts that address in the
@@ -17210,9 +17248,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `[package.metadata.corten] scripts = "ui"`, so an app's own components never collide with
     them. Two of an app's own scripts with one file name are a startup error that names both.
 11. <a id="limit-caller-types"></a>A route's type says who may use it ([Choice 27](#choice-caller-types)), not which record:
-    a check that depends on the record (the author, the organization) stays in its handler, a
-    check the compiler does not see. That an area's or an API's routes are under its prefix is
-    checked when a routes module that holds the prefix's struct expands, `cargo check` included;
+    a check that depends on the record (the author) stays in its handler, a check the compiler does
+    not see. A caller may depend on a record the address names for every route of a module (a team,
+    an organization), read with `Params::of`; that the routes it is used on have that address is
+    checked when a request reads it, a 500, and not by the compiler. That an area's or an API's
+    routes are under its prefix is checked when a routes module that holds the prefix's struct expands, `cargo check` included;
     a route given to `Area::route` or `Api::route` by hand, or by a routes module whose prefix's
     struct is in another module, is checked by a `const` assertion in a generic method, which
     the compiler evaluates only when it generates the code that calls that method. So is a route

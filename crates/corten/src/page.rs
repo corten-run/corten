@@ -1326,8 +1326,9 @@ pub(crate) fn is_current_for_tests(path: &str, href: &str, section: bool) -> boo
 /// each variant without `_` does not compile when Corten adds one, so it cannot miss it.
 #[derive(Clone, Debug)]
 pub enum Failure {
-    /// Nothing is at this URL (404): no route has it, or its handler returned
-    /// `Error::not_found()` (the error is logged).
+    /// Nothing is at this URL (404): no route has it, its handler returned `Error::not_found()`
+    /// (the error is logged), or what it names is not for this caller to know of
+    /// ([`crate::Refused::not_found`]).
     NotFound,
     /// A route has this URL but not this method, which the app implements: another route has a
     /// handler for it, a route takes every method (`any`, a relay), or it is `GET`, `HEAD` or
@@ -1347,7 +1348,8 @@ pub enum Failure {
     /// The handler needs a [`crate::Caller`] the request does not have, or one who may not do
     /// this, and there is nowhere to sign in: 401 or 403, or 429 for a client with too many failed
     /// attempts ([`crate::Refused`]); or a middleware turned the request away with a `Refused`
-    /// (a rate limit's 429), or the handler did (`Err(Refused::forbidden())?`).
+    /// (a rate limit's 429), or the handler did (`Err(Refused::forbidden())?`). A 404 is
+    /// [`Failure::NotFound`].
     Refused { status: StatusCode },
     /// Who is asking could not be found out now ([`crate::Refused::unavailable`]: the session
     /// store is down), so the request was neither let through nor sent to sign in (503), by an
@@ -1922,6 +1924,9 @@ pub(crate) struct Shared {
     /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
     /// apart from the stages, so it finds its route's deadline here and in `scopes`.
     pub untimed: Box<[String]>,
+    /// The routes with text after a parameter (`/feeds/{name}.xml`), whose
+    /// [`crate::middleware::MatchedPath`] is without it: [`crate::Params::of`] compares them as written.
+    pub text_after: Box<[&'static str]>,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2195,6 +2200,7 @@ impl Shared {
             layout_reads: Box::default(),
             kept: None,
             untimed: Box::default(),
+            text_after: Box::default(),
         }
     }
 }
@@ -5107,6 +5113,8 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     let failure = match cause {
         Some(Cause::Panicked) => Failure::Panicked { detail },
         Some(Cause::TimedOut) => Failure::TimedOut,
+        // `Refused::not_found`: what it hides is answered as what is not there.
+        Some(Cause::Refused) if status == StatusCode::NOT_FOUND => Failure::NotFound,
         Some(Cause::Refused) => Failure::Refused { status },
         Some(Cause::Unidentified) => Failure::Unidentified { detail },
         Some(Cause::UnknownMethod) => Failure::UnknownMethod,
@@ -5917,7 +5925,7 @@ impl ReadAgain {
     }
 
     /// A part the page draws waiting for a read of its own (a slow one), read at once from `route`,
-    /// the page's own route, once the page is on the screen. The tag goes in the element drawn
+    /// usually the page's own, once the page is on the screen. The tag goes in the element drawn
     /// waiting, whose id the patch replaces, so the tag and its part leave and arrive together:
     /// `<p id={PicksId}>"Finding picks..." {ReadAgain::now(url::Home::default())}</p>`. The
     /// runtime fetches `route` as [`ReadAgain::from`] does (`corten: action`), whether the tab
