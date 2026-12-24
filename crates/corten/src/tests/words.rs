@@ -1051,3 +1051,73 @@ async fn a_named_write_takes_the_planned_write() {
         assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, planned, "{path}: planned");
     }
 }
+
+/// Handlers and types named as the code the macro writes might name its own: the check and the
+/// registration of a route mean the app's handler by them.
+mod words_named {
+    use super::*;
+
+    /// A state that would serve as a handler too, one that reads the body.
+    type Taker = fn(String) -> std::future::Ready<String>;
+
+    #[crate::routes(state = Taker)]
+    mod plain {
+        #[route("/state", post = state, without(deadline, error_pages))]
+        pub struct AtState;
+
+        #[route("/routes", get = routes)]
+        pub struct AtRoutes;
+    }
+
+    #[crate::routes(api = NamedApi, state = Taker)]
+    mod api {
+        #[route("/api")]
+        pub struct NamedApi;
+
+        #[route("/api/state", post = state, without(deadline))]
+        pub struct AtState;
+
+        #[route("/api/routes", get = routes)]
+        pub struct AtRoutes;
+    }
+
+    /// A state, an area and a handler whose types have one letter.
+    #[crate::routes(area = S, state = P)]
+    mod letters {
+        #[route("/s", get = P::answer)]
+        pub struct S;
+    }
+
+    #[derive(Clone)]
+    struct P;
+
+    impl P {
+        async fn answer(crate::extract::State(_): crate::extract::State<P>) -> &'static str {
+            "P::answer"
+        }
+    }
+
+    async fn state(_: http::HeaderMap) -> &'static str {
+        "the function"
+    }
+
+    async fn routes() -> &'static str {
+        "the routes"
+    }
+
+    #[tokio::test]
+    async fn a_handler_is_the_one_its_route_names_and_no_name_of_the_macros() {
+        let taker: Taker = |body| std::future::ready(format!("the state read {body}"));
+        let router = App::new(plain::router(taker)).area(|area| letters::area(area, P)).api(|api| api::api(api, taker)).router();
+        for (method, path, answer) in [
+            ("POST", "/state", "the function"),
+            ("POST", "/api/state", "the function"),
+            ("GET", "/routes", "the routes"),
+            ("GET", "/api/routes", "the routes"),
+            ("GET", "/s", "P::answer"),
+        ] {
+            let (status, _, body) = words_send(&router, method, path, &[], if method == "POST" { "a body" } else { "" }).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, answer), "{method} {path}");
+        }
+    }
+}

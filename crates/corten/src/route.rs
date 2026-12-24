@@ -4354,7 +4354,9 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
 
     /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked each of
     /// the route's handlers against those words (`__private::without`): the stages the route
-    /// goes without, a bit each ([`crate::stage`]). Not a public API.
+    /// goes without, a bit each ([`crate::stage`]). It checks nothing itself: the handlers' types
+    /// are gone from the methods, so a call written by hand has only what startup refuses. Not a
+    /// public API.
     #[doc(hidden)]
     pub fn __without(mut self, words: u8) -> Self {
         self.0.words = crate::stage::Words::of(words);
@@ -5989,13 +5991,52 @@ pub mod __private {
     ///     fn into_handler(self) -> Self::Handler { || ready("hello") }
     /// }
     /// ```
+    ///
+    /// So must its declared arguments, which a route's checks read (`without(..)`, `unstaged`, a
+    /// module's `caller`). One that says what its handler takes is a handler:
+    ///
+    /// ```
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = (Signal,);
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
+    ///
+    /// And one that leaves an argument out is not:
+    ///
+    /// ```compile_fail,E0271
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = ();
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
         note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
     )]
     pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
-        type Handler: Handler<T, S, Output = Self::Out>;
+        type Handler: Handler<T, S, Output = Self::Out> + crate::answer::Signature<T, Args = Self::Args>;
         fn into_handler(self) -> Self::Handler;
     }
 
