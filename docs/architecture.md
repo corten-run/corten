@@ -143,7 +143,7 @@ with a test that drives an example through it (surface rule 6, below).
    before the handler runs. A tool takes the caller as a route's handler does, a `Caller<T>` found
    by the app's `Identify` with the routes' state, once for every request to the endpoint and
    before its body is read; the refusal is the `Refused` a route answers (401 with the app's
-   challenge, 403, 429, 503), in JSON-RPC's envelope. `InsufficientScope` is HTTP 403 with
+   challenge, 403, 404, 429, 503), in JSON-RPC's envelope. `InsufficientScope` is HTTP 403 with
    `error="insufficient_scope"`, and `Forbidden` and `Invalid` are tool results with `isError`.
    `Tools::authorization` names the authorization server: Corten serves the endpoint's RFC 9728
    metadata next to it and names it in every 401.
