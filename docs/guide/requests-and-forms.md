@@ -2806,9 +2806,16 @@ async fn delete(req: Req, Params(at): Params<url::Delete>) -> HtmlResult {
     req.redirect_with_notice(&url::Batches, format_args!("Batch {} deleted.", at.id))
 }
 
-// In the layout, where the app says what an action did:
+// In the layout, where the app says what an action did. A line of the app's own, `page` so that the
+// next link empties it, with a `#[derive(Id)]` id:
+<p page id={NoticeId} role="status">{req.notice()}</p>
+// Or corten-ui's toaster:
 <Toaster close="Dismiss" seconds={5} toast={Toast { message: req.notice(), failed: false }} failed="That did not go through, and may not have been saved. Check and try again." />
 ```
+
+Draw that line on every page, empty when there is no notice: an element more beside `<main>`, or beside
+one around it, makes the page after the write load in full, and that load does not draw the notice
+(below). Draw the `Notice` itself, not its `as_str()`, which does not count as drawn.
 
 The text rides in a cookie (`__Host-corten-notice`, `HttpOnly`, a minute) for the path it
 redirected to (its escapes decoded, so `a%20b` and `a b` are one page); another page neither shows
@@ -2820,14 +2827,14 @@ it. It is for a page of the app: a route, a place on one, a checked `Local` or a
 `#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the
-layout holds is not drawn there; the navigation a write's redirect starts is the exception, which
-fetches the whole page and draws again what changed around `<main>` (the [views
-guide](views.md)), a notice the layout holds included. When the page did not render the notice,
-its answer hands it to the runtime, which dispatches `corten:notice` on the document
+layout holds is not drawn there, unless its element is marked `page`. The navigation a write's
+redirect starts fetches the whole page instead and draws again what changed around `<main>` (the
+[views guide](views.md)), a notice the layout holds included. When the page did not render the
+notice, its answer hands it to the runtime, which dispatches `corten:notice` on the document
 (`detail.message`) once the page is swapped in, and it bubbles; corten-ui's `Toaster` shows it, and
-a component's markup hears it with `on:document:corten:notice={..}`. A page that
-renders it itself (a status line in the form it sent the user back to) is not sent it twice. When
-the navigation has to load the page in full instead (its layout changed), the runtime keeps the
+a component's markup hears it with `on:document:corten:notice={..}`. A page that renders it itself
+(the `page` line above, a status line in the form it sent the user back to) is not sent it twice.
+When the navigation has to load the page in full instead (its layout changed), the runtime keeps the
 notice for that load in session storage and dispatches the event once the page's modules have
 connected; the page loaded then does not draw it, since the fetch before it read it, so a page
 whose status line would have said it shows it through `corten:notice` alone.
