@@ -2806,9 +2806,17 @@ async fn delete(req: Req, Params(at): Params<url::Delete>) -> HtmlResult {
     req.redirect_with_notice(&url::Batches, format_args!("Batch {} deleted.", at.id))
 }
 
-// In the layout, where the app says what an action did:
+// In the layout, where the app says what an action did. A line of the app's own:
+<p role="status">{req.notice()}</p>
+// Or corten-ui's toaster:
 <Toaster close="Dismiss" seconds={5} toast={Toast { message: req.notice(), failed: false }} failed="That did not go through, and may not have been saved. Check and try again." />
 ```
+
+In the layout, draw the element on every page, empty when there is no notice (`:empty` in the
+stylesheet hides it). One drawn only when there is a notice (`if let Some(notice) = req.notice()`)
+is an element more around `<main>`, so the page after the write loads in full, and that load does not
+draw the notice (below). Inside `<main>` either works. Draw the `Notice` itself, not its `as_str()`,
+which does not count as drawn.
 
 The text rides in a cookie (`__Host-corten-notice`, `HttpOnly`, a minute) for the path it
 redirected to (its escapes decoded, so `a%20b` and `a b` are one page); another page neither shows

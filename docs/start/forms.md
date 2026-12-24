@@ -63,7 +63,7 @@ async fn list(req: Req, State(shelf): State<Shelf>, Params(at): Params<url::Home
     found.retain(|(_, book)| {
         book.title.contains(title) && filter.status.is_none_or(|status| status == book.status)
     });
-    let notice = req.notice(); // the text a redirect came with
+    let notice = req.notice(); // what `redirect_with_notice` below said: a `Notice`, drawn as it is
     req.page(html! {
         <Layout req={&req} title="Books">
             if let Some(notice) = notice { <p role="status">{notice}</p> }
