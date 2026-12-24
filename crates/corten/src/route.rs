@@ -1347,7 +1347,7 @@ pub trait Route {
     /// fetch the URL: every link to the route follows it, wherever it is written.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/reports/suggested", prefetch = false)]
@@ -1391,7 +1391,7 @@ pub trait Route {
     /// fetches it, and its other steps are prefetched.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/export", prefetch = cheap)]
@@ -2040,6 +2040,27 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 /// #[corten::routes]
 /// mod url {
 ///     #[route("/pricing", get = pricing, post(réserver) = hold)]
+///     pub struct Pricing;
+/// }
+///
+/// async fn pricing(req: Req) -> HtmlResult {
+///     req.page(html! { <html><head><title>"Pricing"</title><Corten /></head><body><main></main></body></html> })
+/// }
+///
+/// async fn hold(req: Req) -> HtmlResult {
+///     req.redirect(&url::Pricing)
+/// }
+/// # fn main() { let _ = url::router(); }
+/// ```
+///
+/// Nor is it a Rust keyword, since the address is a method of that name:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/pricing", get = pricing, post(move) = hold)]
 ///     pub struct Pricing;
 /// }
 ///
@@ -2706,7 +2727,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// whose variants each hold a route (an app's screens) derives it:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 /// #[derive(Route)] #[route("/pull-sheet/{id}")] struct PullSheet<'a> { id: &'a str, sort: Option<&'a str> }
@@ -2731,7 +2752,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Each variant holds one link; a unit variant has no URL:
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2743,7 +2764,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Nor is a variant that holds a link and more (the data belongs in the route):
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2758,7 +2779,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// what the page's data holds, apart from the function's:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/pull-sheet")] struct PullSheet<'a> { sort: Option<&'a str> }
 ///
@@ -2786,7 +2807,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Text is not a link, so a `&str` is not a `&dyn Href`:
 ///
 /// ```compile_fail,E0277
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[component]
 /// fn Filter<'a>(action: &'a dyn Href) -> impl Render {
@@ -5264,6 +5285,15 @@ pub mod __private {
     /// A route with a `post` (or `any`) handler in a module that requires no caller: one a
     /// browser can post a report to (`Policy::report_to`).
     pub trait Posts {}
+
+    /// A route that serves its API's OpenAPI document (`openapi = ApiDoc` on its module), which
+    /// another module of the API may add its operations to.
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` does not serve an OpenAPI document",
+        label = "openapi names the route that serves the API's document",
+        note = "the module that declares it says so: #[corten::routes(api = ApiRoot, openapi = ApiDoc)], and the API's other modules name it by its path, openapi = crate::api::ApiDoc"
+    )]
+    pub trait ServesDocument {}
 
     /// A route that says `patches`, whose `get` handler [`patches`] checked: what
     /// [`super::PatchRoute`] is made of.

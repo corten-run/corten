@@ -73,6 +73,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
+| `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -377,6 +380,14 @@ controls for connection turnover without a protocol switch. Each adds one answer
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
 
+The three `error-page` cases count a page route's failure and the small error page the app draws in
+its place, in an app with one middleware. They differ in what the failure says of caching, which
+the page keeps: nothing, `private` in its own `Cache-Control`, or the mark another Corten app put
+on one visitor's failure. The last counts both apps' work. A middleware relays it because an app
+that relays in a route's handler takes the visitor the other app read for one its own route read,
+and marks the page itself. All three answers have the same status, body and `Cache-Control`, so a
+check of the answer does not show which way it was made.
+
 The eight head turnover cases also count accepting the connection and closing it. The client
 reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
 bytes are left for the server to discard. Each case adds one answer capture, three
@@ -488,7 +499,11 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
 
-Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
+Compiling the probe does not mean an older commit can answer every case. A commit whose routes
+cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
+configuration: a pull request's comparison has no figure for its three cases there, and a release
+comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
+as it was before those cases. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -698,7 +713,7 @@ unexplained difference fails. Other cases must give the same complete answer wit
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. A page that reads
-its `Caller` has a key of its own, checked against its own document. It reports
+its `Caller`, and an error page, has a key of its own, checked against its own document. It reports
 those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
 the build sent beyond the kit's own zstd of the same document, and the frame's
@@ -737,13 +752,19 @@ it does not measure latency or the quiet bound's cost in isolation.
 
 The idle feed uses a real [subscription](../../docs/guide/live-data.md#rows-feeds) at the
 current cursor of an empty feed. There is no replay or publisher. Only the native connection
-has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v1`), the client
+has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v2`), the client
 waits for the accepted socket's first read to return would-block before sending the request.
 It reads the entire opening chunk before sending FIN. At both boundaries, after the missed
-read and after the successful write, it waits through one ready reactor turn until the
-next blocking poll entry. The serving thread's syscall log must show both waits returning
-one event each, the whole request in one read, one write, then EOF and close on that socket
-before the next accept. The answer-only capture checks the wire without the reactor waits.
+read and after the successful write, it waits through the ready reactor turns until the
+next blocking poll entry. If the serving thread writes the eight-byte eventfd wake after
+reading the request, the log must show two post-write turns. A coalesced wake may omit
+that write and has one post-write turn instead. The first counted connection selects the
+choice, and every connection in the window must show the same choice. The whole request
+must still be read in one read, followed by one write, EOF and close on that socket before
+the next accept, and nothing else may be written before it. The process writes its signal pipe
+and log only after the last close, when it is told to stop. The answer-only capture checks the
+wire without the reactor waits. The wake and its extra turn are the serving thread's work, so
+they are in the count. The two choices can be compared because the request, the answer and the order on the socket are the same in both.
 An extra event, a keep-alive comment, a chunk terminator or a reset is not the expected answer.
 
 The handler checks that no previous reader or guard remains. In each warm and counted
@@ -800,11 +821,16 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v6`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
-finishes its first ready turn and waits again. It holds the body byte through the same two
-waits after the interim write. After the byte is read, the next blocking poll releases the reset.
+finishes its first ready turn and waits again. After the interim write, the trace may either
+show the eight-byte eventfd wake followed by two ready turns, or the coalesced `sendto`
+followed by one ready turn. The first counted connection selects the choice and every
+connection in the window must match it. The driver releases the body byte at the selected
+turn's poll entry, which makes that turn observe the byte rather than waiting for another
+reactor turn.
+After the byte is read, the next blocking poll releases the reset.
 Each intervening poll must return one ready event. Between connections, the trace must
 show a close, a blocking poll and its one-event result before the next accept, without
 an extra poll. The kit records byte offsets immediately before and after **both** dump
@@ -818,8 +844,8 @@ After the last close, no ready result is allowed through the counted dump's end.
 The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
 From the first accept entry through the counted dump it checks every serving-thread
 entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
-That includes the monotonic clock reads around each turn, the 8-byte wake write before
-the interim send, the failed write-side shutdown after reset, epoll removal and close.
+That includes the monotonic clock reads around each turn, the optional 8-byte wake write
+before the interim send, the failed write-side shutdown after reset, epoll removal and close.
 One coarse-clock read can occur between the listener's would-block and the first socket
 read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
 reactor call, an unknown trace form, or an unmatched completion refuses the count.

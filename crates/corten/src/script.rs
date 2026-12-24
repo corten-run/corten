@@ -2073,6 +2073,9 @@ pub struct Field {
 /// # }
 /// ```
 ///
+/// A `bool` is the word `true` or `false` in a `value`, on any element, as `html!` writes it there,
+/// and a boolean in the view. In every other attribute it is the attribute, there or not.
+///
 /// A number property is a JavaScript number in the page, so debug builds stop a value past 2^53
 /// (`Order { id: u64::MAX }` panics), as they do for a handler's number argument:
 ///

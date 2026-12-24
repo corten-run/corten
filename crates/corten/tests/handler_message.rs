@@ -20,6 +20,8 @@
 //!    a message that says which (#1399).
 //! 9. `FromJson` names the conflicting serde attributes, or tells how to write a malformed
 //!    conversion attribute.
+//! 10. `tool(get)` where it can name no tool, or twice, or as the route's other tool, and a word
+//!     `tool(..)` does not take, are each refused at the word with a message that says why (#3632).
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -325,6 +327,83 @@ fn data_where_no_get_handler_can_answer_it_says_why() {
         assert!(!ok, "{route} compiled");
         assert!(stderr.contains(said), "the reason for {route}: {stderr}");
     }
+}
+
+/// `tool(get)` where it cannot name a tool, each refused with its own reason at the word that is
+/// wrong (`^` before it here), which `compile_fail` doctests cannot tell apart (#3632). Every case is
+/// a module of one app, since the macro reports each module's own error.
+#[test]
+fn a_read_tool_that_cannot_be_one_says_why() {
+    let both = "get = read, post = write";
+    let words = "tool(..) takes one word: get, for the tool of a get beside a write (always idempotent), or idempotent, for a write that a repeated call leaves as one call would; a write's tool is otherwise tool = \"name\"";
+    let cases = [
+        (
+            "post = write, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "tool(get) names the tool of the route's get, and this route has no get: a write's tool is tool = \"name\"",
+        ),
+        (
+            "get = read, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "this get has no post, put, patch or delete beside it, so its tool is tool = \"name\": tool(get) is for a get beside a write",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output = Read, ^tool(get) = \"a\", tool_output(get) = Read"),
+            "tool(get) and tool are both named \"a\": give each tool its own name",
+        ),
+        (
+            format!("{both}, tool(get) = \"a\", ^tool(get) = \"b\", tool_output(get) = Read"),
+            "tool(get) is named twice",
+        ),
+        (format!("{both}, tool(get, ^idempotent) = \"a\", tool_output(get) = Read"), words),
+        (format!("{both}, tool(^post) = \"a\", tool_output = Read"), words),
+        (format!("{both}, tool(get) = ^a, tool_output(get) = Read"), "tool(get)'s name is a string: tool(get) = \"items.get\""),
+        (
+            format!("{both}, ^tool(get) = \"a\", tool_output = Read"),
+            "a get route tool names its output: data = T, or tool_output(get) = T",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output = Read, tool_output(get) = ^Read"),
+            "tool_output(get) belongs to a route with tool(get) = \"name\"",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output(^post) = Read"),
+            "tool_output(..) takes only get, for the tool that tool(get) names; the route's own is tool_output = ..",
+        ),
+        (
+            "get = read, unstaged, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
+        ),
+        (
+            "get = read, post = write, put = write, ^tool = \"a\", tool_output = Read".to_owned(),
+            "a route tool calls one handler, and this route has several writes: split it. Beside several writes only a get is a tool, tool(get) = \"name\"",
+        ),
+    ];
+    let mut main = String::from("fn main() {}\n");
+    let mut expected = Vec::new();
+    for (at, (route, said)) in cases.iter().enumerate() {
+        main.push_str(&format!("#[corten::routes]\nmod case_{at} {{\n"));
+        let line = format!("    #[route(\"/{at}\", {route})]");
+        let column = line.find('^').expect("the word an error points at") + 1;
+        expected.push((route, format!("error: {said}"), format!("--> src/main.rs:{}:{column}", main.lines().count() + 1)));
+        main.push_str(&format!("{}\n    pub struct Case;\n}}\n", line.replace('^', "")));
+    }
+    let (ok, stderr) = build_main_with("tool-get-message", &main, &["agent"]);
+    assert!(!ok, "tools that cannot be compiled");
+    let lines: Vec<String> = stderr.lines().map(|line| line.trim_start().replace('\\', "/")).collect();
+    for (route, said, place) in &expected {
+        assert!(lines.windows(2).any(|pair| pair[0] == *said && pair[1] == *place), "{route}: {said} {place}: {stderr}");
+    }
+
+    // The read's output is held to the `get`'s answer, whatever the write's is.
+    let app = |output: &str| {
+        format!(
+            "use corten::prelude::*;\n\n#[derive(ToJson)]\npub struct Found {{ n: u32 }}\n#[derive(ToJson)]\npub struct Made {{ n: u32 }}\n\nasync fn read() -> JsonResult<Found> {{\n    Ok(Json(Found {{ n: 1 }}))\n}}\nasync fn write() -> JsonResult<Made> {{\n    Ok(Json(Made {{ n: 1 }}))\n}}\n\n#[corten::routes]\nmod url {{\n    #[route(\"/\", get = read, post = write, tool(get) = \"find\", tool_output(get) = {output}, tool = \"make\", tool_output = Made)]\n    pub struct Home;\n}}\n\nfn main() {{\n    let _ = corten::agent::Tools::<()>::new(\"a\", \"1\").from_route::<url::Home>();\n}}\n"
+        )
+    };
+    let (ok, stderr) = build_main_with("tool-get-message", &app("Made"), &["agent"]);
+    assert!(!ok, "a read tool whose output is the write's compiled");
+    assert!(stderr.contains("a route tool whose output is `Made` cannot answer"), "Corten's message: {stderr}");
+    let (ok, stderr) = build_main_with("tool-get-message", &app("Found"), &["agent"]);
+    assert!(ok, "the same route with the read's own output: {stderr}");
 }
 
 #[test]

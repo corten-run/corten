@@ -282,7 +282,7 @@ or `PreviousNext` as `on:link`, which puts it on each link it draws:
 
 ```rust,ignore
 <PreviousNext label="Pages" previous_label="Previous" next_label="Next"
-    previous={before.as_ref().map(|r| r as &dyn corten::Href)} next={after.as_ref().map(|r| r as &dyn corten::Href)}
+    previous={before.as_ref().map(|r| r as &dyn Href)} next={after.as_ref().map(|r| r as &dyn Href)}
     on:link={ordered::link(target, [sorted(&SupplyId)], signal)} />
 ```
 
