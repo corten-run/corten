@@ -4162,14 +4162,12 @@ pub trait FromUrl {
     /// route-derived MCP tool's body may not also name, checked when the crate compiles. Written by
     /// the derive for a route that names a tool (`#[route(.., tool = "..")]`), empty for another.
     const __URL_KEYS: &'static [__private::Key] = &[];
-    /// Each of its own fields' doc comment, by the name its path or query reads it by, for a
-    /// route-derived MCP tool's input. Written for a route that names a tool, as `__URL_KEYS` is.
-    const __URL_DOCS: &'static [(&'static str, &'static str)] = &[];
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
-    /// Its parameters as an OpenAPI document describes them (`corten::openapi`): each path
-    /// parameter, query parameter and set's. Written by the derive.
+    /// Its parameters as an OpenAPI document describes them (`corten::openapi`), and as a
+    /// route-derived MCP tool's input takes them: each path parameter, query parameter and set's,
+    /// with its field's doc comment. Written by the derive.
     #[inline]
     fn __describe(_: &mut __private::Parameters) {}
 }
@@ -5507,21 +5505,32 @@ pub mod __private {
         serde_json::json!({ "type": "string" })
     }
 
+    /// A parameter with its field's doc comment as its description, unless it has none.
+    #[cfg(feature = "types")]
+    fn described(mut parameter: serde_json::Value, doc: &str) -> serde_json::Value {
+        let doc = doc.trim_ascii();
+        if !doc.is_empty() {
+            parameter["description"] = doc.into();
+        }
+        parameter
+    }
+
     impl Parameters {
-        /// `{name}` in the path.
+        /// `{name}` in the path, whose field's doc comment is `doc`.
         #[cfg_attr(not(feature = "types"), allow(unused_variables))]
-        pub fn path(&mut self, name: &'static str, schema: Schema) {
+        pub fn path(&mut self, name: &'static str, doc: &'static str, schema: Schema) {
             #[cfg(feature = "types")]
             {
                 let schema = (schema.0)(&mut self.generator);
-                self.list.push(serde_json::json!({ "name": name, "in": "path", "required": true, "schema": schema }));
+                let parameter = serde_json::json!({ "name": name, "in": "path", "required": true, "schema": schema });
+                self.list.push(described(parameter, doc));
             }
         }
 
-        /// `name=` in the query: `required` when a request without it is refused, a list as one
-        /// `name=` per item.
+        /// `name=` in the query, whose field's doc comment is `doc`: `required` when a request
+        /// without it is refused, a list as one `name=` per item.
         #[cfg_attr(not(feature = "types"), allow(unused_variables))]
-        pub fn query(&mut self, name: &'static str, required: bool, schema: Schema) {
+        pub fn query(&mut self, name: &'static str, required: bool, doc: &'static str, schema: Schema) {
             #[cfg(feature = "types")]
             {
                 if self.required_only && !required {
@@ -5532,7 +5541,7 @@ pub mod __private {
                 if required {
                     parameter["required"] = serde_json::Value::Bool(true);
                 }
-                self.list.push(parameter);
+                self.list.push(described(parameter, doc));
             }
         }
 

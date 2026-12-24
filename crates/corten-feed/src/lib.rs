@@ -41,10 +41,14 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
+    future::{poll_fn, Future},
     marker::PhantomData,
     pin::Pin,
-    sync::{Arc, LazyLock, Mutex, MutexGuard},
-    task::{Context, Poll},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    task::{Context, Poll, Waker},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -55,12 +59,16 @@ use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
 use serde::{de::DeserializeOwned, Deserialize};
-use tokio::sync::{
-    broadcast::{
-        self,
-        error::{RecvError, TryRecvError},
+use tokio::{
+    sync::{
+        broadcast::{
+            self,
+            error::{RecvError, TryRecvError},
+        },
+        futures::Notified,
+        Notify,
     },
-    watch,
+    time::{sleep_until, Instant, Sleep},
 };
 
 /// Patches kept for clients that reconnect or subscribe right after a snapshot...
@@ -81,8 +89,9 @@ const OPEN: &[u8] = b"retry: 1000\n\n";
 /// has not caught up yet; the stream waits for it instead of forcing a resync.
 pub const AHEAD: u64 = 1_024;
 
-/// Set by [`drain`]; every live stream in the process watches it.
-static DRAINING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+/// Set by [`drain`], which then wakes every live stream in the process through [`DRAIN`].
+static DRAINING: AtomicBool = AtomicBool::new(false);
+static DRAIN: Notify = Notify::const_new();
 
 /// Ends every live stream in this process and refuses new ones (they end at once). Call it when
 /// the server starts shutting down: open streams would otherwise keep their connections, and a
@@ -90,7 +99,8 @@ static DRAINING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel
 /// instance (or this one, after a restart) without a snapshot.
 pub fn drain() {
     tracing::info!(target: "corten::feed", "ending live streams for shutdown");
-    DRAINING.send_replace(true);
+    DRAINING.store(true, Ordering::Release);
+    DRAIN.notify_waiters();
 }
 
 /// A keyed set of rows with numbered patches. Cheap to clone; clones share the rows.
@@ -515,7 +525,7 @@ impl<T: Row> Feed<T> {
             }
             Err(reason) => (sync_frame(reason), last, true),
         };
-        let rest = stream::unfold(StreamState { rx, last, done, drain: DRAINING.subscribe() }, next_chunk);
+        let rest = stream::unfold(StreamState { rx, last, done, idle: None, drain: Drain::new() }, next_chunk);
         let chunks = stream::iter([first]).chain(rest).map(move |chunk| {
             let _held = &guard;
             chunk
@@ -641,40 +651,81 @@ impl Drop for Permit {
     }
 }
 
-/// One live stream's position: its receiver, the last seq sent, whether it has ended, and the
-/// process-wide drain signal.
+/// One live stream's position: its receiver, the last seq sent, whether it has ended, and what
+/// else can wake it. Those last as long as the stream, since making and dropping a timer or a
+/// drain waiter takes a lock that streams share, and doing it for every patch made them wait.
 struct StreamState {
     rx: broadcast::Receiver<Arc<Batch>>,
     last: u64,
     done: bool,
-    drain: watch::Receiver<bool>,
+    /// The keep-alive's timer, made at the first wait (it needs a runtime) and moved on by each.
+    idle: Option<Pin<Box<Sleep>>>,
+    drain: Drain,
+}
+
+/// A stream's place among those [`drain`] wakes.
+struct Drain {
+    told: Pin<Box<Notified<'static>>>,
+    /// Who `told` wakes. Polling it takes a lock every stream in the process shares, so it is
+    /// polled again only for a different task.
+    waker: Option<Waker>,
+}
+
+impl Drain {
+    fn new() -> Self {
+        Drain { told: Box::pin(DRAIN.notified()), waker: None }
+    }
+
+    /// Ready once the process is draining. A drain between the look at the flag and the return
+    /// wakes `told`, which hears every drain since it was made, so none is missed.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if DRAINING.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        if !self.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
+            let told = self.told.as_mut().poll(cx);
+            self.waker = Some(cx.waker().clone());
+            return told;
+        }
+        Poll::Pending
+    }
 }
 
 /// The next bytes for one live client: the next patch, plus any patches already waiting for it,
 /// so a client that fell behind catches up in one write. `None` ends the stream.
 async fn next_chunk(mut s: StreamState) -> Option<(Bytes, StreamState)> {
-    if s.done || *s.drain.borrow() {
+    if s.done || DRAINING.load(Ordering::Acquire) {
         return None;
     }
     let last = s.last;
     let first = loop {
+        let quiet = Instant::now() + KEEP_ALIVE;
+        let idle = match &mut s.idle {
+            Some(idle) => {
+                idle.as_mut().reset(quiet);
+                idle
+            }
+            none => none.insert(Box::pin(sleep_until(quiet))),
+        };
+        // In this order, so a patch that is ready goes before a comment that is due.
         let next = tokio::select! {
-            next = tokio::time::timeout(KEEP_ALIVE, s.rx.recv()) => next,
-            _ = s.drain.wait_for(|draining| *draining) => return None,
+            biased;
+            () = poll_fn(|cx| s.drain.poll(cx)) => return None,
+            next = s.rx.recv() => next,
+            () = idle => return Some((Bytes::from_static(b":\n\n"), s)),
         };
         match next {
-            Err(_) => return Some((Bytes::from_static(b":\n\n"), s)),
-            Ok(Ok(b)) if b.ends => {
+            Ok(b) if b.ends => {
                 s.done = true;
                 return Some((b.frame.clone(), s));
             }
-            Ok(Ok(b)) if b.seq <= last => continue,
-            Ok(Ok(b)) => break b,
-            Ok(Err(RecvError::Lagged(_))) => {
+            Ok(b) if b.seq <= last => continue,
+            Ok(b) => break b,
+            Err(RecvError::Lagged(_)) => {
                 s.done = true;
                 return Some((sync_frame(SyncReason::ReplayBackpressure), s));
             }
-            Ok(Err(RecvError::Closed)) => return None,
+            Err(RecvError::Closed) => return None,
         }
     };
     let mut last = first.seq;
@@ -850,6 +901,32 @@ mod tests {
 
     fn cursor(feed: &Feed<Item>, seq: u64) -> Since {
         Since(Some(Cursor::new(feed.inner.epoch.clone(), seq)))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_comment_follows_15_quiet_seconds() {
+        let feed = feed();
+        let mut body = feed.live(cursor(&feed, 0)).into_body();
+        let start = Instant::now();
+        let mut next = async || {
+            let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            (start.elapsed().as_secs(), String::from_utf8(frame.to_vec()).unwrap())
+        };
+        assert_eq!(next().await, (0, "retry: 1000\n\n".into()));
+        let ((at, patch), ()) = tokio::join!(next(), async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            feed.write(|tx| tx.get_mut("i1").unwrap().n = 10);
+        });
+        assert!(at == 10 && patch.contains("event: patch"), "{at} {patch}");
+        assert_eq!(next().await, (25, ":\n\n".into()), "15 seconds after the patch, not after the stream opened");
+        assert_eq!(next().await, (40, ":\n\n".into()));
+        // A patch that is ready when a comment falls due goes in its place.
+        assert!(tokio::time::timeout(Duration::ZERO, next()).await.is_err());
+        tokio::time::advance(KEEP_ALIVE).await;
+        feed.write(|tx| tx.get_mut("i1").unwrap().n = 11);
+        let (at, patch) = next().await;
+        assert!(at == 55 && patch.contains("event: patch"), "{at} {patch}");
+        assert_eq!(next().await, (70, ":\n\n".into()));
     }
 
     #[tokio::test]

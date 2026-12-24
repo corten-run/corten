@@ -536,8 +536,33 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
         concat!(
             r#"<div data-scope="exporting-parent"><label data-scope="field"><input data-ref="input" "#,
             r#"data-on='input:field.trim($t) change:shared.run($c/exporting-parent)'></label>"#,
-            r#"<output data-ref="exporting-parent/out" data-ref-value='1' data-key="result"></output>"#,
+            r#"<output data-ref="out" data-ref-value='1' data-key="result"></output>"#,
             r#"<button data-ref="button" data-on='click:exporting_parent.show(@out,$c)'></button></div>"#,
+        )
+    );
+}
+
+/// A child with a root and a ref of its own, named as the one its parent gives it.
+#[component(js)]
+fn OutChild(total: Ref<el::HTMLOutputElement>) -> impl Render {
+    let out = refs();
+    html! { <p><output ref={total}></output><output ref={out} on:click={js::clear(out)}></output></p> }
+}
+
+#[component(js)]
+fn OutOwner() -> impl Render {
+    let out: Ref<el::HTMLOutputElement> = refs();
+    html! { <div on:click={js::fill(out)}><OutChild total={out} /></div> }
+}
+
+#[test]
+fn a_typed_ref_given_to_a_child_keeps_its_owner_beside_the_childs_own() {
+    assert_eq!(
+        OutOwner {}.to_html(),
+        concat!(
+            r#"<div data-scope="out-owner" data-on='click:out_owner.fill(@out)'><p data-scope="out-child">"#,
+            r#"<output data-ref="out-owner/out"></output>"#,
+            r#"<output data-ref="out" data-on='click:out_child.clear(@out)'></output></p></div>"#,
         )
     );
 }

@@ -768,7 +768,8 @@ fn AccountChooser<'a>(accounts: &'a [Account]) -> impl Render {
 **Refs in a standalone part.** When a part is drawn in the page and also sent alone, the
 component that owns the script can export a ref for it. Give the ref a concrete
 `corten::script::Ref<El>` type in its `refs()` declaration. This makes a
-`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration.
+`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration. In the
+owner the name stays an ordinary ref, which a child's `Ref<El>` prop takes as it is.
 The bundle has no writable fields. A part that takes `InventoryRefs` cannot be passed or filled
 with another component's refs, even if both declare a ref of the same name and element type.
 An exported ref cannot share its name with another ref declaration in the owner or carry
@@ -815,6 +816,12 @@ A patch (with `action` from `req.action()`) removes rows as well as replacing th
 `view::Append(RowsId, rows)` (`<template id data-append>`). `RowId` is the
 `#[derive(Id)]` the row prints its id with ([typed ids](views.md#typed-links-and-messages)), so
 the two cannot drift.
+
+**A list people put in order.** The ui-gallery's [packing page](../../examples/ui-gallery/src/packing.rs)
+has one, dragged by its handles or moved with each row's button ([its script](../../examples/ui-gallery/src/tasks.js)).
+A move changes the page first, then posts the whole order with the version it was made from. The answer
+is the new version and what to say, not the list, so it redraws nothing under the next drag. A move
+made on an order someone else has changed since is refused (409), and the saved order is drawn.
 
 ## Form fields
 

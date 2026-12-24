@@ -9,10 +9,11 @@
 //! keep-alive) stay on Tokio's timer everywhere: they need no finer time than Tokio's, and a
 //! worker's queue would cost every request they guard (`docs/design.md#choice-worker-timer`).
 //!
-//! Tokio's timer counts whole milliseconds: it rounds a deadline up to
-//! the next one, and a runtime with nothing to run sleeps whole milliseconds counted from the one
-//! it went idle in, so a wait ends about a millisecond late, and on a busy runtime all the waits
-//! due in one millisecond end at once and then run one after another. A worker keeps its waits in
+//! Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one. On Linux and
+//! wherever else the kernel's wait counts them too, a runtime with nothing to run then sleeps whole
+//! milliseconds counted from the one it went idle in, so a wait ends about a millisecond late, and
+//! on a busy runtime all the waits due in one millisecond end at once and then run one after
+//! another. A worker keeps its waits in
 //! a queue, started at its first wait, and ends the due ones each time it is about to wait for I/O
 //! and each time it wakes;
 //! while it is idle a kernel timer (a Linux `timerfd` its I/O driver reads with its sockets) ends
@@ -1039,7 +1040,7 @@ mod worker {
             // Deprecated since Tokio 1.53.3 (tokio-rs/tokio#8587): for a `T` whose descriptor can be
             // closed or replaced while it is registered. Its replacements, `register` and
             // `register_with_interest`, are `unsafe`, which Corten's code does not have, and are not
-            // in 1.53.0; no safe constructor is left (read in 1.54.2). Here the `OwnedFd` is never
+            // in 1.53.0; no safe constructor is left (read in 1.55.0). Here the `OwnedFd` is never
             // replaced, taken back or closed before the `AsyncFd` drops: it is behind an `Arc`, and
             // only `get_ref` reads it, which keeps the contract `register_with_interest` asks for.
             #[allow(deprecated)]
