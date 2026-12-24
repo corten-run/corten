@@ -156,13 +156,15 @@ pub struct Refused(Why);
 #[derive(Clone, Debug)]
 enum Why {
     SignIn(HeaderValue, Option<std::sync::Arc<str>>),
-    /// A 401, 403 or 429, with what the client is told and the header its status needs.
+    /// A 401, 403, 404 or 429, with what the client is told and the header its status needs.
     Refusal {
         status: StatusCode,
         message: Option<std::sync::Arc<str>>,
         header: Option<RefusalHeader>,
     },
     Unavailable(std::sync::Arc<str>),
+    /// The app's mistake: a route's address read where it is not ([`crate::Params::of`]), logged there.
+    Misplaced(std::sync::Arc<str>),
 }
 
 /// The header a refusal sends, named by what it is rather than by the status.
@@ -205,6 +207,18 @@ impl Refused {
         Refused(Why::Refusal { status: StatusCode::FORBIDDEN, message: None, header: None })
     }
 
+    /// What the address names is not there, or is not for this caller to know of (a team they are
+    /// not in): a 404, answered as [`Error::not_found`]'s is, the app's error page as
+    /// [`crate::Failure::NotFound`]. A 403 says that the record exists; refuse a private one and a
+    /// missing one both with this, from the one lookup, and their answers are the same.
+    ///
+    /// Two things still differ from the 404 of a handler that read no caller, and neither says which
+    /// of the two it was: a refusal is never shared, so it drops what a middleware says for a shared
+    /// cache, and it has the page's key of a refused caller (`corten-shell`).
+    pub fn not_found() -> Self {
+        Refused(Why::Refusal { status: StatusCode::NOT_FOUND, message: None, header: None })
+    }
+
     /// Too many failed attempts from this client (counted by the app, by address or account):
     /// a 429 with `Retry-After` (whole seconds, rounded up). A lookup that checks this before the
     /// credentials tells a locked-out client nothing about them.
@@ -224,8 +238,16 @@ impl Refused {
         Refused(match self.0 {
             Why::SignIn(to, _) => Why::SignIn(to, message),
             Why::Refusal { status, header, .. } => Why::Refusal { status, message, header },
-            why @ Why::Unavailable(_) => why,
+            why @ (Why::Unavailable(_) | Why::Misplaced(_)) => why,
         })
+    }
+
+    /// A caller type used on a route whose address it cannot read: a 500, logged here, so an app
+    /// that takes the caller as an `Option` or drops the refusal hears of it too.
+    #[cold]
+    pub(crate) fn misplaced(message: String) -> Self {
+        tracing::error!("corten: {message}");
+        Refused(Why::Misplaced(message.into()))
     }
 
     /// Who is asking cannot be known now (the session store is down): a 503, so no one is sent
@@ -240,6 +262,7 @@ impl Refused {
             Why::SignIn(..) => StatusCode::UNAUTHORIZED,
             Why::Refusal { status, .. } => *status,
             Why::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Why::Misplaced(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -262,6 +285,7 @@ impl Refused {
                 },
             },
             Why::Unavailable(error) => Told::Unavailable(error),
+            Why::Misplaced(_) => Told::Misplaced,
         }
     }
 }
@@ -272,10 +296,12 @@ pub(crate) enum Told<'a> {
     /// [`Refused::sign_in`]: a 401 with the endpoint's own challenge, since an agent has no page
     /// to sign in on.
     SignIn(Option<&'a str>),
-    /// A 401, 403 or 429, with the challenge or the wait the app gave.
+    /// A 401, 403, 404 or 429, with the challenge or the wait the app gave.
     Refusal { status: StatusCode, message: Option<&'a str>, challenge: Option<Challenge>, retry_after: Option<&'a HeaderValue> },
     /// [`Refused::unavailable`]: a 503, its error logged.
     Unavailable(&'a str),
+    /// The app's mistake, a 500, logged already.
+    Misplaced,
 }
 
 /// How a client should send its credentials, sent in a 401's `WWW-Authenticate` (RFC 9110
@@ -576,6 +602,7 @@ impl std::fmt::Display for AsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 .0 {
             Why::Unavailable(message) => write!(f, "who is asking cannot be known: {message}"),
+            Why::Misplaced(message) => f.write_str(message),
             _ => match self.message() {
                 Some(message) => f.write_str(message),
                 None => write!(f, "refused: {}", self.0.status()),
@@ -758,6 +785,12 @@ impl IntoResponse for Refused {
             }
             Why::Refusal { status, message, header } => refused(status, message, header),
             Why::Unavailable(message) => unidentified(&message),
+            // Its message is for the developer: the error page shows it under `corten dev` only.
+            Why::Misplaced(message) => {
+                let mut res = crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                res.extensions_mut().insert(crate::Failed(message));
+                res
+            }
         }
     }
 }
@@ -773,7 +806,7 @@ fn unidentified(message: &str) -> Response {
     res
 }
 
-/// A 401, 403 or 429 for a request without the caller its handler reads, with what the client is
+/// A 401, 403, 404 or 429 for a request without the caller its handler reads, with what the client is
 /// told and the header its status needs (`WWW-Authenticate`, `Retry-After`).
 fn refused(status: StatusCode, message: Option<std::sync::Arc<str>>, header: Option<RefusalHeader>) -> Response {
     let mut res = crate::cache::unshared(status.into_response());
@@ -799,8 +832,13 @@ impl<S: Send + Sync, T: Identify<S>> OptionalFromRequestParts<S> for Caller<T> {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Option<Self>, Response> {
         match find_mut::<S, T>(parts, state).await {
             Ok(caller) => Ok(Some(Caller(caller))),
-            Err(Why::Unavailable(_)) if parts.extensions.get::<Signal>().is_some_and(Signal::is_error_page) => Ok(None),
-            Err(Why::Unavailable(message)) => Err(unidentified(&message)),
+            // Not the absence of a caller: the lookup is down, or the app reads it where it cannot be found.
+            Err(why @ (Why::Unavailable(_) | Why::Misplaced(_))) => {
+                match parts.extensions.get::<Signal>().is_some_and(Signal::is_error_page) {
+                    true => Ok(None),
+                    false => Err(Refused(why).into_response()),
+                }
+            }
             Err(_) => Ok(None),
         }
     }

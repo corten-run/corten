@@ -2223,6 +2223,43 @@ fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
     );
 }
 
+/// The server writes a `bool` in `value` as a word, so the view reads and writes that word: on an
+/// `<input>` through what it shows, elsewhere through the attribute. Any other attribute is there or not.
+#[test]
+fn a_views_bool_in_value_is_the_word_the_server_writes() {
+    #[component(view)]
+    fn Task(id: u32, done: bool, late: bool, open: bool) -> impl Render {
+        html! {
+            <li key={id} data-open={open}>
+                <input type="hidden" name="done" value={done}>
+                <button name="late" value={late} class={late.then_some("late")}>{id}</button>
+            </li>
+        }
+    }
+    let view = Task.view.unwrap();
+    for part in [
+        r#"get done() { return this.el.firstElementChild.value === "true"; }"#,
+        "set done(v) { value(this.el.firstElementChild, String(v)); }",
+        r#"get late() { return this.el.firstElementChild.nextElementSibling.getAttribute("value") === "true"; }"#,
+        r#"set late(v) { this.el.firstElementChild.nextElementSibling.setAttribute("value", String(v)); "#,
+        r#"c.toggle("late", v)"#,
+        r#"get open() { return this.el.hasAttribute("data-open"); }"#,
+        // `fill` writes the same.
+        "value(el.firstElementChild, String(data.done));",
+        r#"el.firstElementChild.nextElementSibling.setAttribute("value", String(data.late));"#,
+        r#"c.toggle("late", data.late)"#,
+    ] {
+        assert!(view.js.contains(part), "{part}: {}", view.js);
+    }
+    for part in ["done: boolean;", "late: boolean;", "open: boolean;"] {
+        assert!(view.ts.contains(part), "{part}: {}", view.ts);
+    }
+    assert_eq!(
+        Task { id: 1, done: false, late: true, open: false }.to_html(),
+        r#"<li data-key="1"><input type="hidden" name="done" value="false"><button name="late" value="true" class="late">1</button></li>"#
+    );
+}
+
 #[test]
 fn a_views_class_switch_is_the_sheets_class_on_the_server_and_in_the_page() {
     #[component(view, css)]

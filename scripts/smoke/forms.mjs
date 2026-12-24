@@ -50,7 +50,7 @@ export async function generatedFormViews(browser) {
   await withPage(browser, "generated form views", async (page) => {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
+      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, DoneRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -137,6 +137,22 @@ export async function generatedFormViews(browser) {
           const back = list.get("3");
           return back.el !== dropped && !back.picked && !back.el.hasAttribute("class") && back.label === "Three again" && second.picked;
         }),
+        // A bool in `value` is the word the server writes, in what the input posts and on the button.
+        dones: run(() => {
+          const list = rows(document.querySelector("[data-dones]"), DoneRow, document.querySelector("[data-done]"));
+          /** @param {{ el: Element }} row */
+          const words = (row) => Array.from(row.el.children, (el) => `${/** @type {HTMLInputElement | HTMLButtonElement} */ (el).value}/${el.getAttribute("value")}`).join();
+          const first = list.get("1");
+          if (first.done !== false || words(first) !== "false/false,false/false") return "server";
+          first.done = true;
+          if (first.done !== true || words(first) !== "true/true,true/true") return "set";
+          first.done = false;
+          if (first.done !== false || words(first) !== "false/false,false/false") return "unset";
+          list.replace([{ id: 2, done: true }, { id: 1, done: true }]);
+          if (![1, 2].every((id) => list.get(String(id)).done === true && words(list.get(String(id))) === "true/true,true/true")) return "filled";
+          DoneRow.fill(first.el, { id: 1, done: false });
+          return first.done === false && words(first) === "false/false,false/false";
+        }),
         past: run(() => {
           const read = past.note;
           past.note = "Set";
@@ -163,6 +179,7 @@ export async function generatedFormViews(browser) {
     check("a class hole reads past a form control named classList", seen.formClass === "true", seen.formClass);
     check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
     check("a #[local] property keeps a retained row's value through a refill and a reorder, takes the template's on a new row or one brought back after a replace dropped it, and fill leaves it alone", seen.picks === "true", seen.picks);
+    check("a boolean in value is the word the server writes, read, set and filled on an input and a button", seen.dones === "true", seen.dones);
     check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
   });
 }
