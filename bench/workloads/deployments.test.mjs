@@ -41,7 +41,7 @@ test("Live Rails uses the reviewed Ruby image", () => {
 test("both Phoenix recipes pin the images for the advertised OTP patch and release OS", () => {
   // The Elixir tag names only the OTP major; the digest distinguishes patch releases.
   const expected = [
-    "FROM elixir:1.20.5-otp-29@sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e AS tools",
+    "FROM elixir:1.20.5-otp-29@sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854 AS tools",
     "FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
   ];
   for (const suite of ["fullstack", "live"]) {

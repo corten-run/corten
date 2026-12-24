@@ -5,6 +5,24 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Language images and Puma, 2026-12-26
+
+The Python, Ruby and Elixir images move to their rebuilds on Debian `trixie-20261218`, the base
+the [Debian security refresh](../workloads/version-refresh-rust.md#debian-security-refresh-2026-12-24)
+describes. The Python and Ruby versions stay the same; the Elixir image now has OTP 29.2.1.
+
+| Image | New pinned index digest | Pushed |
+| --- | --- | --- |
+| `python:3.15.3-slim` | `sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a` | 2026-12-23T14:08Z |
+| `ruby:4.0.10-slim` | `sha256:a8dbaa17068941812c9eeee3cfccf8ee4e46ca862eb70edf12659bc261b49f57` | 2026-12-23T22:58Z |
+| `elixir:1.20.5-otp-29` | `sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854` | 2026-12-22T02:47Z |
+
+Both Rails locks move Puma from 8.2.0 to [8.2.1](https://rubygems.org/gems/puma/versions/8.2.1)
+(2026-12-23T14:47:55Z) for
+[GHSA-g9rf-rjhq-wqqj](https://github.com/puma/puma/security/advisories/GHSA-g9rf-rjhq-wqqj):
+one client that sends a body in 1-byte chunks can stall other connections. Nothing else moves in
+either lock. Earlier results keep their measured inputs; these are future build inputs only.
+
 ## Weekly refresh, 2026-12-22
 
 This weekly batch takes only versions and image indexes that cleared the
