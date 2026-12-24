@@ -689,7 +689,8 @@ Another crate can turn on its `aws_lc_rs`, as tokio-rustls does by default. rust
 neither, and connecting to NATS over TLS panics with "Could not automatically determine the
 process-level CryptoProvider"
 ([nats.rs #1705 TLS connect panics when ring and aws-lc-rs are both built and no default provider is installed](https://github.com/nats-io/nats.rs/issues/1705)).
-In such an app, choose first thing in `main`:
+In such an app, choose first thing in `main` (a test that connects over TLS needs it too, once in
+its process):
 
 ```rust,ignore
 async_nats::rustls::crypto::aws_lc_rs::default_provider()

@@ -39,7 +39,7 @@ An app that ends TLS itself can pass a verified client certificate from the hand
 every request on that connection. Use `serve_wrapped_with` instead of `serve_wrapped`:
 the step returns `(io, value)`, with `value: Clone + Send + Sync + 'static`. This example
 uses `tokio-rustls` 0.26 and rustls 0.23, with aws-lc-rs for the cryptography: their
-`aws_lc_rs` feature, on by default, whose build needs a C compiler and, on x86 Windows, NASM
+`aws_lc_rs` feature, on by default, whose build needs a C compiler
 ([requirements](https://aws.github.io/aws-lc-rs/requirements/index.html)). `client_roots` is
 the app's trust store of client certificate authorities, not a store populated from what a
 client sends; `server_chain` and `server_key` are the app's own certificate chain and private
@@ -76,8 +76,8 @@ corten::serve_wrapped_with(corten::listeners(3000).await?, move |tcp| {
 }, app).await?;
 ```
 
-An app that also connects `corten-cluster` to NATS over TLS chooses the cryptography for that
-connection in `main`, or it panics ([Live data](live-data.md#nats-crypto-provider)).
+An app that also connects `corten-cluster` to NATS over TLS must first choose the cryptography
+for that connection, or it panics ([Live data](live-data.md#nats-crypto-provider)).
 
 A handler takes `ConnectionInfo<ClientCertificate>`. An `Identify` implementation borrows
 the same value with `ConnectionInfo::<ClientCertificate>::of(parts)` and maps the certificate
