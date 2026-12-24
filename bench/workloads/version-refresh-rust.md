@@ -396,6 +396,36 @@ from it record the new images; earlier rounds, saved reservations and their job 
 what they recorded, since no cloud job names these images. No speedup or slowdown is measured
 or implied.
 
+## Debian security refresh, 2026-12-24
+
+The dated Debian bases move from `trixie-20261123` to `trixie-20261218`, and the Rust builder to
+the same tag's rebuild on that base, by digest
+([#3664 Every Debian-based benchmark runtime pins trixie-20261123 while trixie-20261218 carries the OpenSSL, glibc, zstd and shadow security updates, and the Python, Ruby, Elixir and Rust pins are builds on the old base](https://github.com/corten-run/corten/issues/3664)).
+The sections above keep the digests they recorded.
+
+| Exact official image | Verified index digest | Pushed (UTC) |
+|---|---|---|
+| `debian:trixie-20261218-slim` | `sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979` | 2026-12-20 20:24 |
+| `debian:trixie-20261218` | `sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c` | 2026-12-20 20:24 |
+| `rust:1.100.1-trixie` | `sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f` | 2026-12-19 22:44 |
+
+All three had cleared the three-day wait. The base carries these security updates:
+
+| Package | Before | After | Advisory |
+|---|---|---|---|
+| openssl | 3.5.9-1~deb13u1 | 3.5.10-1~deb13u1 | [DSA-6682-1](https://security-tracker.debian.org/tracker/DSA-6682-1) |
+| glibc | 2.41-12+deb13u5 | 2.41-12+deb13u6 | [DSA-6693-1](https://security-tracker.debian.org/tracker/DSA-6693-1) |
+| libzstd | 1.5.7+dfsg-1 | 1.5.7+dfsg-1+deb13u1 | [DSA-6657-1](https://security-tracker.debian.org/tracker/DSA-6657-1) |
+| shadow | 1:4.17.4-2 | 1:4.17.5-0+deb13u1 | [DSA-6714-1](https://security-tracker.debian.org/tracker/DSA-6714-1) |
+
+What moved: the runtime stage of fifteen Dockerfiles, Drogon's tools stage, eleven Rust build
+stages and the pins two tests assert. The Python, Ruby and Elixir images were rebuilt on this
+base too, but their rebuilds had not cleared the wait; they move in a later refresh.
+
+**Comparison note (2026-12-24).** The base image is a comparison input that changed at this
+commit. Groups measured from it record the new images; earlier rounds keep what they recorded.
+No speedup or slowdown is measured or implied.
+
 ## Cookie 0.18.3
 
 The fullstack Leptos and Topcoat apps and the live Topcoat app now lock `cookie` 0.18.3
