@@ -210,7 +210,7 @@ so a private page answers a reload with its whole body and a download cannot res
 prefixes reserved for public content, such as the app's versioned files under `/assets/`.
 
 The cost is that other public answers outside `/assets/` are not stored by nginx: Corten's runtime
-and part modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
+and its modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
 files (such as a `robots.txt`). Each still carries its `Cache-Control`, so a browser keeps it as
 before. A prefix that serves only public answers can get a `location` of its own with
 `proxy_cache app;`, as `/assets/` has.

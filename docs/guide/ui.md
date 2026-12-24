@@ -128,6 +128,15 @@ A button opens a dialog, or any popover, with no script: `command="show-modal"` 
 renders the dialog for its parent takes as a prop of any id type (`I: Id`). A script calls
 `showModal()` only for what a click cannot do, below.
 
+Browsers have had these commands since Chrome and Edge 135, Firefox 144 and Safari 26.2. In an older
+one the runtime loads a module that does them, `commands.js` (1,060 bytes, 598 gzipped), which no other
+browser fetches: `show-modal`, `close` and `request-close` on a `<dialog>`, and `show-popover`,
+`hide-popover` and `toggle-popover` on a popover. Write `type="button"`: in a form, an older browser
+takes a button without a `type` for its submit. The module does not make the `command` event, so an
+app's own command (`command="--name"`) does nothing there: use `on:click` for that. With JavaScript
+off, and in [an agent's view](scripts.md#in-an-agents-host), which can fetch no module, the browser's
+own commands are all there is ([design Choice 97](../design.md#choice-command-fallback)).
+
 A form in a dialog that the server refuses comes back with the dialog drawn `open`, and when the
 answer is a whole page (a post without the runtime) `open` is all the platform has: the dialog
 shows, but it is not modal, so focus and Tab leave it for the page behind, which is not inert,
