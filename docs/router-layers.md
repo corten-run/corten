@@ -304,7 +304,8 @@ outside an API (guarantee 6); each reader the two traits refuse that a handler c
 (`Signal`, `ClientIp`, `Option<ClientZone>`, `Nonce`, `Req`, `Upgrade` and `LiveSince` against
 `deadline`; `Caller<T>`, `Req`, `Upgrade` and `LiveSince` against `error_pages`), and the
 `KEEPS_STAGES` assertion for a page, with passing examples beside them, among them `post`, `put`,
-`patch`, `delete`, `trace`, `any` and a named post, and a body reader that keeps `deadline`. Guarantee 10's are
+`patch`, `delete`, `trace`, `any` and a named post, and a body reader that keeps `deadline`.
+Guarantee 10's are
 step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
 

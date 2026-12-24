@@ -17322,8 +17322,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage; with `unstaged`, none; or, with `without(..)`, on a read or a write, every stage but the
-    ones it names of `deadline`, `error_pages` (outside an API), `compression` and
+    takes every stage; with `unstaged`, none; or, with `without(..)`, on a read or a write, every
+    stage but the ones it names of `deadline`, `error_pages` (outside an API), `compression` and
     `allowed_origins` (in an API) ([Choice 28](#choice-fixed-stages)). The middleware, the security
     headers and the cache rule have no word: a route that needs a stage but not the app's
     middleware says `unstaged` and gives itself the rest, and a route without `deadline` is

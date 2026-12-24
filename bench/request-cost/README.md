@@ -359,8 +359,8 @@ answer capture, three instruction windows and one allocation window per build, w
 without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), steps 5 and 6). The
 probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
-word, and without them the same
-route keeps every stage, so a pull request that adds a word, or changes what one saves, is
+word, and without them the same route keeps every stage, so a pull request that adds a word, or
+changes what one saves, is
 counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads

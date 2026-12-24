@@ -2543,19 +2543,21 @@ Every other stage is kept: the middleware, the security headers and the cache ru
 since going without them measured no saving, and nothing removes what an `unstaged` route keeps
 either (the host check, `nosniff` and `sandbox`, a panic's `500`, an API's JSON for a failure and,
 under `Policy::hsts`, `Strict-Transport-Security`). The same-origin check on a write has no word
-either, so each of these routes keeps it. The rules, each
-checked when the crate compiles unless it says otherwise:
+either, so each of these routes keeps it. The rules, each checked when the crate compiles unless
+it says otherwise:
 
 1. `unstaged` beside `without(..)`, `without()` with no word, a word twice and a word that is not
    one of the four are errors.
 2. A handler of a route without `deadline` takes only readers of the request line and head:
    `Params`, `State`, `Method`, `Uri`, `Version`, `HeaderMap`, `Caller` and `ConnectionInfo`
-   (`corten::stage::WithoutDeadline`). It reads no body (`Json<T>`, `Form<T>`, `Upload<T>`, `String`,
-   `Bytes`, `Body`): a body is read under the route's deadline and body limit, so a route whose
-   handler takes one keeps `deadline`, and may name the other words. One without `error_pages` takes none that a page or an
-   app's error page needs: not `Req`, `Caller`, the whole `Request`, `Upgrade`, `LiveSince` or
-   `feed::Since` (`corten::stage::WithoutErrorPages`). An extractor of the app's own takes either only if the
-   app implements that trait for it.
+   (`corten::stage::WithoutDeadline`). It reads no body (`Json<T>`, `Form<T>`, `Upload<T>`,
+   `String`, `Bytes`, `Body`): a body is read under the route's deadline and body limit, so a
+   route whose handler takes one keeps `deadline`, and may name the other words. One without
+   `error_pages` takes none that a page or an app's error page needs: not `Req`, `Caller`, the
+   whole `Request`, `Upgrade`, `LiveSince` or `feed::Since`
+   (`corten::stage::WithoutErrorPages`). An extractor of the app's own takes either only if the
+   app implements that trait for it, and on a route without `deadline` only if it reads the
+   request's head alone.
 3. A route without `deadline` or `error_pages` does not answer a page, a live stream, a feed, a
    `Relay` or a protocol switch (`Answer::KEEPS_STAGES`): text, JSON, a status or a file.
 4. Outside an API, `without(deadline)` comes with `error_pages`: the app's error page answers a
