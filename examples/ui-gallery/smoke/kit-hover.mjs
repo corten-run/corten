@@ -137,17 +137,27 @@ export async function kitHover(browser) {
 
   await mouse.getByRole("button", { name: "Publish", exact: true }).click();
   await mouse.waitForFunction(() => document.querySelector("#ui-toast[data-failed]"), null, { timeout: 5000 });
-  const failed = mouse.locator("[role='status'] + button").last();
-  await mouse.waitForFunction(() => document.querySelector('[role="status"] + button'), null, { timeout: 5000 });
-  const failedBefore = await failed.evaluate((button) => {
-    const box = /** @type {HTMLElement} */ (button.closest('[role="status"]')?.parentElement);
+  const failedBefore = await mouse.evaluate(() => {
+    const button = document.querySelector('[role="status"] + button');
+    if (!button) return null;
+    button.setAttribute("data-hover-probe", "mouse-failed");
     const style = getComputedStyle(button);
-    const parent = getComputedStyle(box);
-    return { ...styleOf(button), failureColor: parent.color, transparent: style.backgroundColor === "rgba(0, 0, 0, 0)" };
+    const parent = getComputedStyle(button.previousElementSibling);
+    const rect = button.getBoundingClientRect();
+    return {
+      background: style.backgroundColor,
+      color: style.color,
+      border: style.borderTopColor,
+      failureColor: parent.color,
+      transparent: style.backgroundColor === "rgba(0, 0, 0, 0)",
+      point: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+    };
   });
-  await failed.hover();
-  await waitForHoverSettled(mouse, "[role='status'] + button:last-of-type");
-  const failedAfter = await failed.evaluate((button) => {
+  if (failedBefore) await mouse.mouse.move(failedBefore.point.x, failedBefore.point.y);
+  await waitForHoverSettled(mouse, '[data-hover-probe="mouse-failed"]');
+  const failedAfter = await mouse.evaluate(() => {
+    const button = document.querySelector('[data-hover-probe="mouse-failed"]');
+    if (!button) return null;
     const style = getComputedStyle(button);
     const probe = document.createElement("span");
     probe.style.color = "var(--foreground)";
@@ -158,11 +168,11 @@ export async function kitHover(browser) {
     probe.style.color = "var(--accent)";
     const accent = getComputedStyle(probe).color;
     probe.remove();
-    return { ...styleOf(button), foreground, hoverBorder: border, accent, hoverBackground: style.backgroundColor };
+    return { background: style.backgroundColor, color: style.color, border: style.borderTopColor, foreground, hoverBorder: border, accent };
   });
   check(
     "Kit hover: a failed toast button keeps its failure look until a mouse hovers it, then uses the current hover look",
-    failedBefore.color === failedBefore.failureColor && failedBefore.border === failedBefore.failureColor && failedBefore.transparent &&
+    failedBefore !== null && failedAfter !== null && failedBefore.color === failedBefore.failureColor && failedBefore.border === failedBefore.failureColor && failedBefore.transparent &&
       failedAfter.color === failedAfter.foreground && failedAfter.border === failedAfter.hoverBorder && failedAfter.background === failedAfter.accent,
     JSON.stringify({ failedBefore, failedAfter }),
   );
