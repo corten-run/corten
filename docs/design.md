@@ -12740,7 +12740,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-18, the exception for a change that keeps an atomic's operations, read
+    Last checked: 2026-12-24, the eight-row review against the gated `results/report.json` files at
+    `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
+    2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
     count of room left, which keeps its one compare-and-swap loop and one release. No new run;
     2026-12-18, the spans of one binary's idle readings with the freeing of idle buffers at
