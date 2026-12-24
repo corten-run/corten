@@ -2461,6 +2461,7 @@ A file input in a [row of the form](#forms) is named with the row's key (`lines[
 are read after the files, so keep each file under `file.field()` and look it up by the row's name for it:
 
 ```rust,ignore
+upload.limit(40 << 20); // every row's file together; 2 MiB unless set
 while let Some(mut file) = upload.next_file().await? {
     let input = file.field().to_string();
     receipts.insert(input, file.bytes_up_to(5 << 20).await?);
@@ -2496,8 +2497,8 @@ async fn add_line(req: Req, Form(mut input): Form<ClaimForm>) -> HtmlResult {
 
 One that takes a row out answers `view::Remove(LineId(key))`.
 
-A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may need its area's own deadline (`Area::deadline`, see
-[Cancellation](cancellation.md)).
+A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may
+need its area's own deadline (`Area::deadline`, see [Cancellation](cancellation.md)).
 
 ## Filters and lists that grow
 
@@ -2603,7 +2604,8 @@ and adds an entry to the history. The results put their address in the bar
 </form>
 <Results at={&at} patched={false} />
 
-// The handler:
+// The handler, which has `Params(at): Params<url::Search>`:
+let at = url::Search { q: at.q };
 req.patch_or(Results { at: &at, patched: true }, || async { req.page(..) }).await
 ```
 
@@ -2620,7 +2622,9 @@ export function search(form, signal) {
 }
 ```
 
-A search sent while another is out takes its place, so an old answer never replaces a newer one.
+A search sent while another is out takes its place, so an old answer never replaces a newer one. Say how
+many were found in a status message sent with the results (`Status`, under [Forms](#forms)), since a
+screen reader does not read what changed outside the field.
 
 ### Choosing focus before a filter navigation
 
@@ -2721,62 +2725,6 @@ a list whose length must survive a reload puts it in the address with a link ins
 `examples/watchlist`'s news page has both. It asks for the next stories by how many the page shows,
 not by the last one's id, because its stories do not change.
 
-### A list people put in order
-
-The list is a form that posts its whole order, a hidden input in each row, and a button in each row
-moves it up. Dragging a row moves it on the page and sends the same form, so the keyboard, and a
-browser without a script, use the buttons. The handle has `touch-action: none` in the stylesheet, or a
-finger scrolls the page instead:
-
-```rust,ignore
-<form ref={form} id={StepsId} method="post" action={url::Steps} data-patch>
-    <ol on:pointerdown={js::grab(event, handle.closest())}
-        on:pointermove={js::drag(event, handle.closest(), row.closest())}
-        on:lostpointercapture={js::drop(form)}>
-        for step in steps {
-            <li ref={row} id={StepId(step.id)}>
-                <span ref={handle} class="handle" aria-hidden="true">"⠿"</span>
-                <input type="hidden" name={f.step} value={step.id}>
-                {&step.text}
-                <button id={UpId(step.id)} name={f.up} value={step.id} aria-label={("Move up: ", &step.text)}>"↑"</button>
-            </li>
-        }
-    </ol>
-</form>
-```
-
-```js
-/** @param {PointerEvent} event @param {HTMLSpanElement} handle */
-export function grab(event, handle) {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  handle.setPointerCapture(event.pointerId);
-}
-
-/** The rows it passes move, not the row, so the handle keeps the pointer. @param {PointerEvent} event @param {HTMLSpanElement} handle @param {HTMLLIElement} row */
-export function drag(event, handle, row) {
-  if (!handle.hasPointerCapture(event.pointerId)) return;
-  const { previousElementSibling: above, nextElementSibling: below } = row;
-  if (above && event.clientY < middle(above)) row.after(above);
-  else if (below && event.clientY > middle(below)) row.before(below);
-}
-
-/** @param {HTMLFormElement} form */
-export function drop(form) {
-  form.requestSubmit();
-}
-
-/** @param {Element} row */
-function middle(row) {
-  const { top, height } = row.getBoundingClientRect();
-  return top + height / 2;
-}
-```
-
-The form's `#[serde(default)] step: Vec<u32>` is the order as the page shows it, and `up: Option<u32>`
-the button pressed. The handler sorts the steps it has by their place in `step`, one the form does not
-name last, so a step added meanwhile is not lost.
-
 ### A filter that redraws one part
 
 A filter whose page is costly to read can redraw only the part it changes: a GET form with
@@ -2802,6 +2750,8 @@ req.patch_or(History { at: &at, sales: &sales, patched: true }, || async { req.p
 ```js
 /** @param {string} to */
 export function address(to) {
+  // On the way to another page: changing the address now would cancel that.
+  if (window.navigation?.transition) return;
   history.replaceState(history.state, "", to);
 }
 ```
