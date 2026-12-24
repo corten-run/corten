@@ -218,12 +218,15 @@
 //!   what their clock read: a form draws an instant as the input's value in a
 //!   [`crate::form::DrawZone`], which writes that zone into the form, and its post reads the
 //!   field in the zone the form sends back ([`crate::form::FormZone`], [`LocalDateTime::at`]).
+//! - A time of day with no date or zone (opening hours, `<input type="time">`) is a [`TimeOfDay`],
+//!   which `t.time` writes without a zone: `3:04 PM`.
 //! - `t.date(at, MonthStyle)`: the month and year without the day (`Short` is `Mar 2026`, `Long`
 //!   `March 2026`), in the locale's order and words, for a "Member since" line or a release
 //!   month. It has no time, so `t.date_time` does not take one.
 //! - `t.date(at, DayStyle)`: the month and day without the year (`Short` is `Mar 22`, `Long`
 //!   `March 22`; `22 mars` in `fr`), for a chart's axis, a week's row or a timeline whose year the
-//!   page says once. Neither takes a time:
+//!   page says once. `t.date(at, WeekdayStyle)`: the weekday, alone (`Sun`, `Sunday`) or with the
+//!   month and day (`Sun, Mar 22`, `Sunday, March 22`). None of them takes a time:
 //!
 //! ```compile_fail
 //! corten::i18n::messages! { struct Msg { "en" => "src/i18n/en.json" } }
@@ -1801,6 +1804,10 @@ mod tests {
                     let offset = offset.first().map_or(0, |o| o.parse().unwrap());
                     when.zone(Offset::seconds(offset)).to_string()
                 }
+                ["clock", style] => {
+                    let time: TimeOfDay = input.split_once('T').unwrap().1.trim_end_matches('Z').parse().unwrap();
+                    time.time_text(data, [TimeStyle::Short, TimeStyle::Medium][style.parse::<usize>().unwrap()]).to_string()
+                }
                 ["relative", style] => {
                     let style =
                         [RelativeStyle::Long, RelativeStyle::Short, RelativeStyle::Narrow][style.parse::<usize>().unwrap()];
@@ -1887,7 +1894,8 @@ mod tests {
                     format!("date {style}")
                 }
                 // Not a script's format: `corten_ui::RelativeTime` has the browser's Intl write it.
-                ["relative", _] => continue,
+                // Nor is a time of day, which has no instant for a script to pass.
+                ["relative" | "clock", _] => continue,
                 _ => panic!("{line}"),
             };
             let json = out[1..].replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&amp;", "&");

@@ -1336,10 +1336,9 @@ fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offse
 }
 
 fn write_time(data: &'static __private::LocaleData, style: TimeStyle, time: TimeOfDay, out: &mut dyn Write) -> fmt::Result {
-    let fields = data.dates[12 + style as usize];
-    let end = fields.iter().position(|field| matches!(field, __private::Field::Zone)).unwrap_or(fields.len());
-    let end = end.checked_sub(1).filter(|&last| matches!(fields[last], __private::Field::Text(_))).unwrap_or(end);
-    write_fields(data, &fields[..end], 1970, 1, 1, 4, time.hour(), time.minute(), time.second(), 0, out)
+    // After the weekday styles.
+    let fields = data.dates[22 + style as usize];
+    write_fields(data, fields, 1970, 1, 1, 4, time.hour(), time.minute(), time.second(), 0, out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2320,9 +2319,9 @@ pub mod __private {
         pub slots: &'static [u8],
         pub names: &'static [&'static str],
         /// Four dates, each with each time, two times (`DateStyle`, `TimeStyle` order), then the
-        /// month and year (`MonthStyle`), the month and day (`DayStyle`), and weekday styles
-        /// (`WeekdayStyle`).
-        pub dates: [&'static [Field]; 22],
+        /// month and year (`MonthStyle`), the month and day (`DayStyle`), the weekday
+        /// (`WeekdayStyle`), and the two times without the zone (`TimeStyle`, for a `TimeOfDay`).
+        pub dates: [&'static [Field]; 24],
         pub utc: &'static str,
         /// An offset (hours at `\u{1}`, minutes at `\u{3}`): whole hours east, west, then with
         /// minutes, east and west.
