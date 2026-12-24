@@ -56,7 +56,7 @@ export async function kitHover(browser) {
       const outline = /** @type {HTMLElement | null} */ (document.querySelector("button[class*='button__outline']"))?.cloneNode(true);
       const tab = /** @type {HTMLElement | null} */ (document.querySelector('[role="tab"][aria-selected="false"]'))?.cloneNode(true);
       const trigger = /** @type {HTMLElement | null} */ (document.querySelector('[aria-haspopup="menu"]'))?.cloneNode(true);
-      const menuClass = [...(document.querySelector('[aria-haspopup="menu"]')?.parentElement?.classList ?? [])].find((name) => name.includes("dropdown_menu__menu"));
+      const menuClass = "menu";
       let menuTrigger = null;
       if (trigger && menuClass) {
         const menu = document.createElement("div");
@@ -138,6 +138,7 @@ export async function kitHover(browser) {
   await mouse.getByRole("button", { name: "Publish", exact: true }).click();
   await mouse.waitForFunction(() => document.querySelector("#ui-toast[data-failed]"), null, { timeout: 5000 });
   const failed = mouse.locator("[role='status'] + button").last();
+  await mouse.waitForFunction(() => document.querySelector('[role="status"] + button'), null, { timeout: 5000 });
   const failedBefore = await failed.evaluate((button) => {
     const box = /** @type {HTMLElement} */ (button.closest('[role="status"]')?.parentElement);
     const style = getComputedStyle(button);
