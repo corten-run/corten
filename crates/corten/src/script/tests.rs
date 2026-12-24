@@ -53,6 +53,89 @@ fn a_string_parameter_takes_any_link() {
     assert_eq!(written(crate::Local::parse("/a?b=1&c='").unwrap()), r#""/a?b=1&amp;c=&#39;""#);
 }
 
+#[derive(Route)]
+#[route("/kits/{id}", prefetch = false)]
+struct Kit<'a> {
+    id: &'a str,
+    q: Option<&'a str>,
+}
+
+#[derive(Id)]
+struct KitPartsId;
+
+#[derive(Href)]
+enum KitScreen<'a> {
+    Kit(Kit<'a>),
+}
+
+/// Hands each link it is given to its script: an owned prop arrives as a reference.
+#[component(js)]
+fn LinkOpener<'a, R: Route, L: Href>(
+    kit: Kit<'a>,
+    route: R,
+    held: &'a dyn Href,
+    boxed: Box<dyn Href + 'a>,
+    screen: KitScreen<'a>,
+    place: crate::route::At<'a, Kit<'a>, KitPartsId>,
+    local: crate::Local,
+    uri: http::Uri,
+    elsewhere: crate::route::Elsewhere<'a>,
+    link: L,
+) -> impl Render {
+    html! {
+        <div>
+            <i on:click={js::open(kit)}></i>
+            <i on:click={js::open(route)}></i>
+            <i on:click={js::open(held)}></i>
+            <i on:click={js::open(boxed)}></i>
+            <i on:click={js::open(screen)}></i>
+            <i on:click={js::open(place)}></i>
+            <i on:click={js::open(local)}></i>
+            <i on:click={js::open(uri)}></i>
+            <i on:click={js::open(elsewhere)}></i>
+            <i on:click={js::open(link as &dyn Href)}></i>
+        </div>
+    }
+}
+
+#[test]
+fn a_component_hands_each_link_it_is_given_to_its_script() {
+    let kit = || Kit { id: "a b", q: Some("'&<") };
+    let uri = http::Uri::from_static("https://example.com/p?a=1&b='2");
+    let (held, page) = (kit(), kit());
+    let html = LinkOpener {
+        kit: kit(),
+        route: kit(),
+        held: &held,
+        boxed: Box::new(kit()),
+        screen: KitScreen::Kit(kit()),
+        place: page.at(KitPartsId),
+        local: crate::Local::parse("/a?b=1&c='").unwrap(),
+        uri: uri.clone(),
+        elsewhere: crate::route::Elsewhere::at(&uri, "fees"),
+        link: KitScreen::Kit(kit()),
+    }
+    .to_html();
+    let url = "/kits/a%20b?q=%27%26%3C";
+    let place = format!("{url}#kit-parts");
+    let expected: String = [
+        url,
+        url,
+        url,
+        url,
+        url,
+        &place,
+        "/a?b=1&amp;c=&#39;",
+        "https://example.com/p?a=1&amp;b=&#39;2",
+        "https://example.com/p?a=1&amp;b=&#39;2#fees",
+        url,
+    ]
+    .iter()
+    .map(|url| format!(r#"<i data-on='click:link_opener.open("{url}")'></i>"#))
+    .collect();
+    assert_eq!(html, format!("<div>{expected}</div>"));
+}
+
 crate::i18n::messages! { struct Msg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
 use crate::i18n::Messages as _;
 

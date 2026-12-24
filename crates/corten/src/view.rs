@@ -3072,23 +3072,37 @@ pub mod __private {
         }
     }
 
-    // `html!` writes `(&&&&Attr(&value)).__attr(..)`, which takes the first of these that fits, the
-    // one for the most `&`s first: an `AttrValue`, a link, a reference to one, `Display` text.
+    // `html!` writes `(&&&&&Attr(&value)).__attr(..)`, which takes the first of these that fits, the
+    // one for the most `&`s first: an `AttrValue`, `Display` text, a link, a reference to one.
     pub struct Attr<'a, T: ?Sized>(pub &'a T);
 
     pub trait AttrViaValue {
         fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: AttrValue + ?Sized> AttrViaValue for &&&Attr<'_, T> {
+    impl<T: AttrValue + ?Sized> AttrViaValue for &&&&Attr<'_, T> {
         #[inline]
         fn __attr(&self, name: &str, out: &mut String) {
             self.0.write_attr(name, out)
         }
     }
 
-    // A link not known to be an `AttrValue`: in a component generic over it (`R: Route`,
-    // `L: Href`), given by value or, as a prop is, by reference.
+    pub trait AttrViaDisplay {
+        fn __attr(&self, name: &str, out: &mut String);
+    }
+
+    impl<T: Display + ?Sized> AttrViaDisplay for &&&Attr<'_, T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            out.push_str(name);
+            out.push_str("=\"");
+            escape_display(self.0, out);
+            out.push('"');
+        }
+    }
+
+    // A link not known to be either: in a component generic over it (`R: Route`, `L: Href`), given
+    // by value or, as a prop is, by reference.
     pub trait AttrViaLink {
         fn __attr(&self, name: &str, out: &mut String);
     }
@@ -3107,45 +3121,29 @@ pub mod __private {
         }
     }
 
-    // Tried when the value is none of those: text written with `Display`. It matches any value,
-    // so one that is neither is an error about attributes (`AttrText`), not a private method.
-    pub trait AttrViaDisplay {
+    // Tried when the value is none of those. It matches any value, so one that cannot be written is an
+    // error about attributes (`AttrText`), not about a private method.
+    pub trait AttrViaNothing {
         fn __attr(&self, name: &str, out: &mut String)
         where
             Self: AttrText;
     }
 
-    impl<T: ?Sized> AttrViaDisplay for Attr<'_, T> {
-        #[inline]
-        fn __attr(&self, name: &str, out: &mut String)
+    impl<T: ?Sized> AttrViaNothing for Attr<'_, T> {
+        fn __attr(&self, _: &str, _: &mut String)
         where
             Self: AttrText,
         {
-            self.__text(name, out)
         }
     }
 
     #[diagnostic::on_unimplemented(
         message = "this value cannot be written in an attribute",
         label = "not text, a link, an id or an attribute value",
-        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href`, `Box<dyn Href>`, or a type parameter bound by `Href` or `Route`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
+        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href`, `Box<dyn Href>`, or a value of a type parameter bound by `Href` or `Route`, itself or behind one `&`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
         note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
     )]
-    pub trait AttrText {
-        fn __text(&self, name: &str, out: &mut String);
-    }
-
-    // Not named in the error: a value that is not text is told what an attribute takes, not that
-    // it lacks `Display`.
-    #[diagnostic::do_not_recommend]
-    impl<T: Display + ?Sized> AttrText for Attr<'_, T> {
-        fn __text(&self, name: &str, out: &mut String) {
-            out.push_str(name);
-            out.push_str("=\"");
-            escape_display(self.0, out);
-            out.push('"');
-        }
-    }
+    pub trait AttrText {}
 
     // A component parameter that is Copy arrives as its own type; anything else by reference.
     pub struct Param<'a, T: ?Sized>(pub &'a T);

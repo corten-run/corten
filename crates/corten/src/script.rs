@@ -4924,7 +4924,8 @@ pub mod __private {
         }
     }
 
-    /// What `href={..}` takes, as its URL: a typed route, a `&dyn Href`, an enum of links.
+    /// A link as its URL: a typed route, a `&dyn Href`, an enum of links, each itself or by reference.
+    /// Of a type known only as an [`crate::Href`] a reference is not one: `to as &dyn Href` is.
     impl<L: crate::Href> Arg<ts::String> for L {
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_link(self, out)

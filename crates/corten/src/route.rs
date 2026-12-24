@@ -2890,16 +2890,11 @@ pub fn link(to: &(impl Href + ?Sized)) -> String {
     out
 }
 
-macro_rules! dyn_href {
-    ($($ty:ty),*) => {$(
-        impl crate::view::AttrValue for $ty {
-            fn write_attr(&self, name: &str, out: &mut String) {
-                write_link_attr(self, name, out)
-            }
-        }
-
-        /// A link held by reference (a component's prop), so an enum of links can hold one.
-        impl Href for &$ty {
+/// A link held by reference is one, as a component's prop is, so an enum of links can hold it and a
+/// handler's call can take it. Each type alone: one for every `&L` would meet the one for routes.
+macro_rules! held_by_reference {
+    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($generics)*> Href for &$ty {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
             }
@@ -2910,6 +2905,28 @@ macro_rules! dyn_href {
 
             fn prefetch(&self) -> bool {
                 (**self).prefetch()
+            }
+        }
+    )*};
+}
+held_by_reference!(
+    [] (dyn Href + '_),
+    [] (dyn Href + Send + '_),
+    [] (dyn Href + Send + Sync + '_),
+    [] Box<dyn Href + '_>,
+    [] Box<dyn Href + Send + '_>,
+    [] Box<dyn Href + Send + Sync + '_>,
+    [R: Route + ?Sized, I: crate::view::Id] At<'_, R, I>,
+    [] Local,
+    [] http::Uri,
+    [] Elsewhere<'_>,
+);
+
+macro_rules! dyn_href {
+    ($($ty:ty),*) => {$(
+        impl crate::view::AttrValue for $ty {
+            fn write_attr(&self, name: &str, out: &mut String) {
+                write_link_attr(self, name, out)
             }
         }
 
@@ -3404,11 +3421,7 @@ mod local_tests {
 
 impl Href for http::Uri {
     fn write_link(&self, out: &mut String, html: bool) {
-        if html {
-            crate::view::escape_display(self, out)
-        } else {
-            let _ = std::fmt::Write::write_fmt(out, format_args!("{self}"));
-        }
+        write_text(&self.to_string(), out, html)
     }
 }
 

@@ -2589,6 +2589,56 @@ fn a_component_generic_over_its_link_writes_it() {
     assert_eq!(html! { <a href={place}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2#fees">x</a>"#);
 }
 
+/// A type with a text of its own that is also a link and no `AttrValue`: an attribute has its text,
+/// escaped, however many references it is behind, and nothing about prefetching.
+#[test]
+fn a_link_with_a_text_of_its_own_is_written_as_its_text() {
+    use crate::prelude::*;
+
+    struct Linked;
+    impl std::fmt::Display for Linked {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Href for Linked {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/linked")
+        }
+        fn prefetch(&self) -> bool {
+            false
+        }
+    }
+    struct Routed;
+    impl std::fmt::Display for Routed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Route for Routed {
+        type Data = crate::route::NoData;
+        const PATH: &'static str = "/routed";
+        fn write_href(&self, out: &mut String, _: bool) {
+            out.push_str("/routed")
+        }
+        fn may_prefetch(&self) -> bool {
+            false
+        }
+    }
+    fn shown<T: crate::Route + std::fmt::Display>(both: T) -> String {
+        html! { <a href={both} title={&both}>"x"</a> }.to_html()
+    }
+
+    let text = r#"<a href="a &quot;b&quot; &amp; &lt;c" title="a &quot;b&quot; &amp; &lt;c">x</a>"#;
+    assert_eq!(html! { <a href={Linked} title={Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Linked} title={&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Linked} title={&&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={Routed} title={Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Routed} title={&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Routed} title={&&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(shown(Routed), text);
+}
+
 /// A form two routes share holds its link across an await, as a refused write does, and the
 /// handler's future stays `Send`.
 #[tokio::test]

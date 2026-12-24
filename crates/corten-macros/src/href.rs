@@ -80,6 +80,27 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             &[arms, texts, prefetches],
         ),
     );
+    // A component's prop is a reference to it, which a handler's call takes as the link it is.
+    out.extend(q(
+        "#[automatically_derived]
+        impl __A0 ::corten::route::Href for &__A1 __A2 __A3 {
+            fn write_link(&self, __OUT: &mut ::std::string::String, __corten_html: bool) {
+                ::corten::route::Href::write_link(*self, __OUT, __corten_html)
+            }
+            fn as_text(&self) -> ::core::option::Option<&str> {
+                ::corten::route::Href::as_text(*self)
+            }
+            fn prefetch(&self) -> bool {
+                ::corten::route::Href::prefetch(*self)
+            }
+        }",
+        &[
+            item.impl_generics.clone(),
+            TokenTree::Ident(item.name.clone()).into(),
+            item.type_generics.clone(),
+            item.where_clause.clone(),
+        ],
+    ));
     out.extend(item.impl_block_where("::corten::route::on_site::Sealed", on_site.clone(), TokenStream::new()));
     out.extend(item.impl_block_where("::corten::route::OnSite", on_site, TokenStream::new()));
     out.extend(item.impl_block(

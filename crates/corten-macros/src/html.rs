@@ -155,7 +155,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             q(
                 "{
                     #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaLink as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
+                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaLink as _, AttrViaNothing as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
                     __A1
                     ::corten::view::__private::Built { props: __A0, owner: ::corten::script::__private::markup_scope() }
                 }",
@@ -254,7 +254,7 @@ fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenS
         &format!(
             "{{
             #[allow(unused_imports)]
-            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaLink as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
+            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaLink as _, AttrViaNothing as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
             __A1
             __A0
         }}"
@@ -3083,7 +3083,7 @@ impl Gen {
                     self.code(q(
                         "let __A2 = {
                             let __corten_id = &(__A0);
-                            (&&&&::corten::view::__private::Attr(__corten_id)).__attr(__A1, __OUT);
+                            (&&&&&::corten::view::__private::Attr(__corten_id)).__attr(__A1, __OUT);
                             (&::corten::view::__private::IdProof(__corten_id)).__id_shape()
                         };",
                         &[expr.clone(), literal(" id"), name],
@@ -3107,7 +3107,7 @@ impl Gen {
                             __corten_href => {
                                 use ::corten::view::__private::{NamedHrefAlways as _, NamedHrefMaybe as _, NotPostAny as _, NotPostOwn as _};
                                 __A2
-                                (&&&&::corten::view::__private::Attr(__corten_href)).__attr(__A1, __OUT);
+                                (&&&&&::corten::view::__private::Attr(__corten_href)).__attr(__A1, __OUT);
                             }
                         }",
                         &[expr.clone(), literal(&format!(" {attr}")), check],
@@ -3122,7 +3122,7 @@ impl Gen {
                             __corten_url => {
                                 use ::corten::view::__private::{NotPostAny as _, NotPostOwn as _};
                                 __A2
-                                (&&&&::corten::view::__private::Attr(__corten_url)).__attr(__A1, __OUT);
+                                (&&&&&::corten::view::__private::Attr(__corten_url)).__attr(__A1, __OUT);
                             }
                         }",
                         &[expr.clone(), literal(&format!(" {attr}")), check],
@@ -3136,13 +3136,13 @@ impl Gen {
                 Attr::Expr(attr, expr) if has_ref && is_key(attr) => self.code(q(
                     "{
                         let __corten_key = __OUT.len();
-                        (&&&&::corten::view::__private::Attr(&(__A0))).__attr(__A1, __OUT);
+                        (&&&&&::corten::view::__private::Attr(&(__A0))).__attr(__A1, __OUT);
                         ::corten::script::__private::key_written_from(__OUT, __corten_key);
                     }",
                     &[expr.clone(), literal(&format!(" {attr}"))],
                 )),
                 Attr::Expr(attr, expr) => self.code(q(
-                    "(&&&&::corten::view::__private::Attr(&(__A0))).__attr(__A1, __OUT);",
+                    "(&&&&&::corten::view::__private::Attr(&(__A0))).__attr(__A1, __OUT);",
                     &[expr.clone(), literal(&format!(" {attr}"))],
                 )),
                 Attr::Spread(expr) => {
