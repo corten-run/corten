@@ -2709,8 +2709,7 @@ rules something out.
     `caller::bearer` answers alike.
 
     Last checked: 2026-12-23, the test that a caller no layout draws is private and out of the
-    page's key ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs)), at `d709d88971`, the
-    commit that adds it; 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
+    page's key ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs)), at `de49bae1a2`; 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
     callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
     that hold `caller = T`
