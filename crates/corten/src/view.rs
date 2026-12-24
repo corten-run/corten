@@ -866,6 +866,19 @@ pub use corten_macros::html;
 /// assert_eq!(first(&Line { name: "Pikachu", note: "Sold" }), "Pikachu");
 /// ```
 ///
+/// Elided ones come before named ones: `C<'_, '_, 'a>`. One in an `impl` type is not another: it is
+/// the first other parameter's, or one for all the `impl` types where no other parameter has any.
+/// An `impl` type may borrow without `+ '_`, which alone does not compile:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Frame(children: impl Render + '_) -> impl Render {
+///     html! { <div>{children}</div> }
+/// }
+/// ```
+///
 /// A single tag is a view holding its props and construction scope. Borrow it as a view
 /// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
 /// `&view.props` when you explicitly want the fields rather than the view.

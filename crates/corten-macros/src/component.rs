@@ -228,7 +228,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // The parameters marked `#[local]`: a view's properties that live on the row's element, which
     // `fill` leaves alone. The attribute is the macro's, so the struct's field does not get it.
     let mut local: Vec<(String, Span)> = Vec::new();
-    for param in split(params.stream(), ',') {
+    let list = split(params.stream(), ',');
+    let impl_lifetime = impl_lifetime(&list)?;
+    for param in list {
         let mut p = 0;
         let mut field_attrs = Vec::new();
         let mut marked = None;
@@ -270,8 +272,11 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         if let Some(span) = marked {
             local.push((field.to_string(), span));
         }
-        let (mut ty, named) = name_elided_lifetimes(&param[p + 2..], typed.len());
-        elided.extend(named);
+        let number = if is_ident(param.get(p + 2), "impl") { impl_lifetime } else { typed.len() };
+        let (mut ty, named) = name_elided_lifetimes(&param[p + 2..], number);
+        if number == typed.len() {
+            elided.extend(named);
+        }
         // `children: impl Render` is a type parameter of the struct, as `C: Render` would be.
         let written: Vec<TokenTree> = ty.clone().into_iter().collect();
         if is_ident(written.first(), "impl") {
@@ -292,7 +297,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
 
     if !elided.is_empty() {
         // `title: &str` needs a named lifetime in a struct field. As in a function's signature, two
-        // parameters have two, so what is given to one says nothing about the other.
+        // parameters have two, so what is given to one says nothing about the other (an `impl` type
+        // has another's: `impl_lifetime`).
         let mut named = vec![TokenTree::Punct(Punct::new('<', Spacing::Alone))];
         for (i, lifetime) in elided.into_iter().enumerate() {
             if i > 0 {
@@ -917,13 +923,47 @@ fn mark_root(body: &Group, scope: &str) -> Result<Group, Error> {
     Ok(copy)
 }
 
+/// The number of the parameter whose lifetime is meant by one left out in an `impl` type: the first
+/// parameter of another type that leaves one out, or else the first `impl` type that does, for all
+/// of them. The field of an `impl` parameter is only a type parameter, and a lifetime in its bounds
+/// alone (`impl Render + '_`) is one the struct never uses, which Rust refuses.
+fn impl_lifetime(params: &[Vec<TokenTree>]) -> Result<usize, Error> {
+    let (mut first, mut outlives, mut elsewhere) = (0, None, false);
+    for (i, param) in params.iter().enumerate() {
+        let Some(colon) = param.iter().position(|t| is_punct(Some(t), ':')) else { continue };
+        let ty = &param[colon + 1..];
+        if name_elided_lifetimes(ty, i + 1).1.is_none() {
+            continue;
+        }
+        if !is_ident(ty.first(), "impl") {
+            return Ok(i + 1);
+        }
+        if first == 0 {
+            first = i + 1;
+        }
+        for bound in split(stream(ty[1..].iter().cloned()), '+') {
+            if bound.len() == 2 && is_punct(bound.first(), '\'') && is_ident(bound.get(1), "_") {
+                outlives.get_or_insert(bound[1].span());
+            } else {
+                elsewhere |= name_elided_lifetimes(&bound, i + 1).1.is_some();
+            }
+        }
+    }
+    match outlives {
+        Some(span) if !elsewhere => {
+            err(span, "leave out + '_: no other parameter has a lifetime for it to be, and an impl type may borrow without it")
+        }
+        _ => Ok(first),
+    }
+}
+
 /// The lifetime of a component's parameter number `param`, `'__corten2`, located at `at`.
 fn lifetime(param: usize, at: Span) -> TokenStream {
     q_at(at, &format!("'__corten{param}"), &[])
 }
 
-/// In the type of parameter number `param`, `&T` becomes `&'__corten2 T` and `'_` becomes
-/// `'__corten2`, except in the arguments of `Fn(..)` sugar and in a `fn(..)` pointer, where elision
+/// In a parameter's type, `&T` becomes `&'__corten2 T` and `'_` becomes `'__corten2`, the lifetime
+/// of parameter number `param`, except in the arguments of `Fn(..)` sugar and in a `fn(..)` pointer, where elision
 /// means something else. Gives the lifetime too when it named one, located at the first.
 fn name_elided_lifetimes(tokens: &[TokenTree], param: usize) -> (TokenStream, Option<TokenStream>) {
     let mut out: Vec<TokenTree> = Vec::new();
@@ -946,9 +986,10 @@ fn name_elided_lifetimes(tokens: &[TokenTree], param: usize) -> (TokenStream, Op
                 i += 1;
             }
             TokenTree::Ident(id) if id.to_string() == "fn" => {
-                // The pointer's own lifetimes, as Rust reads them: `fn(&Row) -> &str` takes any row
-                // and gives what it borrows from it. With no borrowed argument (`fn() -> &str`) the
-                // result borrows what the parameter does.
+                // A borrowed argument that shows (`&` or `'_`) leaves the whole pointer to Rust:
+                // `fn(&Row) -> &str` takes any row and gives what it borrows from it. With none
+                // (`fn() -> &str`, or `fn(Line) -> &str`, where the name `Line` hides a lifetime and
+                // Rust alone would refuse the pointer) the result borrows what the parameter does.
                 if name_elided_lifetimes(&tokens[i + 1..i + 2], param).1.is_some() {
                     let end = pointer_end(tokens, i + 2);
                     out.extend(tokens[i..end].iter().cloned());

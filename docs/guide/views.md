@@ -43,7 +43,7 @@ local. The markup inside the component, its children, is still a closure.
 | "borrow of moved value: `said`", "variable moved due to use in closure" (E0382) | The markup took `said` and a later line uses it. Make a reference before the `html!`, `let said = &said;`, and both use that. |
 | "cannot move out of `found` because it is borrowed", "move occurs due to use in closure" (E0505) | The markup names `found` and also something borrowed from it. Put `let found = &found;` before the line that borrows. |
 | "cannot return value referencing local variable `text`", "cannot return value referencing temporary value" (E0515). With no lifetime in the return type (`-> impl Render`): "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
-| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function puts two borrowed arguments in one struct and gives that to a component. Give both one named lifetime: `fn page<'a>(req: &'a Req, talk: &'a Talk) -> impl Document + 'a`. |
+| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function puts two borrowed arguments in one struct and gives that to a component, or gives them to two parameters that share a lifetime. Give both one named lifetime: `fn page<'a>(req: &'a Req, talk: &'a Talk) -> impl Document + 'a`. |
 | "use of moved value", "does not implement the `Copy` trait" (E0382), for a route | A route is used up by the first component it is given to. Add `#[derive(Clone, Copy)]` to the route's struct. |
 
 ```rust,edition2024
@@ -212,8 +212,11 @@ insertion modes such as table foster parenting (a `<div>` straight in a `<table>
 component renders inside a page and on its own as a patch, and the two cannot drift. A view owns
 what it captures and renders once, so it can be returned from a function. The struct has a lifetime
 for each parameter that borrows without naming one, as a function has: `Label<'_, '_>` for
-`fn Label(text: &str, title: &str)`. Give two parameters one lifetime (`<'a>`) when the body needs
-them to agree.
+`fn Label(text: &str, title: &str)`. They come before the ones the function names, as in
+`C<'_, '_, 'a>`. One left out in an `impl` type (`impl Render + '_`) is not another: it is the first
+other parameter's. Give two parameters one lifetime (`<'a>`) when the body needs them to agree. A
+`fn(..)` pointer that gives what its argument's type borrows names that lifetime itself,
+`name: for<'a> fn(&Row<'a>) -> &'a str`; never write the `'__corten1` rustc may suggest there.
 
 Every prop is written where the component is used, an empty one too: `head=""` for a page that
 adds no head tags, `toast={None}` for no toast. A prop left out does not compile, so the markup

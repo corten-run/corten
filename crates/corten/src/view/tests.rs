@@ -432,6 +432,60 @@ fn a_components_borrowed_parameters_have_a_lifetime_each() {
     assert_eq!(view.to_html(), "b c a-1!2!13");
 }
 
+/// A lifetime left out in an `impl` type is the first other borrowed parameter's, wherever that one
+/// stands: the struct has no field that would use one of its own.
+#[test]
+fn a_lifetime_left_out_in_an_impl_type_is_another_parameters() {
+    use std::borrow::Cow;
+    #[component]
+    fn Titled(title: &str, children: impl Render + '_) -> impl Render {
+        html! { {title}{children} }
+    }
+    #[component]
+    fn Kept(rows: &[u32], keep: impl Fn(&u32) -> bool + '_) -> impl Render {
+        let kept = rows.iter().filter(|row| keep(row)).count();
+        html! { {kept} }
+    }
+    #[component]
+    fn Tagged(tags: impl Iterator<Item = u32> + Clone + '_, title: &str) -> impl Render {
+        let sum: u32 = tags.clone().sum();
+        html! { {title}{sum} }
+    }
+    #[component]
+    fn Named(title: &str, name: impl Into<Cow<'_, str>> + Clone) -> impl Render {
+        let name: Cow<'_, str> = name.clone().into();
+        let name = name.into_owned();
+        html! { {title}{name} }
+    }
+    // The body may join the two, and with no other borrowed parameter the `impl` types share one.
+    #[component]
+    fn Joined(name: &str, words: impl IntoIterator<Item = &str> + Clone) -> impl Render {
+        let all: Vec<&str> = words.clone().into_iter().chain([name]).collect();
+        html! { {all.join(" ")} }
+    }
+    #[component]
+    fn Listed(words: impl IntoIterator<Item = &str> + Clone, children: impl Render + '_) -> impl Render {
+        let count = words.clone().into_iter().count();
+        html! { {count}{children} }
+    }
+    // One lifetime, `title`'s.
+    fn title<'a>(titled: &Titled<'a, u32>) -> &'a str {
+        titled.title
+    }
+    assert_eq!(title(&Titled { title: "a", children: 1 }), "a");
+
+    let (word, least) = (String::from("b"), 2);
+    let view = html! {
+        <Titled title="a">{&word}</Titled>
+        <Kept rows={&[1, 2, 3]} keep={|row: &u32| *row >= least} />
+        <Tagged tags={[1, 2].into_iter()} title="c" />
+        <Named title="d" name={word.as_str()} />
+        <Joined name="e" words={["f", "g"]} />
+        <Listed words={["h"]}>{&word}</Listed>
+    };
+    assert_eq!(view.to_html().split_whitespace().collect::<String>(), "ab2c3dbfge1b");
+}
+
 /// A component a `macro_rules!` writes binds its parameters by the names it was given.
 #[test]
 fn a_component_from_a_macro_binds_the_names_it_was_given() {
