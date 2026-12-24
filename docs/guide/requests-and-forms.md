@@ -2838,6 +2838,7 @@ When the navigation has to load the page in full instead (its layout changed), t
 notice for that load in session storage and dispatches the event once the page's modules have
 connected; the page loaded then does not draw it, since the fetch before it read it, so a page
 whose status line would have said it shows it through `corten:notice` alone.
+
 A browser refuses a `Secure` cookie, and so a `__Host-` one, from a plain `http://` origin other
 than loopback: a tool served on the LAN as `http://automation.lan:3001` or `http://192.168.1.5`.
 Corten checks that the write has no `Sec-Fetch-Site` and that its `http://` `Origin` matches the
