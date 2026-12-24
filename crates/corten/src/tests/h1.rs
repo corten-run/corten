@@ -1514,7 +1514,7 @@ async fn planned_text_write_wire_matches_the_layered_service() {
         let refused = |status: u16| {
             match status {
                 413 => r#"{"title":"Payload Too Large","status":413,"detail":"Failed to buffer the request body: length limit exceeded"}"#,
-                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`"}"#,
+                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`","fields":{"id":"invalid value, expected u32"}}"#,
                 503 => r#"{"title":"Service Unavailable","status":503}"#,
                 500 => r#"{"title":"Internal Server Error","status":500}"#,
                 403 => r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#,

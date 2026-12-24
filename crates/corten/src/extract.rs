@@ -357,12 +357,13 @@ pub struct BodyRejection {
     status: StatusCode,
     text: std::borrow::Cow<'static, str>,
     #[cfg(feature = "json")]
-    fields: Option<Box<JsonBodyField>>,
+    fields: Option<Box<RefusedField>>,
 }
 
-#[cfg(feature = "json")]
-#[derive(Clone, Debug)]
-pub(crate) struct JsonBodyField {
+/// The field of a JSON body, or the parameter of a route, that refused a request, for the `fields`
+/// of the failure as Problem Details ([`crate::api::render_json_failure`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedField {
     pub(crate) name: String,
     pub(crate) message: String,
 }
@@ -385,7 +386,7 @@ impl BodyRejection {
 
     #[cfg(feature = "json")]
     pub(crate) fn with_field(mut self, name: String, message: String) -> Self {
-        self.fields = Some(Box::new(JsonBodyField { name, message }));
+        self.fields = Some(Box::new(RefusedField { name, message }));
         self
     }
 

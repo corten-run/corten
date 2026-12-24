@@ -2295,14 +2295,17 @@ impl<'de> SeqAccess<'de> for Values<'_> {
         // A value with no `%` decodes to itself, and it is already UTF-8: skip the decoder's walk
         // and its second UTF-8 check, as the query's fields do (`crate::form::de`).
         let text = if raw.contains('%') {
-            percent_encoding::percent_decode_str(raw)
-                .decode_utf8()
-                .map_err(|_| FormError::in_path(format!("Invalid UTF-8 in `{}`", self.matched.name(at))))?
+            percent_encoding::percent_decode_str(raw).decode_utf8().map_err(|_| {
+                let name = self.matched.name(at);
+                FormError::in_path(format!("Invalid UTF-8 in `{name}`")).about(name, "invalid UTF-8")
+            })?
         } else {
             std::borrow::Cow::Borrowed(raw)
         };
         let ty = std::any::type_name::<T::Value>();
-        crate::form::de::path_value(seed, &text).map(Some).map_err(|error| crate::form::de::not_in_path(&text, ty, error))
+        crate::form::de::path_value(seed, &text)
+            .map(Some)
+            .map_err(|error| crate::form::de::not_in_path(self.matched.name(at), &text, ty, error))
     }
 
     fn size_hint(&self) -> Option<usize> {

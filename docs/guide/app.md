@@ -3706,8 +3706,10 @@ Under the prefix:
    passes through, and validation errors are `Errors` as the error, which adds
    `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
    with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
-   wrong with it. A body that does not parse (400) has none, nor does an API that answers with its
-   own `Api::errors` shape.
+   wrong with it. So is the 400 for a path or query parameter that does not fit: the first one, by the
+   name the URL uses, and what was expected (`"fields": {"limit": "invalid value, expected u32"}`),
+   without the value sent. A body that does not parse (400) has none, nor does a set whose
+   `FromQuery` refuses, nor an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless

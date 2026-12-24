@@ -793,18 +793,15 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
     };
     let shown = shown(status, detail, dev);
     // Only what the client may see: a hidden 5xx's message is not replaced by a stand-in, and the
-    // field of a refused body a middleware made a 5xx of is hidden with it.
+    // field of a refused request a middleware made a 5xx of is hidden with it.
     let open = dev || !status.is_server_error();
-    #[cfg(feature = "json")]
     let fields = res
         .extensions()
-        .get::<crate::extract::JsonBodyField>()
+        .get::<crate::extract::RefusedField>()
         .filter(|_| open && shape.is_none())
         .map_or_else(String::new, |field| {
             format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
         });
-    #[cfg(not(feature = "json"))]
-    let fields = String::new();
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
         None => problem(status, detail.filter(|_| open).unwrap_or(""), &fields).into_bytes(),

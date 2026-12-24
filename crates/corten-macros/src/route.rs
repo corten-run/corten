@@ -383,8 +383,9 @@ fn from_url(
             let later = q("::corten::route::__private::Later<'__corten, __A0>", std::slice::from_ref(ty));
             bounds.extend(q("__A0: ::corten::route::__private::Unsuffixed<T = __A1>,", &[later.clone(), ty.clone()]));
             reads.extend(q(
-                "__A0: <__A1 as ::corten::route::__private::Unsuffixed>::unsuffixed(&__A0, __A2)?,",
-                &[ident.into(), later, string(suffix).into()],
+                "__A0: <__A1 as ::corten::route::__private::Unsuffixed>::unsuffixed(&__A0, __A2)
+                    .map_err(|__e| ::corten::route::__private::of_parameter(__e, __A3))?,",
+                &[ident.into(), later, string(suffix).into(), string(&field.name).into()],
             ));
         } else if in_path(field) {
             reads.extend([TokenTree::Ident(field.ident.clone())]);

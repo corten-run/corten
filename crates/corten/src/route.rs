@@ -2584,6 +2584,7 @@ pub trait FromQuery: Sized + 'static {
     /// The value, from what the request sent. A failure refuses the page with a 400, as a
     /// parameter that does not read does; make one with `serde::de::Error::custom`, its message
     /// starting with the parameter's name as a field's does (`"listing: two different listings"`).
+    /// It is the `detail` a JSON client reads; `fields` names only a parameter Corten refuses.
     fn from_query(read: Self::Read) -> Result<Self, crate::form::FormError>;
 }
 
@@ -3597,7 +3598,8 @@ impl fmt::Write for Encode<'_> {
 /// its default); a `#[route(query)]` field's set each of its fields the same way; a
 /// `#[route(prefix = "dim.")]` field from each parameter with the prefix, taken off. A word an
 /// enum does not have (an old bookmark) reads as missing, and a prefixed entry holding one is
-/// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
+/// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`, whose Problem
+/// Details, for a JSON client, name the first of them and what was expected in `fields`.
 ///
 /// So the link and the handler cannot disagree about a parameter's name or type, and a handler
 /// of a route with a parameter in its path must take the route's `Params`: in a
@@ -4064,7 +4066,8 @@ where
 }
 
 /// Why [`Params`] refused a request: a path or query parameter that does not fit its field, a
-/// 400 in plain text, as axum's rejections are. Boxed, so a request that fits moves nothing large.
+/// 400 in plain text, as axum's rejections are, which a JSON client gets as Problem Details with the
+/// parameter's name and what was expected of it in `fields`. Boxed, so a request that fits moves nothing large.
 #[derive(Debug)]
 pub struct ParamsRejection(Box<crate::response::Response>);
 
@@ -4075,8 +4078,13 @@ impl ParamsRejection {
         let status = http::StatusCode::BAD_REQUEST;
         // A path parameter is said as axum's `Path` said it, a query one as its `Query` did.
         let what = if error.is_in_path() { "Invalid URL" } else { "Failed to deserialize query string" };
-        let rejection = crate::form::FormRejection::invalid(status, what, error);
-        ParamsRejection(Box::new(rejection.into_response()))
+        let parameter = error.parameter().cloned();
+        let mut res = crate::form::FormRejection::invalid(status, what, error).into_response();
+        // For the failure as JSON ([`crate::api::render_json_failure`]).
+        if let Some(parameter) = parameter {
+            res.extensions_mut().insert(parameter);
+        }
+        ParamsRejection(Box::new(res))
     }
 
     /// The route's parameters cannot be read from the request as it now is: the app's fault.
@@ -5361,7 +5369,16 @@ pub mod __private {
     fn unsuffixed<T: serde::de::DeserializeOwned>(text: &str, suffix: &str) -> Result<T, FormError> {
         let value =
             text.strip_suffix(suffix).ok_or_else(|| FormError::in_path(format!("`{text}` does not end in `{suffix}`")))?;
-        crate::form::de::in_path(value).map_err(|e| crate::form::de::not_in_path(value, std::any::type_name::<T>(), e))
+        crate::form::de::in_path(value).map_err(|e| crate::form::de::not_in_path("", value, std::any::type_name::<T>(), e))
+    }
+
+    /// The error of [`Unsuffixed::unsuffixed`], given its parameter's name.
+    #[cold]
+    pub fn of_parameter(error: FormError, name: &'static str) -> FormError {
+        match error.parameter().map(|parameter| parameter.message.clone()) {
+            Some(message) => error.about(name, message),
+            None => error,
+        }
     }
 
     /// `T`, named with a lifetime of the `FromUrl` impl, so a bound on it (that a field reads

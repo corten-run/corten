@@ -1615,7 +1615,10 @@ rules something out.
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
    its 3.1 schemas are JSON Schema, which Corten already generates for JSON types; a failure is
-   RFC 9457 Problem Details, and a credential a security scheme. A `#[route(prefix = ..)]` family
+   RFC 9457 Problem Details, and a credential a security scheme. A path or query parameter that does
+   not fit is a 400, as the address is no request the route can read, where a well-formed body that
+   does not fit is a 422; both name what was refused in the document's `fields`, a parameter with what
+   was expected and not with the value, which the client has in the address it sent. A `#[route(prefix = ..)]` family
    (`dim.<key>=<value>`) has no OpenAPI form: a query parameter has one fixed name, and
    `style: deepObject` writes `dim[key]=`, which the route does not read. So the operation names
    the prefixes in `x-corten-query-prefixes`, an extension field OpenAPI reserves `x-` names for
