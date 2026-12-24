@@ -219,3 +219,18 @@ async fn a_tls_client_that_leaves_without_close_notify_is_not_answered_further()
     assert_eq!(rest(client).await, "", "a connection whose handler runs");
     server.stop().await;
 }
+
+/// A server told to stop ends a connection its client keeps open, with no request in progress, as
+/// it ends any other: nothing more of HTTP, a `close_notify`, then the socket's end. The same on
+/// both connections.
+#[tokio::test]
+async fn a_server_that_stops_ends_a_kept_tls_connection_with_a_close_notify() {
+    for own in BOTH {
+        let server = serve(Table::new().route("/", get(|| async { "hi" })), own).await;
+        let mut client = connect(&server).await;
+        send(&mut client, GET.as_bytes()).await;
+        assert_eq!(statuses(&several(&mut client, 1).await), [200], "own: {own}");
+        let ((), got) = tokio::join!(server.stop(), rest(client));
+        assert_eq!(got, "", "own: {own}");
+    }
+}
