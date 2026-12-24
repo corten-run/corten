@@ -31,17 +31,8 @@ const shown = (what) =>
     () => true,
     () => false,
   );
-const REFUSED = "The saved order is not the one this page had.";
-/** What a full load shows: the saved order. @param {Page} page */
-const saved = async (page) => {
-  await page.reload();
-  return (await tasks(page)).join();
-};
-
-/** @param {import("@playwright/test").Browser} browser */
-export async function packing(browser) {
-  // An order saved by dragging and with buttons.
-  const page = await (await browser.newContext({ viewport: { width: 900, height: 700 } })).newPage();
+/** The posts `page` sends, and whether they are `n` once the last is answered. @param {Page} page */
+const counted = (page) => {
   /** @type {string[]} */
   const posts = [];
   page.on("request", (r) => r.method() === "POST" && posts.push(r.postData() ?? ""));
@@ -53,6 +44,20 @@ export async function packing(browser) {
     await page.waitForTimeout(100);
     return posts.length === n;
   };
+  return { posts, posted };
+};
+const REFUSED = "The saved order is not the one this page had.";
+/** What a full load shows: the saved order. @param {Page} page */
+const saved = async (page) => {
+  await page.reload();
+  return (await tasks(page)).join();
+};
+
+/** @param {import("@playwright/test").Browser} browser */
+export async function packing(browser) {
+  // An order saved by dragging and with buttons.
+  const page = await (await browser.newContext({ viewport: { width: 900, height: 700 } })).newPage();
+  const { posts, posted } = counted(page);
   await page.goto(at);
   await page.waitForLoadState("networkidle");
   let order = await tasks(page);
@@ -180,10 +185,10 @@ export async function packing(browser) {
   const byTouch = "a list put in order: a finger drags a row by its handle, and scrolls or taps without sending";
   const cancelled = "a list put in order: a drag the browser cancels puts the row back and sends nothing";
   const twoFingers = "a list put in order: a second finger on the handle leaves the drag to the first";
+  const twoRows = "a list put in order: a row that another finger's drag passed can still be dragged";
   if (engine === "chromium") {
     const touch = await (await browser.newContext({ viewport: { width: 390, height: 420 }, hasTouch: true, isMobile: true })).newPage();
-    let sends = 0;
-    touch.on("request", (r) => r.method() === "POST" && (sends += 1));
+    const { posts: sends, posted: answered } = counted(touch);
     await touch.goto(at);
     await touch.waitForLoadState("networkidle");
     const cdp = await touch.context().newCDPSession(touch);
@@ -192,31 +197,31 @@ export async function packing(browser) {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       for (let i = 1; i <= 10; i += 1) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (dy * i) / 10 }] });
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await touch.waitForTimeout(300);
     };
     const was = await tasks(touch);
     const handle = await handleAt(touch, 1);
     await swipe({ x: handle.x + 120, y: handle.y }, -80);
+    await touch.waitForTimeout(300); // until the scroll rests
     const scrolled = await touch.evaluate(() => scrollY);
     const now = await handleAt(touch, 1);
     await touch.touchscreen.tap(now.x + 120, now.y);
     await touch.touchscreen.tap(now.x, now.y);
-    await touch.waitForTimeout(200);
-    const early = sends;
-    const quiet = early === 0 && (await tasks(touch)).join() === was.join();
+    const quiet = (await answered(0)) && (await tasks(touch)).join() === was.join();
+    const early = sends.length;
     const [start, end] = [await handleAt(touch, 1), await handleAt(touch, 2)];
     await swipe(start, end.y - start.y + 6);
+    const once = await answered(1);
     check(
       byTouch,
-      scrolled > 0 && quiet && sends === 1 && (await saved(touch)) === placed(was, 1, 2),
-      `scrolled ${scrolled}, ${early} post(s) before the drag, ${sends} after`,
+      scrolled > 0 && quiet && once && (await saved(touch)) === placed(was, 1, 2),
+      `scrolled ${scrolled}, ${early} post(s) before the drag, ${sends.length} after`,
     );
 
-    // Both start with the finger past the next row.
+    // Each starts with a finger that has dragged the second row past the next.
     /** @param {"touchStart" | "touchMove" | "touchEnd" | "touchCancel"} type @param {{ x: number, y: number, id: number }[]} touchPoints */
     const finger = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
     const held = async () => {
-      sends = 0;
+      sends.length = 0;
       const [from, past] = [await handleAt(touch, 1), await handleAt(touch, 2)];
       await finger("touchStart", [{ ...from, id: 0 }]);
       await finger("touchMove", [{ x: from.x, y: past.y + 6, id: 0 }]);
@@ -228,8 +233,14 @@ export async function packing(browser) {
     await held();
     const moved = (await tasks(touch)).join() === placed(before, 1, 2);
     await finger("touchCancel", []);
-    await touch.waitForTimeout(300);
-    check(cancelled, moved && sends === 0 && (await tasks(touch)).join() === before.join(), `moved ${moved}, ${sends} post(s)`);
+    const back = (await answered(0)) && (await tasks(touch)).join() === before.join();
+    // The row it was above is gone by then: it has no place to go back to.
+    await held();
+    await touch.locator("form li").nth(1).evaluate((row) => row.remove());
+    await finger("touchCancel", []);
+    const unsent = await answered(0);
+    check(cancelled, moved && back && unsent && (await saved(touch)) === before.join(), `moved ${moved}, back ${back}, nothing sent ${unsent}`);
+    await touch.waitForLoadState("networkidle");
 
     before = await tasks(touch);
     const one = await held();
@@ -237,14 +248,31 @@ export async function packing(browser) {
     await finger("touchStart", [one, two]);
     await finger("touchMove", [one, { ...two, y: two.y - 120 }]);
     await finger("touchEnd", [{ ...two, y: two.y - 120 }]);
-    await touch.waitForTimeout(200);
-    const waited = sends === 0;
+    const waited = await answered(0);
     await finger("touchEnd", [one]);
-    await touch.waitForTimeout(300);
-    check(twoFingers, waited && sends === 1 && (await saved(touch)) === placed(before, 1, 2), `${waited}, ${sends} post(s)`);
+    const sent = await answered(1);
+    check(twoFingers, waited && sent && (await saved(touch)) === placed(before, 1, 2), `${waited}, ${sends.length} post(s)`);
+
+    await touch.waitForLoadState("networkidle");
+    before = await tasks(touch);
+    sends.length = 0;
+    const [mine, passed] = [await handleAt(touch, 1), await handleAt(touch, 2)];
+    const [a, b] = [{ ...mine, id: 0 }, { ...passed, id: 1 }];
+    await finger("touchStart", [a]);
+    await finger("touchStart", [a, b]);
+    const past = { ...a, y: b.y + 6 };
+    await finger("touchMove", [past, b]);
+    await finger("touchEnd", [past]);
+    await finger("touchEnd", [b]);
+    const crossed = await answered(1);
+    // The passed row is the second now.
+    const [from, to] = [await handleAt(touch, 1), await handleAt(touch, 3)];
+    await swipe(from, to.y - from.y + 6);
+    const both = await answered(2);
+    check(twoRows, crossed && both && (await saved(touch)) === placed(placed(before, 1, 2).split(","), 1, 3), `${sends.length} post(s)`);
     await touch.context().close();
   } else {
-    for (const name of [byTouch, cancelled, twoFingers]) skip(name, "Playwright drags by touch in Chromium alone");
+    for (const name of [byTouch, cancelled, twoFingers, twoRows]) skip(name, "Playwright drags by touch in Chromium alone");
   }
 
   const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();

@@ -3,7 +3,9 @@ const held = new WeakMap();
 
 /** @param {PointerEvent} event @param {HTMLSpanElement} handle @param {HTMLLIElement} row */
 export function grab(event, handle, row) {
-  if (event.button !== 0 || held.has(row)) return;
+  const from = held.get(row);
+  // One left from a drag is not in the way: a row another finger's drag moved gets no `lostpointercapture`.
+  if (event.button !== 0 || (from && handle.hasPointerCapture(from.pointer))) return;
   event.preventDefault();
   handle.setPointerCapture(event.pointerId);
   held.set(row, { pointer: event.pointerId, below: row.nextElementSibling });
@@ -16,10 +18,12 @@ export function drag(event, row) {
   while (row.nextElementSibling && event.clientY > middle(row.nextElementSibling)) row.before(row.nextElementSibling);
 }
 
-/** The browser took the pointer: the row goes back. @param {PointerEvent} event @param {HTMLLIElement} row */
+/** The browser took the pointer: the row goes back, and nothing is sent. @param {PointerEvent} event @param {HTMLLIElement} row */
 export function cancel(event, row) {
   const from = held.get(row);
-  if (from?.pointer === event.pointerId) row.parentElement?.insertBefore(row, from.below);
+  if (from?.pointer !== event.pointerId) return;
+  held.delete(row);
+  if (!from.below || from.below.isConnected) row.parentElement?.insertBefore(row, from.below);
 }
 
 /** @param {PointerEvent} event @param {HTMLLIElement} row @param {HTMLFormElement} form @param {HTMLInputElement} moved */
