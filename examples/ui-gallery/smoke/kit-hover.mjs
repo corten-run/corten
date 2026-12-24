@@ -92,6 +92,13 @@ export async function kitHover(browser) {
       const toastRoot = document.querySelector("[class*='toasts__toasts']");
       const names = [add(outline, "outline"), tabChoice, menuTrigger];
       if (toast && toastRoot) {
+        toast.querySelectorAll("[id], [data-ref], [data-on], [command], [commandfor]").forEach((el) => {
+          el.removeAttribute("id");
+          el.removeAttribute("data-ref");
+          el.removeAttribute("data-on");
+          el.removeAttribute("command");
+          el.removeAttribute("commandfor");
+        });
         toast.querySelector("#ui-toast")?.removeAttribute("id");
         toastRoot.append(toast);
         const button = toast.querySelector('[role="status"] + button');
@@ -130,7 +137,7 @@ export async function kitHover(browser) {
 
   await mouse.getByRole("button", { name: "Publish", exact: true }).click();
   await mouse.waitForFunction(() => document.querySelector("#ui-toast[data-failed]"), null, { timeout: 5000 });
-  const failed = mouse.locator("[class*='toasts__toasts'] [role='status'] + button");
+  const failed = mouse.locator("[role='status'] + button").last();
   const failedBefore = await failed.evaluate((button) => {
     const box = /** @type {HTMLElement} */ (button.closest('[role="status"]')?.parentElement);
     const style = getComputedStyle(button);
@@ -138,7 +145,7 @@ export async function kitHover(browser) {
     return { ...styleOf(button), failureColor: parent.color, transparent: style.backgroundColor === "rgba(0, 0, 0, 0)" };
   });
   await failed.hover();
-  await waitForHoverSettled(mouse, "[class*='toasts__toasts'] [role='status'] + button");
+  await waitForHoverSettled(mouse, "[role='status'] + button:last-of-type");
   const failedAfter = await failed.evaluate((button) => {
     const style = getComputedStyle(button);
     const probe = document.createElement("span");
