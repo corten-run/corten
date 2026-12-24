@@ -3704,7 +3704,10 @@ Under the prefix:
    (`Error::new("no item 7").with_status(StatusCode::NOT_FOUND)`); a 5xx message stays in the
    log except under `corten dev`. A failure answered with a JSON body of the handler's own
    passes through, and validation errors are `Errors` as the error, which adds
-   `"fields": {"email": "..."}`.
+   `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
+   with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
+   wrong with it. A body that does not parse (400) has none, nor does an API that answers with its
+   own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless

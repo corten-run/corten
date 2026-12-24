@@ -1129,7 +1129,7 @@ fn place_refs(schema: &mut Value, at: &str) {
 }
 
 /// The schema of a Problem Details document as Corten writes one, with the members a refusal
-/// of a form's input adds (`fields`, `form`).
+/// of a form's input or a well-formed JSON body that does not fit its type adds (`fields`, `form`).
 fn problem() -> Value {
     json!({
         "description": "A failure, as Problem Details (RFC 9457)",

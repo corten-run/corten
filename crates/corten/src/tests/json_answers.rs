@@ -269,3 +269,123 @@ async fn a_json_body_that_does_not_parse_is_a_json_400() {
         "{body}"
     );
 }
+
+#[cfg(feature = "json")]
+#[crate::routes(api = JsonFieldsRoot)]
+mod json_fields_api {
+    #[route("/fields")]
+    pub struct JsonFieldsRoot;
+
+    #[route("/fields/submit", post = json_fields)]
+    pub struct Fields;
+}
+
+#[cfg(feature = "json")]
+#[crate::routes(api = ShapedJsonFieldsRoot)]
+mod shaped_json_fields_api {
+    #[route("/shaped-fields")]
+    pub struct ShapedJsonFieldsRoot;
+
+    #[route("/shaped-fields/submit", post = json_fields)]
+    pub struct Fields;
+}
+
+#[cfg(feature = "json")]
+#[derive(crate::FromJson)]
+struct JsonFieldsInput {
+    email: String,
+}
+
+#[cfg(feature = "json")]
+async fn json_fields(crate::Json(input): crate::Json<JsonFieldsInput>) -> crate::Json<&'static str> {
+    let _ = input.email;
+    crate::Json("ok")
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_body_422_names_the_wrong_top_level_field() {
+    let router = App::new(Routes::new()).api(json_fields_api::api).router();
+    let req =
+        Request::post("/fields/submit").header("content-type", "application/json").body(Body::from(r#"{"email":7}"#)).unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert_eq!(
+        body,
+        r#"{"title":"Unprocessable Entity","status":422,"detail":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 10","fields":{"email":"invalid type: integer `7`, expected a string"}}"#
+    );
+}
+
+/// A 5xx a middleware makes of the refusal hides the field with the detail, except under `corten dev`.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_body_refusal_made_a_5xx_does_not_name_its_field() {
+    struct Fails;
+    impl crate::Middleware for Fails {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            let mut res = next.run(req).await;
+            *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+            res
+        }
+    }
+
+    let router = App::new(Routes::new()).api(json_fields_api::api).middleware(Fails).router();
+    let req =
+        Request::post("/fields/submit").header("content-type", "application/json").body(Body::from(r#"{"email":7}"#)).unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!body.contains("email") && !body.contains("fields"), "{body}");
+}
+
+#[cfg(feature = "json")]
+#[derive(crate::ToJson)]
+struct JsonBodyErrorShape {
+    error: String,
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_body_error_shape_does_not_gain_problem_fields() {
+    let router = App::new(Routes::new())
+        .api(|routes| shaped_json_fields_api::api(routes).errors(|_, message| JsonBodyErrorShape { error: message.to_owned() }))
+        .router();
+    let req = Request::post("/shaped-fields/submit")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"email":7}"#))
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert_eq!(
+        body,
+        r#"{"error":"Failed to deserialize the JSON body into the target type: email: invalid type: integer `7`, expected a string at line 1 column 10"}"#
+    );
+    assert!(!body.contains("fields"));
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn non_data_json_body_rejections_do_not_have_problem_fields() {
+    async fn body(router: crate::Router, content_type: &str, value: &str) -> (StatusCode, String) {
+        let req =
+            Request::post("/fields/submit").header("content-type", content_type).body(Body::from(value.to_owned())).unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        let status = res.status();
+        let text = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        (status, text)
+    }
+
+    let malformed = body(App::new(Routes::new()).api(json_fields_api::api).router(), "application/json", "{nope").await;
+    assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
+    assert!(!malformed.1.contains("fields"), "{}", malformed.1);
+
+    let wrong_type = body(App::new(Routes::new()).api(json_fields_api::api).router(), "text/plain", r#"{"email":7}"#).await;
+    assert_eq!(wrong_type.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(!wrong_type.1.contains("fields"), "{}", wrong_type.1);
+
+    let too_large =
+        body(App::new(Routes::new()).body_limit(1).api(json_fields_api::api).router(), "application/json", r#"{"email":7}"#)
+            .await;
+    assert_eq!(too_large.0, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(!too_large.1.contains("fields"), "{}", too_large.1);
+}

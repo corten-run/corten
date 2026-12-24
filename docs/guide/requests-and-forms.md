@@ -714,6 +714,10 @@ The same struct reads JSON too (feature `json`): `Fields` makes it a `FromJson` 
 so a data client's `Json<Input>` body or an agent tool's input is the form's struct, with its
 rules (derive nothing beside it for that; a generic struct is one wherever its `Deserialize`
 applies, read by serde_json).
+JSON that parses but does not fit the struct is a 422 to an API's client, with the field's path in
+`fields`: `{"lines[7].qty": "invalid type: string \"x\", expected u32"}`, the shape its rules'
+`Errors` have ([JSON-only routes](app.md#json-only-routes)). A map's key is one more part of the
+path, as a field is (`prices.eur`).
 `FieldName`, `Errors` and `Form` are all in the prelude. `Result` is not, so `Result<u32, Errors>`,
 what a helper that checks one field returns, is Rust's own under `use corten::prelude::*`. Write
 `corten::Result<T>` for one whose error is `corten::Error`; a page's handler returns `HtmlResult`,

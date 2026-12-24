@@ -348,13 +348,23 @@ pub(crate) async fn whole(body: Body, limit: usize) -> Result<Bytes, BodyRejecti
 /// the route's limit ([`crate::App::body_limit`], 2 MiB unless set; 413) or one that could not be
 /// read (400); `String` one that is not UTF-8 (400); `Json`
 /// and `Form` one without their content type (415), and `Json` one that does not parse (400) or
-/// whose value does not fit the type (422). A body extractor used without the deadline stage's
+/// whose value does not fit the type (422, which an API answers with the field's path in the
+/// Problem Details `fields`). A body extractor used without the deadline stage's
 /// request signal rejects with a 500. A handler that answers the rejection itself takes
 /// `Result<Json<T>, BodyRejection>`.
 #[derive(Debug)]
 pub struct BodyRejection {
     status: StatusCode,
     text: std::borrow::Cow<'static, str>,
+    #[cfg(feature = "json")]
+    fields: Option<Box<JsonBodyField>>,
+}
+
+#[cfg(feature = "json")]
+#[derive(Clone, Debug)]
+pub(crate) struct JsonBodyField {
+    pub(crate) name: String,
+    pub(crate) message: String,
 }
 
 impl BodyRejection {
@@ -365,7 +375,18 @@ impl BodyRejection {
     }
 
     pub(crate) fn new(status: StatusCode, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        BodyRejection { status, text: text.into() }
+        BodyRejection {
+            status,
+            text: text.into(),
+            #[cfg(feature = "json")]
+            fields: None,
+        }
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn with_field(mut self, name: String, message: String) -> Self {
+        self.fields = Some(Box::new(JsonBodyField { name, message }));
+        self
     }
 
     /// The status it answers with.
@@ -395,7 +416,20 @@ impl crate::http::IntoResponse for BodyRejection {
     }
 
     fn into_response(self) -> crate::http::Response {
-        crate::cache::unshared(crate::http::IntoResponse::into_response((self.status, self.text)))
+        let BodyRejection {
+            status,
+            text,
+            #[cfg(feature = "json")]
+            fields,
+        } = self;
+        let res = crate::cache::unshared(crate::http::IntoResponse::into_response((status, text)));
+        #[cfg(feature = "json")]
+        if let Some(fields) = fields {
+            let mut res = res;
+            res.extensions_mut().insert(*fields);
+            return res;
+        }
+        res
     }
 }
 
