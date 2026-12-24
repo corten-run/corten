@@ -7821,8 +7821,8 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-12-23, this Choice's `TimeOfDay`, `Weekday` and locale styles at the current
-    change; 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
+    Last checked: 2026-12-23, commit `796a30e27d`, this Choice's `TimeOfDay`, `Weekday` and locale
+    styles at the current change; 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
     `compatible()` still chooses the earlier instant in a fold and moves forward across
     a gap. The POSIX rules that find those transitions across year boundaries changed,
     not the bundled database;
