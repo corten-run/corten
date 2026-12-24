@@ -2588,3 +2588,28 @@ fn a_component_generic_over_its_link_writes_it() {
     let place = crate::route::Elsewhere::at(&uri, "fees");
     assert_eq!(html! { <a href={place}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2#fees">x</a>"#);
 }
+
+/// A form two routes share holds its link across an await, as a refused write does, and the
+/// handler's future stays `Send`.
+#[tokio::test]
+async fn a_link_a_component_was_given_is_held_across_an_await() {
+    #[derive(crate::Route)]
+    #[route("/recipes/{id}")]
+    struct Edit {
+        id: u32,
+    }
+    #[component]
+    fn Editor<'a>(action: &'a (dyn crate::Href + Send + Sync)) -> impl Render {
+        html! { <form action={action}></form> }
+    }
+    async fn refused() -> String {
+        let to = Edit { id: 7 };
+        let form = Editor { action: &to };
+        tokio::task::yield_now().await;
+        form.to_html()
+    }
+    fn served<F: std::future::Future<Output = String> + Send>(answer: F) -> F {
+        answer
+    }
+    assert_eq!(served(refused()).await, r#"<form action="/recipes/7"></form>"#);
+}
