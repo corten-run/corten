@@ -140,7 +140,12 @@ so `cursor` refuses it (a panic in debug builds; in release the fragment goes wi
 [examples/watchlist](../../examples/watchlist) has this running for everyone.
 [examples/auction-room](../../examples/auction-room) also streams each bidder's own notices (you
 were outbid, you won): the route takes the `Caller`, so each stream is that caller's own `watch`
-channel.
+channel. A stream belongs to whoever opened it for as long as it is open. One in the layout is closed,
+and the new visitor's opened, by the page that a sign-in or a sign-out leads to, which loads in full.
+So answer those with a redirect: after a patch, the write's own page or a `204`, the stream of the
+last visitor goes on delivering on the page shown until the next navigation. Every form that changes
+a cookie's value costs that full load under such a layout, a session given a new value on each write
+too. What counts, and what the runtime cannot see, is in [The document](views.md#the-document).
 
 ### Connection
 

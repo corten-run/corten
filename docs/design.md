@@ -851,19 +851,46 @@ rules something out.
    page on screen and replace it, losing what the user typed. Only a `GET` for that path not from
    another site is read for it, and its answer varies by it.
 
+   `corten-cookies` says that the answer to a form changed a cookie the browser sends, which may
+   have signed someone in or out: `fetch` hides `Set-Cookie` from a script, and no standard header
+   says it. `Clear-Site-Data: "cookies"` clears them rather than reporting a change, and counts as
+   one here. The value of each cookie set is compared with the request's, so a session sent again as
+   it was with a later expiry, and a notice, say nothing; one that removes the cookie (`Max-Age` of
+   zero or less, an `Expires` that has passed) is a change when the request had it, and one whose
+   expiry cannot be read always is: a browser may read it otherwise, and a change too many costs one
+   full load. The header names no cookie. It goes with every form's answer, since the server does not
+   know what the layout on screen holds; the runtime uses it only while that layout may hold a stream
+   ([Choice 20](#choice-layout-reads)). A write a navigation cut off, or whose answer `fetch` refused
+   (the network failed, or a redirect led to another site), counts as one that changed a cookie, since
+   its answer was not read, and so does one whose answer came by a redirect `fetch` follows
+   (`req.resend_to`, or one the handler makes itself), since what the redirect said is lost. Where that
+   redirect led to a page (`corten-page`, which only a `GET` gets), the page itself loads in full; a
+   form sent on is answered as the write it is, and the page after it does. The header takes about 450
+   to 750 more instructions, by the build, for a small patch or a write's own page. A cookie set by a
+   Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
+   API's answer is made without the mode, so none of the three is seen.
+
    Stands on: platform (`fetch` follows a 303 itself, drops the fragment from `response.url` and
    refuses another origin the CSP's `connect-src` or CORS does not allow, and `redirect: "manual"`
    gives an opaque response with no `Location`); reasoned (a followed redirect keeps the patch's
    mode header, and a media type parameter would mix into content negotiation, as in
-   [Choice 11](#choice-corten-request-header)).
+   [Choice 11](#choice-corten-request-header)); platform (`fetch` gives a script no `Set-Cookie`,
+   and the Cookie Store API's `change` event says nothing of an `HttpOnly` cookie); measured
+   (callgrind, release with 16 codegen units and no LTO, two rounds: `corten-cookies` takes a small
+   patch from 22.9k to 23.6k instructions).
 
    Revisit when: `fetch` in a browser can read a redirect's target without following it, when the
-   three cases that use `corten-location` move to `Location`. The open proposal that would show
+   three cases that use `corten-location` move to `Location`; or a browser tells a page that a
+   cookie no script may read changed, when `corten-cookies` goes. The open proposal that would show
    `Location` on a manual redirect, [whatwg/fetch#1946 Fetch
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Last checked: 2026-12-23, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), an answer that set an `HttpOnly` cookie and one a script may read: `fetch` showed no
+   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-24, the 22.9k count, on
+   `7b9cb39905`, and the 23.6k one, with the header added to it; 2026-12-14, in Chromium 160,
+   Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
    2026-11-06, a 303 followed with its fragment dropped, refused across origins
@@ -1068,7 +1095,48 @@ rules something out.
    (`raw(..)`) is never filled; a page Corten does not fill (a navigation, a data client, a `Public`
    answer) has its places removed as it renders. A place for a read the app does not register cannot
    be found until a page draws it, so it is a debug build's error on that page rather than a startup
-   check ([Rule 8](#rule-compile-errors)). An app without layout reads pays a few extension lookups
+   check ([Rule 8](#rule-compile-errors)).
+
+   The layout is one visitor's all the same: an element that is the same for everyone keeps the
+   stream it opened for whoever was asking. So the page after a write that changed a cookie
+   ([Choice 15](#choice-corten-answer-headers)) loads in full while the layout has, beside `<main>`, a
+   `<corten-live>` or an element an `on:connect` of the app's own ran for, whether or not that holds a
+   stream: a script's `EventSource` or WebSocket cannot be seen. corten-ui's handlers open none, so
+   those, known by the `ui.` its scripts' names start with, do not count; the script of another crate
+   with that prefix does not compile. The runtime cannot tell a
+   theme, or the same visitor's session with a new value, from a sign-out, and a full load that was
+   not needed is the safe side. Where none of these is, a cookie decides nothing; a stream a script
+   opened as its module loaded or on a click is then kept, which the guide says.
+
+   For a sign-in or a sign-out that changes no cookie, a filled page also names who its reads looked
+   up in its head (`<meta name="corten-callers">`, mixed from the hashes the key is mixed from; one
+   name for no one, whichever lookups were refused), and in the same layouts the page a write leads
+   to loads in full when it names others than the last page that named anyone, two pages whose reads
+   look up different callers included. A write's own page, and a page reading itself again, is drawn
+   with its layout all the same, and leaves the full load to the next navigation: it would take what
+   the user typed. The name is in the page, not a header, since a page can read none of the headers
+   it was loaded with but `Server-Timing`. A page whose reads looked no one up, one a read is missing
+   from and a `Public` one name no one: their place for it is blank. What the runtime is not told of
+   is in [the views guide](guide/views.md#the-document).
+
+   Not chosen: reconnecting the layout's streams after every write, which makes every write pay, and
+   leaves a script's own subscription; the cookie alone, which leaves the stream open after a session
+   ended on the server; names that match keeping the document when a cookie changed, which would
+   spare the full load after a theme, but a page whose reads look up only a tenant, around a stream
+   for a viewer, has one name for two viewers of that tenant, and the handler's caller need not be
+   the stream's either; sets of names, where a page whose reads look up fewer callers would still
+   match, and the one it leaves out may be the one that changed; or letting the browser load the next
+   page itself where a cookie decides already, which spares the page read, dropped and drawn again:
+   tried, it took 114 more bytes of runtime and failed a browser check.
+
+   A name costs a page with places 55 bytes before compression, and about 1,470 instructions (2.6%)
+   on a full load of a small page with two reads. A full load after a write costs far more than
+   that: the runtime has read the page whole to compare it, so the server draws it a second time
+   (58.1k instructions there), and the browser starts the page's scripts and streams again. An app
+   that gives its session a new value on every write pays that after each, in a layout with one of
+   those elements.
+
+   An app without layout reads pays a few extension lookups
    and a larger request future, 0.3% to 0.9% of the item page's instructions per request (callgrind,
    three alternating pairs; the counts are in
    [#857 Layout reads: a value only the layout shows is read beside the page, by no handler (#580)](https://github.com/corten-run/corten/pull/857)),
@@ -1077,7 +1145,8 @@ rules something out.
    (`Wrapped::call`), which the reads' checks grew, and the app renders a page as it did before. In
    an app with them, a whole document pays the reads' start and a copy of the page's body: a small
    page drawing a count read takes 42.5k instructions where the same page drawing a value its
-   handler awaited takes 28.8k. A `PageOr` or `SwitchOr` that answers a file or an upgrade
+   handler awaited takes 28.8k (counted before a page named who its reads looked up). A `PageOr`
+   or `SwitchOr` that answers a file or an upgrade
    starts the reads, since either may answer a page: each read's `start` runs (a read that looks up the caller starts that lookup)
    and the reads are polled with the handler, then dropped unused, since the answer has no places. A
    `Public` answer draws none of their values however they were started. A route whose page always
@@ -1096,17 +1165,27 @@ rules something out.
    its page: in one app outside this repository the request serving its read took 60.4 ms and its
    page 56.2 ms, medians of 12, debug build, so awaiting the read before the handler could add up to
    as much again to a full load); measured (callgrind, release, three alternating pairs of runs: an
-   app without layout reads pays 0.3% to 0.9% of the item page's instructions); reasoned (markup
-   renders synchronously, so a value must be awaited before the page is built); value (time at the
-   user's end before code in Corten, Values 1).
+   app without layout reads pays 0.3% to 0.9% of the item page's instructions); measured (callgrind,
+   release with 16 codegen units and no LTO, two rounds: naming who the reads looked up takes a full
+   load from 56.6k to 58.1k instructions); reasoned (markup
+   renders synchronously, so a value must be awaited before the page is built); platform (a script
+   reads no header of the answer its document came with but `Server-Timing`, and nothing else in the
+   browser says a stream's session ended); bet (few apps with a `<corten-live>` or an `on:connect` of
+   their own in the layout change a cookie, for no change of visitor, often enough for the full load
+   after it to be noticed); value
+   (time at the user's end before code in Corten, Values 1).
 
    Revisit when: the cost to an app without layout reads grows past 1% of the item page's
    instructions; `html!` can render asynchronously at no measured cost to a page that awaits
-   nothing, when a layout value could be awaited where it is drawn; or a release-build measurement
-   of an app's layout read shows it under a tenth of its page's server time, when awaiting it before
+   nothing, when a layout value could be awaited where it is drawn; a stream's own answer says who it
+   is for, when each could be compared with the page it stays on, and the cookie would decide
+   nothing; a full load after a cookie changed for no change of visitor is reported as a cost in an
+   app; or a release-build measurement of an app's layout read shows it under a tenth of its page's
+   server time, when awaiting it before
    the handler would cost little and end the error-page cases.
 
-   Last checked: 2026-11-04, the 42.5k and 28.8k counts, on `a398ea95`; 2026-11-04, the callgrind
+   Last checked: 2026-12-24, the 56.6k count, on `7b9cb39905`, and the 58.1k one, with the name
+   added to it; 2026-11-04, the 42.5k and 28.8k counts, on `a398ea95`; 2026-11-04, the callgrind
    pairs, `efa7503b` against `2293663a`; 2026-11-01, the pilot's read and page times, as reported in
    [#534 A layout value read the way the guide shows starts after the page's own reads, so a full load waits for both, and an extractor cannot read Mode to start it early](https://github.com/corten-run/corten/issues/534)
    (`chase-sets/chase-sets@162ed0c298`, the commit the issue links).

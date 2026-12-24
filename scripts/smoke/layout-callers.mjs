@@ -1,0 +1,451 @@
+import { base, check, driverStep, skip, withContext, openPage } from "./helpers.mjs";
+
+/**
+ * A layout with a stream of the visitor's beside `<main>`, whether a layout read looks them up,
+ * another caller or no one (`/smoke/guest`): after a write that changed who is asking, the next page
+ * is drawn for whoever asks now, with nothing of the last guest's still open around `<main>`. So a
+ * write that changed any cookie loads it in full. One that changed none, and any in a layout that
+ * holds no stream, leaves the document, the layout's elements and their streams as they are.
+ * @param {import("@playwright/test").Browser} browser @param {boolean} signsIn @param {boolean} swaps @param {string} noSwaps
+ */
+export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
+  /** Whether the layout at `path` holds no stream (one may be inside `<main>`). @param {string} path */
+  const unstreamed = (path) => /-(still|inside)$/.test(path);
+  /** Whether `page` is the document the tab opened. @param {import("@playwright/test").Page} page */
+  const kept = (page) => page.evaluate(() => /** @type {any} */ (window).__marker === 1);
+  /**
+   * Does `act`, which leads to a page, and waits until its `<main>` is in: swapped into this document,
+   * or in one that loaded.
+   * @param {import("@playwright/test").Page} page @param {() => Promise<unknown>} act
+   */
+  const drawn = async (page, act) => {
+    await page.evaluate(() => void (/** @type {any} */ (document.querySelector("main > *")).__left = true));
+    await act();
+    await page.waitForFunction(() => {
+      const first = /** @type {any} */ (document.querySelector("main > *"));
+      return first && !first.__left && document.readyState === "complete";
+    }, null, { timeout: 10_000 }).catch(() => {});
+  };
+  /**
+   * A tab at `path` as `guest`, with its stream open where the layout has one.
+   * @param {string} name @param {string} path @param {string | null} guest
+   * @param {(tab: { page: import("@playwright/test").Page, press: (what: string) => Promise<void>, follow: (path: string) => Promise<void>, line: (who: string) => Promise<string>, streams: () => number, same: () => Promise<boolean> }) => Promise<void>} run
+   */
+  const tab = (name, path, guest, run) =>
+    withContext(browser, name, async (context) => {
+      if (guest) await driverStep(`${name}: set the guest`, context.addCookies([{ name: "guest", value: guest, url: base }]));
+      const page = await openPage(context, name);
+      let opened = 0;
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === "/smoke/guest/line" && r.method() === "GET") opened += 1;
+      });
+      await page.goto(`${base}${path}`);
+      await page.evaluate(() => {
+        /** @type {any} */ (window).__marker = 1;
+        /** @type {any} */ (document.querySelector("header")).__marker = 1;
+      });
+      let last = 0;
+      /** What the page shows once the next line is said to every open stream: `who`'s, or in 5 s what is there. @param {string} who */
+      const line = async (who) => {
+        const answer = await driverStep(`${name}: say a line`, context.request.post(`${base}/smoke/guest/line`, { headers: { origin: base }, maxRedirects: 0 }));
+        if (answer.status() !== 303) throw new Error(`${name}: the line was answered ${answer.status()}`);
+        // A stream opened after the line says it as it opens.
+        await page.waitForFunction(([last, who]) => {
+          const said = /^Line (\d+) for (.*)$/.exec(document.querySelector("#guest-line")?.textContent ?? "");
+          return said && Number(said[1]) > Number(last) && said[2] === who;
+        }, [last, who], { timeout: 5000 }).catch(() => {});
+        const text = (await page.textContent("#guest-line")) ?? "";
+        last = Number(/\d+/.exec(text)?.[0] ?? last);
+        return text;
+      };
+      if (!unstreamed(path)) await line(guest ?? "no one");
+      await run({
+        page,
+        line,
+        streams: () => opened,
+        // One answered in place draws no page: its form is busy until the answer is in.
+        press: async (what) => {
+          const click = () => page.click(`main button:text-is("${what}")`);
+          if (!what.endsWith("-in-place")) return drawn(page, click);
+          await click();
+          await page.waitForFunction(() => !document.querySelector("[aria-busy]"), null, { timeout: 5000 });
+        },
+        follow: (path) => drawn(page, () => page.click(`main a[href="${path}"]`)),
+        same: () => page.evaluate(() => /** @type {any} */ (window).__marker === 1 && /** @type {any} */ (document.querySelector("header")).__marker === 1),
+      });
+    });
+
+  const cookies = "the browser does not send Secure cookies over http";
+  /** @type {[string, string, string, string[], string][]} */
+  const changes = [
+    ["signing out", "/smoke/guest", "out", [], "no one"],
+    ["signing in over someone", "/smoke/guest", "bob", [], "bob"],
+    ["signing out to a page for everyone", "/smoke/guest", "out-to-everyone", [], "no one"],
+    ["signing out from one page for everyone to another", "/smoke/guest/everyone", "out-to-everyone", [], "no one"],
+    ["signing out with a patch, at the next page", "/smoke/guest", "out-in-place", ["/smoke/guest"], "no one"],
+    ["signing out with a patch, at the next page for everyone", "/smoke/guest", "out-in-place", ["/smoke/guest/everyone"], "no one"],
+    ["signing out with the write's own page, at the next page", "/smoke/guest", "out-with-page", ["/smoke/guest"], "no one"],
+  ];
+  // Where the page does not name the guest: no layout read, one that looks no one up, or one that
+  // looks up another caller, the same for every guest. The stream is a live region's or a script's
+  // own (`on:connect`), beside a read that names the guest too.
+  for (const [around, layout] of [
+    ["none-live", "a layout with a live region and no read"],
+    ["banner-live", "a layout with a live region and a read that looks no one up"],
+    ["tenant-live", "a layout with a live region and a read of a caller all guests share"],
+    ["none-connect", "a layout with a script's subscription and no read"],
+    ["who-connect", "a layout with a script's subscription and a read of the guest"],
+  ]) {
+    const path = `/smoke/guest/in/${around}`;
+    changes.push([`signing out in ${layout}`, path, "out", [], "no one"]);
+    changes.push([`signing in over someone in ${layout}`, path, "bob", [], "bob"]);
+    changes.push([`signing out with a patch in ${layout}, at the next page`, path, "out-in-place", [path], "no one"]);
+  }
+  // Between pages for everyone: neither the handler it is sent on to nor a name says who is asking.
+  changes.push(["signing out with a form sent on to another handler, at the next page", "/smoke/guest/everyone", "out-resent", ["/smoke/guest/everyone"], "no one"]);
+  for (const [how, path, what, then, who] of changes) {
+    const name = `${how} closes the last guest's stream, and the layout streams for ${who}`;
+    if (!signsIn) {
+      skip(name, cookies);
+      continue;
+    }
+    await tab(name, path, "ann", async ({ page, line, press, follow }) => {
+      const first = await line("ann");
+      await press(what);
+      // The write's own page, or its patch, is drawn in this document: only the next page loads.
+      const stays = !then.length || (await kept(page));
+      for (const next of then) await follow(next);
+      const after = await line(who);
+      check(name, first.endsWith("for ann") && stays && after.endsWith(`for ${who}`), JSON.stringify({ first, stays, after, at: new URL(page.url()).pathname }));
+    });
+  }
+
+  // The runtime sees the page such a redirect leads to, not what its answer said: that page loads in
+  // full, one refused or failed too, at its own address.
+  for (const method of ["post", "get"]) {
+    for (const to of ["none-live", "missing", "failing"]) {
+      const name = `signing out by a ${method} form and a redirect the handler makes itself loads the page it leads to in full (${to})`;
+      if (!signsIn || !swaps) {
+        skip(name, signsIn ? noSwaps : cookies);
+        continue;
+      }
+      await tab(name, "/smoke/guest/in/none-live", "ann", async ({ page, line, press }) => {
+        await page.evaluate((method) => {
+          for (const form of document.forms) if (form.action.includes("/smoke/guest/out/")) form.method = method;
+        }, method);
+        await press(to);
+        const [stays, at] = [await kept(page), new URL(page.url()).pathname];
+        const after = to === "none-live" ? await line("no one") : "";
+        check(name, !stays && at === `/smoke/guest/in/${to}` && (after === "" || after.endsWith("for no one")), JSON.stringify({ stays, at, after }));
+      });
+    }
+  }
+  const quiet = "signing out by a redirect the handler makes itself, in a layout with no stream, draws the page it leads to in the same document";
+  if (!signsIn || !swaps) skip(quiet, signsIn ? noSwaps : cookies);
+  else {
+    await tab(quiet, "/smoke/guest/in/none-still", "ann", async ({ press, same }) => {
+      await press("none-still");
+      check(quiet, await same());
+    });
+  }
+
+  for (const method of ["post", "get"]) {
+    const nothing = `signing out by a ${method} form answered with nothing (204) closes the last guest's stream at the next page`;
+    if (!signsIn) {
+      skip(nothing, cookies);
+      continue;
+    }
+    await tab(nothing, "/smoke/guest/in/none-live", "ann", async ({ page, line, press, follow }) => {
+      await page.route("**/smoke/guest/write/out-in-place*", async (route) => {
+        await page.context().clearCookies();
+        await route.fulfill({ status: 204, headers: { "corten-cookies": "changed" } });
+      });
+      await page.evaluate((method) => {
+        for (const form of document.forms) if (form.action.includes("out-in-place")) form.method = method;
+      }, method);
+      await press("out-in-place");
+      const still = await line("ann");
+      await follow("/smoke/guest/in/none-live");
+      const after = await line("no one");
+      check(nothing, still.endsWith("for ann") && after.endsWith("for no one"), JSON.stringify({ still, after }));
+    });
+  }
+
+  // As a dropped connection leaves it, and a redirect the handler makes itself to another site.
+  const lost = "a sign-out whose answer fetch refuses closes the last guest's stream at the next page";
+  if (!signsIn) skip(lost, cookies);
+  else {
+    await tab(lost, "/smoke/guest/in/none-live", "ann", async ({ page, line, press, follow }) => {
+      await page.route("**/smoke/guest/write/out-in-place*", async (route) => {
+        await page.context().clearCookies();
+        await route.abort();
+      });
+      await press("out-in-place");
+      const still = await line("ann");
+      await follow("/smoke/guest/everyone");
+      const after = await line("no one");
+      check(lost, still.endsWith("for ann") && after.endsWith("for no one"), JSON.stringify({ still, after }));
+    });
+  }
+
+  // The link followed before the write's answer was read left it unread: the server did the write by
+  // then, or was still at it as it drew the link's page, which so must not be the last word.
+  for (const late of [false, true]) {
+    const cut = `signing out cut off by a link between pages for everyone${late ? ", which the server draws first," : ""} closes the last guest's stream at the page after`;
+    if (!signsIn || !swaps) {
+      skip(cut, signsIn ? noSwaps : cookies);
+      continue;
+    }
+    await tab(cut, "/smoke/guest/everyone", "ann", async ({ page, line, follow, same }) => {
+      /** @type {() => void} */
+      let release = () => {};
+      const held = new Promise((resolve) => (release = () => resolve(true)));
+      /** @type {() => void} */
+      let reached = () => {};
+      const done = new Promise((resolve) => (reached = () => resolve(true)));
+      await page.route("**/smoke/guest/write/out-to-everyone", async (route) => {
+        await route.fetch({ maxRedirects: 0 });
+        reached();
+        await held;
+        await route.abort().catch(() => {});
+      });
+      await page.click('main button:text-is("out-to-everyone")');
+      await driverStep(`${cut}: the write is done`, done);
+      // The write done here already changed the cookie: put back, it is one the server has not come to.
+      if (late) await page.context().addCookies([{ name: "guest", value: "ann", url: base }]);
+      else await page.context().clearCookies();
+      for (let n = 0; n < 2; n++) {
+        if (late && n) await page.context().clearCookies();
+        await follow("/smoke/guest/everyone");
+      }
+      release();
+      const after = await line("no one");
+      check(cut, after.endsWith("for no one") && !(await same()), JSON.stringify({ after }));
+    });
+  }
+
+  // Another write changes a cookie while the page the sign-out leads to is on its way.
+  const late = "signing out to a page for everyone, with another cookie changed before it comes, closes the last guest's stream";
+  if (!signsIn || !swaps) skip(late, signsIn ? noSwaps : cookies);
+  else {
+    await tab(late, "/smoke/guest/everyone", "ann", async ({ page, line, same }) => {
+      /** @type {() => void} */
+      let release = () => {};
+      const held = new Promise((resolve) => (release = () => resolve(true)));
+      await page.route("**/smoke/guest/everyone", async (route) => {
+        await held;
+        await route.continue();
+      });
+      const asked = page.waitForRequest((r) => new URL(r.url()).pathname === "/smoke/guest/everyone", { timeout: 5000 });
+      await page.click('main button:text-is("out-to-everyone")');
+      await asked;
+      await page.click('main button:text-is("theme-in-place")');
+      await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Kept in place", null, { timeout: 5000 });
+      release();
+      await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "", null, { timeout: 5000 });
+      const after = await line("no one");
+      check(late, after.endsWith("for no one") && !(await same()), JSON.stringify({ after }));
+    });
+  }
+
+  // The last page that named a guest did so before the page for everyone, or since the document came.
+  for (const [where, from, write, title] of [
+    ["past a page for everyone", "/smoke/guest", "to-everyone", "Everyone"],
+    ["in a document that came for everyone", "/smoke/guest/everyone", "save", "Guest"],
+  ]) {
+    const elsewhere = `a guest who changed in another tab is found by the next write ${where}`;
+    if (!signsIn) {
+      skip(elsewhere, cookies);
+      continue;
+    }
+    await tab(elsewhere, from, "ann", async ({ page, line, press }) => {
+      await press(write);
+      const at = await page.title();
+      await driverStep(`${elsewhere}: change the guest`, page.context().addCookies([{ name: "guest", value: "bob", url: base }]));
+      await press("save");
+      const after = await line("bob");
+      check(elsewhere, at === title && after.endsWith("for bob"), JSON.stringify({ at, after }));
+    });
+  }
+
+  const own = "a write's own page drawn for a guest who changed in another tab draws its layout, and the next page closes the last guest's stream";
+  if (!swaps || !signsIn) skip(own, swaps ? cookies : noSwaps);
+  else {
+    await tab(own, "/smoke/guest", "ann", async ({ page, line, press, follow }) => {
+      await driverStep(`${own}: change the guest`, page.context().addCookies([{ name: "guest", value: "bob", url: base }]));
+      await press("out-with-page");
+      const [stays, header] = [await kept(page), await page.textContent("header")];
+      await driverStep(`${own}: change the guest again`, page.context().addCookies([{ name: "guest", value: "bob", url: base }]));
+      await follow("/smoke/guest");
+      const after = await line("bob");
+      check(own, stays && header?.trim() === "Guest bob" && after.endsWith("for bob"), JSON.stringify({ stays, header, after }));
+    });
+  }
+
+  // Drawn or not, the guest the layout read found is another: the header is what the page can show.
+  for (const shown of [true, false]) {
+    const read = `a page that reads itself again keeps its document and what was typed when the guest changed${shown ? "" : ", which nothing drawn says"}, and the next page closes the last guest's stream`;
+    if (!swaps || !signsIn) {
+      skip(read, swaps ? cookies : noSwaps);
+      continue;
+    }
+    const path = "/smoke/guest/in/who-again";
+    await tab(read, path, "ann", async ({ page, line, press, follow }) => {
+      await page.route(`**${path}`, async (route) => {
+        const response = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+        const body = await response.text();
+        await route.fulfill({ response, body: shown ? body : body.replace(/<b>\w+<\/b>/, "") });
+      });
+      // Reached by a write, so each read is of the whole page.
+      await press("save");
+      await page.fill("textarea", "a draft");
+      // The next read is sent once the last is drawn, and one may be on its way.
+      const more = async () => {
+        for (let n = 0; n < 3; n++) await page.waitForResponse((r) => new URL(r.url()).pathname === path, { timeout: 5000 });
+      };
+      await more();
+      await driverStep(`${read}: change the guest`, page.context().addCookies([{ name: "guest", value: "bob", url: base }]));
+      await more();
+      const [stays, header, typed] = [await kept(page), (await page.textContent("header"))?.trim(), await page.inputValue("textarea")];
+      await follow(path);
+      const after = await line("bob");
+      check(read, stays && header === (shown ? "Guest bob" : "Guest") && typed === "a draft" && after.endsWith("for bob"), JSON.stringify({ stays, header, typed, after }));
+    });
+  }
+
+  const named = "signing out in a layout with no stream that names the guest draws the layout in the same document";
+  if (!swaps || !signsIn) skip(named, swaps ? cookies : noSwaps);
+  else {
+    await tab(named, "/smoke/guest/in/who-still", "ann", async ({ page, press }) => {
+      const before = await page.textContent("header");
+      await press("out");
+      const after = await page.textContent("header");
+      check(named, (await kept(page)) && before?.trim() === "Guest ann" && after?.trim() === "Guest", JSON.stringify({ kept: await kept(page), before, after }));
+    });
+  }
+
+  // A page that reads itself again leaves what a cookie says to the next page: a full load would
+  // take the page from under the user.
+  for (const how of ["a link", "a write"]) {
+    const kept = `a page for everyone that reads itself again, reached by ${how}, stays as it is once a patch kept another cookie`;
+    const left = `signing out with a patch on such a page, reached by ${how}, closes the last guest's stream at the next page`;
+    if (!swaps || !signsIn) {
+      skip(kept, swaps ? cookies : noSwaps);
+      skip(left, swaps ? cookies : noSwaps);
+      continue;
+    }
+    /** @param {import("@playwright/test").Page} page @param {(what: string) => Promise<void>} press */
+    const arrive = async (page, press) => {
+      if (how === "a link") await page.click('main a[href="/smoke/guest/again"]');
+      else await press("to-again");
+      await page.waitForFunction(() => document.title === "Again", null, { timeout: 5000 });
+      // A write's page draws its own header, without the guest's name: the one to keep from here.
+      await page.evaluate(() => {
+        /** @type {any} */ (document.querySelector("header")).__marker = 1;
+      });
+    };
+    /** @param {import("@playwright/test").Page} page */
+    const readAgain = (page) => page.waitForResponse((r) => new URL(r.url()).pathname === "/smoke/guest/again", { timeout: 5000 });
+    await tab(kept, "/smoke/guest", "ann", async ({ page, press, same }) => {
+      await arrive(page, press);
+      await page.fill("textarea", "a draft");
+      await press("theme-in-place");
+      // The next read is sent once the last is drawn, and one may be on its way.
+      for (let n = 0; n < 3; n++) await readAgain(page);
+      const [typed, said] = [await page.inputValue("textarea"), await page.textContent("#guest-said")];
+      check(kept, (await same()) && typed === "a draft" && said === "Kept in place", JSON.stringify({ same: await same(), typed, said }));
+    });
+    await tab(left, "/smoke/guest", "ann", async ({ page, line, press, follow, same }) => {
+      await arrive(page, press);
+      await press("out-in-place");
+      // The next read draws what changed on the page, and leaves the sign-out to the next page.
+      const said = await line("ann");
+      const drawn = `${/\d+/.exec(said)?.[0]} lines`;
+      await page.waitForFunction((drawn) => document.querySelector("#guest-lines")?.textContent === drawn, drawn, { timeout: 5000 });
+      const kept = await same();
+      await follow("/smoke/guest/everyone");
+      const after = await line("no one");
+      check(left, kept && after.endsWith("for no one"), JSON.stringify({ kept, after }));
+    });
+  }
+
+  const draft = "what a guest typed does not come back with Back once they signed out";
+  if (!signsIn) skip(draft, cookies);
+  else {
+    await tab(draft, "/smoke/guest", "ann", async ({ page, press, follow }) => {
+      await page.fill("textarea", "ann's draft");
+      await follow("/smoke/guest/everyone");
+      await press("out-to-everyone");
+      await drawn(page, () => page.goBack());
+      const typed = await page.inputValue("textarea");
+      check(draft, typed === "", JSON.stringify(typed));
+    });
+  }
+
+  // Under a stream a cookie decides whatever the page names: the runtime cannot tell a theme, or the
+  // same guest's session with another value, from someone else's.
+  for (const [how, what, guest] of /** @type {const} */ ([
+    ["keeps another cookie", "theme", "ann"],
+    ["keeps another cookie with a patch", "theme-in-place", "ann"],
+    ["gives the session a new value", "roll", "ann"],
+    ["gives the session a new value with a patch", "roll-in-place", "ann"],
+    ["keeps another cookie", "theme", null],
+  ])) {
+    const who = guest ?? "no one";
+    const name = `a write that ${how}, in a layout with a stream, loads the next page in full, for ${who}`;
+    if (!signsIn) {
+      skip(name, cookies);
+      continue;
+    }
+    await tab(name, "/smoke/guest", guest, async ({ line, press, follow, streams, same }) => {
+      const before = streams();
+      await press(what);
+      if (what.endsWith("-in-place")) await follow("/smoke/guest");
+      const after = await line(who);
+      check(name, !(await same()) && streams() === before + 1 && after.endsWith(`for ${who}`), JSON.stringify({ before, streams: streams(), after }));
+    });
+  }
+
+  // No cookie changed (a notice's does not count), or the layout holds no stream, so nothing of
+  // anyone's to close: by a redirect, and by a patch before a link.
+  /** @type {[string, string, string | null, string][]} */
+  const same = [
+    ["leaves a notice", "save", "ann", "/smoke/guest"],
+    ["leaves a notice", "save", null, "/smoke/guest"],
+    ["keeps a first cookie in a layout with no stream", "theme", null, "/smoke/guest/in/who-still"],
+  ];
+  for (const around of ["none-still", "banner-still", "who-still", "none-inside"]) {
+    for (const what of ["theme", "theme-in-place", "roll", "roll-in-place", "out"]) {
+      // Signing out draws the header anew where it names the guest (above).
+      if (what === "out" && around === "who-still") continue;
+      same.push([`changes a cookie (${what}) in a layout with no stream of its own (${around})`, what, "ann", `/smoke/guest/in/${around}`]);
+    }
+  }
+  for (const [how, what, guest, path] of same) {
+    const who = guest ?? "no one";
+    const name = `a write that ${how} leaves the document, its layout and its stream as they are, for ${who}`;
+    if (!swaps || !signsIn) {
+      skip(name, swaps ? cookies : noSwaps);
+      continue;
+    }
+    await tab(name, path, guest, async ({ page, line, press, follow, streams, same }) => {
+      const held = !unstreamed(path);
+      const before = streams();
+      await press(what);
+      const said = (await page.textContent("#guest-said")) ?? "";
+      /** @type {(string | undefined)[]} */
+      const asked = [];
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === path) asked.push(r.headers().corten);
+      });
+      await follow(path);
+      const after = held ? await line(who) : "";
+      check(
+        name,
+        // The link after it asks for `<main>` alone: nothing is left to read whole.
+        (await same()) && (!held || (streams() === before && after.endsWith(`for ${who}`))) && (what !== "save" || said === "Saved") && asked.length > 0 && asked.every((mode) => mode === "nav"),
+        JSON.stringify({ same: await same(), before, streams: streams(), after, said, asked }),
+      );
+    });
+  }
+}

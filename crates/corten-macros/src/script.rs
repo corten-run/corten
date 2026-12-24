@@ -108,6 +108,12 @@ impl Module {
                     format!("[package.metadata.corten] scripts = \"{prefix}\": a prefix is letters, digits, _ and -"),
                 )
             }
+            Some(prefix) if reserved(&prefix, std::env::var("CARGO_PKG_NAME").ok().as_deref()) => {
+                return err(
+                    span,
+                    "[package.metadata.corten] scripts = \"ui\": the prefix `ui` is corten-ui's own; choose another, such as this crate's name".to_string(),
+                )
+            }
             Some(prefix) => format!("{prefix}.{stem}"),
             None => stem,
         };
@@ -377,9 +383,9 @@ fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     )
 }
 
-/// `[package.metadata.corten] scripts = "ui"` in the crate's Cargo.toml: a library's prefix for
-/// the names it puts in the page, its scripts (`ui.combo_box`) and its components' roots
-/// (`data-scope="ui-combo-box"`), so they never meet an app's.
+/// `[package.metadata.corten] scripts = "shop"` in the crate's Cargo.toml: a library's prefix for
+/// the names it puts in the page, its scripts (`shop.combo_box`) and its components' roots
+/// (`data-scope="shop-combo-box"`), so they never meet an app's.
 pub fn prefix() -> Option<String> {
     let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
     let manifest = std::fs::read_to_string(Path::new(&dir).join("Cargo.toml")).ok()?;
@@ -400,6 +406,12 @@ pub fn prefix() -> Option<String> {
         }
     }
     None
+}
+
+/// Whether `package` may not have the scripts prefix `prefix`: `ui` is corten-ui's alone, since the
+/// runtime takes an `on:connect` of a `ui.` script to hold no stream (`streams` in `corten.js`).
+fn reserved(prefix: &str, package: Option<&str>) -> bool {
+    prefix == "ui" && package != Some("corten-ui")
 }
 
 /// A JavaScript name as a Rust identifier: as is, raw for a Rust keyword, `a{i}` otherwise.
@@ -2927,6 +2939,15 @@ export function toggled(event, sel, c, level, done, cleared, n) {}
         // A type imported in JSDoc alone loads nothing.
         let typed = "/** @import { ScreenUrl } from \"corten/read\" */\nexport function f() {}\n";
         assert!(parse_all(typed).unwrap().3.is_empty());
+    }
+
+    /// The script of a crate with `scripts = "ui"` is read by corten-ui alone; the crate at
+    /// `CARGO_MANIFEST_DIR` is this one, which has no prefix, so the rule is asked for by itself.
+    #[test]
+    fn the_prefix_ui_is_corten_ui_s_alone() {
+        assert!(!reserved("ui", Some("corten-ui")));
+        assert!(reserved("ui", Some("shop-ui")) && reserved("ui", None));
+        assert!(!reserved("shop", Some("shop-ui")) && !reserved("uix", Some("uix")));
     }
 
     #[test]

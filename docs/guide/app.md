@@ -257,7 +257,9 @@ head tags and `<main>`'s children. Every page carries a key hashed from the
 caller its handler read (if any), the deploy and the [layout](views.md#the-document) that
 rendered it. When a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document.
+document. A caller only a [layout read](views.md#the-document) found is not in the key; the page
+names them beside it. Where the layout has a `<corten-live>` or an `on:connect` of the app's own, the
+page after a write that changed a cookie loads in full, and so does one that names others.
 
 The deploy includes the runtime, assets, configured head and the application build,
 read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID

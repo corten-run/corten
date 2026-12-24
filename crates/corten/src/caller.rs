@@ -654,9 +654,10 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         .await;
     // Marked by the first reader that is not a layout read, so the handler's read keys the page
     // even when a layout read looked the caller up first. A layout read's (`crate::LayoutRead`)
-    // is noted on the read instead, since a client navigation does not start it.
+    // is noted on the read instead, since a client navigation does not start it, and the page
+    // names it beside its key (`crate::layout::CALLERS`).
     match parts.extensions.get::<crate::layout::Asking>() {
-        Some(asking) => asking.mark(),
+        Some(asking) => asking.mark_caller(*hash, found.is_ok()),
         None => {
             if !marked.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 signal.mark_caller(*hash);

@@ -918,8 +918,10 @@ imports another as `./ui.listbox.js`; an import without the prefix does not comp
 ## Libraries
 
 A crate of components for other apps prefixes the names it puts in the page, so they never meet
-an app's own: `[package.metadata.corten] scripts = "ui"` in its `Cargo.toml` makes its scripts
-`ui.combo_box.js` and its roots `data-scope="ui-combo-box"`. `corten-ui` does this.
+an app's own: `[package.metadata.corten] scripts = "shop"` in its `Cargo.toml` makes its scripts
+`shop.combo_box.js` and its roots `data-scope="shop-combo-box"`. `corten-ui` does this with `ui`, which
+no other crate can have, since the runtime takes an `on:connect` of a `ui.` script to open no stream
+([The document](views.md#the-document)): its scripts do not compile.
 
 ## When handlers run
 

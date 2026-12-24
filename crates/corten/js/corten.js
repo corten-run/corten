@@ -1998,6 +1998,13 @@ if (FULL && ALONE) {
   for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 }
 
+/** Where a whole page whose layout has reads names who they found: blank when it names no one. */
+const CALLERS = 'meta[name="corten-callers"]';
+/** Who `doc`'s layout was drawn for, as its server named them, if it did. @param {Document} doc */
+const callersOf = (doc) => doc.head.querySelector(CALLERS)?.getAttribute("content")?.trim();
+/** Who this document's layout was drawn for, as the last page that named someone did. */
+let callers = FULL ? callersOf(document) : undefined;
+
 /**
  * What a write's page can change only by loading in full, one entry each: the element path from
  * `<main>` up and each of those elements' attributes (`lang`, a theme on `<html>`), and the layout's
@@ -2015,7 +2022,7 @@ function frameOf(doc) {
   for (const el of Array.from(doc.head.children)) {
     // The page's values (`style={..}`) are its own, set on what is swapped in (`setVars`).
     if (localNameOf(el) === "style" && textOf(el)?.startsWith("[data-vars=")) continue;
-    if (!matchesOf(el, 'title, script, [data-corten-head], link[data-corten-style], link[rel="modulepreload"]')) parts.push(markupOf(el));
+    if (!matchesOf(el, `title, script, [data-corten-head], link[data-corten-style], link[rel="modulepreload"], ${CALLERS}`)) parts.push(markupOf(el));
   }
   return parts;
 }
@@ -2035,17 +2042,25 @@ let frame = { parts: new Set(FULL ? frameOf(document) : []), sent: null };
  * level up to `<body>`, the elements before and after the one `<main>` is in, compared with what
  * the server sent for each. Each that changed is replaced, keeping what the user typed or opened,
  * as a patch does. Null when only a full load draws the page as the server would: another element
- * around `<main>`, more or fewer elements beside one, or another frame ({@link frameOf}). One that
- * shows the notice the page drew is replaced even when its markup is the same, since the last one
- * a script hid (a toast) is drawn again by the same text.
+ * around `<main>`, more or fewer elements beside one, another frame ({@link frameOf}), or a layout
+ * that may stream for the last visitor ({@link streams}): the page names someone else, or a write it
+ * `covers` changed a cookie. With `stays` (a write's own page, a page reading itself again) the
+ * layout is drawn all the same, and the next navigation loads in full.
+ * An element that shows the notice the page drew is replaced even when its markup is the same, since
+ * the last one a script hid (a toast) is drawn again by the same text.
  * Drawing it draws what the writes `covers` names changed ({@link drew}).
- * @param {Document} doc @param {Notice} notice @param {Covers} covers
+ * @param {Document} doc @param {Notice} notice @param {Covers} covers @param {boolean} stays
  * @returns {{ fresh: Element[], apply: () => void } | null}
  */
-function layoutChanges(doc, notice, covers) {
+function layoutChanges(doc, notice, covers, stays) {
   const said = notice?.has("d") ? notice.get("m") || null : null;
   const parts = frameOf(doc);
   const sent = parts.join("\n");
+  const named = callersOf(doc);
+  const unsure = [...undrawn].filter((n) => cookied.has(n) && n <= covers.through);
+  const others = !!named && !!callers && named !== callers && streams();
+  if ((others || unsure.length) && !stays) return null;
+  if (others && !unsure.length) changedCookie();
   if (frame.sent === null ? !parts.every((part) => frame.parts.has(part)) : sent !== frame.sent) return null;
   /** @type {[Element, Element, string | Patched | undefined][]} */
   const changed = [];
@@ -2076,7 +2091,10 @@ function layoutChanges(doc, notice, covers) {
       // An entry the load had and this page lacks stays: the runtime cannot tell the server's (a
       // theme it stopped writing) from a script's or an extension's (a theme set before first paint).
       frame = { parts: frame.parts, sent };
+      // Whoever was named last: a page that names no one may have kept what was drawn for them.
+      callers = named || callers;
       drew(covers);
+      for (const n of unsure) undrawn.add(n);
       for (const [old, el, was] of changed) {
         // One a patch replaced, or changed inside, while the page was on its way is newer than the
         // page: it stays.
@@ -2196,7 +2214,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   // Parsed with scripting off, as `parse` does, so a `<noscript>`'s content would be live.
   for (const noscript of Array.from(doc.querySelectorAll("noscript"))) noscript.replaceChildren();
   const main = doc.querySelector("main");
-  const layout = main && layoutChanges(doc, again ? null : notice, covers);
+  const layout = main && layoutChanges(doc, again ? null : notice, covers, again || own);
   if (!main || (!layout && !own)) {
     reload(notice);
     return false;
@@ -2972,6 +2990,29 @@ let writesIn = 0;
  */
 const undrawn = new Set();
 /**
+ * Whether something beside `<main>` may hold a stream of the visitor's: a `<corten-live>`, or an
+ * `on:connect` of the app's own, whatever it does. corten-ui's (`ui.`) open none.
+ */
+function streams() {
+  const own = [...connected].filter((el) => bindings(el).some((b) => b.type === "connect" && !b.module.startsWith("ui.")));
+  return [...own, ...document.querySelectorAll("corten-live")].some((el) => !closestOf(el, "main"));
+}
+/**
+ * The writes after which that stream may be the last visitor's ({@link changedCookie}). A number
+ * stays here, as in {@link failedInView}.
+ * @type {Set<number>}
+ */
+const cookied = new Set();
+/**
+ * A form's answer changed a cookie, or may have. While the layout {@link streams}, that is one more
+ * undrawn write, so the next page is read whole and loads in full.
+ */
+function changedCookie() {
+  if (!streams()) return;
+  undrawn.add(++writesIn);
+  cookied.add(writesIn);
+}
+/**
  * Which writes failed where the page says so: while one is undrawn, a same-page read does not
  * replace the whole layout. A number stays here (a few bytes a failed write), since a page drawn
  * late can make it undrawn again.
@@ -3214,15 +3255,17 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     for (const pending of submits.values()) {
       if (!pending.write || pending.answered) continue;
       cut = true;
-      if (pending.went) undrawn.add(++writesIn);
+      if (pending.went) undrawn.add(++writesIn), changedCookie();
     }
     // Replies would patch the wrong page. Record every cut-off before aborting any of them.
     for (const pending of submits.values()) pending.controller.abort();
   }
   // A whole draw can replace the layout's failure UI. Leave it to another page, even if another
-  // write is undrawn or the last whole page asked to be read again while its write lands.
+  // write is undrawn or the last whole page asked to be read again while its write lands. A write
+  // that may have changed who is asking is for the next page too: the page reading itself again
+  // would load in full for a theme, under the user.
   const wrote = !!event.info?.[WRITTEN] ||
-    ((undrawn.size > 0 || cut || (!!again && swappedWhole !== "")) &&
+    (([...undrawn].some((n) => !again || !cookied.has(n)) || cut || (!!again && swappedWhole !== "")) &&
       !((again || pageKey(url) === pageKey(new URL(location.href))) && failedUndrawn()));
   // The same page read again, or a form or link marked `data-keep-place` (filters applied as they
   // change): the page changes under the user, who stays where they were reading, on the control
@@ -3850,6 +3893,8 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         )
       : await fetch(url, init);
     forget();
+    // What a redirect `fetch` follows (`req.resend_to`, or one the handler makes itself) said is lost.
+    if (res.redirected || res.headers.has("corten-cookies")) changedCookie();
     // A whole answer below 500 is definitive: the write applied or was refused, and the form gets
     // a new key. A 5xx (a 502 from a proxy can hide a committed write), a network error, an abort
     // or a body cut off on the way keeps the key, so a retry is the same submission.
@@ -3871,6 +3916,13 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         location.assign(to);
         if (same) reload();
       }
+    } else if (res.redirected && fromHere(res.url) && res.headers.has("corten-page") && streams()) {
+      // The page such a redirect led to (a `GET`'s, unlike what a form sent on answers with) loads in
+      // full there, as without JavaScript: the stream may be the last visitor's.
+      renew();
+      submits.delete(form);
+      history[res.url === location.href ? "replaceState" : "pushState"](null, "", res.url);
+      reload(noticeOf(res));
     } else if (fromHere(res.url) && res.headers.has("corten-shell") && shellChanged(res)) {
       renew();
       reload(noticeOf(res));
@@ -3949,7 +4001,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
     // page reading itself again, which would draw away the failure shown.
     if (signal.aborted) return;
     if (pending.n) failedWrite(pending.n);
-    else if (pending.went && !pending.answered && method !== "GET") failedWrite();
+    else if (pending.went && !pending.answered && method !== "GET") failedWrite(), changedCookie();
     // Offline, the server unreachable, or the browser leaving the page (a full navigation without
     // the Navigation API cancels it): the form stays as it is, and the page can say so. A submit
     // that waited goes with it, since it would fail the same way, and the user sends it again.

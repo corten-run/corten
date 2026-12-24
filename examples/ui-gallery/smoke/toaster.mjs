@@ -1,5 +1,46 @@
 import { base, saveAt, skip, check } from "./helpers.mjs";
 
+/**
+ * The toaster beside `<main>` holds no stream, though its script connects: a form that changed a
+ * cookie (its answer is made to say so here) leaves the document as it is.
+ * @param {import("@playwright/test").Browser} browser
+ */
+export async function toasterIsNoStream(browser) {
+  const page = await (await browser.newContext()).newPage();
+  await page.route((url) => url.origin === new URL(base).origin, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch({ maxRedirects: 0 });
+    await route.fulfill({ response, headers: { ...response.headers(), "corten-cookies": "changed" } });
+  });
+  await page.goto(`${base}/`);
+  await page.evaluate(() => void (/** @type {any} */ (window).__marker = 1));
+  const said = (/** @type {string} */ text) =>
+    page.waitForFunction((text) => document.querySelector("#ui-toast")?.textContent?.startsWith(text), text, { timeout: 5000 }).then(() => true, () => false);
+  const kept = () => page.evaluate(() => /** @type {any} */ (window).__marker === 1);
+  const notice = "a redirect that changed a cookie, in a layout with a toaster, draws its page and notice in the same document";
+  if (browser.browserType().name() === "webkit") skip(notice, "the browser does not send Secure cookies over http");
+  else {
+    await page.evaluate(() => {
+      const form = /** @type {HTMLFormElement} */ (document.querySelector('form[action*="do=rename"]'));
+      /** @type {HTMLInputElement} */ (form.querySelector('input[name="name"]')).value = "Vault pull";
+      form.requestSubmit();
+    });
+    const drawn = await said("Renamed to Vault pull.");
+    check(notice, drawn && (await kept()), JSON.stringify({ drawn, kept: await kept() }));
+  }
+  await page.getByRole("button", { name: "Save draft" }).click();
+  const patched = await said("Draft saved.");
+  await page.evaluate(() => void (/** @type {any} */ (document.querySelector("main > *")).__left = true));
+  await page.getByRole("link", { name: "Orders", exact: true }).first().click();
+  // The page's `<main>` is in, swapped into this document or in one that loaded.
+  await page.waitForFunction(() => {
+    const first = /** @type {any} */ (document.querySelector("main > *"));
+    return location.pathname === "/orders" && first && !first.__left && document.readyState === "complete";
+  }, null, { timeout: 10_000 }).catch(() => {});
+  check("a patch that changed a cookie, in a layout with a toaster, leaves the next page to the same document", patched && (await kept()), JSON.stringify({ patched, kept: await kept() }));
+  await page.context().close();
+}
+
 export async function toaster(page, errors) {
   // Toaster (2 seconds in the gallery)
   const toast = page.locator("#ui-toast");

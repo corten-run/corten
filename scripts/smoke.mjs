@@ -22,6 +22,7 @@ import { appendPatches, patchAddress, retainedPatchState } from "./smoke/patches
 import { history, backToLink } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
+import { layoutCallers } from "./smoke/layout-callers.mjs";
 import { feedRecovery, idleFeedDisconnect } from "./smoke/feeds.mjs";
 import { patchUploads, uploads } from "./smoke/uploads.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul, navTies } from "./smoke/prefetch.mjs";
@@ -71,6 +72,7 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   const { formatLoaded } = await guardedNavigation(page, browser, bug);
   await pageWrites(page, browser);
   await writeFailures(browser);
+  await layoutCallers(browser, signsIn, swaps, noSwaps);
   await shellChanges(prices, page, formatLoaded, signsIn, swaps, noSwaps);
   await partsInPatches(page, openStreams, browser);
   await streamRecovery(page);
