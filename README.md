@@ -63,8 +63,8 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
    on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
 5. **Browsers.** The runtime and `corten-ui` are tested in Chromium, Firefox and WebKit. Pages swap
    without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+,
-   Safari 26.2+); elsewhere each link is a full page load, and forms, patches and handlers still
-   work ([design Limit 1](docs/design.md#limit-navigation-api)).
+   Safari 26.2+); elsewhere each link is a full page load, and forms, patches, handlers and the
+   buttons that open a dialog still work ([design Limit 1](docs/design.md#limit-navigation-api)).
 
 ## Quick start
 
