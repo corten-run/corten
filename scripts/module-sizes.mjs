@@ -12,6 +12,7 @@ export const MODULES = {
   "handlers.js": "handlers.js",
   "corten-field": "field.js",
   "corten-part": "part.js",
+  "commands.js": "commands.js",
   "corten-upload": "upload.js",
   "corten/keys": "keys.js",
   "corten/read": "read.js",
@@ -21,7 +22,7 @@ export const MODULES = {
 
 // A module's name (or the handlers or view runtime's file) in backticks, then up to 80 characters of the same line with no other code
 // span, then a parenthesis that starts with a size.
-const stated = /`(corten[-/][a-z]+|handlers\.js|embed\.js)`([^`\n]{0,80}?)\(((?:about |under |~)?[\d.,]+ ?(?:B|kB|KB|bytes)\b[^)\n]*)\)/g;
+const stated = /`(corten[-/][a-z]+|handlers\.js|embed\.js|commands\.js)`([^`\n]{0,80}?)\(((?:about |under |~)?[\d.,]+ ?(?:B|kB|KB|bytes)\b[^)\n]*)\)/g;
 const canonical = /^([\d,]+) bytes, ([\d,]+) gzipped$/;
 
 /** "3,005": a byte count as the guides write it. */
