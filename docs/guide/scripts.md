@@ -768,7 +768,8 @@ fn AccountChooser<'a>(accounts: &'a [Account]) -> impl Render {
 **Refs in a standalone part.** When a part is drawn in the page and also sent alone, the
 component that owns the script can export a ref for it. Give the ref a concrete
 `corten::script::Ref<El>` type in its `refs()` declaration. This makes a
-`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration.
+`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration. In the
+owner the name stays an ordinary ref, which a child's `Ref<El>` prop takes as it is.
 The bundle has no writable fields. A part that takes `InventoryRefs` cannot be passed or filled
 with another component's refs, even if both declare a ref of the same name and element type.
 An exported ref cannot share its name with another ref declaration in the owner or carry
