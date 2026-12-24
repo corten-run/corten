@@ -1221,9 +1221,10 @@ alert form reads in 673 ns with `corten::Form` and 871 ns with axum's `Form`, re
 
 In the form, the errors are read within the form's id, the `#[derive(Id)]` of the element a
 refusal replaces: `let e = errors.within(PriceId(id));`. Then `<input name={f.price}
-{..e.aria(f.price)}>` sets `aria-invalid` and `aria-describedby`, `{e.message(f.price)}` prints
-the message it points at, with the id `{form id}-{field}-error` (`price-s1-price-error`), so two
-refused forms with a field of the same name (a price in every row) never share a message id.
+{..e.aria(f.price)}>` sets `aria-invalid` and `aria-describedby`, `{e.message(f.price)}` draws
+the message it points at, a `<p class="field-error">` (so not inside a `<p>`), with the id
+`{form id}-{field}-error` (`price-s1-price-error`), so two refused forms with a field of the same name
+(a price in every row) never share a message id.
 A field with a hint of its own (a format, a size limit) names it to the spread,
 `{..e.aria(f.price).hint(&PriceHintId(id))}`, which writes one `aria-describedby` naming the hint
 and then the message. A browser keeps only an attribute's first value, so a start tag that writes
@@ -2362,9 +2363,8 @@ async fn import(mut upload: Upload<Export>) -> JsonResult<serde_json::Value> {
 
 The `content_type` a file arrives with is what the client said, as its name is. It decides which
 message the user sees, never how the bytes are sent back: a file named `me.png` may hold HTML.
-To serve an upload, read its type from its first bytes and answer it as a `Media`, whose type is
-one the app names:
-`Media::new("image/png", bytes)`. Kept at a URL that names its bytes (a keyed hash of them,
+To serve an upload, read its type from its first bytes and answer it as a `corten::Media`, whose type
+is one the app names: `Media::new("image/png", bytes)`. Kept at a URL that names its bytes (a keyed hash of them,
 `/pictures/{id}`), `Public::immutable(..)` lets every cache keep it for a year, cookies or not,
 and its handler cannot read who is asking; anywhere else it is `private, no-cache` like the rest
 of the app, except on a route that says [`unstaged`](app.md#a-route-outside-the-stages), which sends the
@@ -2457,10 +2457,46 @@ async fn download(req: Req, at: Params<url::Download<'_>>, Form(form): Form<At>)
 }
 ```
 
+A file input in a [row of the form](#forms) is named with the row's key (`lines[3].receipt`). The rows
+are read after the files, so keep each file under `file.field()` and look it up by the row's name for it:
+
+```rust,ignore
+while let Some(mut file) = upload.next_file().await? {
+    let input = file.field().to_string();
+    receipts.insert(input, file.bytes_up_to(5 << 20).await?);
+}
+let input = upload.fields().await?;
+for key in input.lines.keys() {
+    let receipt = f.lines.at(key).receipt;
+    match receipts.remove(&receipt.to_string()) {
+        Some(Some(bytes)) => { .. }
+        Some(None) => errors.add(receipt, "A receipt can be up to 5 MB."),
+        None => errors.add(receipt, "Choose the receipt."),
+    }
+}
+```
+
 A browser cannot be given its files back by markup. A patch keeps the files chosen in the input
 it replaces until a successful answer, so the user can send them again. Without JavaScript the
-page asks for them again. A body that is not multipart is a 415, and one that breaks the format
-is a 400. A slow upload may need its area's own deadline (`Area::deadline`, see
+page asks for them again. A button that adds a row to the form is answered with success, so a patch
+that redraws the form empties every file input in it. Answer with the new row alone:
+
+```rust,ignore
+// In the form, after `<div id={LinesId}>` with its rows. It sends the fields without the files:
+<button formaction={url::Claim.add_line()} formenctype="application/x-www-form-urlencoded" formnovalidate>"Add a line"</button>
+
+async fn add_line(req: Req, Form(mut input): Form<ClaimForm>) -> HtmlResult {
+    let key = input.lines.last_key_value().map_or(1, |(last, _)| last + 1);
+    input.lines.insert(key, LineForm::default());
+    let errors = Errors::new();
+    let row = corten::view::Append(LinesId, Line { number: key, line: &input.lines[&key], errors: &errors });
+    req.patch_or(html! { {row} }, || page(&req, &input, &errors)).await
+}
+```
+
+One that takes a row out answers `view::Remove(LineId(key))`.
+
+A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may need its area's own deadline (`Area::deadline`, see
 [Cancellation](cancellation.md)).
 
 ## Filters and lists that grow
@@ -2552,6 +2588,39 @@ ref: `let form = refs();`, `ref={form}` on the form, `on:change={js::apply(form)
 `js::applyWith(form, redraw)`) on the control. The ref's type is checked when the crate
 compiles, so the call takes only a form. Enter in one of the form's text fields still sends it,
 as its default button.
+
+### Search as you type
+
+A search sent at each pause in the typing is a `data-patch` form, with the results outside it. The
+plain form above would draw the page again each time, which loses the letters typed since it was sent
+and adds an entry to the history. The results put their address in the bar
+([A filter that redraws one part](#a-filter-that-redraws-one-part)):
+
+```rust,ignore
+<form method="get" action={url::Search::default()} autocomplete="off" data-patch on:input={js::search(target, signal)}>
+    <label>"Search " <input type="search" name={f.q} value={at.q.as_deref()}></label>
+    <button>"Search"</button>
+</form>
+<Results at={&at} patched={false} />
+
+// The handler:
+req.patch_or(Results { at: &at, patched: true }, || async { req.page(..) }).await
+```
+
+```js
+import { keep } from "corten";
+
+/** @param {HTMLFormElement} form @param {AbortSignal} signal */
+export function search(form, signal) {
+  const wait = keep(() => ({ timer: 0 }));
+  clearTimeout(wait.timer);
+  wait.timer = setTimeout(() => {
+    if (!signal.aborted) form.requestSubmit();
+  }, 200);
+}
+```
+
+A search sent while another is out takes its place, so an old answer never replaces a newer one.
 
 ### Choosing focus before a filter navigation
 
@@ -2652,6 +2721,62 @@ a list whose length must survive a reload puts it in the address with a link ins
 `examples/watchlist`'s news page has both. It asks for the next stories by how many the page shows,
 not by the last one's id, because its stories do not change.
 
+### A list people put in order
+
+The list is a form that posts its whole order, a hidden input in each row, and a button in each row
+moves it up. Dragging a row moves it on the page and sends the same form, so the keyboard, and a
+browser without a script, use the buttons. The handle has `touch-action: none` in the stylesheet, or a
+finger scrolls the page instead:
+
+```rust,ignore
+<form ref={form} id={StepsId} method="post" action={url::Steps} data-patch>
+    <ol on:pointerdown={js::grab(event, handle.closest())}
+        on:pointermove={js::drag(event, handle.closest(), row.closest())}
+        on:lostpointercapture={js::drop(form)}>
+        for step in steps {
+            <li ref={row} id={StepId(step.id)}>
+                <span ref={handle} class="handle" aria-hidden="true">"⠿"</span>
+                <input type="hidden" name={f.step} value={step.id}>
+                {&step.text}
+                <button id={UpId(step.id)} name={f.up} value={step.id} aria-label={("Move up: ", &step.text)}>"↑"</button>
+            </li>
+        }
+    </ol>
+</form>
+```
+
+```js
+/** @param {PointerEvent} event @param {HTMLSpanElement} handle */
+export function grab(event, handle) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  handle.setPointerCapture(event.pointerId);
+}
+
+/** The rows it passes move, not the row, so the handle keeps the pointer. @param {PointerEvent} event @param {HTMLSpanElement} handle @param {HTMLLIElement} row */
+export function drag(event, handle, row) {
+  if (!handle.hasPointerCapture(event.pointerId)) return;
+  const { previousElementSibling: above, nextElementSibling: below } = row;
+  if (above && event.clientY < middle(above)) row.after(above);
+  else if (below && event.clientY > middle(below)) row.before(below);
+}
+
+/** @param {HTMLFormElement} form */
+export function drop(form) {
+  form.requestSubmit();
+}
+
+/** @param {Element} row */
+function middle(row) {
+  const { top, height } = row.getBoundingClientRect();
+  return top + height / 2;
+}
+```
+
+The form's `#[serde(default)] step: Vec<u32>` is the order as the page shows it, and `up: Option<u32>`
+the button pressed. The handler sorts the steps it has by their place in `step`, one the form does not
+name last, so a step added meanwhile is not lost.
+
 ### A filter that redraws one part
 
 A filter whose page is costly to read can redraw only the part it changes: a GET form with
@@ -2686,8 +2811,8 @@ that fails, or one the user left for another page, draws nothing, so the address
 on screen. What else on the page carries the filter (another form's hidden inputs, a link) goes in
 the same patch, or it keeps the old one.
 
-Start with the plain GET form above, and use this only where the rest of the page costs too much to
-read for one part:
+Start with the plain GET form above, and use this only for a [search as you type](#search-as-you-type)
+or where the rest of the page costs too much to read for one part:
 
 1. It replaces the history entry, so Back leaves the page rather than undoing the last filter. The
    plain form adds an entry for each.
