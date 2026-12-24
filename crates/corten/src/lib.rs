@@ -848,8 +848,8 @@ pub mod prelude {
         style::ClassList,
         view::Id,
         AnyStep, Api, App, Area, Bounds, Caller, Challenge, Corten, Document, Entry, Errors, Failure, FieldName, Fields, Files,
-        Form, FromRef, HtmlResult, Identify, Methods, Middleware, Mode, Next, NoStore, Notice, Params, Patch, Patches, Public,
-        ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
+        Form, FromRef, Href, HtmlResult, Identify, Methods, Middleware, Mode, Next, NoStore, Notice, Params, Patch, Patches,
+        Public, ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
     };
     #[cfg(feature = "json")]
     pub use crate::{FromJson, Json, JsonLd, JsonResult, Mixed, ToJson};
@@ -1621,8 +1621,10 @@ impl Error {
 #[cfg(test)]
 mod tests;
 
-/// The README and the guides as doctests: `cargo test` compiles every `rust` block in them that
-/// is not marked `ignore`, so the documented examples cannot drift from the API.
+/// The README, the guides and the start pages as doctests: `cargo test` compiles every `rust`
+/// block in them that is not marked `ignore`, so the documented examples cannot drift from the API.
+/// A start page's block is a whole app marked `test_harness`, so its `#[tokio::test]` runs. The
+/// start pages that use a database are doctests of `examples/auction-room`.
 #[cfg(all(doctest, feature = "json"))]
 mod doc_examples {
     #[doc = include_str!("../../../README.md")]
@@ -1649,6 +1651,13 @@ mod doc_examples {
     struct Ui;
     #[doc = include_str!("../../../docs/guide/views.md")]
     struct Views;
+    #[cfg(feature = "agent")]
+    #[doc = include_str!("../../../docs/start/api.md")]
+    struct StartApi;
+    #[doc = include_str!("../../../docs/start/forms.md")]
+    struct StartForms;
+    #[doc = include_str!("../../../docs/start/live.md")]
+    struct StartLive;
 }
 
 /// Runs `render` with `slot` holding `Some(start)` and returns what it returned and what the slot

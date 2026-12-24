@@ -668,6 +668,8 @@ mod live;
 mod logging;
 #[cfg(feature = "agent")]
 mod mcp_apps;
+#[cfg(feature = "types")]
+mod openapi;
 mod pages;
 mod patches;
 mod security;

@@ -1326,8 +1326,9 @@ pub(crate) fn is_current_for_tests(path: &str, href: &str, section: bool) -> boo
 /// each variant without `_` does not compile when Corten adds one, so it cannot miss it.
 #[derive(Clone, Debug)]
 pub enum Failure {
-    /// Nothing is at this URL (404): no route has it, or its handler returned
-    /// `Error::not_found()` (the error is logged).
+    /// Nothing is at this URL (404): no route has it, its handler returned `Error::not_found()`
+    /// (the error is logged), or what it names is not for this caller to know of
+    /// ([`crate::Refused::not_found`]).
     NotFound,
     /// A route has this URL but not this method, which the app implements: another route has a
     /// handler for it, a route takes every method (`any`, a relay), or it is `GET`, `HEAD` or
@@ -1347,7 +1348,8 @@ pub enum Failure {
     /// The handler needs a [`crate::Caller`] the request does not have, or one who may not do
     /// this, and there is nowhere to sign in: 401 or 403, or 429 for a client with too many failed
     /// attempts ([`crate::Refused`]); or a middleware turned the request away with a `Refused`
-    /// (a rate limit's 429), or the handler did (`Err(Refused::forbidden())?`).
+    /// (a rate limit's 429), or the handler did (`Err(Refused::forbidden())?`). A 404 is
+    /// [`Failure::NotFound`].
     Refused { status: StatusCode },
     /// Who is asking could not be found out now ([`crate::Refused::unavailable`]: the session
     /// store is down), so the request was neither let through nor sent to sign in (503), by an
@@ -1922,6 +1924,9 @@ pub(crate) struct Shared {
     /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
     /// apart from the stages, so it finds its route's deadline here and in `scopes`.
     pub untimed: Box<[String]>,
+    /// The routes with text after a parameter (`/feeds/{name}.xml`), whose
+    /// [`crate::middleware::MatchedPath`] is without it: [`crate::Params::of`] compares them as written.
+    pub text_after: Box<[&'static str]>,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2195,6 +2200,7 @@ impl Shared {
             layout_reads: Box::default(),
             kept: None,
             untimed: Box::default(),
+            text_after: Box::default(),
         }
     }
 }
@@ -5107,6 +5113,8 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     let failure = match cause {
         Some(Cause::Panicked) => Failure::Panicked { detail },
         Some(Cause::TimedOut) => Failure::TimedOut,
+        // `Refused::not_found`: what it hides is answered as what is not there.
+        Some(Cause::Refused) if status == StatusCode::NOT_FOUND => Failure::NotFound,
         Some(Cause::Refused) => Failure::Refused { status },
         Some(Cause::Unidentified) => Failure::Unidentified { detail },
         Some(Cause::UnknownMethod) => Failure::UnknownMethod,
@@ -5130,13 +5138,18 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
 
 /// [`carried`], for the error page drawn in the place of the failed answer whose extensions are
 /// `answer`: when they hold its `Unshared` mark alone and the page has none (the router's `404`
-/// with the error page), the page takes that map, rather than a new one made for the same mark.
-/// Nothing else of the failed answer's is carried. `answer` is borrowed after the page is drawn,
-/// so the request's future holds nothing more across that await.
+/// with the error page), the page takes that map, rather than a new one made for the same mark. In
+/// place of a failure marked as one visitor's (another Corten app's, relayed) or as having drawn a
+/// submit key, it takes the map emptied, for the same reason. Nothing else of the failed answer's is carried. `answer` is borrowed after the
+/// page is drawn, so the request's future holds nothing more across that await.
 fn carried_from(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response, answer: &mut http::Extensions) -> Response {
     if marks.unshared && !marks.no_store && answer.len() == 1 && res.extensions().is_empty() {
         *res.extensions_mut() = std::mem::take(answer);
         return carried(kept, crate::cache::Marks::default(), res);
+    }
+    if (marks.personal || marks.keyed) && res.extensions().is_empty() {
+        answer.clear();
+        *res.extensions_mut() = std::mem::take(answer);
     }
     carried(kept, marks, res)
 }
@@ -5912,7 +5925,7 @@ impl ReadAgain {
     }
 
     /// A part the page draws waiting for a read of its own (a slow one), read at once from `route`,
-    /// the page's own route, once the page is on the screen. The tag goes in the element drawn
+    /// usually the page's own, once the page is on the screen. The tag goes in the element drawn
     /// waiting, whose id the patch replaces, so the tag and its part leave and arrive together:
     /// `<p id={PicksId}>"Finding picks..." {ReadAgain::now(url::Home::default())}</p>`. The
     /// runtime fetches `route` as [`ReadAgain::from`] does (`corten: action`), whether the tab
@@ -6244,6 +6257,46 @@ mod carried_tests {
         let res = carried(kept, crate::cache::Marks::default(), res);
         let vary: Vec<_> = res.headers().get_all(header::VARY).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(vary, [&b"corten, accept"[..], b"Origin", b"cookie", b"caf\xe9"]);
+    }
+
+    /// The page in place of a marked failure has the failure's marks and nothing else its map held;
+    /// one that has an extension of its own keeps it.
+    #[test]
+    fn a_page_takes_a_failure_s_marks_and_nothing_else_of_its_extensions() {
+        use crate::cache::{Cache, Marks, Personal, Unrepeatable, Unshared};
+        #[derive(Clone)]
+        struct TheApps;
+        let take = |fill: fn(&mut Extensions), page: Response| {
+            let mut failed = Extensions::new();
+            failed.insert(TheApps);
+            fill(&mut failed);
+            let marks = Marks::of(&failed);
+            let res = carried_from(HeaderMap::new(), marks, page, &mut failed);
+            assert!(res.extensions().get::<TheApps>().is_none(), "the failure's own");
+            let has = Marks::of(res.extensions());
+            (has.unshared, has.personal, has.keyed, has.no_store, res.extensions().len())
+        };
+        let page = || Response::new(Body::empty());
+        let personal: fn(&mut Extensions) = |failed| _ = failed.insert(Personal);
+        let both: fn(&mut Extensions) = |failed| {
+            failed.insert(Personal);
+            failed.insert(Unrepeatable);
+        };
+        let not_stored: fn(&mut Extensions) = |failed| {
+            let mut answer = Response::new(Body::empty());
+            Cache::no_store().apply(&mut answer);
+            failed.extend(std::mem::take(answer.extensions_mut()));
+            failed.insert(Personal);
+        };
+        assert_eq!(take(personal, page()), (false, true, false, false, 1));
+        assert_eq!(take(|failed| _ = failed.insert(Unrepeatable), page()), (false, false, true, false, 1));
+        assert_eq!(take(both, page()), (false, true, true, false, 2));
+        assert_eq!(take(not_stored, page()), (false, true, false, true, 2));
+        assert_eq!(take(|failed| _ = failed.insert(Unshared), page()), (true, false, false, false, 1));
+        assert_eq!(take(|_| {}, page()), (false, false, false, false, 0));
+        let mut own = page();
+        own.extensions_mut().insert(AsIs);
+        assert_eq!(take(personal, own), (false, true, false, false, 2));
     }
 
     /// A runtime says it draws a write's own page whole as an HTTP preference (RFC 7240): the first

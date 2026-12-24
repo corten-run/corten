@@ -36,7 +36,7 @@
 //! - Attributes: `class="x"`, `required`, `href={url::Item { id: &item.id }}` (a link is a route,
 //!   [`crate::route`]), `aria-label={("Remove ", &item.name)}` (a tuple prints its parts in order,
 //!   without building a string). A `bool` value prints the bare name when true and nothing when
-//!   false; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
+//!   false, but in `value`, which is text in HTML, the word `true` or `false`; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
 //!   (`<input {..e.aria(field)}>`, [`crate::Errors::within`]). A path in the app written as text in
 //!   a URL attribute (`href="/items"`) does not compile: see [`html!`].
 //! - `for`, `if`/`else`, `match` and `let` are written as in Rust, with markup in their braces.
@@ -72,6 +72,22 @@ use std::{
 };
 
 /// JSX-like markup that compiles to string pushes. See the [module docs](self).
+///
+/// The braces of a `for`, an `if` or a `match` arm hold markup, so an expression in them has braces
+/// of its own:
+///
+/// ```
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let view = html! { <p>match left { Some(n) => { {n}" left" } None => { {left.unwrap_or(0)} } }</p> };
+/// assert_eq!(view.to_html(), "<p>0</p>");
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let _ = html! { <p>match left { Some(n) => { {n}" left" } None => { left.unwrap_or(0) } }</p> };
+/// ```
 ///
 /// A name assistive technology would drop does not compile: `aria-label` or `aria-labelledby` on
 /// a `<div>` or `<span>` with no `role`, or on an `<a>` with no `href` (ARIA prohibits a name
@@ -1442,6 +1458,12 @@ impl<T: Id> Render for Remove<T> {
 /// page of results) gets only its new rows: the server reads and renders one page, and the rows
 /// the page has stay as they are, with what the user did to them.
 ///
+/// It does not look at the ids already in the list: a row the page shows is added a second time,
+/// which the browser console warns of under `corten dev`.
+/// Send only rows the page does not have, by a cursor: the id of the last row shown for Load more,
+/// and [`Fragment::cursor`](crate::Fragment::cursor) for a live stream, which resumes after it
+/// ([`LiveSince`](crate::LiveSince)). To draw a row again, send the row itself, by its own id.
+///
 /// ```
 /// use corten::{prelude::*, view::{Append, Id}};
 ///
@@ -2321,8 +2343,10 @@ fn push_float(value: impl zmij::Float, out: &mut String) {
     }
 }
 
-/// An attribute value. `true` prints the bare name and `false` nothing; `None` leaves the
-/// attribute out; text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
+/// An attribute value. `true` prints the bare name and `false` nothing, but in `value`, which HTML
+/// reads as text, they are the words `true` and `false`, as a form's `bool` field reads them, on a
+/// custom element too (`value={on.then_some("")}` is there or not); `None` leaves the attribute out;
+/// text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
 /// Types that implement only `Display` work in an `html!` attribute too, but not inside an
 /// `Option` (`Option<T>` needs `T: AttrValue`): write `.map(|v| v.to_string())` for one.
 pub trait AttrValue {
@@ -2338,8 +2362,12 @@ pub(crate) fn quoted(name: &str, value: &(impl Render + ?Sized), out: &mut Strin
 }
 
 impl AttrValue for bool {
+    #[inline]
     fn write_attr(&self, name: &str, out: &mut String) {
-        if *self {
+        if name.eq_ignore_ascii_case(" value") {
+            out.push_str(name);
+            out.push_str(if *self { "=\"true\"" } else { "=\"false\"" });
+        } else if *self {
             out.push_str(name)
         }
     }
@@ -2540,6 +2568,16 @@ pub mod __private {
     )]
     pub trait PostNotLink {}
 
+    /// A value whose type is not known, since an error elsewhere hides it (`href={url::Item { id }}` where
+    /// `url` did not compile), could be a post's as far as the compiler can tell. With no impl it
+    /// would be refused as one; with two, the compiler waits for the type, and says nothing more
+    /// when an error it has reported is why it never comes.
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, [Untyped]> {}
+    pub enum Untyped {}
+
     /// An attribute value that may write nothing.
     pub trait MayWriteNone {}
     impl<T> MayWriteNone for Option<T> {}
@@ -2552,6 +2590,12 @@ pub mod __private {
         note = "put the name in the link as text instead, `<span class={{VisuallyHidden {{}}}}>\"..\"</span>`, which stays when there is no href"
     )]
     pub trait HrefWritten {}
+
+    /// As for [`PostNotLink`].
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, [Untyped]> {}
 
     /// The attributes a start tag writes besides its spread, lowercase.
     pub trait Written {

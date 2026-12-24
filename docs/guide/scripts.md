@@ -278,7 +278,7 @@ export function refundOf(paid, received) {
 }
 ```
 
-Declare it with `script!(pub mod refund = "refund.js");` beside that file and list
+Declare it with `corten::script::script!(pub mod refund = "refund.js");` beside that file and list
 `refund::COMPONENT` with the app's components. The component's script imports
 `{ refundOf }` from `"./refund.js"`; it may also import `keep` from `"corten"` or a view from
 `"corten/views"`. The test imports only `refund.js`, so none of those browser imports needs a
@@ -891,7 +891,7 @@ none does not.
 ## Shared scripts
 
 Handlers several components use live in a module of their own:
-`script!(pub mod validity = "validity.js");` declares `validity::check(..)` and the constant
+`corten::script::script!(pub mod validity = "validity.js");` declares `validity::check(..)` and the constant
 `validity::COMPONENT` to list. A page whose handlers call a module the app does not list (a
 component's or a `script!` module's) is an error in a debug build, so a router test or
 `cargo run` finds it before a browser does; a release build logs it each time such a page
@@ -1388,7 +1388,7 @@ component that takes such a ref as a prop names its type
 | In the markup | In the view |
 |---|---|
 | `{label}`, the only child of an element | `label`: reads and writes that element's text |
-| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it) |
+| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it, but in `value` it is the word `true` or `false`) |
 | `class={selected.then_some(Selected)}` or `class={selected.then_some("danger")}` | `selected`: a boolean that reads and switches just that class |
 | `value={qty}` or `checked={on}` on an `<input>` | `qty`, `on`: what the input shows now (the user's edit), and its default |
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
@@ -1446,7 +1446,7 @@ imports it (or imports a module that does, or a static file in `scripts/` it imp
 and no other page does.
 
 A view's class reaches `corten/views` from the component list the types test gives
-`Types::components`, so keep one list per feature (`pub const COMPONENTS: &[Component]`) and give
+`Types::components`, so keep one list per feature (`pub const COMPONENTS: &[corten::Component]`) and give
 it to both `App::components` and the types test. A view has a constant of its own even when it
 shares its owner's stylesheet (`#[component(view, css = Owner)]`), and a debug build (a router test,
 `corten dev`) names a rendered component that is not listed. `corten check` runs the tests before `tsc`, so a new view

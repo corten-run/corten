@@ -397,9 +397,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         #[inline] __A2 fn date<__D: ::corten::i18n::DateValue>(self, at: __D, style: impl ::corten::i18n::DateOnly) -> __D::Text {
             ::corten::i18n::DateValue::date_text(at, self.__corten_locale(), style)
         }
-        /// A time with its zone in this locale, in UTC unless `.zone(..)` says otherwise: `3:04 PM UTC` (en, `Short`).
-        #[inline] __A2 fn time(self, at: impl ::core::convert::Into<::std::time::SystemTime>, style: ::corten::i18n::TimeStyle) -> ::corten::i18n::When {
-            ::corten::i18n::When::time(self.__corten_locale(), at.into(), style)
+        /// A time in this locale: an instant includes its zone (`3:04 PM UTC`), while a
+        /// `TimeOfDay` has no date or zone (`3:04 PM`) (en, `Short`).
+        #[inline] __A2 fn time<__T: ::corten::i18n::TimeValue>(self, at: __T, style: ::corten::i18n::TimeStyle) -> __T::Text {
+            ::corten::i18n::TimeValue::time_text(at, self.__corten_locale(), style)
         }
         /// A date and a time with its zone in this locale, in UTC unless `.zone(..)` says otherwise:
         /// `Mar 22, 2026, 3:04 PM UTC` (en, `Medium`, `Short`).

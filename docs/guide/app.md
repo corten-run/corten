@@ -1242,17 +1242,32 @@ What it sends is what the app's own pages send, typed the same way:
 The answer is read to its end: `status()`, `headers()`, `text()`, `bytes()`. No server sent it, so
 its headers are the app's alone: it has no `Content-Length`, which the server writes from the body
 (only a `HEAD`'s has one, from the router, or an answer whose handler set it), and its length is
-`bytes().len()`. A live stream has no
-end, so a test of one sends its request through `app().router()` and reads the stream as it comes
-(with `tower = { version = "0.5", features = ["util"] }` for `ServiceExt` and `http-body-util` as
-dev-dependencies: the one test that needs them).
-Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+`bytes().len()`. A live stream has no end, so a test reads one an event at a time, with the same
+client that sends the change it waits for:
+
+```rust,ignore
+let mut live = app.get(&url::RoomLive { id: 1 }).stream().await;
+app.post(&url::Room { id: 1 }).field(Say::FIELDS.text, "Hello").await;
+let event = live.next().await.expect("an event");
+assert_eq!(event.id(), Some("1")); // the fragment's cursor
+assert!(event.text().contains("Hello"));
+```
+
+`next()` waits five seconds for an event, or what `.timeout(duration)` says, and gives `None` when
+the stream ended. One that times out, breaks or is not an event stream fails the test and says why.
+The wait follows Tokio's clock, so under `#[tokio::test(start_paused = true)]` it takes no time.
+An event's `name()` is its type, and with the `json` feature `json()` reads data that is JSON.
+Dropping `live` closes the stream, as leaving the page does. To connect again as a browser does, send the last id:
+`.header(HeaderName::from_static("last-event-id"), "1")`.
+
+The test client starts none of the app's tasks, so a test of a task runs its function itself with
+`Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
 `Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
 `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
 skips the stages that supply their context. The 2 MiB body limit is an app default, not a
 fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
-there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+there is no CSP nonce slot. [Middleware that edits a request](#your-own-middleware) should preserve its
 extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
@@ -1261,7 +1276,7 @@ page `corten new` writes shows (so a status assert that prints the body names th
 prints it to stderr too: a test that asks for each screen (a step behind a query string included) checks them
 all. A component no test draws is not missed for that: before the tests, `corten check` fails,
 naming the file and line, for a component with a stylesheet, script or view that no array names
-(`pub const COMPONENTS: &[Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
+(`pub const COMPONENTS: &[corten::Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
 it), by its name or a `use .. as` one, in its own crate or in a workspace member that depends on
 it, directly or through another, so an app may list a shared crate's component, whether the check
 runs at the root or in one member's directory. It reads each target's root and the files its
@@ -2150,8 +2165,9 @@ let app = App::new(Routes::new()).middleware((RequestId, RateLimit));
 Whatever a middleware answers (the 429 above) leaves through stages 7 and 8 like a handler's
 answer, so it gets the error page (with the headers it set, `Retry-After` included), the security
 headers and `Cache-Control`. One that turns a request away answers with a `Refused`
-(`too_many`, `forbidden`, `unauthorized`, `unavailable`), which is answered in the request's
-mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data client.
+(`too_many`, `forbidden`, `not_found`, `unauthorized`, `unavailable`), which is answered in the
+request's mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data
+client.
 A middleware can
 read a `Caller` the same way a handler does (`Caller::<Viewer>::from_request_parts`), and the
 handler then reuses that lookup. `ClientIp::of(&mut req)` returns `Ok(Some(ip))` for a known
@@ -3408,7 +3424,7 @@ let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agen
 ```
 
 A tool can also be a route the app already has, so the action is written once:
-`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+`Tools::from_route::<url::Alert>()` adds each tool the route names, and a call is a request
 to that route, which finds its own caller from the credentials the client sent with the MCP request
 ([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
 
@@ -3438,8 +3454,8 @@ client without a token is refused at `initialize` and learns where to get one be
 starts. A caller sent to sign in (`Refused::sign_in`, a page's refusal, which an `Identify` that
 reads a token has no reason to give) is a 401 with the endpoint's own challenge, since an agent
 has no page to sign in on; `forbidden` is
-a 403, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error is logged and
-not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
+a 403, `not_found` a 404, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error
+is logged and not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
 area's middleware) has its metadata served the same way, outside the area. A call whose token
 lacks a scope answers `Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`:
 a 403 with `error="insufficient_scope"` and those scopes, so the client asks for them. The origin
@@ -3688,13 +3704,16 @@ Under the prefix:
    (`Error::new("no item 7").with_status(StatusCode::NOT_FOUND)`); a 5xx message stays in the
    log except under `corten dev`. A failure answered with a JSON body of the handler's own
    passes through, and validation errors are `Errors` as the error, which adds
-   `"fields": {"email": "..."}`.
+   `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
+   with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
+   wrong with it. A body that does not parse (400) has none, nor does an API that answers with its
+   own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
    the scope set a stricter policy or the answer brings its own ([security headers](#a-policy-for-part-of-the-app)).
    A handler that needs to know who is calling takes a `Caller` ([below](#who-is-asking)); a
-   refused one is a JSON 401 or 403.
+   refused one is a JSON 401, 403 or 404.
 3. The deadline, the request signal, compression and the same-origin check on writes are the
    same as for pages; `Api::deadline` gives these routes a deadline of their own.
 4. `Api::errors(|status, message| ..)` writes those failures in another shape, for an API that
@@ -3704,7 +3723,10 @@ Under the prefix:
    methods no route has (501), deadline and refusals all answer as its clients parse them. A `421` for a host the app does
    not answer, or the `400` for a request HTTP does not allow ([Host names](#host-names)), is not the API's (no route ran), and a URL outside the prefix is the pages' 404.
 5. `Api::allow_origin` lets one site's pages call these routes from the browser: Corten answers
-   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. The
+   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. Its script
+   can also read the `Location`, `Retry-After`, `WWW-Authenticate` and `Content-Disposition` an
+   answer has (`Access-Control-Expose-Headers` names those that are there); a handler that answers
+   with another header the script needs names it in that header itself. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
@@ -3848,10 +3870,16 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+An API whose routes are in several modules still has one document. The module above serves it, and
+each other module of the API names that route by its path,
+`#[corten::routes(api = crate::prices::ApiRoot, openapi = crate::prices::ApiDoc)]`, which adds its
+operations. A debug build says at startup which modules of the API name none.
+
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
 Schema for its body and the concrete media type without parameters. The document keeps the
-supplied schema, including its local references, and writes the type and subtype in
+supplied schema, with its references to itself (`#/$defs/Status`) pointed at where the document
+has it, and writes the type and subtype in
 lowercase. The sample compares them without regard to case and rejects parameters rather
 than silently ignoring them. These calls only describe the operation: the adapter still
 reads and writes the bytes.
@@ -4555,6 +4583,7 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 | `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` | 401, with the endpoint's own `WWW-Authenticate` |
 | `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` | 401, with `WWW-Authenticate` (and `resource_metadata` with `Tools::authorization`) |
 | `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 | 403 |
+| `Refused::not_found()` | the error page, `Failure::NotFound` (404) | the error page, swapped in | JSON 404 | 404 |
 | `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` | 429, with `Retry-After` |
 | `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 | 503, the error logged |
 
@@ -4566,6 +4595,10 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 2. Reading one makes the answer private (`Cache-Control: private`) and puts the caller in the
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
+   A page that takes a caller, even an `Option<Caller<Viewer>>` that is `None`, and a page that
+   takes none have different keys, so a link between the two always loads the page in full. Where
+   that shows (a script's state in the header, music that should go on playing), let both pages
+   take the same `Option<Caller<Viewer>>`.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.
@@ -4654,9 +4687,118 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    answered as an extractor's refusal (the error page at 403, the layout's reads drawn as for a
    404, a 429's `Retry-After` kept), where `Error::status(StatusCode::FORBIDDEN)` is a failure that
    may be the app's own (a service that is down, answered with a 4xx), so its error page starts no
-   layout read.
+   layout read. Where a 403 would tell someone that a private record exists, answer it and a missing
+   one alike, with `Refused::not_found()`.
 9. Test it the way a user meets it: a router test that sends each route signed out and signed
    in without the permission.
+
+A caller can depend on the address: a member of the team in `/t/{team}`, on every page of the
+team. `Params::<url::Team>::of(parts)` reads the parameters of `Team`'s path, typed, from a request
+for `Team` or for any route whose path starts with it:
+
+```rust
+use corten::{http::request::Parts, prelude::*, security::cookie};
+
+#[derive(Clone, Hash)]
+struct Viewer { name: String }
+
+impl<S: Sync> Identify<S> for Viewer {
+    async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+        match cookie::get(&parts.headers, "session") {
+            Some(name) => Ok(Viewer { name: name.to_string() }),
+            None => Err(Refused::sign_in(&open::SignIn)),
+        }
+    }
+}
+
+/// Someone in the team the address names.
+#[derive(Clone, Hash)]
+struct Member { team: String, viewer: Viewer }
+
+impl<S: Sync> Identify<S> for Member {
+    async fn identify(parts: &Parts, state: &S) -> Result<Self, Refused> {
+        let Params(at) = Params::<url::Team<'_>>::of(parts)?;
+        let Caller(viewer) = Caller::<Viewer>::find(parts, state).await?;
+        // One question, so a private team and one that does not exist are one answer.
+        if is_member(&at.team, &viewer).await {
+            Ok(Member { team: at.team, viewer })
+        } else {
+            Err(Refused::not_found())
+        }
+    }
+}
+
+// A real app asks its store for a membership with this team and this viewer.
+async fn is_member(team: &str, viewer: &Viewer) -> bool {
+    (team, viewer.name.as_str()) == ("red", "ada")
+}
+
+// Every route of a team, those added later too, is for its members only.
+#[corten::routes(caller = Member)]
+mod url {
+    #[route("/t/{team}", get = team)]
+    pub struct Team<'a> { pub team: &'a str }
+
+    #[route("/t/{team}/board/{id}", get = board)]
+    pub struct Board<'a> { pub team: &'a str, pub id: u32 }
+}
+
+// Not for members only, so a module of its own.
+#[corten::routes(area = SignIn)]
+mod open {
+    #[route("/sign-in", get = sign_in)]
+    pub struct SignIn;
+}
+
+async fn team(Caller(member): Caller<Member>, _: Params<url::Team<'_>>) -> String {
+    format!("{}, seen by {}", member.team, member.viewer.name)
+}
+
+async fn board(Caller(member): Caller<Member>, at: Params<url::Board<'_>>) -> corten::Result<String> {
+    // Is there such a board in this team? The caller says nothing of it, so the handler asks.
+    if at.id != 7 {
+        return Err(corten::Error::not_found());
+    }
+    Ok(format!("board {} of {}", at.id, member.team))
+}
+
+async fn sign_in() -> &'static str {
+    "Sign in"
+}
+# let _ = App::new(url::router()).area(open::area).router();
+```
+
+| Asked by `ada`, a member of `red` | Answer |
+|---|---|
+| `/t/red`, `/t/red/board/7` | the page |
+| `/t/blue`, a team that exists and is not hers | 404 |
+| `/t/nowhere`, no team | the same 404 |
+| `/t/red/board/8`, no such board in her team | 404, from the handler |
+
+1. Someone signed out is sent to sign in for all of these, whether the team exists or not, since
+   the viewer is found first. The answers of a private and a missing team are the same to the
+   header; how long the store takes is the app's to keep alike, which one query does.
+2. The route matched must start with `R`'s path, whole segments with the same parameter names:
+   `/t/{team}/board/{id}` is under `/t/{team}`, and `/team/{team}` and `/t/{slug}` are not. On a
+   route that is not under it, the caller is the app's mistake: a 500 with the reason in the log,
+   for `Option<Caller<Member>>` too. So it is, on every route, for an `R` with a query field that a
+   request must send (only the path is read, so give `R` none, or optional ones), and on a request
+   whose `Signal` an extractor or a middleware took out. A test that sends each route once finds it.
+3. A value that does not parse as its parameter's type (`/orgs/seven` for a `u32`) is
+   `Refused::not_found()`: it names no record.
+4. Read the address this way and not from `parts.uri`, which a middleware may have changed. The
+   caller is found once for a request's own address. An MCP tool made from a route
+   (`from_route`) finds the route's caller for the team its call names, whatever caller the
+   endpoint found; the tools of an endpoint at `/mcp` take a caller that needs no address.
+5. The caller answers for the team and nothing below it. A handler that loads a board asks for it
+   by its team and its id, so that `/t/red/board/7` never shows another team's board 7.
+6. The error page's `Option<Caller<Member>>` is the member the handler or a middleware found, and
+   `None` when neither looked.
+7. A page whose layout shows the team takes `Caller<Member>` in its handler, and `Member` holds the
+   team: a navigation keeps the layout that is on the page unless the handler's caller differs, so
+   if only the layout read the caller, going to another team would leave the old one in the header.
+8. An area's prefix is a plain path with no parameters, so a team's routes are a module with
+   `caller = Member`, as here, and not an area of their own.
 
 [examples/auction-room](../../examples/auction-room) refuses each way: its `Identify` sends someone
 signed out to sign in, answers `Refused::unavailable` when its SQLite store cannot answer, and
@@ -4764,8 +4906,9 @@ How the common cases look:
 | A page in an area that another permission opens (`/account/purchases/{id}/review`) | a second module in the area with its own caller, `.area(\|area\| reviews::area(orders::area(area)))` |
 | Anyone reads, signed-in users write (reviews, a price alert posted back to its page) | the `get` handler takes `Option<Caller<Viewer>>`, the `post` handler `Caller<Viewer>` |
 | Private everywhere (an internal tool) | `caller = Staff` on the app's routes module, and the sign-in route (and any webhook) in a module without it |
+| A team's or tenant's pages (`/t/{team}/..`) | `caller = Member` on their routes module, whose `identify` reads `{team}` with `Params::of` ([above](#who-is-asking)) |
 | An API only some callers may use | handlers that take `Caller<Partner>` and return `JsonResult<T>` |
-| Only the author edits, members see their organization's records | the handler, which loads the record |
+| Only the author edits, members see their organization's records at an address that does not name it | the handler, which loads the record |
 | A payment provider's scripts and frames, or style attributes in rich text, on some pages | an area with `.policy(..)` ([below](#a-policy-for-part-of-the-app)) |
 
 ### A policy for part of the app
@@ -5070,7 +5213,7 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 
 | `Failure` | When | Status |
 |---|---|---|
-| `NotFound` | no route has the URL, or the handler returned a 404 | 404 |
+| `NotFound` | no route has the URL, the handler returned a 404, or `Refused::not_found()` | 404 |
 | `WrongMethod` | the route has the URL but not the method, which the app implements elsewhere (`Allow` is kept) | 405 |
 | `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`), and the router's 501 still has an ended body of known zero size; an otherwise empty 501 from a handler or middleware is `Failed`; unencoded plain text held in memory is `Rejected` and other bodies are kept as written | 501 |
 | `CrossSite` | a write another site sent, refused before anything else ran | 403 |

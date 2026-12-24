@@ -397,6 +397,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     FormNested,
     ChoiceRow,
     PickRow,
+    DoneRow,
     PastForm,
     FormText,
     ScopedPage,
@@ -1005,6 +1006,17 @@ fn PickRow<'a>(id: u32, label: &'a str, #[local] picked: bool) -> impl Render {
     }
 }
 
+/// A `bool` in `value`: the word a form reads, on an input and on a button.
+#[component(view)]
+fn DoneRow(id: u32, done: bool) -> impl Render {
+    html! {
+        <li key={id}>
+            <input type="hidden" name="done" value={done}>
+            <button type="button" value={done}>{id}</button>
+        </li>
+    }
+}
+
 /// A hole after a form: its class steps from the form to the element after it.
 #[component(view)]
 fn PastForm<'a>(note: &'a str) -> impl Render {
@@ -1034,6 +1046,8 @@ async fn views_page(req: Req) -> HtmlResult {
             <template data-choice><ChoiceRow id={0} selected={false} /></template>
             <ul data-picks><PickRow id={1} label="One" picked /></ul>
             <template data-pick><PickRow id={0} label="" picked={false} /></template>
+            <ul data-dones><DoneRow id={1} done={false} /></ul>
+            <template data-done><DoneRow id={0} done={false} /></template>
             <input type="hidden" name="classList" value="kept" form={NestedFormId}>
             <input type="hidden" name="firstElementChild" value="kept" form={NestedFormId}>
             <input type="hidden" name="nextElementSibling" value="kept" form={NestedFormId}>

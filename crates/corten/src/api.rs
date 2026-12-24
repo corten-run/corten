@@ -81,6 +81,13 @@ pub struct Api<P> {
     /// Its OpenAPI document, served at the route its module names (`openapi = ApiDoc`).
     #[cfg(feature = "types")]
     openapi: Option<std::sync::Arc<crate::openapi::Served>>,
+    /// Its other modules' operations, each with the path of the document they go in, until the
+    /// module that serves it is added.
+    #[cfg(feature = "types")]
+    more_operations: Vec<(&'static str, crate::openapi::Describe)>,
+    /// Its modules that name no document.
+    #[cfg(feature = "types")]
+    undescribed: Vec<&'static str>,
     types: PhantomData<fn() -> P>,
 }
 
@@ -106,6 +113,10 @@ impl<P: Prefix> Api<P> {
             unstaged: Default::default(),
             #[cfg(feature = "types")]
             openapi: None,
+            #[cfg(feature = "types")]
+            more_operations: Vec::new(),
+            #[cfg(feature = "types")]
+            undescribed: Vec::new(),
             types: PhantomData,
         }
     }
@@ -115,8 +126,11 @@ impl<P: Prefix> Api<P> {
     #[cfg(feature = "types")]
     #[doc(hidden)]
     pub fn __openapi<R: TypedRoute<Data = crate::route::NoData>>(mut self, document: crate::openapi::Document) -> Self {
-        assert!(self.openapi.is_none(), "corten: an API has one OpenAPI document");
-        let served = crate::openapi::Served::new(document);
+        assert!(
+            self.openapi.is_none(),
+            "corten: an API has one OpenAPI document: another of its routes modules names it by its path, openapi = crate::api::ApiDoc"
+        );
+        let served = crate::openapi::Served::new(R::PATH, document);
         self.openapi = Some(served.clone());
         let serve = crate::router::get(move || {
             let json = served.json();
@@ -125,11 +139,39 @@ impl<P: Prefix> Api<P> {
         self.route::<R>(crate::Methods::<(), crate::AnyAnswer>(serve, true, None, std::marker::PhantomData))
     }
 
+    /// Used by `#[corten::routes(api = .., openapi = crate::api::ApiDoc)]`: adds the module's
+    /// operations to the document another module of the API serves at `R`, whichever of the two is
+    /// added first. Not a public API.
+    #[cfg(feature = "types")]
+    #[doc(hidden)]
+    pub fn __more_operations<R: TypedRoute + crate::route::__private::ServesDocument>(
+        mut self,
+        describe: crate::openapi::Describe,
+    ) -> Self {
+        self.more_operations.push((R::PATH, describe));
+        self
+    }
+
     /// Without the `types` feature the module's `openapi = ..` is a compile error of its own
-    /// (`__openapi_document!`); this keeps it the only one. Not a public API.
+    /// (`__openapi_document!`); this and the next keep it the only one. Not a public API.
     #[cfg(not(feature = "types"))]
     #[doc(hidden)]
     pub fn __openapi<R: TypedRoute>(self, _: ()) -> Self {
+        self
+    }
+
+    #[cfg(not(feature = "types"))]
+    #[doc(hidden)]
+    pub fn __more_operations<R: TypedRoute>(self, _: ()) -> Self {
+        self
+    }
+
+    /// Used by a `#[corten::routes(api = ..)]` module with no `openapi`: when the API has a document,
+    /// a debug build says at startup that the module's routes are not in it. Not a public API.
+    #[doc(hidden)]
+    pub fn __undescribed(#[allow(unused_mut)] mut self, #[allow(unused_variables)] module: &'static str) -> Self {
+        #[cfg(feature = "types")]
+        self.undescribed.push(module);
         self
     }
 
@@ -407,7 +449,10 @@ impl<P: Prefix> Api<P> {
     /// `Access-Control-Allow-Origin` itself if a site reads it): the app's pages still refuse
     /// writes from it. The site
     /// authenticates with a token: a write from it that carries cookies is refused, and no
-    /// `Access-Control-Allow-Credentials` is sent. It takes an origin as
+    /// `Access-Control-Allow-Credentials` is sent. Its scripts can read an answer's `Location`,
+    /// `Retry-After`, `WWW-Authenticate` and `Content-Disposition`, which Corten names in
+    /// `Access-Control-Expose-Headers` when the answer has them; a handler or a middleware exposes
+    /// a header of the app's own by adding `Access-Control-Expose-Headers` itself. It takes an origin as
     /// [`crate::security::Policy::allow_origin`] does, and keeps it as a browser writes it in
     /// `Origin` (`https://partner.example:443/` is `https://partner.example`), including the
     /// scheme an app's webview or a browser extension sends (`capacitor://localhost`,
@@ -452,6 +497,15 @@ pub(crate) struct Mount {
 
 impl Mount {
     pub fn new<P>(prefix: String, api: &Api<P>) -> Self {
+        #[cfg(feature = "types")]
+        match &api.openapi {
+            Some(served) => served.complete(&api.more_operations, &api.undescribed),
+            None => assert!(
+                api.more_operations.is_empty(),
+                "corten: a routes module of App::api({prefix:?}) adds its routes to the OpenAPI document at {}, but the API serves none: add the module that has that route to the API too",
+                api.more_operations[0].0
+            ),
+        }
         Mount {
             prefix,
             origins: api.origins.clone(),
@@ -535,9 +589,27 @@ impl Mount {
         headers.append(header::VARY, HeaderValue::from_static("origin"));
         if let Some(origin) = origin {
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            // Appended, so names the app exposes itself stay.
+            for (name, exposed) in &EXPOSED {
+                if headers.contains_key(name) {
+                    headers.append(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static(exposed));
+                }
+            }
         }
     }
 }
+
+/// The headers of an answer a script on an allowed origin may read beyond the few a browser always
+/// shows it (Fetch, "CORS-safelisted response-header name"), named in an answer that has them:
+/// where a new record is, when to try again, how to authenticate (for an MCP client,
+/// where to get a token) and the name of a file. Each is one Corten writes, or gives a handler a
+/// way to write, for the client to act on; an app exposes others, its own, itself.
+static EXPOSED: [(HeaderName, &str); 4] = [
+    (header::LOCATION, "location"),
+    (header::RETRY_AFTER, "retry-after"),
+    (header::WWW_AUTHENTICATE, "www-authenticate"),
+    (header::CONTENT_DISPOSITION, "content-disposition"),
+];
 
 const PREFLIGHT_VARY: &str = "origin, access-control-request-method, access-control-request-headers";
 
@@ -720,10 +792,22 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
         detail
     };
     let shown = shown(status, detail, dev);
+    // Only what the client may see: a hidden 5xx's message is not replaced by a stand-in, and the
+    // field of a refused body a middleware made a 5xx of is hidden with it.
+    let open = dev || !status.is_server_error();
+    #[cfg(feature = "json")]
+    let fields = res
+        .extensions()
+        .get::<crate::extract::JsonBodyField>()
+        .filter(|_| open && shape.is_none())
+        .map_or_else(String::new, |field| {
+            format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
+        });
+    #[cfg(not(feature = "json"))]
+    let fields = String::new();
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
-        // Only a detail the client may see: a hidden 5xx's message is not replaced by a stand-in.
-        None => problem(status, detail.filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
+        None => problem(status, detail.filter(|_| open).unwrap_or(""), &fields).into_bytes(),
     };
     let (mut parts, _) = res.into_parts();
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
