@@ -10,8 +10,8 @@ prints the page. Every part is drawn by the UI kit (`corten ui`), from the kit's
 the page is what an app that ran `corten ui add --all` gets. Its orders page shows the rest of
 the kit: a table of orders with their pages, status badges and avatars, an alert, a share popover,
 the shipping settings (a select, a slider, a switch and a text area) and the questions sellers ask
-in an accordion. Read it when you need a widget the browser has no element for, or to see a kit
-component in use.
+in an accordion. Its packing page is a list the seller puts in order. Read it when you need a widget
+the browser has no element for, or to see a kit component in use.
 
 [Live ui-gallery](https://ui-gallery.corten.run/)
 
@@ -43,6 +43,7 @@ It needs no environment.
 | The routes, each form's handler, the layout | [`src/app.rs`](src/app.rs) |
 | The draft listing, every corten-ui widget, the two dialogs | [`src/gallery.rs`](src/gallery.rs) |
 | The orders page, the kit's other components | [`src/orders.rs`](src/orders.rs) |
+| A list put in order by dragging or with buttons, and its script | [`src/packing.rs`](src/packing.rs), [`src/tasks.js`](src/tasks.js) |
 | The UI kit: each component from [`crates/corten-cli/kit`](../../crates/corten-cli/kit), and its theme | [`src/ui.rs`](src/ui.rs) |
 | The page's own layout, around the kit's components | [`src/gallery.css`](src/gallery.css), [`src/orders.css`](src/orders.css) |
 

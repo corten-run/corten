@@ -1004,8 +1004,6 @@ pub trait RouteToolOf<D>: crate::Route {
     const __BESIDE_GET: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
-    /// Each path and query field's doc comment, by the name the input gives it.
-    const __URL_DOCS: &'static [(&'static str, &'static str)];
     /// The method the tool's call sends.
     fn __method() -> http::Method;
     /// Its path and query parameters (`FromUrl`'s).
@@ -1289,7 +1287,7 @@ fn route_input<R: RouteToolOf<D>, D>(generator: &mut Generator) -> (Value, BTree
         let name = parameter["name"].as_str().expect("a parameter has a name").to_owned();
         let place = if parameter["in"] == "path" { Place::Path } else { Place::Query };
         let mut schema = parameter["schema"].clone();
-        if let Some((_, doc)) = R::__URL_DOCS.iter().find(|(field, _)| *field == name) {
+        if let Some(doc) = parameter.get("description").and_then(Value::as_str) {
             schema = crate::json::schema::__private::described(schema, doc);
         }
         if parameter.get("required") == Some(&Value::Bool(true)) {
@@ -3494,6 +3492,42 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: String::new() }))
     }
 
+    /// A lot, by its number.
+    #[derive(crate::json::FromJson)]
+    #[serde(transparent)]
+    pub struct DerivedLot(u32);
+
+    impl std::fmt::Display for DerivedLot {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.0)
+        }
+    }
+
+    /// Where an item is, a set within [`DerivedPart`].
+    #[derive(serde::Deserialize, crate::Route)]
+    #[route(query)]
+    pub struct DerivedPlace {
+        /// The shelf it is on.
+        pub shelf: Option<u32>,
+    }
+
+    /// The part of an item to read, shared by routes as a set.
+    #[derive(serde::Deserialize, crate::Route)]
+    #[route(query)]
+    pub struct DerivedPart {
+        /// The section to read.
+        pub section: Option<String>,
+        /// The revision to read,
+        /// or the newest.
+        #[serde(rename = "rev")]
+        pub revision: Option<u32>,
+        pub plain: Option<String>,
+        /// The lot it came in.
+        pub lot: Option<DerivedLot>,
+        #[route(query)]
+        pub place: DerivedPlace,
+    }
+
     #[crate::routes(area = DerivedArea, state = DerivedState)]
     mod derived_routes {
         #[route("/derived")]
@@ -3506,6 +3540,9 @@ mod tests {
             pub id: String,
             /// Tags to echo.
             pub tag: Vec<String>,
+            /// Not the set's fields' description.
+            #[route(query)]
+            pub part: super::DerivedPart,
         }
 
         /// Saves a note on an item.
@@ -3683,6 +3720,30 @@ mod tests {
         assert_eq!(input["properties"]["id"]["description"], "The item's id.", "{input}");
         assert_eq!(input["properties"]["tag"]["type"], "array", "{input}");
         assert_eq!(input["properties"]["tag"]["description"], "Tags to echo.", "{input}");
+        // A set's fields have their own, by the names the query reads.
+        assert_eq!(input["properties"]["section"]["description"], "The section to read.", "{input}");
+        assert_eq!(input["properties"]["rev"]["description"], "The revision to read,\nor the newest.", "{input}");
+        assert!(input["properties"]["plain"].get("description").is_none(), "{input}");
+        assert_eq!(input["properties"]["shelf"]["description"], "The shelf it is on.", "a set within the set: {input}");
+        // A field's comment stands beside its type's own, not in its place.
+        assert_eq!(
+            input["properties"]["lot"],
+            json!({ "$ref": "#/$defs/DerivedLot", "description": "The lot it came in." }),
+            "{input}"
+        );
+        assert_eq!(input["$defs"]["DerivedLot"]["description"], "A lot, by its number.", "{input}");
+        // `corten::types` writes the same comments.
+        let tools = Tools::<()>::new("derived", "1.0").from_route::<derived_routes::DerivedItem>();
+        let ts = crate::types::Types::new().tools(&tools).typescript();
+        for declared in [
+            "  /** The section to read. */\n  section?:",
+            "  /**\n   * The revision to read,\n   * or the newest.\n   */\n  rev?:",
+            "  /** The shelf it is on. */\n  shelf?:",
+            "  /** The lot it came in. */\n  lot?: DerivedLot",
+            "/** A lot, by its number. */\nexport type DerivedLot",
+        ] {
+            assert!(ts.contains(declared), "{declared}: {ts}");
+        }
         let save = tool("derived.save");
         assert_eq!(save["annotations"]["readOnlyHint"], false);
         assert_eq!(save["annotations"]["idempotentHint"], true);

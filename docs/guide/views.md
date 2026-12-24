@@ -1154,6 +1154,32 @@ cookie the app sets). Where `/` sends a visitor first is the app's: a handler th
 is not `Public`). Every page in an app with messages says its locale in `Content-Language`,
 whichever way it was chosen.
 
+The layout links each page to itself in the other languages, from routes the handler passes it. A
+navigation between two pages of one language keeps the layout, so the `hreflang` tags are a component
+in `<head>` and the language links an element marked `page`: elsewhere in the layout they would go on
+naming the first page. `hreflang` needs a whole URL, and Corten does not know the site's own address,
+so it is a setting of the app's (`SITE_URL`, read at startup and passed down as `site`):
+
+```rust,ignore
+// In the layout, with `en` and `fr` the page's own address in each (`&dyn Href`; an error page gives the
+// home page's):
+<head>.. <Alternates site={site} en={en} fr={fr} /> <Corten /></head>
+<body>
+    <nav page id={LanguagesId} aria-label={t.language()}>
+        <a href={en} hreflang="en" lang="en" aria-current={(req.lang() == "en").then_some("true")}>"English"</a>
+        <a href={fr} hreflang="fr" lang="fr" aria-current={(req.lang() == "fr").then_some("true")}>"Français"</a>
+    </nav>
+    ..
+
+#[component]
+fn Alternates<'a>(site: &'a str, en: &'a dyn Href, fr: &'a dyn Href) -> impl Render {
+    html! {
+        <link rel="alternate" hreflang="en" href={(site, corten::route::link(en))}>
+        <link rel="alternate" hreflang="fr" href={(site, corten::route::link(fr))}>
+    }
+}
+```
+
 Only a request whose handler calls `req.set_locale` is in the URL's locale. A form, a patch or a
 live stream the page sends to another route negotiates unless that route takes the locale too
 (`/{lang}/cart/add`), so give a page's write and stream routes the field when the page has it; a
