@@ -79,7 +79,7 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
-        "host" | "same_origin" => format!("{word} is the floor's, which every route keeps: no word takes it away (without(..) names one of {names})"),
+        "host" | "same_origin" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
         ),

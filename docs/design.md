@@ -17332,7 +17332,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes. A
     route that names words is held to an unstaged route's limits on where it is declared and
     what its path can reach ([Choice 28](#choice-fixed-stages)). Its handlers may read a body only
-    while it keeps `deadline`, and no word takes away the same-origin check on a write.
+    while it keeps `deadline`, and the same-origin check on a write has no word.
     An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,

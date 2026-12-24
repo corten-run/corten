@@ -41,8 +41,8 @@
 //!    is a document drawn for who is asking, and it would answer a deadline with no deadline
 //!    stage around it.
 //! 4. The words are the route's, so each of its handlers is held to them, a write's and an
-//!    action's as a read's. A write keeps the same-origin check, which is the floor's; `unstaged`
-//!    has none, so it answers reads only.
+//!    action's as a read's. A write keeps the same-origin check, which has no word; an `unstaged`
+//!    route has no such check, so it answers reads only.
 //! 5. When the app starts: a route that names `deadline` does not run in a scope with
 //!    middleware (the app's, an area's or an API's around it), which may read what the deadline
 //!    guards; a route that names `allowed_origins` is not in an API that allows no other origin,

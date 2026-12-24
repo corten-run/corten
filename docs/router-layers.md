@@ -35,9 +35,9 @@ What every route keeps is not a stage, and no word removes it:
 1. The host check: a name the server does not answer to gets `421`, a request HTTP does not
    allow `400`.
 2. The same-origin check on a write: every method but `GET`, `HEAD` and `OPTIONS`, so `TRACE`
-   and a method Corten does not name as well. A word for it could only ever be a mistake (it
-   does nothing on a read, and a write may not lose it), so there is none. An API's allowed
-   origins widen the check, except on a route that names `allowed_origins`; nothing replaces it.
+   and a method Corten does not name as well. It has no word: one would do nothing on a read,
+   and every write keeps the check today. An API's allowed origins widen the check, except on a
+   route that names `allowed_origins`; nothing replaces it.
 3. A panic logged and answered `500`.
 4. `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` on an answer the
    security headers stage does not finish. The maintainer decided on 2026-12-11 that these
@@ -1481,7 +1481,7 @@ Smallest first, each pull request reviewable and readable alone.
 
    1. `without(allowed_origins)` on a write takes away the API's origins from the same-origin
       check as it does from the answer's lines, so a write from one of them is the 403 any other
-      site's is. It narrows the floor's check and cannot widen it.
+      site's is.
    2. A planned write is made for a value that names words, as a planned read is
       ([Choice 28](design.md#choice-fixed-stages)). Step 5's condition on it, a value that keeps
       every stage, held because no other value could write; kept, it would have made a planned

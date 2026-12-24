@@ -2542,8 +2542,8 @@ let app = App::new(url::router()).api(|api| api::api(api.allow_origin("https://p
 Every other stage is kept: the middleware, the security headers and the cache rule have no word,
 since going without them measured no saving, and nothing removes what an `unstaged` route keeps
 either (the host check, `nosniff` and `sandbox`, a panic's `500`, an API's JSON for a failure and,
-under `Policy::hsts`, `Strict-Transport-Security`). Nor does a word take away the same-origin check
-on a write, which an `unstaged` route has no need of since it answers reads only. The rules, each
+under `Policy::hsts`, `Strict-Transport-Security`). The same-origin check on a write has no word
+either, so each of these routes keeps it. The rules, each
 checked when the crate compiles unless it says otherwise:
 
 1. `unstaged` beside `without(..)`, `without()` with no word, a word twice and a word that is not

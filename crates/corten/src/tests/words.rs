@@ -786,7 +786,7 @@ async fn words_send(
     (parts.status, parts.headers, String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned())
 }
 
-/// The same-origin check is the floor's: whatever words a write names, one from another site's page
+/// The same-origin check has no word: whatever words a write names, one from another site's page
 /// never runs, and its refusal carries every line of its scope's that a route naming none sends.
 #[tokio::test]
 async fn a_cross_site_write_to_a_named_stack_is_refused_with_its_scope_s_full_lines() {
