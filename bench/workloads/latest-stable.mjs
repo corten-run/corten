@@ -56,7 +56,7 @@ const reviewedRegistry = Object.freeze({
   "remix": ["3.4.0", "780d6858ff8b09575c82c95e79c5a7d82c2d1cee4f4dbeed97e9f95cfe039075"],
   "solid-js": ["2.0.6", "769d2e2f1f66340956830b104b83a03086e6a2e3ed59293562f0bb61b22f0386", "2026-12-23T10:34:14.121Z"],
   // These framework responses were rechecked after the original batch. Bind their exact response times.
-  "svelte": ["5.62.0", "e863a1e9ad1fadf4ba86c730cdb1d0fe9b3e728b821d120011b2c256713fea02", "2026-12-22T14:06:23.000Z"],
+  "svelte": ["5.63.0", "9356716488193e77e24cd028b5fc811ab03fae6d9a24b0c0a912ecda6bb083b7", "2026-12-23T18:53:06.361Z"],
   "vue": ["3.5.48", "225e7b2b7149d877ba2d3787411599b0cc913d512f3f991ef572e26a63d3e42a", "2026-12-22T14:09:39.000Z"],
   "@vue/compiler-sfc": ["3.5.48", "2f24b63b3254a4540dc29f580e02da6e6ed6185fd76f8c7f8d900c8c16417981", "2026-12-22T14:09:39.000Z"],
   "@babel/parser": ["8.1.7", "f28d0d823c1f6a05e99b9adebb0ac89bdc22822382d59f1abb00031b99795cca"],

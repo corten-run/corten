@@ -2053,6 +2053,27 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 /// # fn main() { let _ = url::router(); }
 /// ```
 ///
+/// Nor is it a Rust keyword, since the address is a method of that name:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/pricing", get = pricing, post(move) = hold)]
+///     pub struct Pricing;
+/// }
+///
+/// async fn pricing(req: Req) -> HtmlResult {
+///     req.page(html! { <html><head><title>"Pricing"</title><Corten /></head><body><main></main></body></html> })
+/// }
+///
+/// async fn hold(req: Req) -> HtmlResult {
+///     req.redirect(&url::Pricing)
+/// }
+/// # fn main() { let _ = url::router(); }
+/// ```
+///
 /// An action posts to a page, so its route draws one (`get`), and is in no API's module:
 ///
 /// ```compile_fail
@@ -2754,15 +2775,16 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 ///
 /// Where one enum of every page's route would join code that should stay apart (a shared
 /// component whose pages live in separate feature modules), its prop is a function that returns a
-/// boxed link, and `href={..}` takes the box as it is:
+/// boxed link, and `href={..}` takes the box as it is. The link's own lifetime (`'h`) lets it borrow
+/// what the page's data holds, apart from the function's:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/pull-sheet")] struct PullSheet<'a> { sort: Option<&'a str> }
 ///
 /// #[component]
-/// fn SortLinks<'a>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'a>) -> impl Render {
+/// fn SortLinks<'a, 'h>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'h>) -> impl Render {
 ///     html! { <a href={link("price")}>"Price"</a> <a href={&link("name")}>"Name"</a> }
 /// }
 ///
@@ -5147,6 +5169,15 @@ pub mod __private {
     /// A route with a `post` (or `any`) handler in a module that requires no caller: one a
     /// browser can post a report to (`Policy::report_to`).
     pub trait Posts {}
+
+    /// A route that serves its API's OpenAPI document (`openapi = ApiDoc` on its module), which
+    /// another module of the API may add its operations to.
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` does not serve an OpenAPI document",
+        label = "openapi names the route that serves the API's document",
+        note = "the module that declares it says so: #[corten::routes(api = ApiRoot, openapi = ApiDoc)], and the API's other modules name it by its path, openapi = crate::api::ApiDoc"
+    )]
+    pub trait ServesDocument {}
 
     /// A route that says `patches`, whose `get` handler [`patches`] checked: what
     /// [`super::PatchRoute`] is made of.

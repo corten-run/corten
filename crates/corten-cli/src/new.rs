@@ -23,8 +23,19 @@ const FILES: &[(&str, &str)] = &[
 pub fn run(args: &[String]) -> Result<(), String> {
     let (dir, name) = write_app(args)?;
     lock(&dir).map_err(|e| format!("created {name} in {}, but {e}", dir.display()))?;
-    println!("Created {name} in {}.\n\n  cd {}\n  corten dev\n\nthen open http://localhost:3000.", dir.display(), dir.display());
+    println!("{}", created(&name, &dir));
     Ok(())
+}
+
+/// What `corten new` says when it is done: where the app is and how to run it. An app made in the
+/// directory the command ran in (`corten new .`) has none to change to.
+fn created(name: &str, dir: &Path) -> String {
+    let (place, cd) = if dir.components().all(|part| part == std::path::Component::CurDir) {
+        ("this directory".to_string(), String::new())
+    } else {
+        (dir.display().to_string(), format!("  cd {}\n", dir.display()))
+    };
+    format!("Created {name} in {place}.\n\n{cd}  corten dev\n\nthen open http://localhost:3000.")
 }
 
 /// Writes the app's files into `args`' directory, and returns it with the crate's name.
@@ -183,7 +194,9 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_name, dependency, lock, write_app};
+    use std::path::Path;
+
+    use super::{check_name, created, dependency, lock, write_app};
 
     #[test]
     fn a_name_the_app_cannot_be_reached_by_is_refused() {
@@ -194,6 +207,17 @@ mod tests {
         {
             assert!(check_name(name).unwrap_err().ends_with("(use --name)"), "{name}");
         }
+    }
+
+    #[test]
+    fn a_new_app_says_where_it_is_and_what_to_run() {
+        let elsewhere = created("shop", Path::new("apps/shop"));
+        assert_eq!(elsewhere, "Created shop in apps/shop.\n\n  cd apps/shop\n  corten dev\n\nthen open http://localhost:3000.");
+        for here in [".", "./"] {
+            let said = created("shop", Path::new(here));
+            assert_eq!(said, "Created shop in this directory.\n\n  corten dev\n\nthen open http://localhost:3000.", "{here}");
+        }
+        assert!(created("shop", Path::new("../shop")).contains("  cd ../shop\n"));
     }
 
     #[test]

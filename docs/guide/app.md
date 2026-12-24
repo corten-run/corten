@@ -1242,17 +1242,32 @@ What it sends is what the app's own pages send, typed the same way:
 The answer is read to its end: `status()`, `headers()`, `text()`, `bytes()`. No server sent it, so
 its headers are the app's alone: it has no `Content-Length`, which the server writes from the body
 (only a `HEAD`'s has one, from the router, or an answer whose handler set it), and its length is
-`bytes().len()`. A live stream has no
-end, so a test of one sends its request through `app().router()` and reads the stream as it comes
-(with `tower = { version = "0.5", features = ["util"] }` for `ServiceExt` and `http-body-util` as
-dev-dependencies: the one test that needs them).
-Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+`bytes().len()`. A live stream has no end, so a test reads one an event at a time, with the same
+client that sends the change it waits for:
+
+```rust,ignore
+let mut live = app.get(&url::RoomLive { id: 1 }).stream().await;
+app.post(&url::Room { id: 1 }).field(Say::FIELDS.text, "Hello").await;
+let event = live.next().await.expect("an event");
+assert_eq!(event.id(), Some("1")); // the fragment's cursor
+assert!(event.text().contains("Hello"));
+```
+
+`next()` waits five seconds for an event, or what `.timeout(duration)` says, and gives `None` when
+the stream ended. One that times out, breaks or is not an event stream fails the test and says why.
+The wait follows Tokio's clock, so under `#[tokio::test(start_paused = true)]` it takes no time.
+An event's `name()` is its type, and with the `json` feature `json()` reads data that is JSON.
+Dropping `live` closes the stream, as leaving the page does. To connect again as a browser does, send the last id:
+`.header(HeaderName::from_static("last-event-id"), "1")`.
+
+The test client starts none of the app's tasks, so a test of a task runs its function itself with
+`Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
 `Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
 `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
 skips the stages that supply their context. The 2 MiB body limit is an app default, not a
 fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
-there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+there is no CSP nonce slot. [Middleware that edits a request](#your-own-middleware) should preserve its
 extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
@@ -1261,7 +1276,7 @@ page `corten new` writes shows (so a status assert that prints the body names th
 prints it to stderr too: a test that asks for each screen (a step behind a query string included) checks them
 all. A component no test draws is not missed for that: before the tests, `corten check` fails,
 naming the file and line, for a component with a stylesheet, script or view that no array names
-(`pub const COMPONENTS: &[Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
+(`pub const COMPONENTS: &[corten::Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
 it), by its name or a `use .. as` one, in its own crate or in a workspace member that depends on
 it, directly or through another, so an app may list a shared crate's component, whether the check
 runs at the root or in one member's directory. It reads each target's root and the files its
@@ -3408,7 +3423,7 @@ let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agen
 ```
 
 A tool can also be a route the app already has, so the action is written once:
-`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+`Tools::from_route::<url::Alert>()` adds each tool the route names, and a call is a request
 to that route, which finds its own caller from the credentials the client sent with the MCP request
 ([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
 
@@ -3704,7 +3719,10 @@ Under the prefix:
    methods no route has (501), deadline and refusals all answer as its clients parse them. A `421` for a host the app does
    not answer, or the `400` for a request HTTP does not allow ([Host names](#host-names)), is not the API's (no route ran), and a URL outside the prefix is the pages' 404.
 5. `Api::allow_origin` lets one site's pages call these routes from the browser: Corten answers
-   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. The
+   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. Its script
+   can also read the `Location`, `Retry-After`, `WWW-Authenticate` and `Content-Disposition` an
+   answer has (`Access-Control-Expose-Headers` names those that are there); a handler that answers
+   with another header the script needs names it in that header itself. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
@@ -3848,10 +3866,16 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+An API whose routes are in several modules still has one document. The module above serves it, and
+each other module of the API names that route by its path,
+`#[corten::routes(api = crate::prices::ApiRoot, openapi = crate::prices::ApiDoc)]`, which adds its
+operations. A debug build says at startup which modules of the API name none.
+
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
 Schema for its body and the concrete media type without parameters. The document keeps the
-supplied schema, including its local references, and writes the type and subtype in
+supplied schema, with its references to itself (`#/$defs/Status`) pointed at where the document
+has it, and writes the type and subtype in
 lowercase. The sample compares them without regard to case and rejects parameters rather
 than silently ignoring them. These calls only describe the operation: the adapter still
 reads and writes the bytes.
@@ -4566,6 +4590,10 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 2. Reading one makes the answer private (`Cache-Control: private`) and puts the caller in the
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
+   A page that takes a caller, even an `Option<Caller<Viewer>>` that is `None`, and a page that
+   takes none have different keys, so a link between the two always loads the page in full. Where
+   that shows (a script's state in the header, music that should go on playing), let both pages
+   take the same `Option<Caller<Viewer>>`.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.

@@ -464,6 +464,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-prose": ["prose", `GET /prose HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "error-page": ["error-pages", `GET /failure HTTP/1.1\r\n${host}\r\n`],
+    "error-page-private": ["error-pages", `GET /private-failure HTTP/1.1\r\n${host}\r\n`],
+    "error-page-relayed": ["error-pages", `GET /relayed-failure HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
     "prefill-f64": ["prefills", `GET /prefill-f64 HTTP/1.1\r\n${host}\r\n`],
@@ -833,6 +836,14 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
   assert.equal(unexpected("page-public", answer(page, "Cache-Control: public, max-age=60\r\naGe: 0\r\n")), "a kept public page (Age header)");
   for (const policy of ["", "Cache-Control: private, no-cache\r\n", "Cache-Control: public, max-age=60\r\nCache-Control: private\r\n"]) {
     assert.match(String(unexpected("page-public", answer(page, policy))), /Cache-Control/);
+  }
+  const failed = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Error</title></head><body><main><p>error</p></main></body></html>';
+  for (const name of ["error-page", "error-page-private", "error-page-relayed"]) {
+    const sent = (fields) => unexpected(name, answer(failed, `content-type: text/html; charset=utf-8\r\n${fields}`, "500 Internal Server Error"));
+    assert.equal(sent("cache-control: private, no-cache\r\n"), null, name);
+    for (const fields of ["", "cache-control: public, max-age=60\r\n", "cache-control: private\r\n", "cache-control: private, no-cache\r\ncache-control: private, no-cache\r\n"]) {
+      assert.equal(sent(fields), "wrong Cache-Control", `${name}: ${fields}`);
+    }
   }
   assert.equal(unexpected("page-browser", answer(zstd(page), "content-encoding: zstd\r\n")), null);
   assert.equal(unexpected("page-browser-own", answer(zstd(page), "content-encoding: zstd\r\n")), null);
