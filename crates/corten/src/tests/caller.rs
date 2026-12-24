@@ -69,10 +69,18 @@ impl<S: Sync> crate::Identify<S> for Shopper {
 async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
     let routes = || {
         routes()
-            .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { req.test_page("Cart", html! { <p>{who.0}</p> }) }))
-            .route("/maybe", get(|req: Req, who: Option<Caller<Shopper>>| async move { req.test_page("Maybe", html! { <p>{who.is_some()}</p> }) }))
-            .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { req.test_page("Both", html! { <p>"both"</p> }) }))
-            .route("/viewer", get(|req: Req, _: Caller<Viewer>| async move { req.test_page("Viewer", html! { <p>"viewer"</p> }) }))
+            .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { req.test_page("Cart", html! {
+                <p>{who.0}</p>
+            }) }))
+            .route("/maybe", get(|req: Req, who: Option<Caller<Shopper>>| async move { req.test_page("Maybe", html! {
+                <p>{who.is_some()}</p>
+            }) }))
+            .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { req.test_page("Both", html! {
+                <p>"both"</p>
+            }) }))
+            .route("/viewer", get(|req: Req, _: Caller<Viewer>| async move { req.test_page("Viewer", html! {
+                <p>"viewer"</p>
+            }) }))
     };
     let ask = |path: &'static str, shopper: Option<&'static str>| {
         let router = app(routes(), Some("ada"));
