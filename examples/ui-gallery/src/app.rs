@@ -124,7 +124,8 @@ pub mod url {
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.
-pub const COMPONENTS: &[Component] = &[Gallery, crate::gallery::Sku, Orders, crate::packing::Tasks, crate::dialog_draw::HANDLERS];
+pub const COMPONENTS: &[Component] =
+    &[Gallery, crate::gallery::Sku, Orders, crate::packing::Tasks, crate::packing::Said, crate::dialog_draw::HANDLERS];
 
 pub fn app() -> App {
     App::new(url::router())
@@ -459,8 +460,8 @@ pub fn packing_page(req: &Req, order: &crate::packing::Order, said: &str) -> Htm
         <Layout req={req} title="Packing | corten-ui" toast={QUIET}>
             <h1>{t.packing()}</h1>
             <p>{t.packing_hint()}</p>
-            <crate::packing::Tasks t={t} order={order} />
             <div role="status"><crate::packing::Said text={said} /></div>
+            <crate::packing::Tasks t={t} order={order} />
         </Layout>
     })
 }

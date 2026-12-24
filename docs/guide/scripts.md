@@ -819,8 +819,8 @@ the two cannot drift.
 **A list people put in order.** The ui-gallery's [packing page](../../examples/ui-gallery/src/packing.rs)
 has one, dragged by its handles or moved with each row's button ([its script](../../examples/ui-gallery/src/tasks.js)).
 A move changes the page first, then posts the whole order with the version it was made from. The answer
-is the new version and what to say, not the list, so it redraws nothing under the next drag; an order
-someone else saved meanwhile is refused (409) and drawn.
+is the new version and what to say, not the list, so it redraws nothing under the next drag. A move
+made on an order someone else has changed since is refused (409), and the saved order is drawn.
 
 ## Form fields
 

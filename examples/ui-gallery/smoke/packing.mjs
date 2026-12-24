@@ -18,13 +18,20 @@ const handleAt = async (page, n) => {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
 /** Drags row `from` by its handle to the place of row `to`. @param {Page} page @param {number} from @param {number} to */
-const drag = async (page, from, to) => {
+const drag = async (page, from, to, steps = 8) => {
   const [start, end] = [await handleAt(page, from), await handleAt(page, to)];
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(end.x, end.y + Math.sign(to - from) * 6, { steps: 8 });
+  await page.mouse.move(end.x, end.y + Math.sign(to - from) * 6, { steps });
   await page.mouse.up();
 };
+/** Whether it shows within 5 s, so a check that waits for it fails by its name. @param {import("@playwright/test").Locator} what */
+const shown = (what) =>
+  what.waitFor({ timeout: 5000 }).then(
+    () => true,
+    () => false,
+  );
+const REFUSED = "The saved order is not the one this page had.";
 /** What a full load shows: the saved order. @param {Page} page */
 const saved = async (page) => {
   await page.reload();
@@ -64,6 +71,13 @@ export async function packing(browser) {
     sent && (await tasks(page)).join() === want && said === `${order[3]} is now 2 of 5.` && (await saved(page)) === want,
     `${posts.length} post(s), ${said}`,
   );
+
+  posts.length = 0;
+  order = await tasks(page);
+  await page.waitForLoadState("networkidle");
+  await drag(page, 4, 0, 1);
+  sent = await posted(1);
+  check("a list put in order: a drag of one long step passes every row on its way", sent && (await saved(page)) === placed(order, 4, 0), `${posts.length} post(s)`);
 
   // Three drags while the first one's answer is on its way.
   posts.length = 0;
@@ -117,27 +131,55 @@ export async function packing(browser) {
   await other.waitForTimeout(200);
   const left = (await saved(page)) === theirs;
   await drag(other, 4, 0);
-  await other.locator(saidAt, { hasText: "Your move was not saved" }).waitFor();
+  const refused = await shown(other.locator(saidAt, { hasText: REFUSED }));
   check(
     "a list put in order: an order saved meanwhile is kept, and drawn where a move was refused",
-    left && (await tasks(other)).join() === theirs && (await saved(page)) === theirs,
+    left && refused && (await tasks(other)).join() === theirs && (await saved(page)) === theirs,
   );
   await other.close();
 
-  // No answer: the toaster says so, and the next move sends both.
+  // A post that never arrives: the toaster says so, and the next move sends both.
   order = await tasks(page);
   await page.waitForLoadState("networkidle");
   await page.route(at, (route) => (route.request().method() === "POST" ? route.abort() : route.continue()));
   await drag(page, 0, 1);
-  await page.getByText("That did not go through").waitFor();
+  const failed = await shown(page.getByText("That did not go through"));
   await page.unroute(at);
   await drag(page, 4, 3);
   const both = (await tasks(page)).join();
-  await page.locator(saidAt, { hasText: "is now 4 of 5." }).waitFor();
-  check("a list put in order: a move that failed is said, and saved with the next", both !== order.join() && (await saved(page)) === both);
+  const next = await shown(page.locator(saidAt, { hasText: "is now 4 of 5." }));
+  check(
+    "a list put in order: a move that never arrived is said, and saved with the next",
+    failed && next && both !== order.join() && (await saved(page)) === both,
+  );
+
+  // One that was saved and whose answer is lost: the next is refused, on the order that has the first.
+  order = await tasks(page);
+  await page.waitForLoadState("networkidle");
+  await page.route(at, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await route.fetch();
+    await route.abort();
+  });
+  await drag(page, 0, 1);
+  const lost = await shown(page.getByText("That did not go through"));
+  await page.unroute(at);
+  const first = placed(order, 0, 1);
+  await drag(page, 4, 3);
+  const again = await shown(page.locator(saidAt, { hasText: REFUSED }));
+  const drawn = (await tasks(page)).join();
+  await drag(page, 4, 3);
+  const third = await shown(page.locator(saidAt, { hasText: "is now 4 of 5." }));
+  check(
+    "a list put in order: after a saved move whose answer is lost, the next is refused once and that move is kept",
+    lost && again && drawn === first && third && (await saved(page)) === placed(first.split(","), 4, 3),
+    `${lost} ${again} ${drawn === first} ${third}`,
+  );
   await page.context().close();
 
   const byTouch = "a list put in order: a finger drags a row by its handle, and scrolls or taps without sending";
+  const cancelled = "a list put in order: a drag the browser cancels puts the row back and sends nothing";
+  const twoFingers = "a list put in order: a second finger on the handle leaves the drag to the first";
   if (engine === "chromium") {
     const touch = await (await browser.newContext({ viewport: { width: 390, height: 420 }, hasTouch: true, isMobile: true })).newPage();
     let sends = 0;
@@ -169,9 +211,40 @@ export async function packing(browser) {
       scrolled > 0 && quiet && sends === 1 && (await saved(touch)) === placed(was, 1, 2),
       `scrolled ${scrolled}, ${early} post(s) before the drag, ${sends} after`,
     );
+
+    // Both start with the finger past the next row.
+    /** @param {"touchStart" | "touchMove" | "touchEnd" | "touchCancel"} type @param {{ x: number, y: number, id: number }[]} touchPoints */
+    const finger = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const held = async () => {
+      sends = 0;
+      const [from, past] = [await handleAt(touch, 1), await handleAt(touch, 2)];
+      await finger("touchStart", [{ ...from, id: 0 }]);
+      await finger("touchMove", [{ x: from.x, y: past.y + 6, id: 0 }]);
+      await touch.waitForTimeout(100);
+      return { x: from.x, y: past.y + 6, id: 0 };
+    };
+    await touch.waitForLoadState("networkidle");
+    let before = await tasks(touch);
+    await held();
+    const moved = (await tasks(touch)).join() === placed(before, 1, 2);
+    await finger("touchCancel", []);
+    await touch.waitForTimeout(300);
+    check(cancelled, moved && sends === 0 && (await tasks(touch)).join() === before.join(), `moved ${moved}, ${sends} post(s)`);
+
+    before = await tasks(touch);
+    const one = await held();
+    const two = { x: one.x + 4, y: one.y - 4, id: 1 };
+    await finger("touchStart", [one, two]);
+    await finger("touchMove", [one, { ...two, y: two.y - 120 }]);
+    await finger("touchEnd", [{ ...two, y: two.y - 120 }]);
+    await touch.waitForTimeout(200);
+    const waited = sends === 0;
+    await finger("touchEnd", [one]);
+    await touch.waitForTimeout(300);
+    check(twoFingers, waited && sends === 1 && (await saved(touch)) === placed(before, 1, 2), `${waited}, ${sends} post(s)`);
     await touch.context().close();
   } else {
-    skip(byTouch, "Playwright drags by touch in Chromium alone");
+    for (const name of [byTouch, cancelled, twoFingers]) skip(name, "Playwright drags by touch in Chromium alone");
   }
 
   const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
@@ -182,6 +255,21 @@ export async function packing(browser) {
   check(
     "a list put in order, no script: the button moves its row and the page says so",
     (await tasks(plain)).join() === placed(order, 3, 2) && (await plain.getByText(`${order[3]} is now 3 of 5.`).isVisible()) && plain.url() === at,
+  );
+
+  // The order changes under a page: its refusal is above the list.
+  const under = await plain.context().newPage();
+  await under.goto(at);
+  await under.getByRole("button", { name: /^Move up/ }).first().click();
+  await under.waitForLoadState();
+  const theirsNow = (await tasks(under)).join();
+  await plain.getByRole("button", { name: /^Move up/ }).last().click();
+  await plain.waitForLoadState();
+  const text = (await shown(plain.getByText(REFUSED))) ? await plain.getByText(REFUSED).boundingBox() : null;
+  const list = await plain.locator("form ol").boundingBox();
+  check(
+    "a list put in order, no script: a refusal is said above the list, which is the saved order",
+    text !== null && list !== null && text.y + text.height <= list.y && (await tasks(plain)).join() === theirsNow,
   );
   await plain.context().close();
 }

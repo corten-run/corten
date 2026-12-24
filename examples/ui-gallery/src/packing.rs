@@ -2,8 +2,8 @@
 //!
 //! A move changes the page first, then posts the whole order with the version it was made from. The
 //! answer is only that version and what to say, so it never redraws the list under the next move: one
-//! made meanwhile waits for it and goes out with every move so far. An order someone else saved since is
-//! refused (409) and drawn. Without the script a button names the step and the server moves it.
+//! made meanwhile waits for it and goes out with every move so far. A move made on an order that is no longer
+//! the saved one is refused (409), and the saved one drawn. Without the script a button names the step and the server moves it.
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use corten::{Refusal, prelude::*};
@@ -87,8 +87,9 @@ pub fn Tasks<'a>(t: Msg, order: &'a Order) -> impl Patch {
                             class={Handle}
                             aria-hidden="true"
                             on:pointerdown={js::grab(event, target, row.closest())}
-                            on:pointermove={js::drag(event, target, row.closest())}
-                            on:lostpointercapture={js::drop(row.closest(), form, f.moved)}
+                            on:pointermove={js::drag(event, row.closest())}
+                            on:pointercancel={js::cancel(event, row.closest())}
+                            on:lostpointercapture={js::drop(event, row.closest(), form, f.moved)}
                         >
                             "⠿"
                         </span>
@@ -118,9 +119,9 @@ fn Version(version: u32) -> impl Patch {
 }
 
 /// What the last move did, in the page's live region.
-#[component]
+#[component(css)]
 pub fn Said(text: &str) -> impl Patch {
-    html! { <p id={SaidId}>{text}</p> }
+    html! { <p id={SaidId} class={Said}>{text}</p> }
 }
 
 pub async fn show(req: Req) -> HtmlResult {
@@ -199,6 +200,6 @@ mod tests {
         // A page drawn before those moves changes nothing, and gets the order there is.
         let stale = post(&[check, photograph, sleeve, close, label], 0).field(f.moved, check).await;
         assert_eq!((stale.status(), Order::saved().tasks), (StatusCode::CONFLICT, order.tasks));
-        assert!(stale.text().contains("<ol") && stale.text().contains("Your move was not saved"), "{}", stale.text());
+        assert!(stale.text().contains("<ol") && stale.text().contains("make your move again"), "{}", stale.text());
     }
 }

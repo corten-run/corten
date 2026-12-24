@@ -11,5 +11,5 @@
   "task_label": "Print the label",
   "move_up": "Move up: {task}",
   "task_moved": "{task} is now {place} of {count}.",
-  "order_changed": "Your move was not saved: the order changed on another page. This is that order."
+  "order_changed": "The saved order is not the one this page had. This is it; make your move again."
 }
