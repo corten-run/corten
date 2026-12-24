@@ -3847,7 +3847,8 @@ handler (`operationId: price`), summarized by the route's doc comment, with `id`
 integer in the path and `currency` an optional string in the query, a 200 whose body is `Price`'s
 JSON Schema, and a `default` response for every failure, a Problem Details document (or the API's
 own JSON, with `Api::errors`). A `Json<T>` argument is the request body, with `T`'s schema as it
-is read. Each parameter has its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
+is read. Each parameter has its field's doc comment as its description, a `#[route(query)]` set's
+included, and its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
 which it must be); a parameter whose type has none fails the document, naming the type, as a
 body's does. It is required unless it is an `Option`, a list or has a serde default. Schemas are the ones
 `corten::types` and MCP tools use, under `components/schemas`.

@@ -25,10 +25,10 @@
 //! Each route's handlers are its operations, named by the handler (`operationId: price`), with
 //! the route's doc comment as their summary (its first paragraph) and description:
 //!
-//! 1. `Params<R>` gives the route's path and query parameters, each with its type's JSON Schema
-//!    (a `u32` is an integer), and required unless it is an `Option`, a list or has a serde
-//!    default. A parameter whose type has no schema fails the document, naming the type, as a
-//!    body's does.
+//! 1. `Params<R>` gives the route's path and query parameters, each with its field's doc comment
+//!    as its description and its type's JSON Schema (a `u32` is an integer), and required unless
+//!    it is an `Option`, a list or has a serde default. A parameter whose type has no schema fails
+//!    the document, naming the type, as a body's does.
 //! 2. `Json<T>` as an argument is the request body, `application/json`, with `T`'s schema as
 //!    it is read; as the answer (`JsonResult<T>`) the 200 response, with `T`'s schema as it is
 //!    written.
@@ -1318,6 +1318,8 @@ mod tests {
     #[derive(serde::Deserialize, crate::Route)]
     #[route(query)]
     struct Paging {
+        /// The page of the list,
+        /// from 1.
         page: Option<u32>,
     }
 
@@ -1372,7 +1374,9 @@ mod tests {
         /// In the currency asked for.
         #[route("/api/items/{id}/price", get = price)]
         pub struct ItemPrice {
+            /// The item's id.
             pub id: u32,
+            /// A currency's ISO 4217 code.
             pub currency: Option<String>,
             pub market: String,
             #[serde(default)]
@@ -1465,12 +1469,24 @@ mod tests {
         assert_eq!(
             price["parameters"],
             json!([
-                { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "uint32", "minimum": 0 } },
-                { "name": "currency", "in": "query", "schema": { "type": "string" } },
+                {
+                    "name": "id",
+                    "in": "path",
+                    "required": true,
+                    "description": "The item's id.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+                { "name": "currency", "in": "query", "description": "A currency's ISO 4217 code.", "schema": { "type": "string" } },
                 { "name": "market", "in": "query", "required": true, "schema": { "type": "string" } },
                 { "name": "fresh", "in": "query", "schema": { "type": "boolean" } },
-                { "name": "page", "in": "query", "schema": { "type": "integer", "format": "uint32", "minimum": 0 } },
-            ])
+                {
+                    "name": "page",
+                    "in": "query",
+                    "description": "The page of the list,\nfrom 1.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+            ]),
+            "each by its field's doc comment, a set's too"
         );
         assert_eq!(
             price["responses"]["200"]["content"]["application/json"]["schema"],

@@ -1004,8 +1004,6 @@ pub trait RouteToolOf<D>: crate::Route {
     const __BESIDE_GET: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
-    /// Each path and query field's doc comment, by the name the input gives it.
-    const __URL_DOCS: &'static [(&'static str, &'static str)];
     /// The method the tool's call sends.
     fn __method() -> http::Method;
     /// Its path and query parameters (`FromUrl`'s).
@@ -1289,7 +1287,7 @@ fn route_input<R: RouteToolOf<D>, D>(generator: &mut Generator) -> (Value, BTree
         let name = parameter["name"].as_str().expect("a parameter has a name").to_owned();
         let place = if parameter["in"] == "path" { Place::Path } else { Place::Query };
         let mut schema = parameter["schema"].clone();
-        if let Some((_, doc)) = R::__URL_DOCS.iter().find(|(field, _)| *field == name) {
+        if let Some(doc) = parameter.get("description").and_then(Value::as_str) {
             schema = crate::json::schema::__private::described(schema, doc);
         }
         if parameter.get("required") == Some(&Value::Bool(true)) {
@@ -3494,6 +3492,19 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: String::new() }))
     }
 
+    /// The part of an item to read, shared by routes as a set.
+    #[derive(serde::Deserialize, crate::Route)]
+    #[route(query)]
+    pub struct DerivedPart {
+        /// The section to read.
+        pub section: Option<String>,
+        /// The revision to read,
+        /// or the newest.
+        #[serde(rename = "rev")]
+        pub revision: Option<u32>,
+        pub plain: Option<String>,
+    }
+
     #[crate::routes(area = DerivedArea, state = DerivedState)]
     mod derived_routes {
         #[route("/derived")]
@@ -3506,6 +3517,9 @@ mod tests {
             pub id: String,
             /// Tags to echo.
             pub tag: Vec<String>,
+            /// Not the set's fields' description.
+            #[route(query)]
+            pub part: super::DerivedPart,
         }
 
         /// Saves a note on an item.
@@ -3683,6 +3697,10 @@ mod tests {
         assert_eq!(input["properties"]["id"]["description"], "The item's id.", "{input}");
         assert_eq!(input["properties"]["tag"]["type"], "array", "{input}");
         assert_eq!(input["properties"]["tag"]["description"], "Tags to echo.", "{input}");
+        // A set's fields have their own, by the names the query reads.
+        assert_eq!(input["properties"]["section"]["description"], "The section to read.", "{input}");
+        assert_eq!(input["properties"]["rev"]["description"], "The revision to read,\nor the newest.", "{input}");
+        assert!(input["properties"]["plain"].get("description").is_none(), "{input}");
         let save = tool("derived.save");
         assert_eq!(save["annotations"]["readOnlyHint"], false);
         assert_eq!(save["annotations"]["idempotentHint"], true);

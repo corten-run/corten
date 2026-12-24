@@ -252,6 +252,7 @@
         "operationId": "price",
         "parameters": [
           {
+            "description": "The item's id.",
             "in": "path",
             "name": "id",
             "required": true,
@@ -262,6 +263,7 @@
             }
           },
           {
+            "description": "A currency's ISO 4217 code.",
             "in": "query",
             "name": "currency",
             "schema": {
@@ -284,6 +286,7 @@
             }
           },
           {
+            "description": "The page of the list,\nfrom 1.",
             "in": "query",
             "name": "page",
             "schema": {

@@ -638,12 +638,11 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             let description =
                 tool.description.clone().unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
             // A route with no fields has no `FromUrl`, so no parameters.
-            let (keys, docs, describe) = if route.unit {
-                (q("&[]", &[]), q("&[]", &[]), TokenStream::new())
+            let (keys, describe) = if route.unit {
+                (q("&[]", &[]), TokenStream::new())
             } else {
                 (
                     q("<__A0 as ::corten::route::FromUrl>::__URL_KEYS", std::slice::from_ref(&ty)),
-                    q("<Self as ::corten::route::FromUrl>::__URL_DOCS", &[]),
                     q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]),
                 )
             };
@@ -659,17 +658,16 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             };
             let mut tool_impl = q(
                 "#[automatically_derived]
-                impl ::corten::agent::RouteToolOf<__A13> for __A0 {
+                impl ::corten::agent::RouteToolOf<__A12> for __A0 {
                     const __NAME: &'static str = __A1;
                     const __DESCRIPTION: &'static str = __A2;
                     const __INPUT_NAME: &'static str = __A3;
                     const __IDEMPOTENT: bool = __A4;
-                    const __BESIDE_GET: bool = __A12;
+                    const __BESIDE_GET: bool = __A11;
                     const __SCREEN: bool = ::corten::agent::__route_output_screen::<_, _, __A5, __A6>(&__A7);
-                    const __URL_DOCS: &'static [(&'static str, &'static str)] = __A8;
-                    fn __method() -> ::corten::http::Method { ::corten::http::Method::__A9 }
-                    fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A10 }
-                    fn __body(__g: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__g; __A11 }
+                    fn __method() -> ::corten::http::Method { ::corten::http::Method::__A8 }
+                    fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A9 }
+                    fn __body(__g: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__g; __A10 }
                     fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A6>() }
                     fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                         <__A6 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
@@ -684,7 +682,6 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     state_ty.clone(),
                     output.clone(),
                     handler.clone(),
-                    docs,
                     TokenTree::Ident(method_name).into(),
                     describe,
                     body,
