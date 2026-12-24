@@ -1861,6 +1861,8 @@ impl Dispatch {
     #[cold]
     #[inline(never)]
     fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
+        // One here is another app's, whose handler handed its request to these routes.
+        req.extensions_mut().remove::<MatchedPath>();
         let star;
         let tunnel = match *req.method() {
             Method::CONNECT
