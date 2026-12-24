@@ -1206,7 +1206,7 @@ fn braced_text(expr: &TokenStream) -> Option<String> {
 
 /// `tokens` with every span, inside groups too, located at `at`, so an error in them points
 /// there; their names still resolve where the macro expands (a `macro_rules!` around `html!`).
-fn respan(tokens: TokenStream, at: Span) -> TokenStream {
+pub(crate) fn respan(tokens: TokenStream, at: Span) -> TokenStream {
     let at = Span::call_site().located_at(at);
     tokens
         .into_iter()

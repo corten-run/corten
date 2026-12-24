@@ -370,6 +370,168 @@ fn a_document_that_is_one_component_owns_what_its_props_borrow() {
     assert_eq!(title, "2 items");
     assert!(page(2).to_html().starts_with("<html><head><title>2 items</title>"));
 }
+
+/// Each borrowed parameter has a lifetime of its own, as a function's have: arguments that live
+/// for different times go to one component, a returned view included.
+#[test]
+fn a_components_borrowed_parameters_have_a_lifetime_each() {
+    #[component]
+    fn Pair(name: &str, note: &str) -> impl Render {
+        html! { {name}{note} }
+    }
+    // Neither outlives the other, and the result says so.
+    fn pair<'a, 'b>(name: &'a str, note: &'b str) -> Pair<'a, 'b> {
+        Pair { name, note }
+    }
+    fn longer(name: &str) -> &str {
+        let note = String::from("!");
+        let pair = pair(name, &note);
+        pair.name
+    }
+    assert_eq!(longer("Pika"), "Pika");
+
+    trait Shout {
+        fn shout(&self) -> String;
+    }
+    impl Shout for u32 {
+        fn shout(&self) -> String {
+            format!("{self}!")
+        }
+    }
+    struct Line<'a>(&'a str);
+    // Named lifetimes beside elided ones, `'_`, a trait object, a type with a lifetime of its own,
+    // `impl Trait` and a `where` clause.
+    #[component]
+    fn Mixed<'a, T: Render>(
+        name: &'a str,
+        line: &Line<'_>,
+        shout: &dyn Shout,
+        boxed: Box<dyn Shout + '_>,
+        pairs: Option<&[(&str, &str)]>,
+        words: impl IntoIterator<Item = &'a str> + Clone,
+        extra: T,
+    ) -> impl Render
+    where
+        T: Clone,
+    {
+        let words: Vec<&'a str> = words.clone().into_iter().chain([name]).collect();
+        html! { {words.join(" ")}{line.0}{shout.shout()}{boxed.shout()}{pairs.map_or(0, <[_]>::len)}{extra} }
+    }
+    let line = String::from("-");
+    let view = html! {
+        <Mixed
+            name="a"
+            line={&Line(&line)}
+            shout={&1}
+            boxed={Box::new(2)}
+            pairs={Some(&[("x", "y")])}
+            words={["b", "c"]}
+            extra={3}
+        />
+    };
+    assert_eq!(view.to_html(), "b c a-1!2!13");
+}
+
+/// A lifetime left out in an `impl` type is the first other borrowed parameter's, wherever that one
+/// stands: the struct has no field that would use one of its own.
+#[test]
+fn a_lifetime_left_out_in_an_impl_type_is_another_parameters() {
+    use std::borrow::Cow;
+    #[component]
+    fn Titled(title: &str, children: impl Render + '_) -> impl Render {
+        html! { {title}{children} }
+    }
+    #[component]
+    fn Kept(rows: &[u32], keep: impl Fn(&u32) -> bool + '_) -> impl Render {
+        let kept = rows.iter().filter(|row| keep(row)).count();
+        html! { {kept} }
+    }
+    #[component]
+    fn Tagged(tags: impl Iterator<Item = u32> + Clone + '_, title: &str) -> impl Render {
+        let sum: u32 = tags.clone().sum();
+        html! { {title}{sum} }
+    }
+    #[component]
+    fn Named(title: &str, name: impl Into<Cow<'_, str>> + Clone) -> impl Render {
+        let name: Cow<'_, str> = name.clone().into();
+        let name = name.into_owned();
+        html! { {title}{name} }
+    }
+    // The body may join the two, and with no other borrowed parameter the `impl` types share one.
+    #[component]
+    fn Joined(name: &str, words: impl IntoIterator<Item = &str> + Clone) -> impl Render {
+        let all: Vec<&str> = words.clone().into_iter().chain([name]).collect();
+        html! { {all.join(" ")} }
+    }
+    #[component]
+    fn Listed(words: impl IntoIterator<Item = &str> + Clone, children: impl Render + '_) -> impl Render {
+        let count = words.clone().into_iter().count();
+        html! { {count}{children} }
+    }
+    // One lifetime, `title`'s.
+    fn title<'a>(titled: &Titled<'a, u32>) -> &'a str {
+        titled.title
+    }
+    assert_eq!(title(&Titled { title: "a", children: 1 }), "a");
+
+    let (word, least) = (String::from("b"), 2);
+    let view = html! {
+        <Titled title="a">{&word}</Titled>
+        <Kept rows={&[1, 2, 3]} keep={|row: &u32| *row >= least} />
+        <Tagged tags={[1, 2].into_iter()} title="c" />
+        <Named title="d" name={word.as_str()} />
+        <Joined name="e" words={["f", "g"]} />
+        <Listed words={["h"]}>{&word}</Listed>
+    };
+    assert_eq!(view.to_html().split_whitespace().collect::<String>(), "ab2c3dbfge1b");
+}
+
+/// A component a `macro_rules!` writes binds its parameters by the names it was given.
+#[test]
+fn a_component_from_a_macro_binds_the_names_it_was_given() {
+    macro_rules! part {
+        ($name:ident, $field:ident, $body:expr) => {
+            #[component]
+            fn $name($field: &str, note: &str) -> impl Render {
+                let note = note.len();
+                html! { {$body}{note} }
+            }
+        };
+    }
+    part!(Loud, text, text.to_uppercase());
+    assert_eq!(html! { <Loud text="a" note="bc" /> }.to_html(), "A2");
+}
+
+/// A `fn(..)` parameter keeps the lifetimes Rust gives it: it takes a row of any of the others.
+#[test]
+fn a_function_pointer_parameter_keeps_its_own_lifetimes() {
+    struct Row(String);
+    #[component]
+    fn Columns(
+        rows: &[Row],
+        name: fn(&Row) -> &str,
+        size: fn(&Row) -> usize,
+        shown: Option<fn(&Row, &str) -> String>,
+        none: fn() -> &str,
+    ) -> impl Render {
+        let mark = String::from("*");
+        html! {
+            for row in rows { {name(row)}{size(row)}{shown.map(|f| f(row, &mark))} }
+            {none()}
+        }
+    }
+    let rows = [Row("Pika".into())];
+    let view = html! {
+        <Columns
+            rows={&rows}
+            name={|row| &row.0}
+            size={|row| row.0.len()}
+            shown={Some(|row, mark| format!("{}{mark}", row.0))}
+            none={|| "none"}
+        />
+    };
+    assert_eq!(view.to_html(), "Pika4Pika*none");
+}
 /// A plain function is a component too, and views compose without intermediate strings.
 fn rows<'a>(names: &'a [&'a str]) -> impl Render + 'a {
     html! { for name in names { <tr><td>{name}</td></tr> } }
