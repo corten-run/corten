@@ -951,7 +951,7 @@ fn impl_lifetime(params: &[Vec<TokenTree>]) -> Result<usize, Error> {
     }
     match outlives {
         Some(span) if !elsewhere => {
-            err(span, "leave out + '_: no other parameter has a lifetime for it to be, and an impl type may borrow without it")
+            err(span, "leave out + '_: no other parameter leaves one out, and an impl type may borrow without it")
         }
         _ => Ok(first),
     }
@@ -963,8 +963,9 @@ fn lifetime(param: usize, at: Span) -> TokenStream {
 }
 
 /// In a parameter's type, `&T` becomes `&'__corten2 T` and `'_` becomes `'__corten2`, the lifetime
-/// of parameter number `param`, except in the arguments of `Fn(..)` sugar and in a `fn(..)` pointer, where elision
-/// means something else. Gives the lifetime too when it named one, located at the first.
+/// of parameter number `param`, except in the arguments of `Fn(..)` sugar and in a `fn(..)` pointer,
+/// where elision means something else. Gives the lifetime too when it named one, located at the
+/// first.
 fn name_elided_lifetimes(tokens: &[TokenTree], param: usize) -> (TokenStream, Option<TokenStream>) {
     let mut out: Vec<TokenTree> = Vec::new();
     let mut named = None;

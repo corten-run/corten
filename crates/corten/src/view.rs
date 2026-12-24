@@ -867,7 +867,9 @@ pub use corten_macros::html;
 /// ```
 ///
 /// Elided ones come before named ones: `C<'_, '_, 'a>`. One in an `impl` type is not another: it is
-/// the first other parameter's, or one for all the `impl` types where no other parameter has any.
+/// the first other parameter's, or one for all the `impl` types where no other parameter leaves one
+/// out. One in the arguments of a `fn(..)` pointer is the pointer's own and does not count.
+///
 /// An `impl` type may borrow without `+ '_`, which alone does not compile:
 ///
 /// ```compile_fail
