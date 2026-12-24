@@ -1156,12 +1156,13 @@ naming the first page. `hreflang` needs a whole URL, and Corten does not know th
 so it is a setting of the app's (`SITE_URL`, read at startup and passed down as `site`):
 
 ```rust,ignore
-// In the layout, with `en` and `fr` the page's own address in each (`&dyn Href`):
+// In the layout, with `en` and `fr` the page's own address in each (`&dyn Href`; an error page gives the
+// home page's):
 <head>.. <Alternates site={site} en={en} fr={fr} /> <Corten /></head>
 <body>
-    <nav page id={LanguagesId} aria-label="Language">
-        <a href={en} hreflang="en" lang="en">"English"</a>
-        <a href={fr} hreflang="fr" lang="fr">"Français"</a>
+    <nav page id={LanguagesId} aria-label={t.language()}>
+        <a href={en} hreflang="en" lang="en" aria-current={(req.lang() == "en").then_some("true")}>"English"</a>
+        <a href={fr} hreflang="fr" lang="fr" aria-current={(req.lang() == "fr").then_some("true")}>"Français"</a>
     </nav>
     ..
 

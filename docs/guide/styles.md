@@ -468,10 +468,7 @@ check resolves each combination, each modifier's attribute absent or one of its 
 256 of them (two modifiers of up to 15 contexts each, or four of three), and more is an error. `media` lets a context follow the system: the page is dark
 when it says `data-theme="dark"`, or when the system is dark and the page chose no theme
 (`:where(:root):not([data-theme])` under the condition, with the specificity of one attribute,
-as each context's rule has, so a later modifier still wins), with the values written once. A page
-that lets people choose "as the system" writes no attribute for that choice (`data-theme={theme}`
-with a `None`). The runtime leaves an attribute the next page stops writing until a full load, so
-post that choice with a plain form, without `data-patch`, which is one. `color-scheme`
+as each context's rule has, so a later modifier still wins), with the values written once. `color-scheme`
 (which themes form controls and scrollbars) is a property, not a token, so it goes in
 `static/style.css` next to the same selectors.
 

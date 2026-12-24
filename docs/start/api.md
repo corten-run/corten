@@ -179,12 +179,13 @@ if !client.can_add {
 ```
 
 [examples/auction-room](../../examples/auction-room/src/app.rs) has such a count (`Limit`). A tool
-call counts twice: the endpoint asks who is calling, and so does the tool's route.
+call counts twice: the endpoint asks who is calling, and so does the tool's route. Listing the tools
+counts once.
 
 More about each part:
 
 - [JSON-only routes](../guide/app.md#json-only-routes): other sites' browsers (`allow_origin`), a
-  201 with `Location`, limits, and naming every wrong field of a body (a 422 names the first).
+  201 with `Location`, limits, and naming each wrong field of a body (a 422 names the first).
 - [An OpenAPI document](../guide/app.md#an-openapi-document): a copy in the repository that a test keeps
   up to date.
 - [Route-derived MCP tools](../guide/requests-and-forms.md#route-derived-mcp-tools).

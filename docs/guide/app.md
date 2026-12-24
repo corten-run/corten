@@ -2724,10 +2724,8 @@ but an unstaged one):
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
 
-By the second row, a visitor who carries a cookie of any kind gets every page from the app and none
-from the CDN, and a cookie has `Path=/` unless it says otherwise. Give one that few pages read the
-path they are at, `SetCookie::new(..).path(&url::Cart.href())`, and draw what the other pages show of
-it from a route under that path ([a cart's count](views.md#the-document)).
+By the second row, a page asked for with a cookie of the app's is `private`, so give a cookie that few
+pages read the path those pages are at ([a cart's count](views.md#the-document)).
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -3721,10 +3719,12 @@ Under the prefix:
    passes through, and validation errors are `Errors` as the error, which adds
    `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
    with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
-   wrong with it. Only the first is named, since reading stops there. To name every one, give the
-   fields a type of the app's own that keeps what went wrong instead of failing
-   (`struct Given<T>(Result<T, String>)`, with `Deserialize` by hand and a `FromJsonSchema` that
-   answers `T`'s), and add each to `Errors` in the handler. A body that does not parse (400) has no
+   wrong with it. Only the first is named, since reading stops there. To name the first fault of each
+   field (without the path inside it), give the fields a type of the app's own that keeps the error,
+   `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
+   written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
+   left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
+   unreadable. Its `FromJsonSchema` answers `T`'s. A body that does not parse (400) has no
    `fields`, nor does an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
