@@ -1191,7 +1191,7 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
 about two slabs' worth of a size, and one of this case's requests takes more, so each request sent
 some back to the arena and fetched them again. What that cost followed how many blocks the program
 had left in those slabs at startup: with 0 to 32 more routes in the app, one build read from 406,736
-to 418,925 instructions a request, in steps, and now reads from 368,840 to 369,088
+to 418,925 instructions a request, in steps, and now reads from 368,807 to 369,088
 ([#3683 Request Cost's json-value count steps by 1% to 3% with the number of routes the app registers, so a change that adds no work can fail it](https://github.com/corten-run/corten/issues/3683)).
 So the figure leaves out that traffic with the arena, which an app's allocator does have. The
 allocations are counted as before. Do not compare it with a count of `json-value` taken before this.
