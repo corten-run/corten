@@ -1972,7 +1972,8 @@ async fn stock_page(req: Req, crate::Params(at): crate::Params<stock_pages::Shel
 async fn a_parameter_that_does_not_fit_is_named_in_the_problem_s_fields() {
     let router = App::new(Routes::new()).api(stock_api::api).router();
     let (status, _, body) =
-        call_with(router.clone(), "GET", "/stock/shelves/7/a?count=1&state=new&sku=SKU-1&grade=A&dim.size=9&page=2", None, None).await;
+        call_with(router.clone(), "GET", "/stock/shelves/7/a?count=1&state=new&sku=SKU-1&grade=A&dim.size=9&page=2", None, None)
+            .await;
     assert_eq!((status, &body[..]), (StatusCode::OK, r#"7 a 1 None ["new"] Some("SKU-1")"#));
     for (what, uri, fields) in [
         ("a path parameter", "/stock/shelves/hush/a?count=1", r#"{"shelf":"invalid value, expected u32"}"#),
@@ -2106,7 +2107,10 @@ async fn an_answer_written_over_a_refused_body_names_no_field_of_it() {
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
     };
     let kept = sent(|status, body| (status, body)).await;
-    assert!(kept.starts_with(r#"{"title":"Unprocessable Entity","status":422,"#) && kept.contains(r#","fields":{"qty":""#), "{kept}");
+    assert!(
+        kept.starts_with(r#"{"title":"Unprocessable Entity","status":422,"#) && kept.contains(r#","fields":{"qty":""#),
+        "{kept}"
+    );
     let gone = r#"{"title":"Not Found","status":404,"detail":"No such order."}"#;
     assert_eq!(sent(|_, _| (StatusCode::NOT_FOUND, Body::from("No such order."))).await, gone);
 }
