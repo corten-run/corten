@@ -218,6 +218,10 @@ component that draws structure (a field's label and hint, a checkbox's label) or
 alert's role) renders its elements. A corten-ui widget whose button is its own takes the look as
 its `class` (`<CopyButton .. class={Button { .. }} />`).
 
+The kit's hover looks apply only where the device can hover, so a tap on a touch screen does not
+leave a control looking hovered. If an app overrides a kit hover look, put that rule in the same
+`@media (hover: hover)` query.
+
 A custom theme that copies Card must define `--muted` even if every card uses
 `CardSurface::Raised`: startup checks the whole stylesheet, not just the variants on a page.
 
@@ -347,12 +351,9 @@ would then win over it, those included.
 
 ## Size
 
-The kit's hover looks apply only where the device can hover, so a tap on a touch screen does not
-leave a control looking hovered.
-
 The kit's CSS goes into `components.css` with the app's own, one cached file, compressed once with
 brotli at level 11 and gzip at level 9. An app that lists every component and the theme's tokens,
-nothing of its own, serves 59,878 bytes, 8,691 with brotli and 9,863 with gzip, what `corten ui add
+nothing of its own, serves 61,448 bytes, 8,826 with brotli and 10,014 with gzip, what `corten ui add
 --all` adds. The starter's counter adds about 140 bytes more. A test in the ui-gallery example
 (`the_kit_guide_states_what_every_component_costs`) serves it and fails when a number here is more
 than 3 percent off, naming the new ones. An app pays for the components it adds, and `corten ui add`
