@@ -67,20 +67,15 @@ impl<S: Sync> crate::Identify<S> for Shopper {
 /// page and one that takes no caller swaps `<main>`; one a layout may draw still keys the page.
 #[tokio::test]
 async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
+    fn says(req: &Req, what: &str) -> HtmlResult {
+        req.test_page("Shop", html! { <p>{what}</p> })
+    }
     let routes = || {
         routes()
-            .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { req.test_page("Cart", html! {
-                <p>{who.0}</p>
-            }) }))
-            .route("/maybe", get(|req: Req, who: Option<Caller<Shopper>>| async move { req.test_page("Maybe", html! {
-                <p>{who.is_some()}</p>
-            }) }))
-            .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { req.test_page("Both", html! {
-                <p>"both"</p>
-            }) }))
-            .route("/viewer", get(|req: Req, _: Caller<Viewer>| async move { req.test_page("Viewer", html! {
-                <p>"viewer"</p>
-            }) }))
+            .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { says(&req, &who.0) }))
+            .route("/maybe", get(|req: Req, _: Option<Caller<Shopper>>| async move { says(&req, "maybe") }))
+            .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { says(&req, "both") }))
+            .route("/viewer", get(|req: Req, _: Caller<Viewer>| async move { says(&req, "viewer") }))
     };
     let ask = |path: &'static str, shopper: Option<&'static str>| {
         let router = app(routes(), Some("ada"));
