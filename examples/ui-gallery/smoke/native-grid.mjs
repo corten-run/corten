@@ -177,6 +177,7 @@ export async function nativeGridSweep(browser) {
       await bare.locator("input[type=number]").press("ArrowUp");
       const [posted] = await Promise.all([
         bare.waitForResponse(r => r.request().method() === "POST" && r.url() === coarse),
+        bare.waitForEvent("load"),
         bare.getByRole("button", {name: "Submit"}).click(),
       ]);
       const sent = new URLSearchParams(posted.request().postData()).get("value");

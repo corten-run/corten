@@ -43,7 +43,7 @@ local. The markup inside the component, its children, is still a closure.
 | "borrow of moved value: `said`", "variable moved due to use in closure" (E0382) | The markup took `said` and a later line uses it. Make a reference before the `html!`, `let said = &said;`, and both use that. |
 | "cannot move out of `found` because it is borrowed", "move occurs due to use in closure" (E0505) | The markup names `found` and also something borrowed from it. Put `let found = &found;` before the line that borrows. |
 | "cannot return value referencing local variable `text`", "cannot return value referencing temporary value" (E0515). With no lifetime in the return type (`-> impl Render`): "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
-| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function hands two borrowed arguments to one component. Give both one named lifetime: `fn page<'a>(req: &'a Req, board: &'a Board) -> impl Document + 'a`. |
+| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function puts two borrowed arguments in one struct and gives that to a component, or gives them to two parameters that share a lifetime. Give both one named lifetime: `fn page<'a>(req: &'a Req, talk: &'a Talk) -> impl Document + 'a`. |
 | "use of moved value", "does not implement the `Copy` trait" (E0382), for a route | A route is used up by the first component it is given to. Add `#[derive(Clone, Copy)]` to the route's struct. |
 
 ```rust,edition2024
@@ -51,8 +51,7 @@ use corten::prelude::*;
 
 struct Board { name: String, cards: Vec<String> }
 
-// `Layout` is given both `req` and the board's name, so both arguments are `'a`.
-fn board_page<'a>(req: &'a Req, board: &'a Board) -> impl Document + 'a {
+fn board_page(req: &Req, board: &Board) -> impl Document {
     html! {
         <Layout req={req} title={&board.name}>
             let count = format!("{} cards", board.cards.len()); // the view owns it
@@ -211,7 +210,13 @@ insertion modes such as table foster parenting (a `<div>` straight in a `<table>
 
 `#[component]` turns a function into a props struct and a `Render` impl, so the same
 component renders inside a page and on its own as a patch, and the two cannot drift. A view owns
-what it captures and renders once, so it can be returned from a function.
+what it captures and renders once, so it can be returned from a function. The struct has a lifetime
+for each parameter that borrows without naming one, as a function has: `Label<'_, '_>` for
+`fn Label(text: &str, title: &str)`. They come before the ones the function names, as in
+`C<'_, '_, 'a>`. One left out in an `impl` type (`impl Render + '_`) is not another: it is the first
+other parameter's. Give two parameters one lifetime (`<'a>`) when the body needs them to agree. A
+`fn(..)` pointer that gives what its argument's type borrows names that lifetime itself,
+`name: for<'a> fn(&Row<'a>) -> &'a str`; never write the `'__corten1` rustc may suggest there.
 
 Every prop is written where the component is used, an empty one too: `head=""` for a page that
 adds no head tags, `toast={None}` for no toast. A prop left out does not compile, so the markup
@@ -919,7 +924,11 @@ attribute (`data-tab={tab}`), and an `Option` of it leaves the attribute out whe
 
 A component several pages draw (a filter and sortable table that two screens share) takes where
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
-place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`. A
+place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`, or
+passed on to a handler as its URL; a type parameter (`to: impl Href`) is written the same way, and
+passed on as `to as &dyn Href` (as `to` if it is `Copy`). A form a page's handler holds across an await
+(`req.invalid(&errors, form, page).await`) takes
+`action: &'a (dyn Href + Send + Sync)`, or the handler does not compile as a route's. A
 value that is one of several routes (an app's screens, the links a shared list makes, one per
 column) is an enum whose variants each hold one, `#[derive(Href)] enum Screen<'a> {
 Inventory(url::Inventory), PullSheet(url::PullSheet<'a>) }`, written as `href={screen}`, and the

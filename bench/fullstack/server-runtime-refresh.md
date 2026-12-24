@@ -1,5 +1,7 @@
 # Server runtime refresh
 
+**Debian base, 2026-12-24.** Both Phoenix runtimes now run on `trixie-20261218-slim`; see the [Debian security refresh](../workloads/version-refresh-rust.md#debian-security-refresh-2026-12-24).
+
 **Base images, 2026-12-05.** See the [Python, Ruby and Spring base image re-pin](server-refresh.md#base-image-re-pin-2026-12-05). Earlier rows here retain the original build inputs.
 
 **Phoenix security update, 2026-12-10.** Both Phoenix Dockerfiles now build on

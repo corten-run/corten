@@ -227,7 +227,7 @@ async fn sign_out(req: Req, State(db): State<SqlitePool>, headers: HeaderMap) ->
     Ok(req.redirect(&url::SignIn { next: None })?.with_cookie(SetCookie::remove("session")))
 }
 
-fn sign_in_view<'a>(req: &'a Req, next: Option<&'a str>, email: &'a str, errors: &'a Errors) -> impl Document + 'a {
+fn sign_in_view(req: &Req, next: Option<&str>, email: &str, errors: &Errors) -> impl Document {
     html! { <Layout req={req} title="Sign in"><SignInForm next={next} email={email} errors={errors} /></Layout> }
 }
 
