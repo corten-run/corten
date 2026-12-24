@@ -2598,7 +2598,7 @@ rules something out.
     `Identify`, checked against every route of a module, which every caller type would name to serve
     the few that read an address, and which would not see a middleware's or an unlisted route's read;
     a 400 for a value that does not parse, which would tell a team's name from what cannot be
-    one; and a word on a caller type that no layout draws it, which would leave it out of the
+    one; and a caller type's own word that no layout draws it, which would leave it out of the
     [page's key](#choice-app-owns-document) so that its pages and public ones swap. The document
     would then outlive the person: text typed in the header, a count patched into it and a page
     fetched ahead of a click each met the next person at the same browser in trials of one, and
