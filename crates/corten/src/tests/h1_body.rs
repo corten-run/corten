@@ -1149,6 +1149,9 @@ async fn the_bytes_behind_a_body_are_the_next_request() {
 async fn a_binary_body_reaches_its_handler_as_sent_wherever_a_read_ends() {
     use super::h1::{several, BOTH};
 
+    /// The size of the long body's chunks, longer than a read of 8 KiB.
+    const CHUNK: usize = 9001;
+
     /// `payload` in chunks of `size`, and how many of its bytes are before each byte sent.
     fn chunked(payload: &[u8], size: usize) -> (Vec<u8>, Vec<usize>) {
         let (mut sent, mut before) = (Vec::new(), Vec::new());
@@ -1215,7 +1218,7 @@ async fn a_binary_body_reaches_its_handler_as_sent_wherever_a_read_ends() {
                 assert_eq!([first, taken().0].concat(), short, "{what}, cut at {cut}");
             }
             // One write, which each connection reads in several.
-            let (head, body, _) = framed(&long, 9001);
+            let (head, body, _) = framed(&long, CHUNK);
             let (mut client, server) = tokio::io::duplex(WIDE);
             client.write_all(&[head, body].concat()).await.unwrap();
             connect.send(server).expect("the server is listening");
@@ -1223,10 +1226,13 @@ async fn a_binary_body_reaches_its_handler_as_sent_wherever_a_read_ends() {
             assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("\r\n\r\nread"), "{what}: {answer}");
             let (all, pieces) = taken();
             assert!(all == long, "{what}: the {} bytes read are not the {} sent", all.len(), long.len());
-            assert!(pieces > 1, "{what}: the body came in one read");
+            // Read whole, it would come in one piece, or in one for each chunk.
+            let whole = if in_chunks { long.len().div_ceil(CHUNK) } else { 1 };
+            assert!(pieces > whole, "{what}: no read ended inside the body or a chunk: {pieces} pieces");
         }
     }
 }
+
 /// The first bytes behind the last piece of a body may be just the start of a new head. Its
 /// end search finds the last LF across reads at the head limit, whether the app reads the
 /// body or the connection reads past it after the app drops it.
