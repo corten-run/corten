@@ -3767,8 +3767,12 @@ Under the prefix:
    `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
    written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
    left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
-   unreadable. Its `FromJsonSchema` answers `T`'s. A body that does not parse (400) has no
-   `fields`, nor does an API that answers with its own `Api::errors` shape.
+   unreadable. Its `FromJsonSchema` answers `T`'s. The 400 for a path or query parameter that does not
+   fit has `fields` too: the first one, by the name the URL uses, and what was expected
+   (`"fields": {"limit": "invalid value, expected u32"}`), in words that leave out the value sent
+   (what a type of the app's own expects is said in its words). A body that does not parse (400) has no
+   `fields`, nor does a set whose `FromQuery` refuses, an answer a middleware writes over the refusal,
+   or an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless

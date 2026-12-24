@@ -357,14 +357,40 @@ pub struct BodyRejection {
     status: StatusCode,
     text: std::borrow::Cow<'static, str>,
     #[cfg(feature = "json")]
-    fields: Option<Box<JsonBodyField>>,
+    fields: Option<Box<RefusedField>>,
 }
 
-#[cfg(feature = "json")]
-#[derive(Clone, Debug)]
-pub(crate) struct JsonBodyField {
+/// The field of a JSON body, or the parameter of a route, that refused a request, for the `fields`
+/// of the failure as Problem Details ([`crate::api::render_json_failure`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedField {
     pub(crate) name: String,
     pub(crate) message: String,
+}
+
+/// A [`RefusedField`] on the response that refuses, with what that answers: a middleware that
+/// writes an answer of its own over it leaves the extension behind, which says nothing of that one.
+#[derive(Clone)]
+struct Refusal {
+    status: StatusCode,
+    text: Bytes,
+    field: RefusedField,
+}
+
+impl RefusedField {
+    /// Puts the field on `res`, the refusal it caused.
+    #[cold]
+    pub(crate) fn refuse(self, res: &mut crate::http::Response) {
+        let text = res.body().held().cloned().unwrap_or_default();
+        let refusal = Refusal { status: res.status(), text, field: self };
+        res.extensions_mut().insert(refusal);
+    }
+
+    /// The field that refused, while `res` still is that refusal: its status and its text.
+    pub(crate) fn of(res: &crate::http::Response) -> Option<&RefusedField> {
+        let refusal = res.extensions().get::<Refusal>()?;
+        (refusal.status == res.status() && res.body().held() == Some(&refusal.text)).then_some(&refusal.field)
+    }
 }
 
 impl BodyRejection {
@@ -385,7 +411,7 @@ impl BodyRejection {
 
     #[cfg(feature = "json")]
     pub(crate) fn with_field(mut self, name: String, message: String) -> Self {
-        self.fields = Some(Box::new(JsonBodyField { name, message }));
+        self.fields = Some(Box::new(RefusedField { name, message }));
         self
     }
 
@@ -426,7 +452,7 @@ impl crate::http::IntoResponse for BodyRejection {
         #[cfg(feature = "json")]
         if let Some(fields) = fields {
             let mut res = res;
-            res.extensions_mut().insert(*fields);
+            fields.refuse(&mut res);
             return res;
         }
         res
