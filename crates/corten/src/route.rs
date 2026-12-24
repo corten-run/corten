@@ -5909,6 +5909,7 @@ pub mod __private {
 
     /// `gives(CartCount)`: each type named is a [`crate::LayoutRead`], or the route does not
     /// compile (registering it with `App::layout_read` is the app's, as for `later`).
+    #[cfg(feature = "page")]
     #[inline]
     pub fn gives<T: crate::LayoutRead>() -> std::any::TypeId {
         std::any::TypeId::of::<T>()

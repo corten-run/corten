@@ -650,7 +650,7 @@ impl WithoutErrorPages for crate::http::Body {}
 impl<T> WithoutErrorPages for crate::Json<T> {}
 impl<T> WithoutErrorPages for crate::Form<T> {}
 impl<T> WithoutErrorPages for crate::Upload<T> {}
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", feature = "page"))]
 impl WithoutErrorPages for crate::security::Violations {}
 impl<T> WithoutErrorPages for crate::ConnectionInfo<T> {}
 impl WithoutErrorPages for crate::ClientIp {}

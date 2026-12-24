@@ -375,6 +375,7 @@ use crate::json::{
     FromJson, ToJson,
 };
 
+#[cfg(feature = "page")]
 pub(crate) mod view;
 
 /// What writes a type's schema for `corten::types` (`Types::tools`).
@@ -2125,6 +2126,7 @@ impl Ui {
     /// };
     /// corten::agent::Ui::view("item", "https://cards.example", &[], patch);
     /// ```
+    #[cfg(feature = "page")]
     pub fn view(name: &str, origin: &str, components: &[crate::Component], document: impl crate::Document) -> Self {
         let mut ui = Ui::new(name, String::new());
         let written =

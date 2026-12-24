@@ -2028,6 +2028,7 @@ impl DateFormat {
 
 /// The `%{..}` argument of `data-on` (`crates/corten/js/format.js` reads it), escaped for the
 /// attribute.
+#[cfg(feature = "page")]
 mod wire {
     use super::__private::{Field, LocaleData, Separators};
     use crate::script::__private::json_str;
@@ -2118,6 +2119,7 @@ mod wire {
 /// A plural message for a script (`t.js().cards()`): the locale's number format, its plural
 /// table (the category of each number to 199, then a multiple of a million's) and the message's
 /// form for each category (`null` for one the locale does not use), as `format.js` reads them.
+#[cfg(feature = "page")]
 pub(crate) fn plural_wire(data: &'static __private::LocaleData, forms: &[&str; 6], out: &mut String) {
     wire::open(data, out);
     wire::separators(&data.plain, &data.number, out);
@@ -2139,6 +2141,7 @@ pub(crate) fn plural_wire(data: &'static __private::LocaleData, forms: &[&str; 6
     out.push_str("]}");
 }
 
+#[cfg(feature = "page")]
 impl crate::script::Arg<crate::script::ts::NumberFormat> for NumberFormat {
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         wire::open(self.data, out);
@@ -2147,6 +2150,7 @@ impl crate::script::Arg<crate::script::ts::NumberFormat> for NumberFormat {
     }
 }
 
+#[cfg(feature = "page")]
 impl crate::script::Arg<crate::script::ts::PercentFormat> for PercentFormat {
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         wire::open(self.data, out);
@@ -2157,6 +2161,7 @@ impl crate::script::Arg<crate::script::ts::PercentFormat> for PercentFormat {
     }
 }
 
+#[cfg(feature = "page")]
 impl crate::script::Arg<crate::script::ts::MoneyFormat> for MoneyFormat {
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         let data = self.data;
@@ -2179,6 +2184,7 @@ impl crate::script::Arg<crate::script::ts::MoneyFormat> for MoneyFormat {
     }
 }
 
+#[cfg(feature = "page")]
 impl crate::script::Arg<crate::script::ts::DateFormat> for DateFormat {
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         let data = self.data;

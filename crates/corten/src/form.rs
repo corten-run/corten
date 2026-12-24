@@ -2189,7 +2189,7 @@ pub(crate) fn drew_hint(id: &str) {
 }
 
 /// In a debug build: runs `render` and returns the ids of the hints it drew (`id={HintId(..)}`).
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 pub(crate) fn collect_hints<T>(render: impl FnOnce() -> T) -> (T, Vec<String>) {
     let (value, hints) = crate::gather(&HINTS, Vec::new(), render);
     (value, hints.unwrap_or_default())
@@ -2203,7 +2203,7 @@ pub(crate) fn collect_hints<T>(render: impl FnOnce() -> T) -> (T, Vec<String>) {
 /// too; a patch may redraw the hint alone, its control on the page already, so there it is not
 /// checked. The markup is read tag by tag, so text inside another attribute's value (a handler
 /// argument in `data-on`, whose JSON keeps its quotes) is not taken for an attribute.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 pub(crate) fn unnamed_hint<'a>(html: &str, hints: &'a [String], page: bool) -> Option<&'a str> {
     if hints.is_empty() {
         return None;
@@ -2219,7 +2219,7 @@ pub(crate) fn unnamed_hint<'a>(html: &str, hints: &'a [String], page: bool) -> O
 }
 
 /// Live tags with ids, and whether a tracked hint contains nonblank text.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 pub(crate) fn hint_tags<'a>(html: &'a str, hints: &[String], page: bool) -> Vec<(crate::html::Tag<'a>, bool)> {
     use crate::html::{text_shows, Event, Markup};
 
@@ -2265,7 +2265,7 @@ pub(crate) fn hint_tags<'a>(html: &'a str, hints: &[String], page: bool) -> Vec<
 /// needs its own key. A page without one costs one search of its markup, and
 /// only a debug build makes it (also for a field drawn ahead, `req.rendered`, which needs nothing
 /// carried with it).
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 pub(crate) fn keyless_submit_field(html: &str) -> Option<&str> {
     const EMPTY: &str = r#"" data-submit>"#;
     if !html.contains(EMPTY) {

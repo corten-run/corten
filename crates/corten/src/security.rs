@@ -29,9 +29,9 @@ use crate::{
 };
 use http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", feature = "page"))]
 mod violations;
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", feature = "page"))]
 pub use violations::{Violation, Violations};
 
 /// What [`Policy::report_to`] takes: a route of the app's with a `post` (or `any`) handler, in a

@@ -91,10 +91,12 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "
 
 # corten-macros has no dependencies. Everything else is opt-in except `log`.
 [features]
-default = ["log"]
+default = ["log", "page"]
 # App::serve prints logs (errors, startup, shutdown) to stdout unless the app set a subscriber:
 # a subscriber of Corten's own (src/log.rs), so the feature adds no dependency.
 log = []
+# Pages: views, scripts, styles, assets, PWA, SEO, layout and i18n.
+page = []
 # Handler arguments of any ToJson type (JSON in the markup) and JSON screens for data clients.
 json = ["serde/derive", "dep:serde_json", "dep:serde_path_to_error"]
 # corten::types: TypeScript declarations for scripts and JSON Schema for agents, from the same

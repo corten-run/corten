@@ -804,6 +804,7 @@ impl<const ARGS: u64> Template<ARGS> {
     }
 
     /// The text `data-on` carries, escaped for its single-quoted attribute.
+    #[cfg(feature = "page")]
     pub(crate) fn write_wire(self, out: &mut String) {
         match self.0 {
             Wire::Text(wire) => out.push_str(wire),

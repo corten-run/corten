@@ -64,7 +64,9 @@ use http::{Method, StatusCode, Uri};
 
 use crate::response::{IntoResponse, Response};
 
-use crate::{cache::Cache, Error, Req, Signal};
+#[cfg(feature = "page")]
+use crate::Req;
+use crate::{cache::Cache, Error, Signal};
 
 /// How a route's failures are answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1067,6 +1069,7 @@ impl<For, Kind> HtmlResponse<For, Kind> {
     /// }
     /// # let _ = cart_page;
     /// ```
+    #[cfg(feature = "page")]
     pub fn give<T: crate::LayoutRead>(mut self, value: T::Value) -> Self {
         let given = self.0.extensions_mut().get_or_insert_default::<crate::layout::Given>();
         given.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((std::any::TypeId::of::<T>(), Box::new(value)));
@@ -2876,6 +2879,7 @@ impl<T: serde::de::DeserializeOwned> Anonymous for crate::Form<T> {
 impl<T> Anonymous for State<T> {
     const KEYED: sealed::Keyed = sealed::Keyed(true);
 }
+#[cfg(feature = "page")]
 impl Anonymous for Req {
     const KEYED: sealed::Keyed = sealed::Keyed(true);
 }

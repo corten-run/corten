@@ -7,14 +7,12 @@ use http::header;
 
 use crate::{
     api::{Api, Mount},
-    assets::Assets,
     cache::{self, Seen},
     client::Peer,
     handler::Request,
     listener::Listener,
     middleware::Middleware,
-    page::{self, default_error_page, error_page_fn, Asked, ErrorPageFn, Failure, RequestPage, Shared},
-    pwa::Pwa,
+    page::{self, RequestPage, Shared},
     response::Response,
     route::{Methods, Prefix, Route as TypedRoute, Routes},
     router::{get, Route, Router, Table},
@@ -23,6 +21,13 @@ use crate::{
     sse::Event,
     task::{Finishing, Running, Task},
     Mode, Signal,
+};
+
+#[cfg(feature = "page")]
+use crate::{
+    assets::Assets,
+    page::{default_error_page, error_page_fn, Asked, ErrorPageFn, Failure},
+    pwa::Pwa,
 };
 
 type ReadyFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -64,6 +69,7 @@ pub struct Area<P> {
     pages: Vec<(&'static str, bool)>,
     /// Its routes with text after a parameter, for [`crate::route::assert_no_clash_with`].
     with_text: Vec<&'static str>,
+    #[cfg(feature = "page")]
     components: Vec<crate::Component>,
     deadline: Option<Option<Duration>>,
     body_limit: Option<usize>,
@@ -330,6 +336,7 @@ impl<P: Prefix> Area<P> {
     /// names both; a patch is checked against its own URL. Without areas there is one stylesheet,
     /// which is the right choice until a part of the app most visitors never open adds enough CSS
     /// to measure (see the styles guide).
+    #[cfg(feature = "page")]
     pub fn components(mut self, components: &[crate::Component]) -> Self {
         self.components.extend_from_slice(components);
         self
@@ -440,6 +447,7 @@ struct Placed {
     pages: Vec<(&'static str, bool)>,
     /// The paths of Corten's own routes served with its routes ([`Area`]'s `companions`).
     companions: Vec<String>,
+    #[cfg(feature = "page")]
     components: Vec<crate::Component>,
     deadline: Option<Option<Duration>>,
     body_limit: Option<usize>,
@@ -484,19 +492,25 @@ pub struct App<M = ()> {
     pages: Vec<(&'static str, bool)>,
     /// The routes that say `unstaged`, the areas' and APIs' too: served outside the stages.
     unstaged: crate::route::UnstagedRoutes,
+    #[cfg(feature = "page")]
     error_page: Option<Box<page::ErrorPage>>,
     policy: Policy,
     /// The static directory `embed!` compiled in (`App::assets`): where it was read, and its files.
+    #[cfg(feature = "page")]
     static_files: Option<StaticFiles>,
+    #[cfg(feature = "page")]
     pwa: Option<Pwa>,
     ready: Option<ReadyFn>,
     /// How long `/health/ready` waits for the app's check (`App::ready_within`).
     ready_within: Duration,
+    #[cfg(feature = "page")]
     locales: Option<&'static [&'static str]>,
+    #[cfg(feature = "page")]
     client_zone: bool,
     #[cfg(feature = "zones")]
     zoned_dates: bool,
     dev: Option<bool>,
+    #[cfg(feature = "page")]
     components: Vec<crate::Component>,
     areas: Vec<Placed>,
     deadline: Option<Duration>,
@@ -513,6 +527,7 @@ pub struct App<M = ()> {
     layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     access_log: bool,
     /// The values only the layout shows ([`App::layout_read`]).
+    #[cfg(feature = "page")]
     layout_reads: Vec<Arc<dyn crate::layout::Erased>>,
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
@@ -1103,17 +1118,23 @@ impl App {
             connect: None,
             pages: routes.1,
             unstaged: routes.2,
+            #[cfg(feature = "page")]
             error_page: None,
             policy: Policy::new(),
+            #[cfg(feature = "page")]
             static_files: None,
+            #[cfg(feature = "page")]
             pwa: None,
             ready: None,
             ready_within: READY_WITHIN,
+            #[cfg(feature = "page")]
             locales: None,
+            #[cfg(feature = "page")]
             client_zone: false,
             #[cfg(feature = "zones")]
             zoned_dates: false,
             dev: None,
+            #[cfg(feature = "page")]
             components: Vec::new(),
             areas: Vec::new(),
             deadline: Some(DEADLINE),
@@ -1126,6 +1147,7 @@ impl App {
             connections: Connections::default(),
             layers: Vec::new(),
             access_log: false,
+            #[cfg(feature = "page")]
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
             invalidation: None,
@@ -1149,17 +1171,23 @@ impl App {
             connect: self.connect,
             pages: self.pages,
             unstaged: self.unstaged,
+            #[cfg(feature = "page")]
             error_page: self.error_page,
             policy: self.policy,
+            #[cfg(feature = "page")]
             static_files: self.static_files,
+            #[cfg(feature = "page")]
             pwa: self.pwa,
             ready: self.ready,
             ready_within: self.ready_within,
+            #[cfg(feature = "page")]
             locales: self.locales,
+            #[cfg(feature = "page")]
             client_zone: self.client_zone,
             #[cfg(feature = "zones")]
             zoned_dates: self.zoned_dates,
             dev: self.dev,
+            #[cfg(feature = "page")]
             components: self.components,
             areas: self.areas,
             deadline: self.deadline,
@@ -1172,6 +1200,7 @@ impl App {
             connections: self.connections,
             layers: self.layers,
             access_log: self.access_log,
+            #[cfg(feature = "page")]
             layout_reads: self.layout_reads,
             kept: self.kept,
             invalidation: self.invalidation,
@@ -1319,6 +1348,7 @@ impl<M: Middleware> App<M> {
             routes: Table::new(),
             pages: Vec::new(),
             with_text: Vec::new(),
+            #[cfg(feature = "page")]
             components: Vec::new(),
             deadline: None,
             body_limit: None,
@@ -1339,6 +1369,7 @@ impl<M: Middleware> App<M> {
             routes: area.routes,
             pages: area.pages,
             companions,
+            #[cfg(feature = "page")]
             components: area.components,
             deadline: area.deadline,
             body_limit: area.body_limit,
@@ -1398,6 +1429,7 @@ impl<M: Middleware> App<M> {
     /// A value only the layout shows, read beside each whole document's own reads and drawn
     /// where the layout puts [`crate::later`]: `.layout_read(CartCount(carts.clone()))`. See
     /// [`crate::LayoutRead`]. A read given twice is a startup error.
+    #[cfg(feature = "page")]
     pub fn layout_read<T: crate::LayoutRead>(mut self, read: T) -> Self {
         let read = crate::layout::Read(read);
         let id = crate::layout::Erased::id(&read);
@@ -1419,6 +1451,7 @@ impl<M: Middleware> App<M> {
     /// the stylesheets are one file, `components.css`, linked from every document's `<head>`.
     /// A component listed twice counts once. The typed events (`#[event]`) a component's script
     /// imports are served with it; an event only a file in the static directory imports is listed.
+    #[cfg(feature = "page")]
     pub fn components(mut self, components: &[crate::Component]) -> Self {
         self.components.extend_from_slice(components);
         self
@@ -1461,6 +1494,7 @@ impl<M: Middleware> App<M> {
     /// `<html lang>`, is the locale negotiated from `Accept-Language`, as `req.t()` picks it, or the
     /// one the page's URL names ([`crate::Req::set_locale`]), and each page says it in
     /// `Content-Language`.
+    #[cfg(feature = "page")]
     pub fn messages<T: crate::i18n::Messages>(mut self) -> Self {
         self.locales = Some(T::LOCALES);
         self
@@ -1472,6 +1506,7 @@ impl<M: Middleware> App<M> {
     /// `zones` feature, `req.zone()` gives it with its rules, and `App::zoned_dates` writes dates
     /// in it. Off unless set: an app that writes every date in UTC or one zone of its own sets no
     /// cookie.
+    #[cfg(feature = "page")]
     pub fn client_zone(mut self) -> Self {
         self.client_zone = true;
         self
@@ -1485,7 +1520,7 @@ impl<M: Middleware> App<M> {
     ///
     /// The app says so itself, not the feature: a crate that turns the feature on (a library, the
     /// workspace's `--all-features`) changes no app's dates.
-    #[cfg(feature = "zones")]
+    #[cfg(all(feature = "zones", feature = "page"))]
     pub fn zoned_dates(mut self) -> Self {
         self.client_zone = true;
         self.zoned_dates = true;
@@ -1511,6 +1546,7 @@ impl<M: Middleware> App<M> {
     /// do so for an error page that reads the raw `Cookie` or `Authorization` itself: find who is
     /// asking through a `Caller` (which makes the answer private) or leave failures uncached
     /// (the guide's Error pages).
+    #[cfg(feature = "page")]
     pub fn error_page<H, T, S>(mut self, page: H, state: S) -> Self
     where
         H: ErrorPageFn<T, S>,
@@ -1601,6 +1637,7 @@ impl<M: Middleware> App<M> {
     /// `corten::assets::embed!(pub struct Static = "static");` and `.assets(Static)`. Pages name a
     /// file by its constant, `req.asset(Static::STYLE_CSS)`. Under `corten dev` the directory is
     /// read where the macro read it, so a file added since the build is served.
+    #[cfg(feature = "page")]
     pub fn assets<E: crate::assets::Embed>(mut self, _files: E) -> Self {
         self.static_files = Some(StaticFiles { dir: E::DIR, owner: E::OWNER, files: crate::assets::embedded::<E> });
         self
@@ -1609,6 +1646,7 @@ impl<M: Middleware> App<M> {
     /// Makes the app installable: the manifest, a generated service worker and an offline page
     /// (Corten's own unless the app routes `/offline`). Relative icon and script paths are files
     /// in the static directory.
+    #[cfg(feature = "page")]
     pub fn pwa(mut self, pwa: Pwa) -> Self {
         self.pwa = Some(pwa);
         self
@@ -2209,14 +2247,18 @@ impl<M: Middleware> App<M> {
             }
         }
         // An area's stylesheet is a section of the asset pipeline.
+        #[cfg(feature = "page")]
         let sections: Vec<(&str, &[crate::Component])> = self
             .areas
             .iter()
             .filter(|area| !area.components.is_empty())
             .map(|area| (area.prefix, area.components.as_slice()))
             .collect();
+        #[cfg(feature = "page")]
         let assets = load_assets(self.static_files, dev, &self.components, &sections).map(Arc::new);
+        #[cfg(feature = "page")]
         let mut head = String::new();
+        #[cfg(feature = "page")]
         if let Some(href) = assets.as_ref().and_then(|a| a.stylesheet()) {
             head.push_str(&format!(r#"<link rel="stylesheet" href="{href}">"#));
         }
@@ -2229,8 +2271,12 @@ impl<M: Middleware> App<M> {
                 .chain(self.areas.iter().flat_map(|area| area.companions.iter().cloned()))
                 .collect(),
         };
-        routes = routes.merge(crate::runtime_routes());
-        let mut offline = None;
+        #[cfg(feature = "page")]
+        {
+            routes = routes.merge(crate::runtime_routes());
+        }
+        let mut offline: Option<String> = None;
+        #[cfg(feature = "page")]
         if let Some(pwa) = self.pwa {
             let pwa = pwa.resolve(assets.as_deref());
             head.push_str(r#"<link rel="manifest" href="/manifest.webmanifest">"#);
@@ -2244,9 +2290,11 @@ impl<M: Middleware> App<M> {
             own.exact.extend([crate::pwa::MANIFEST_PATH, crate::pwa::WORKER_PATH]);
             routes = routes.merge(pwa.routes());
         }
+        #[cfg(feature = "page")]
         if self.client_zone {
             head.push_str(r#"<meta name="corten-zone">"#);
         }
+        #[cfg(feature = "page")]
         if dev {
             let boot = format!(
                 "{:x}",
@@ -2290,12 +2338,15 @@ impl<M: Middleware> App<M> {
                 );
             }
         }
+        #[cfg(feature = "page")]
         if let Some(assets) = &assets {
             own.prefixes.push(assets.mount_prefix());
             routes = routes.merge(assets.app_routes(Plain::<M>::has_middleware(&())));
         }
         // The icon browsers ask for on their own, unless a route of the app's matches the path
         // (a catch-all or a parameter one too, whatever its methods), as the router would pick it.
+        #[cfg(feature = "page")]
+        {
         let favicon = crate::assets::FAVICON_PATH;
         let api_paths: Vec<(&'static str, bool)> = self.api_paths.iter().map(|path| (*path, true)).collect();
         let taken = std::iter::once(&self.pages[..])
@@ -2305,6 +2356,7 @@ impl<M: Middleware> App<M> {
         if !taken {
             own.exact.push(favicon);
             routes = routes.merge(crate::assets::favicon(assets.as_ref(), true));
+        }
         }
         // An unstaged route is not where Corten's own paths are (`/corten/`, the assets, the health
         // checks, the PWA's files and offline page, an API's or area's companions): one that can
@@ -2368,24 +2420,44 @@ impl<M: Middleware> App<M> {
         });
 
         // An app with a design whose failures would leave it: said once, while it is developed.
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "page"))]
         if self.error_page.is_none() && assets.as_ref().is_some_and(|assets| assets.styled()) {
             no_error_page();
         }
+        #[cfg(feature = "page")]
         let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
+        #[cfg(feature = "page")]
         let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
+        #[cfg(feature = "page")]
         let mut shared = Shared::new(error_page, assets, head);
-        shared.error_page_language = error_page_language;
+        #[cfg(not(feature = "page"))]
+        let mut shared = Shared::new();
+        #[cfg(feature = "page")]
+        {
+            shared.error_page_language = error_page_language;
+        }
         shared.finishing = self.finishing.clone();
-        shared.offline = offline;
-        shared.locales = self.locales;
-        shared.client_zone = self.client_zone;
+        #[cfg(feature = "page")]
+        {
+            shared.offline = offline;
+        }
+        #[cfg(feature = "page")]
+        {
+            shared.locales = self.locales;
+        }
+        #[cfg(feature = "page")]
+        {
+            shared.client_zone = self.client_zone;
+        }
         #[cfg(feature = "zones")]
         {
             shared.zoned_dates = self.zoned_dates;
         }
         shared.dev = dev;
-        shared.layout_reads = self.layout_reads.into();
+        #[cfg(feature = "page")]
+        {
+            shared.layout_reads = self.layout_reads.into();
+        }
         // The same path routed in two places (the app's routes and an area's) is one route to the router,
         // with the methods of both.
         let mut pages: Vec<(&'static str, bool)> = Vec::new();
@@ -2407,7 +2479,11 @@ impl<M: Middleware> App<M> {
         shared.pages = pages.into();
         // What is not a page however the app's routes match it: Corten's own paths and the APIs.
         shared.not_pages = NotPages { own: own.clone(), apis: self.apis.iter().map(|(mount, _)| mount.prefix.clone()).collect() };
-        shared.components = self.components.iter().chain(sections.iter().flat_map(|(_, c)| c.iter())).map(|c| c.name).collect();
+        #[cfg(feature = "page")]
+        {
+            shared.components = self.components.iter().chain(sections.iter().flat_map(|(_, c)| c.iter())).map(|c| c.name).collect();
+        }
+        #[cfg(feature = "page")]
         if let Some(assets) = &shared.assets {
             for section in assets.section_stylesheets() {
                 let index = shared.sections.len();
@@ -6104,6 +6180,7 @@ impl<S: Steps> Layer<S> {
                     (refused, vary)
                 }
                 // A route without the error page is refused as it fails: with the refusal as made.
+#[cfg(feature = "page")]
                 None if !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
@@ -6193,7 +6270,7 @@ impl<S: Steps> Layer<S> {
         // A debug build times the runtime's hover prefetch, so a page that grew slow is named
         // before someone has to measure every screen. It is timed until it is dropped, so a
         // prefetch the runtime gave up on (it aborts one it drops) is named too.
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "page"))]
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
         let asset = std::sync::OnceLock::new();
         // The middleware of the area or API the request is in, where one has some. Taken after
@@ -6230,7 +6307,7 @@ impl<S: Steps> Layer<S> {
         if let Some(wrote) = wrote {
             wrote.answered(&res);
         }
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "page"))]
         if let Some(prefetched) = &mut prefetched {
             prefetched.answered = true;
         }
@@ -6301,7 +6378,7 @@ impl<S: Steps> Layer<S> {
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
-        #[cfg(debug_assertions)]
+        #[cfg(all(debug_assertions, feature = "page"))]
         if self.shared.dev {
             crate::LiveShared::note(&res, page.target.uri.path());
         }
@@ -6358,7 +6435,7 @@ impl<S: Steps> Layer<S> {
 /// The app has a stylesheet and no [`App::error_page`]: its failures would be Corten's plain
 /// document, outside its layout. Said in a debug build only; the default stays right for an app
 /// that has no layout of its own.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 fn no_error_page() {
     tracing::warn!("corten: the app has a stylesheet and no App::error_page, so a failed request is Corten's plain document, not the app's layout (see Error pages in the app guide)");
 }
@@ -6392,6 +6469,7 @@ fn hosts_from_env(mut policy: Policy) -> Policy {
     policy
 }
 
+#[cfg(feature = "page")]
 fn load_assets(
     files: Option<StaticFiles>,
     dev: bool,
@@ -6428,6 +6506,7 @@ fn load_assets(
 }
 
 /// The static directory `App::assets` was given.
+#[cfg(feature = "page")]
 #[derive(Clone, Copy)]
 struct StaticFiles {
     /// Where `embed!` read it, in a debug build (empty in a release build).
@@ -6596,6 +6675,7 @@ mod tests {
             routes: crate::router::Table::new(),
             pages: Vec::new(),
             companions: Vec::new(),
+            #[cfg(feature = "page")]
             components: Vec::new(),
             deadline,
             body_limit,

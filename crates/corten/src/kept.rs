@@ -1722,6 +1722,7 @@ impl Expired {
             *slot = crate::security::NonceSlot::new(slot.1, slot.2);
             missed.nonce = Some(slot.clone());
         }
+        #[cfg(feature = "page")]
         if let Some(here) = extensions.get_mut::<crate::layout::StartHere>() {
             *here = crate::layout::StartHere::new(shared.clone(), again.until);
         }

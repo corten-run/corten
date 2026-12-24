@@ -526,11 +526,13 @@ pub mod feed {
 mod access;
 #[cfg(feature = "agent")]
 pub mod agent;
+#[cfg(feature = "page")]
 mod ahead;
 pub mod answer;
 pub mod api;
 mod app;
 mod ascii;
+#[cfg_attr(not(feature = "page"), path = "off/assets.rs")]
 pub mod assets;
 mod body;
 pub mod cache;
@@ -543,12 +545,15 @@ pub mod extract;
 pub mod form;
 mod h1;
 mod handler;
+#[cfg_attr(not(feature = "page"), path = "off/html.rs")]
 mod html;
 pub mod http;
+#[cfg_attr(not(feature = "page"), path = "off/i18n.rs")]
 pub mod i18n;
 #[cfg(feature = "json")]
 pub mod json;
 mod kept;
+#[cfg_attr(not(feature = "page"), path = "off/layout.rs")]
 mod layout;
 mod listener;
 #[cfg(feature = "log")]
@@ -556,25 +561,31 @@ mod log;
 pub mod middleware;
 #[cfg(feature = "types")]
 pub mod openapi;
+#[cfg_attr(not(feature = "page"), path = "off/page.rs")]
 mod page;
+#[cfg_attr(not(feature = "page"), path = "off/pwa.rs")]
 pub mod pwa;
 mod response;
 pub mod route;
 mod router;
+#[cfg(feature = "page")]
 pub mod script;
 pub mod security;
+#[cfg(feature = "page")]
 pub mod seo;
 mod signal;
 mod sse;
 pub mod stage;
+#[cfg(feature = "page")]
 pub mod style;
 mod task;
 pub mod testing;
 pub mod time;
 mod turns;
-#[cfg(feature = "types")]
+#[cfg(all(feature = "types", feature = "page"))]
 pub mod types;
 pub mod upgrade;
+#[cfg_attr(not(feature = "page"), path = "off/view.rs")]
 pub mod view;
 mod watch;
 
@@ -591,6 +602,7 @@ use crate::{
     sse::Event,
 };
 
+#[cfg(feature = "page")]
 pub use ahead::Ahead;
 #[cfg(feature = "json")]
 pub use answer::Mixed;
@@ -795,20 +807,29 @@ pub use html::escape;
 #[cfg(feature = "json")]
 pub use json::{FromJson, Json, ToJson};
 pub use kept::KeptAnswers;
+#[cfg(feature = "page")]
 pub use layout::{later, Later, LayoutRead};
 pub use listener::Listener;
 pub use middleware::{Middleware, Next};
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", feature = "page"))]
 pub use page::JsonLd;
+#[cfg(not(feature = "page"))]
+pub use page::{Mode, MODE_HEADER};
+#[cfg(feature = "page")]
 pub use page::{
     Action, Corten, DrawnPatch, ErrorPageFn, Failure, FormPatch, Mode, Nav, NavLink, NavLinks, NavTarget, NavTo, Notice,
     ReadAgain, ReadAgainFrom, ReadAgainWithoutJavaScript, ReadNow, Req, MODE_HEADER,
 };
 pub use route::{routes, Elsewhere, Href, Local, Methods, OnSite, Params, ParamsRejection, Prefix, Route, Routes, UrlValue};
 pub use router::Router;
+#[cfg(feature = "page")]
 pub use script::{event, Handler, Ref, Script};
 pub use signal::{Abort, Shutdown, Signal};
+#[cfg(feature = "page")]
 pub use style::Style;
+#[cfg(not(feature = "page"))]
+pub use view::Render;
+#[cfg(feature = "page")]
 pub use view::{component, html, raw, Document, Patch, Render, Rendered};
 
 /// What a component sends to the browser: its handlers' script (`#[component(js)]` or
@@ -820,6 +841,7 @@ pub use view::{component, html, raw, Document, Patch, Render, Rendered};
 /// Dialog];`, and the app passes every list to [`App::components`]: the scripts are served and
 /// preloaded where they are used, the stylesheets joined, in order, into one file, and the events
 /// served as `corten/events`.
+#[cfg(feature = "page")]
 #[derive(Clone, Copy, Debug)]
 pub struct Component {
     /// The component's Rust name, `"OfferList"`.
@@ -835,6 +857,19 @@ pub struct Component {
     pub anchor: &'static u8,
 }
 
+/// What most files need: `use corten::prelude::*;`.
+#[cfg(not(feature = "page"))]
+pub mod prelude {
+    pub use crate::{
+        extract::State,
+        route::{delete, get, post, put},
+        Api, App, Area, Caller, Challenge, Errors, FieldName, Fields, Form, FromRef, Href, Identify, Methods, Middleware, Mode, Next,
+        NoStore, Params, Public, Refused, Render, Route, Routes, SubmitKey, Upload, UploadError, UrlValue,
+    };
+    #[cfg(feature = "json")]
+    pub use crate::{FromJson, Json, JsonResult, ToJson};
+}
+#[cfg(feature = "page")]
 /// What most files need: `use corten::prelude::*;`.
 pub mod prelude {
     pub use crate::{
@@ -857,6 +892,7 @@ pub mod prelude {
 
 /// The runtime, embedded so apps never copy it: `js/corten.js` minified by `scripts/build-js.mjs`
 /// (`npm run check` fails if it is stale), so the documented source costs the browser nothing.
+#[cfg(feature = "page")]
 pub const RUNTIME_JS: &str = include_str!("../js/dist/corten.js");
 
 /// The runtime for a page that says `<Corten handlers />` ([`script::Runtime::Handlers`]):
@@ -864,23 +900,29 @@ pub const RUNTIME_JS: &str = include_str!("../js/dist/corten.js");
 /// patches, live fragments, feeds and part reads (its forms submit as documents, with an empty
 /// submit key filled). Served at [`handlers_path`] in place of the
 /// whole runtime to such a page, unless what it renders needs the rest.
+#[cfg(feature = "page")]
 pub const HANDLERS_JS: &str = include_str!("../js/dist/handlers.js");
 
 /// The reads of the parts a page waits for (`ReadAgain::now`): `js/part.js` minified by
 /// `scripts/build-js.mjs`, served beside the runtime at [`part_path`] and loaded only by a page
 /// that draws such a part.
+#[cfg(feature = "page")]
 pub(crate) const PART_JS: &str = include_str!("../js/dist/part.js");
 
 /// The runtime's checks under `corten dev` (`js/dev.js`), served at `/corten/dev.js` by a dev
 /// server only.
+#[cfg(feature = "page")]
 pub(crate) const DEV_JS: &str = include_str!("../js/dev.js");
 /// The runtime's `data-on` parser (`js/on.js`), which `dev.js` imports, at `/corten/on.js`.
+#[cfg(feature = "page")]
 pub(crate) const DEV_ON_JS: &str = include_str!("../js/on.js");
 /// How the runtime finds a form field a handler is given (`js/field.js`), which `dev.js` imports,
 /// at `/corten/field.js`.
+#[cfg(feature = "page")]
 pub(crate) const DEV_FIELD_JS: &str = include_str!("../js/field.js");
 /// The marks only the whole runtime acts on (`js/marks.js`), which `dev.js` imports, at
 /// `/corten/marks.js`.
+#[cfg(feature = "page")]
 pub(crate) const DEV_MARKS_JS: &str = include_str!("../js/marks.js");
 
 /// FNV-1a, 64 bit: a stable content hash for versioned URLs (not for security).
@@ -900,13 +942,19 @@ pub(crate) mod fnv {
     }
 }
 
+#[cfg(feature = "page")]
 const CLIENT_HASH: u64 = fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes());
+#[cfg(feature = "page")]
 static CLIENT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{:012x}", CLIENT_HASH >> 16));
+#[cfg(feature = "page")]
 static RUNTIME_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/corten.js", runtime_version()));
+#[cfg(feature = "page")]
 static HANDLERS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/handlers.js", runtime_version()));
+#[cfg(feature = "page")]
 static PART_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/part.js", runtime_version()));
 
 /// Content hash of the client code Corten serves; it changes whenever the runtime does.
+#[cfg(feature = "page")]
 pub fn runtime_version() -> &'static str {
     &CLIENT_VERSION
 }
@@ -915,22 +963,26 @@ pub fn runtime_version() -> &'static str {
 /// A page that says `<Corten handlers />` and asks for it as it renders (an inline module script
 /// importing the runtime) gets the whole runtime (docs/design.md#choice-runtime-per-page); such a
 /// script imports [`handlers_path`] to keep the handlers runtime.
+#[cfg(feature = "page")]
 pub fn runtime_path() -> &'static str {
     page::drew_whole(page::Drew::Runtime);
     runtime_url()
 }
 
 /// [`runtime_path`], for Corten's own use: asking for it says nothing about the page.
+#[cfg(feature = "page")]
 pub(crate) fn runtime_url() -> &'static str {
     &RUNTIME_URL
 }
 
 /// URL the handlers runtime ([`HANDLERS_JS`]) is served from by [`routes`]:
 /// `/corten/{version}/handlers.js`, cached forever.
+#[cfg(feature = "page")]
 pub fn handlers_path() -> &'static str {
     &HANDLERS_URL
 }
 
+#[cfg(feature = "page")]
 impl script::Runtime {
     /// The URL Corten serves the build at: [`runtime_path`] or [`handlers_path`].
     pub fn path(self) -> &'static str {
@@ -943,6 +995,7 @@ impl script::Runtime {
 
 /// URL of the part module ([`PART_JS`]), beside the runtime, which imports it from there:
 /// `/corten/{version}/part.js`, cached forever.
+#[cfg(feature = "page")]
 pub(crate) fn part_path() -> &'static str {
     &PART_URL
 }
@@ -968,6 +1021,7 @@ pub(crate) fn part_path() -> &'static str {
 /// Under `corten dev`, a stream whose headers as sent have no plain `private` or carry a CDN's
 /// own caching header (`CDN-Cache-Control`, `Surrogate-Control`, ...) is logged when a fragment it
 /// gives draws a key, in its stream or as the item becomes a [`Fragment`].
+#[cfg(feature = "page")]
 pub fn live<S>(fragments: S) -> LiveResponse
 where
     S: Stream + Send + 'static,
@@ -1014,11 +1068,11 @@ where
 /// shared cache keep it ([`cache::sent_shared`]), which the stream logs when a fragment it gives
 /// draws a form's new submit key. A fragment is text, rendered after the headers went out, so
 /// [`cache::settle`] cannot keep it private as it does a page that draws one.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 #[derive(Clone, Default)]
 pub(crate) struct LiveShared(std::sync::Arc<std::sync::OnceLock<String>>);
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "page"))]
 impl LiveShared {
     /// Notes `path` on a live stream's answer whose headers, after [`cache::settle`], let a shared
     /// cache keep it.
@@ -1081,6 +1135,7 @@ impl LiveShared {
 ///     corten::live_watch(trades, since, |(n, _)| *n, |(_, text)| LastTrade { text }.to_html())
 /// }
 /// ```
+#[cfg(feature = "page")]
 pub fn live_watch<T, K, C, V>(mut values: tokio::sync::watch::Receiver<T>, since: LiveSince, cursor: C, view: V) -> LiveResponse
 where
     T: Clone + Send + Sync + 'static,
@@ -1112,11 +1167,13 @@ where
 /// ```
 /// let fragment = corten::Fragment::new("<p id=\"n\">3</p>".into()).cursor(42.to_string());
 /// ```
+#[cfg(feature = "page")]
 pub struct Fragment {
     html: String,
     cursor: Option<String>,
 }
 
+#[cfg(feature = "page")]
 impl Fragment {
     pub fn new(html: String) -> Self {
         Fragment { html, cursor: None }
@@ -1155,6 +1212,7 @@ pub(crate) fn unbuffered(mut res: Response) -> Response {
     res
 }
 
+#[cfg(feature = "page")]
 impl From<String> for Fragment {
     fn from(html: String) -> Self {
         Fragment::new(html)
@@ -1201,6 +1259,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
 
 /// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], and the
 /// part module's, at [`part_path`], versioned and cached forever.
+#[cfg(feature = "page")]
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
         .route(runtime_url(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
@@ -1208,19 +1267,25 @@ pub(crate) fn runtime_routes() -> router::Table {
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
 }
 
+#[cfg(feature = "page")]
 const JS: &str = "text/javascript; charset=utf-8";
 
 /// A script Corten serves from memory, at a versioned URL.
+#[cfg(feature = "page")]
 struct Served {
     source: &'static str,
     #[cfg(feature = "compress-rust")]
     packed: std::sync::OnceLock<compress::Precompressed>,
 }
 
+#[cfg(feature = "page")]
 static RUNTIME: Served = Served::new(RUNTIME_JS);
+#[cfg(feature = "page")]
 static HANDLERS: Served = Served::new(HANDLERS_JS);
+#[cfg(feature = "page")]
 static PART: Served = Served::new(PART_JS);
 
+#[cfg(feature = "page")]
 impl Served {
     const fn new(source: &'static str) -> Self {
         Served {

@@ -716,7 +716,9 @@ macro_rules! nothing {
         $(impl Argument for $ty {})*
     };
 }
-nothing!(crate::Req, crate::Signal, http::Method, http::Uri, http::HeaderMap, crate::ClientIp, crate::ClientZone);
+#[cfg(feature = "page")]
+nothing!(crate::Req);
+nothing!(crate::Signal, http::Method, http::Uri, http::HeaderMap, crate::ClientIp, crate::ClientZone);
 
 /// A request to switch protocols: a `GET` with `Upgrade` (and `Connection: upgrade`).
 impl Argument for crate::upgrade::Upgrade {
