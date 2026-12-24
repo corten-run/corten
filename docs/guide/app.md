@@ -4591,9 +4591,13 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
    A page that takes a caller, even an `Option<Caller<Viewer>>` that is `None`, and a page that
-   takes none have different keys, so a link between the two always loads the page in full. Where
-   that shows (a script's state in the header, music that should go on playing), let both pages
-   take the same `Option<Caller<Viewer>>`.
+   takes none have different keys, so a link between the two always loads the page in full, and
+   asks for it twice: the runtime learns that the key differs only from the answer. Where the
+   layout draws nothing of a caller (a shop whose product pages are `Public` and whose cart takes
+   `Caller<Shopper>`, under one header), say `const IN_LAYOUT: bool = false;` in its `Identify`:
+   it stays out of the key and the pages swap. Never where a layout draws the caller or whether
+   there is one, or one person's header stays on screen for the next; there, let both pages take
+   the same `Option<Caller<Viewer>>`.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.

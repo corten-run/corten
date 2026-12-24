@@ -2580,7 +2580,15 @@ rules something out.
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
     refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
     to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. The first
+    or middleware reads it, once per request, and reading it makes the answer private and puts the
+    caller in the page's key ([Choice 10](#choice-app-owns-document)), since a layout may draw it
+    and one person's header must not stay on screen for the next. A link between a page that takes a
+    caller and one that takes none is then asked for twice, by the runtime and by the full load, so
+    a caller type no layout draws says so (`Identify::IN_LAYOUT`) and stays out of the key
+    ([#3637 A link between a page that takes the caller and one that does not asks for the page twice](https://github.com/corten-run/corten/issues/3637)).
+    It is the app's word because Corten sees the layout's markup, not which values it came from. An
+    empty `Hash` is not taken as that word: a unit struct derives one, and a layout may draw a link
+    by whether there is a caller at all. The first
     value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
     second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
@@ -2692,7 +2700,8 @@ rules something out.
     the bet above).
 
     Revisit when: an app needs an access rule a type cannot name and a handler cannot check
-    without repeating it in every handler of a module; or a way to give the `App` a route is
+    without repeating it in every handler of a module; or Corten can tell which callers a layout
+    draws, so that `IN_LAYOUT` need not be said; or a way to give the `App` a route is
     found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
     two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer

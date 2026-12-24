@@ -48,6 +48,58 @@ async fn the_page_key_follows_the_caller_the_handler_read() {
     assert_ne!(meta_content(&anonymous, "corten-shell"), meta_content(&ada, "corten-shell"), "a page that reads no caller");
 }
 
+/// A viewer no layout draws.
+#[derive(Clone, Hash)]
+struct Shopper(String);
+
+impl<S: Sync> crate::Identify<S> for Shopper {
+    const IN_LAYOUT: bool = false;
+
+    async fn identify(parts: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
+        match parts.headers.get("shopper").and_then(|name| name.to_str().ok()) {
+            Some(name) => Ok(Shopper(name.to_owned())),
+            None => Err(crate::Refused::forbidden()),
+        }
+    }
+}
+
+/// A caller no layout draws is private to them and out of the page's key, so a link between their
+/// page and one that takes no caller swaps `<main>`; one a layout may draw still keys the page.
+#[tokio::test]
+async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
+    let routes = || {
+        routes()
+            .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { req.test_page("Cart", html! { <p>{who.0}</p> }) }))
+            .route("/maybe", get(|req: Req, who: Option<Caller<Shopper>>| async move { req.test_page("Maybe", html! { <p>{who.is_some()}</p> }) }))
+            .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { req.test_page("Both", html! { <p>"both"</p> }) }))
+            .route("/viewer", get(|req: Req, _: Caller<Viewer>| async move { req.test_page("Viewer", html! { <p>"viewer"</p> }) }))
+    };
+    let ask = |path: &'static str, shopper: Option<&'static str>| {
+        let router = app(routes(), Some("ada"));
+        async move {
+            let mut req = Request::get(path).header("corten", "nav");
+            if let Some(shopper) = shopper {
+                req = req.header("shopper", shopper);
+            }
+            let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            let header = |name: &str| res.headers().get(name).map_or(String::new(), |value| value.to_str().unwrap().to_owned());
+            (res.status(), header("corten-shell"), header("cache-control"))
+        }
+    };
+    let (_, public, _) = ask("/", None).await;
+    for (path, shopper) in [("/cart", Some("ann")), ("/cart", Some("ben")), ("/maybe", Some("ann")), ("/maybe", None)] {
+        let (status, key, cache) = ask(path, shopper).await;
+        assert_eq!((status, &key), (StatusCode::OK, &public), "{path} {shopper:?}");
+        assert!(cache.contains("private"), "{path} {shopper:?}: {cache}");
+    }
+    let (status, refused, _) = ask("/cart", None).await;
+    assert_eq!((status, refused), (StatusCode::FORBIDDEN, public.clone()), "the error page's layout is the same too");
+
+    let (_, viewer, _) = ask("/viewer", None).await;
+    assert_ne!(viewer, public);
+    assert_eq!(ask("/both", Some("ann")).await.1, viewer, "keyed by the caller a layout may draw alone");
+}
+
 /// A rule over [`Viewer`]: one who may sell.
 #[derive(Clone, Hash)]
 struct Seller(Viewer);

@@ -47,7 +47,8 @@
 //! 2. Reading one makes the answer private (`Cache-Control: private`), and a [`crate::Public`]
 //!    answer's handler cannot take one: that does not compile.
 //! 3. The caller is part of the page's key, so after signing in or out the runtime loads the next
-//!    page in full and the layout shows who is asking now.
+//!    page in full and the layout shows who is asking now, unless its type says no layout draws it
+//!    ([`Identify::IN_LAYOUT`]).
 //! 4. Without one, the request fails as [`Identify::identify`] says: a browser is sent to sign
 //!    in (a 303, or `corten-location` for a form patch), a data client and a JSON route get a
 //!    401, and a refusal is the app's error page for 403 ([`crate::Failure`]).
@@ -141,6 +142,34 @@ impl<T> std::ops::Deref for Caller<T> {
 /// How a caller of this type is found: a session cookie, an API key, a token. `S` is the routes'
 /// state (a session store); implement it for every `S` when the lookup needs none.
 pub trait Identify<S>: Clone + Hash + Send + Sync + 'static {
+    /// Whether a layout may draw this caller, so a page's key holds them: a link to a page with
+    /// another key is asked for by the runtime and then again by the browser, which loads it in
+    /// full. `false` says that every layout around a page that takes this caller is the same
+    /// whoever they are, and with no one asking or a page that takes no caller: a shop's cart then
+    /// swaps in under its public pages' header.
+    ///
+    /// ```
+    /// use corten::{http::request::Parts, prelude::*, security::cookie};
+    ///
+    /// #[derive(Clone, Hash)]
+    /// struct Shopper { cart: String }
+    ///
+    /// impl<S: Sync> Identify<S> for Shopper {
+    ///     const IN_LAYOUT: bool = false;
+    ///
+    ///     async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+    ///         let cart = cookie::get(&parts.headers, "cart").unwrap_or_default().to_string();
+    ///         Ok(Shopper { cart })
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Leave it `true` where a layout draws so much as a link by whether there is one: the header
+    /// drawn for one person would stay on screen for the next. An element marked `page` is sent
+    /// with each page, so it may draw the caller either way. A caller this one's lookup reads
+    /// ([`Caller::find`]) is in the key or not by its own type's word.
+    const IN_LAYOUT: bool = true;
+
     /// Who is asking, or why the request may not go on.
     fn identify(parts: &Parts, state: &S) -> impl Future<Output = Result<Self, Refused>> + Send;
 }
@@ -643,13 +672,19 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
             // `Staff<R>(Viewer, PhantomData<R>)`) hashes as it does, and a hash is marked once, so
             // pages for one person behind different rules share the layout. A rule that holds data
             // of its own (an org, a role) is keyed by that data too. A refusal is keyed by its
-            // type, so a layout that reads several rules as `Option` is keyed by which passed.
-            let mut hasher = std::hash::DefaultHasher::new();
-            match &found {
-                Ok(found) => Some(found).hash(&mut hasher),
-                Err(_) => std::any::type_name::<T>().hash(&mut hasher),
-            }
-            (Found(found), hasher.finish(), std::sync::atomic::AtomicBool::new(false))
+            // type, so a layout that reads several rules as `Option` is keyed by which passed. One
+            // no layout draws (`Identify::IN_LAYOUT`) marks the answer private and adds nothing.
+            let hash = if T::IN_LAYOUT {
+                let mut hasher = std::hash::DefaultHasher::new();
+                match &found {
+                    Ok(found) => Some(found).hash(&mut hasher),
+                    Err(_) => std::any::type_name::<T>().hash(&mut hasher),
+                }
+                hasher.finish()
+            } else {
+                0
+            };
+            (Found(found), hash, std::sync::atomic::AtomicBool::new(false))
         })
         .await;
     // Marked by the first reader that is not a layout read, so the handler's read keys the page
