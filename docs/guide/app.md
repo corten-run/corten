@@ -58,7 +58,9 @@ answered `501 Not Implemented` unless the app registers a [CONNECT handler](#con
 A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
 All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
-second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
+second, so a connection closes within a tenth of the timeout of it (at most a second either way),
+and up to 50 ms after that if part of a head, or a next request, has arrived and the client keeps
+its side open. It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
 comes after: a write that finds the connection's send buffer full may wait that long for room,
 or the connection closes, so a client that sends requests and stops reading cannot hold its
@@ -1555,7 +1557,8 @@ and closes without dispatching. Shutdown grace covers calls and writes already i
 further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
 admission into `503`s at idle expiry or shutdown.
 
-A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock,
+and so does any orderly close once it begins to shut the write side.
 On an admission `503`, the server also drops the service clone before flushing or draining.
 Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
 unread input.
