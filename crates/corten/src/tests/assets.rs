@@ -1312,3 +1312,176 @@ fn startup_warns_about_a_module_that_still_names_corten_after_linking() {
     assert!(logged.contains("late.js still names \"corten/views\" in a string after its imports were linked"), "{logged}");
     assert!(!logged.contains("linked.js"), "{logged}");
 }
+
+/// The PWA's offline page is one copy for whoever uses the browser next, so it is drawn for no one,
+/// whoever a middleware found: in the page, by a caller type over another, and in a layout read.
+mod offline_page {
+    use super::*;
+    use crate::{extract::FromRequestParts, http::request::Parts, later, Caller, Identify, LayoutRead, Refused, Signal};
+
+    /// Who a middleware says is connected, provided for the request.
+    #[derive(Clone)]
+    struct Connected(String);
+
+    /// The caller a middleware provided.
+    #[derive(Clone, Hash)]
+    struct Named(String);
+
+    impl<S: Sync> Identify<S> for Named {
+        async fn identify(parts: &Parts, _: &S) -> std::result::Result<Self, Refused> {
+            let connected = parts.extensions.get::<Signal>().and_then(|signal| signal.provided::<Connected>());
+            connected.map(|Connected(name)| Named(name)).ok_or_else(Refused::forbidden)
+        }
+    }
+
+    /// A caller type over [`Viewer`] that takes a visitor it does not know.
+    #[derive(Clone, Hash)]
+    struct Visitor(Option<Viewer>);
+
+    impl<S: Sync> Identify<S> for Visitor {
+        async fn identify(parts: &Parts, state: &S) -> std::result::Result<Self, Refused> {
+            Ok(Visitor(Caller::<Viewer>::find(parts, state).await.ok().map(|Caller(viewer)| viewer)))
+        }
+    }
+
+    /// A [`Viewer`] whose lookup waits as many times as the `yields` header says.
+    #[derive(Clone, Hash)]
+    struct Slow(Viewer);
+
+    impl<S: Sync> Identify<S> for Slow {
+        async fn identify(parts: &Parts, state: &S) -> std::result::Result<Self, Refused> {
+            let yields = parts.headers.get("yields").map_or(0, |n| n.to_str().unwrap().parse().unwrap());
+            for _ in 0..yields {
+                tokio::task::yield_now().await;
+            }
+            Caller::<Viewer>::find(parts, state).await.map(|Caller(viewer)| Slow(viewer))
+        }
+    }
+
+    struct SignedIn;
+
+    impl LayoutRead for SignedIn {
+        type Value = &'static str;
+
+        fn start(&self, parts: &Parts) -> Option<impl std::future::Future<Output = &'static str> + Send + 'static> {
+            let parts = parts.clone();
+            Some(async move { Caller::<Slow>::find(&parts, &()).await.map_or("no one", |Caller(Slow(Viewer(name)))| name) })
+        }
+
+        fn view(name: &Self::Value) -> impl Render + '_ {
+            html! { "read="{*name}";" }
+        }
+    }
+
+    /// A read of the shop's, the same for everyone.
+    struct Motto;
+
+    impl LayoutRead for Motto {
+        type Value = &'static str;
+
+        fn start(&self, _: &Parts) -> Option<impl std::future::Future<Output = &'static str> + Send + 'static> {
+            Some(async { "open late" })
+        }
+
+        fn view(motto: &Self::Value) -> impl Render + '_ {
+            html! { "motto="{*motto}";" }
+        }
+    }
+
+    /// Takes `Req`, which starts the layout's reads, looks the caller up by the `viewer` header and
+    /// provides the name, then lets the reads end when `waits`.
+    struct Finds {
+        waits: bool,
+    }
+
+    impl crate::Middleware for Finds {
+        async fn call(&self, req: Request, next: impl crate::Next) -> Response {
+            let (mut parts, body) = req.into_parts();
+            let taken = Req::from_request_parts(&mut parts, &()).await.expect("a request of the app's");
+            if let Ok(Caller(Viewer(name))) = Caller::<Viewer>::find(&parts, &()).await {
+                taken.signal().provide(Connected(name.to_string()));
+            }
+            let _ = Caller::<Visitor>::find(&parts, &()).await;
+            let _ = Caller::<Named>::find(&parts, &()).await;
+            if self.waits {
+                tokio::task::yield_now().await;
+            }
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    async fn error_page(
+        _: Failure,
+        req: Req,
+        viewer: Option<Caller<Viewer>>,
+        named: Option<Caller<Named>>,
+        Caller(Visitor(visitor)): Caller<Visitor>,
+    ) -> HtmlResult {
+        let viewer = viewer.map_or("no one", |Caller(Viewer(name))| name);
+        let named = named.map_or("no one".to_string(), |Caller(Named(name))| name);
+        let visitor = visitor.map_or("a guest", |Viewer(name)| name);
+        let connected = req.provided::<Connected>().map_or("no one".to_string(), |Connected(name)| name);
+        req.page(html! {
+            <html>
+                <head>
+                    <title>"Not available"</title>
+                    <Corten />
+                </head>
+                <body>
+                    <header>{later::<SignedIn>()}{later::<Motto>()}</header>
+                    <main>"viewer="{viewer}";named="{named.as_str()}";visitor="{visitor}";"</main>
+                    <footer>"provided="{connected.as_str()}";"</footer>
+                </body>
+            </html>
+        })
+    }
+
+    /// The page at `path` as `viewer`, whose layout read's lookup waits `yields` times: what it draws,
+    /// and its key.
+    async fn drawn(waits: bool, yields: usize, path: &str, viewer: Option<&str>) -> (String, String) {
+        let router = App::new(Routes::from(routes()))
+            .layout_read(SignedIn)
+            .layout_read(Motto)
+            .middleware(Finds { waits })
+            .error_page(error_page, ())
+            .pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+            .router();
+        let mut req = Request::get(path).header("accept", "text/html").header("yields", yields);
+        if let Some(name) = viewer {
+            req = req.header("viewer", name);
+        }
+        let (parts, body) = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert_eq!(parts.status, if path == "/offline" { StatusCode::OK } else { StatusCode::NOT_FOUND }, "{body}");
+        assert!(parts.headers["cache-control"].to_str().unwrap().starts_with("private"), "{:?}", parts.headers);
+        let between = |start: &str, end: &str| {
+            let (_, rest) = body.split_once(start).unwrap_or_else(|| panic!("{start} in {body}"));
+            rest.split_once(end).expect("its end").0.to_string()
+        };
+        (between("<body", "</body>"), between(r#"<meta name="corten-shell" content=""#, "\""))
+    }
+
+    #[tokio::test]
+    async fn a_caller_lookup_finds_no_one_on_the_offline_page() {
+        for (waits, yields) in (0..4).flat_map(|yields| [(false, yields), (true, yields)]) {
+            let at = format!("waits: {waits}, yields: {yields}");
+            let (page, key) = drawn(waits, yields, "/offline", Some("ann")).await;
+            assert!(page.contains("viewer=no one;named=no one;visitor=a guest;"), "{at}: {page}");
+            assert!(!page.contains("read=ann"), "{at}: {page}");
+            // What a middleware provides is still drawn, and so is a read that asks for no one.
+            assert!(page.contains("provided=ann;") && page.contains("motto=open late;"), "{at}: {page}");
+            // The page's key is the same whoever was found, and not that of a page drawn for them.
+            assert_eq!(key, drawn(waits, yields, "/offline", Some("bob")).await.1, "{at}");
+            assert_eq!(key, drawn(waits, yields, "/offline", None).await.1, "{at}");
+            assert_ne!(key, drawn(waits, yields, "/nope", Some("ann")).await.1, "{at}");
+        }
+    }
+    /// Every other error page is drawn for who is asking, as before.
+    #[tokio::test]
+    async fn another_error_page_keeps_the_caller_a_middleware_found() {
+        let (page, key) = drawn(true, 0, "/nope", Some("ann")).await;
+        assert!(page.contains("viewer=ann;named=ann;visitor=ann;"), "{page}");
+        assert!(page.contains("read=ann;") && page.contains("motto=open late;") && page.contains("provided=ann;"), "{page}");
+        assert_ne!(key, drawn(true, 0, "/nope", Some("bob")).await.1);
+    }
+}

@@ -628,6 +628,10 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         }
         return T::identify(parts, state).await.map_err(|Refused(why)| why);
     };
+    if signal.draws_for_no_one() {
+        // Boxed, so every other lookup's future stays the size it is.
+        return Box::pin(no_one(parts, state, signal)).await;
+    }
     // One cell per type for the request: readers at the same time (a middleware's two derived
     // types joined) wait for the one lookup, which alone marks the page's key.
     let cell = signal.found::<(Found<T>, u64, std::sync::atomic::AtomicBool)>();
@@ -663,7 +667,27 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
             }
         }
     }
+    if signal.draws_for_no_one() {
+        // The offline page began while a layout read's lookup ran.
+        return Box::pin(no_one(parts, state, signal)).await;
+    }
     found.clone()
+}
+
+/// The caller on the PWA's offline page: what `T` makes of a request without headers or extensions,
+/// so not who a cookie, a header, a middleware or an earlier lookup says is asking. A `T` that takes
+/// visitors it does not know still has its value for one.
+async fn no_one<S: Sync, T: Identify<S>>(parts: &Parts, state: &S, signal: &Signal) -> Result<T, Why> {
+    let (mut bare, ()) = http::Request::new(()).into_parts();
+    bare.method = parts.method.clone();
+    bare.uri = parts.uri.clone();
+    let found = T::identify(&bare, state).await.map_err(|Refused(why)| why);
+    // The page's key says it was drawn for no one, so the runtime loads the next page in full.
+    match parts.extensions.get::<crate::layout::Asking>() {
+        Some(asking) => asking.mark(),
+        None => signal.mark_caller(1),
+    }
+    found
 }
 
 impl<T> Caller<T> {
@@ -695,6 +719,9 @@ impl<T> Caller<T> {
     ///     }
     /// }
     /// ```
+    ///
+    /// On the PWA's offline page ([`crate::Failure::Offline`]) it finds no one: `identify` is given
+    /// a request without headers or extensions, whoever a middleware found before.
     ///
     /// A refusal of `T`'s is the derived type's too, unless it maps it. Outside an
     /// [`crate::App`] (a bare router in a test) each `find` looks `T` up again.

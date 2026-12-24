@@ -1369,7 +1369,8 @@ pub enum Failure {
     /// for the client's body (that is [`Failure::Failed`] with 408).
     TimedOut,
     /// The PWA's offline page, which the service worker shows when the network is down (sent
-    /// with 200 so the worker keeps it).
+    /// with 200 so the worker keeps it). A [`crate::Caller`] lookup finds no one on it; what a
+    /// middleware provides ([`crate::Signal::provide`]) is drawn as on any page.
     Offline,
 }
 
@@ -1571,8 +1572,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// ```
 ///
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
-/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler),
-/// `Accept-Language` and its mode; not its other headers or its body. An extractor's rejection
+/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler, but
+/// for [`Failure::Offline`], which no one is asking for), `Accept-Language` and its mode; not its
+/// other headers or its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1652,6 +1654,10 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
+    let for_no_one = matches!(failure, Failure::Offline);
+    if for_no_one {
+        asked.signal.draw_for_no_one();
+    }
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
@@ -1660,6 +1666,9 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     // calling the page, so they run beside its own reads.
     if !shared.layout_reads.is_empty() {
         if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
+            if for_no_one {
+                here.for_no_one();
+            }
             here.at_error_page(&mut parts, failure.request_at_fault());
         }
     }

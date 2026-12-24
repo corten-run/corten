@@ -708,6 +708,15 @@ impl StartHere {
         }
     }
 
+    /// As the PWA's offline page is drawn, for no one: a read started already (by a middleware that
+    /// takes [`crate::Req`]) that has looked up who is asking draws nothing there, nor does a value
+    /// the page it replaces gave. The others stay: a lookup they make, or are in, finds no one.
+    pub(crate) fn for_no_one(&self) {
+        let mut here = self.lock();
+        here.reads.0.retain(|read| !read.asked.load(Ordering::Relaxed));
+        here.given.clear();
+    }
+
     /// `page`, with the reads polled beside it once they have started.
     pub(crate) async fn beside<F: Future>(&self, page: F) -> F::Output {
         let mut page = std::pin::pin!(page);

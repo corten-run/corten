@@ -5094,8 +5094,12 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
 
 The service worker asks for the offline page without cookies or HTTP credentials, since it shows
-the one copy to everyone who uses the browser: a layout that draws who is asking draws nobody
-there, and a language or theme a cookie holds is not in it. Behind a login proxy, or a bot check
+the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
+the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page, its layout and a
+layout read, whoever a middleware found before. The request still passes the app's middleware, and
+what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do not draw a visitor's
+name or address from either on that page. A route of your own at the page's path is drawn as any
+page is. Behind a login proxy, or a bot check
 that answers a request without cookies with a `403`, let the page's path through: where a request
 without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
 without a client certificate, or the network fails the new connection the request needs while the
