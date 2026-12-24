@@ -21,6 +21,125 @@ fn a_href_ref_value_uses_the_same_wire_as_text() {
     }
 }
 
+/// A handler's `string` takes what `href={..}` takes: a link a component was given as a
+/// `&dyn Href` or a box, an enum of links and a place on a page, each written as its route is.
+#[test]
+fn a_string_parameter_takes_any_link() {
+    #[derive(Route)]
+    #[route("/items/{id}")]
+    struct Item<'a> {
+        id: &'a str,
+        q: Option<&'a str>,
+    }
+    #[derive(Id)]
+    struct LinkedPlaceId;
+    #[derive(Href)]
+    enum Screen<'a> {
+        Item(Item<'a>),
+    }
+    fn written(link: impl script::Arg<script::ts::String>) -> String {
+        let mut out = String::new();
+        link.write_arg(&script::__private::Ctx::UNSCOPED, &mut out);
+        out
+    }
+    let item = || Item { id: "a b", q: Some("'x'&<") };
+    let url = r#""/items/a%20b?q=%27x%27%26%3C""#;
+    assert_eq!(written(item()), url);
+    assert_eq!(written(&item() as &dyn Href), url);
+    assert_eq!(written(&item() as &(dyn Href + Send + Sync)), url);
+    assert_eq!(written(Box::new(item()) as Box<dyn Href>), url);
+    assert_eq!(written(Screen::Item(item())), url);
+    assert_eq!(written(Item { id: "7", q: None }.at(LinkedPlaceId)), r##""/items/7#linked-place""##);
+    assert_eq!(written(crate::Local::parse("/a?b=1&c='").unwrap()), r#""/a?b=1&amp;c=&#39;""#);
+}
+
+#[derive(Route)]
+#[route("/kits/{id}", prefetch = false)]
+struct Kit<'a> {
+    id: &'a str,
+    q: Option<&'a str>,
+}
+
+#[derive(Id)]
+struct KitPartsId;
+
+#[derive(Href)]
+enum KitScreen<'a> {
+    Kit(Kit<'a>),
+}
+
+/// Hands each link it is given to its script: a prop that is not `Copy` arrives as a reference.
+#[component(js)]
+fn LinkOpener<'a, R: Route, L: Href, C: Href + Copy>(
+    kit: Kit<'a>,
+    route: R,
+    held: &'a dyn Href,
+    boxed: Box<dyn Href + 'a>,
+    screen: KitScreen<'a>,
+    place: crate::route::At<'a, Kit<'a>, KitPartsId>,
+    local: crate::Local,
+    uri: http::Uri,
+    elsewhere: crate::route::Elsewhere<'a>,
+    link: L,
+    copied: C,
+) -> impl Render {
+    html! {
+        <div>
+            <i on:click={js::open(kit)}></i>
+            <i on:click={js::open(route)}></i>
+            <i on:click={js::open(held)}></i>
+            <i on:click={js::open(boxed)}></i>
+            <i on:click={js::open(screen as &dyn Href)}></i>
+            <i on:click={js::open(place)}></i>
+            <i on:click={js::open(local)}></i>
+            <i on:click={js::open(uri)}></i>
+            <i on:click={js::open(elsewhere)}></i>
+            <i on:click={js::open(link as &dyn Href)}></i>
+            <i on:click={js::open(copied)}></i>
+        </div>
+    }
+}
+
+#[test]
+fn a_component_hands_each_link_it_is_given_to_its_script() {
+    let kit = || Kit { id: "a b", q: Some("'&<") };
+    let uri = http::Uri::from_static("https://example.com/p?a=1&b='2");
+    let (held, page) = (kit(), kit());
+    let html = LinkOpener {
+        kit: kit(),
+        route: kit(),
+        held: &held,
+        boxed: Box::new(kit()),
+        screen: KitScreen::Kit(kit()),
+        place: page.at(KitPartsId),
+        local: crate::Local::parse("/a?b=1&c='").unwrap(),
+        uri: uri.clone(),
+        elsewhere: crate::route::Elsewhere::at(&uri, "fees"),
+        link: KitScreen::Kit(kit()),
+        copied: &held as &dyn Href,
+    }
+    .to_html();
+    let url = "/kits/a%20b?q=%27%26%3C";
+    let place = format!("{url}#kit-parts");
+    let expected: String = [
+        url,
+        url,
+        url,
+        url,
+        url,
+        &place,
+        "/a?b=1&amp;c=&#39;",
+        "https://example.com/p?a=1&amp;b=&#39;2",
+        "https://example.com/p?a=1&amp;b=&#39;2#fees",
+        url,
+        url,
+    ]
+    .iter()
+    .map(|url| format!(r#"<i data-on='click:link_opener.open("{url}")'></i>"#))
+    .collect();
+    assert_eq!(html, format!("<div>{expected}</div>"));
+}
+
 crate::i18n::messages! { struct Msg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
 use crate::i18n::Messages as _;
 
@@ -417,8 +536,33 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
         concat!(
             r#"<div data-scope="exporting-parent"><label data-scope="field"><input data-ref="input" "#,
             r#"data-on='input:field.trim($t) change:shared.run($c/exporting-parent)'></label>"#,
-            r#"<output data-ref="exporting-parent/out" data-ref-value='1' data-key="result"></output>"#,
+            r#"<output data-ref="out" data-ref-value='1' data-key="result"></output>"#,
             r#"<button data-ref="button" data-on='click:exporting_parent.show(@out,$c)'></button></div>"#,
+        )
+    );
+}
+
+/// A child with a root and a ref of its own, named as the one its parent gives it.
+#[component(js)]
+fn OutChild(total: Ref<el::HTMLOutputElement>) -> impl Render {
+    let out = refs();
+    html! { <p><output ref={total}></output><output ref={out} on:click={js::clear(out)}></output></p> }
+}
+
+#[component(js)]
+fn OutOwner() -> impl Render {
+    let out: Ref<el::HTMLOutputElement> = refs();
+    html! { <div on:click={js::fill(out)}><OutChild total={out} /></div> }
+}
+
+#[test]
+fn a_typed_ref_given_to_a_child_keeps_its_owner_beside_the_childs_own() {
+    assert_eq!(
+        OutOwner {}.to_html(),
+        concat!(
+            r#"<div data-scope="out-owner" data-on='click:out_owner.fill(@out)'><p data-scope="out-child">"#,
+            r#"<output data-ref="out-owner/out"></output>"#,
+            r#"<output data-ref="out" data-on='click:out_child.clear(@out)'></output></p></div>"#,
         )
     );
 }

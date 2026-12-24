@@ -281,9 +281,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     Ok(out)
 }
 
-/// `FromUrl`, for `corten::Params`: the struct's fields, owned (`__ItemParams`), read back from a
-/// request. Only for a struct with fields and no type parameters whose fields are each owned or a
-/// reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
+/// `FromUrl`, for `corten::Params`: the struct itself when it owns its fields, else a struct of
+/// them owned (`__ItemParams`), read back from a request. Only for a struct with fields and no type
+/// parameters whose fields are each owned or a reference (`&'a str`, `&'a [T]`, `&'a T`); for
+/// another, `Params` does not compile and says so.
 fn from_url(
     item: &Item,
     fields: &[Field],
@@ -342,10 +343,18 @@ fn from_url(
         body.extend(ty.clone());
         body.extend(q(",", &[]));
     }
-    let mut out = q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]);
-    out.extend(item.vis.clone());
-    out.extend(q("struct", &[]));
-    out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    // A route that owns its fields is its own `Params`, with its derives and its links. `struct Item<>`
+    // has no generics either.
+    let generic = item.impl_generics.clone().into_iter().any(|t| !is_punct(Some(&t), '<') && !is_punct(Some(&t), '>'));
+    let owns = !generic && !fields.iter().any(|f| borrows(f.ty.iter().cloned().collect()));
+    let twin = if owns { Ident::new("Self", Span::call_site()) } else { twin };
+    let mut out = TokenStream::new();
+    if !owns {
+        out.extend(q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]));
+        out.extend(item.vis.clone());
+        out.extend(q("struct", &[]));
+        out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    }
 
     // The path's parameters, in its order, as a tuple axum's `Path` reads.
     let in_path = |f: &Field| segments.iter().any(|s| matches!(s, Segment::Param(n) | Segment::Rest(n) if *n == f.name));
@@ -436,30 +445,19 @@ fn from_url(
 
 /// For a route that names an MCP tool (`#[route(.., tool = "..")]`, marked `__tool` by
 /// `#[corten::routes]`): the names its path and query read, which the tool's body may not also
-/// name, and each field's doc comment by the name the tool's input gives it.
+/// name.
 fn tool_keys(fields: &[Field], in_path: &dyn Fn(&Field) -> bool) -> TokenStream {
     let mut keys = TokenStream::new();
-    let mut docs = TokenStream::new();
     let mut query = Vec::new();
     for field in fields {
-        let name = if in_path(field) {
+        if in_path(field) {
             keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.name).into()]));
-            &field.name
         } else {
             query.push(field);
-            &field.key
-        };
-        let doc = crate::schema::doc(&field.attrs);
-        if !doc.is_empty() {
-            docs.extend(q("(__A0, __A1),", &[string(name).into(), string(&doc).into()]));
         }
     }
     keys.extend(query_keys(&query, false));
-    q(
-        "const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];
-        const __URL_DOCS: &'static [(&'static str, &'static str)] = &[__A1];",
-        &[keys, docs],
-    )
+    q("const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];", &[keys])
 }
 
 /// Each query field read back from `__pairs` the way [`query_writes`] writes it (`name: value,`
@@ -500,10 +498,10 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
 }
 
 /// The body of `__describe` (`FromUrl`'s for a route, `ReadKeys`'s for a set): each path
-/// parameter, query parameter, set and prefix family, described by its type (`types`, each
-/// field's owned type where it has one) through `Probe`, so a type with a JSON Schema gives it
-/// and any other is a miss the document names. Kept only with corten's `types` feature, so an
-/// app without it compiles none of it.
+/// parameter, query parameter, set and prefix family, described by its field's doc comment and
+/// its type (`types`, each field's owned type where it has one) through `Probe`, so a type with a
+/// JSON Schema gives it and any other is a miss the document names. Kept only with corten's
+/// `types` feature, so an app without it compiles none of it.
 fn describe_body(fields: &[(&Field, TokenStream)], in_path: &dyn Fn(&Field) -> bool) -> Result<TokenStream, Error> {
     let mut body = q(
         "#[allow(unused_imports)]
@@ -512,14 +510,15 @@ fn describe_body(fields: &[(&Field, TokenStream)], in_path: &dyn Fn(&Field) -> b
     );
     for (field, ty) in fields {
         let schema = q("(&&&&::corten::route::__private::Probe::<__A0>::new()).__schema()", std::slice::from_ref(ty));
+        let doc = string(&crate::schema::doc(&field.attrs)).into();
         if in_path(field) {
-            body.extend(q("__d.path(__A0, __A1);", &[string(&field.name).into(), schema]));
+            body.extend(q("__d.path(__A0, __A1, __A2);", &[string(&field.name).into(), doc, schema]));
         } else if field.attrs.iter().any(is_route_query) {
             body.extend(q("<__A0 as ::corten::route::__private::ReadKeys>::__describe(__d);", std::slice::from_ref(ty)));
         } else if let Some((prefix, _)) = route_prefix(field)? {
             body.extend(q("__d.prefix(__A0);", &[string(&prefix).into()]));
         } else {
-            body.extend(q("__d.query(__A0, __A1, __A2);", &[string(&field.key).into(), is_required(field), schema]));
+            body.extend(q("__d.query(__A0, __A1, __A2, __A3);", &[string(&field.key).into(), is_required(field), doc, schema]));
         }
     }
     Ok(q(
@@ -680,6 +679,15 @@ fn only_lifetimes(generics: &TokenStream) -> bool {
     }
     let inner = &inner[..inner.len().saturating_sub(1)];
     inner.split(|t| is_punct(Some(t), ',')).all(|param| param.is_empty() || is_punct(param.first(), '\''))
+}
+
+/// Whether a type names a reference or a lifetime, at any depth: in a tuple, and in the group a
+/// macro's `$t:ty` makes. Asked of the tokens, since a type `owned` leaves as it is may print otherwise.
+fn borrows(ty: TokenStream) -> bool {
+    ty.into_iter().any(|token| match token {
+        TokenTree::Group(group) => borrows(group.stream()),
+        token => is_punct(Some(&token), '&') || is_punct(Some(&token), '\''),
+    })
 }
 
 /// A field's type with each borrow owned: `&'a str` and `Cow<'a, str>` are `String`, `&'a [T]`

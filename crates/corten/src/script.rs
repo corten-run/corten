@@ -49,11 +49,11 @@
 //! - Inside `on:...={..}`, four names are the browser's: `event`, `target` (the element with the
 //!   `on:`), `signal` (aborts when that element leaves the page) and `scope` (the root element of
 //!   the component that made the handler). Their types come from the event and the tag.
-//! - Other arguments are values, sent as JSON: strings, numbers, booleans, typed routes (their
-//!   URL), and with feature `json` anything `ToJson`. `data-on` is a single-quoted attribute, so
-//!   the JSON's quotes are written as they are, and a list of a few hundred records for a script
-//!   (a set it searches and sorts) costs about its JSON's size; only `&`, `'`, `<` and `>` are
-//!   written as entities.
+//! - Other arguments are values, sent as JSON: strings, numbers, booleans, links (their URL: a
+//!   typed route, a `&dyn Href`), and with feature `json` anything `ToJson`. `data-on` is a
+//!   single-quoted attribute, so the JSON's quotes are written as they are, and a list of a few
+//!   hundred records for a script (a set it searches and sorts) costs about its JSON's size; only
+//!   `&`, `'`, `<` and `>` are written as entities.
 //! - `on:connect` runs when the element joins the page (its `signal` aborts when it leaves).
 //! - `on:document:keydown` runs for that event anywhere on the page while the element is on it,
 //!   after the handlers on the event's path (unless one stopped it), as a listener on the
@@ -2678,6 +2678,27 @@ pub trait DomEvent {
 /// handler. Both renders write the owner-qualified name. The part must be under the owner's
 /// root, and its patch ID must identify the instance, not just the component type.
 ///
+/// In the owner itself the name is the plain ref its declaration says, so it also fits a child's
+/// `Ref<El>` prop:
+///
+/// ```
+/// use corten::{prelude::*, script::Ref};
+///
+/// #[component]
+/// fn Total(total: Ref<el::HTMLOutputElement>) -> impl Render {
+///     html! { <output ref={total}></output> }
+/// }
+///
+/// #[component(js)]
+/// fn CountBadge() -> impl Render {
+///     let out: Ref<el::HTMLOutputElement> = refs();
+///     html! { <div><Total total={out} /></div> }
+/// }
+/// # fn main() {
+/// assert_eq!(CountBadge {}.to_html(), r#"<div data-scope="count-badge"><output data-ref="out"></output></div>"#);
+/// # }
+/// ```
+///
 /// Only the declaring component's bundle fits a part that takes it:
 ///
 /// ```compile_fail,E0308
@@ -3276,7 +3297,8 @@ impl<T: Bind> Bind for Option<T> {
 #[diagnostic::on_unimplemented(
     message = "this argument does not match the handler's JSDoc type {P}",
     label = "the handler's JSDoc says {P}",
-    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type"
+    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type",
+    note = "a link for a `string` that is a reference, as a component's prop is, may need `to as &dyn Href`"
 )]
 pub trait Arg<P> {
     #[doc(hidden)]
@@ -3465,7 +3487,7 @@ pub mod ev {
 
 /// JSDoc types that are not elements or events.
 pub mod ts {
-    /// `string`: `&str`, `String`, a typed route (its URL).
+    /// `string`: `&str`, `String`, a link (its URL): a typed route, a `&dyn Href`.
     pub enum String {}
     /// `FeedUrl<Level>` (from `corten`): the URL of a feed of `Level` rows, a route whose
     /// `#[route(..)]` says `rows = Level`. `Level` is the type of that name in the component's
@@ -4307,6 +4329,12 @@ pub mod __private {
         Ref { scope, name, kind: PhantomData, value: PhantomData }
     }
 
+    /// An exported ref as its owner holds it: the plain `Ref` its declaration says.
+    #[inline]
+    pub const fn own_ref<T, V, W, K>(exported: Ref<T, V, W, K, true>) -> Ref<T, V, W, K> {
+        new_ref(exported.scope, exported.name)
+    }
+
     /// A ref of another component's markup is written with its component: `offer-list/rows`.
     fn qualified(out: &mut String, owner: &'static str, current: Option<&'static str>) {
         // A local ref and its root usually share a string literal. Equal names
@@ -4924,11 +4952,11 @@ pub mod __private {
         }
     }
 
-    impl<R: crate::Route> Arg<ts::String> for R {
+    /// A link as its URL. A reference to a route or to a link of Corten's own is one too; to any other
+    /// [`crate::Href`] (an enum of links, a type parameter) it is not: `to as &dyn Href` is.
+    impl<L: crate::Href> Arg<ts::String> for L {
         fn write_arg(&self, _: &Ctx, out: &mut String) {
-            let mut url = String::new();
-            self.write_href(&mut url, false);
-            json_str(&url, out)
+            json_link(self, out)
         }
     }
 

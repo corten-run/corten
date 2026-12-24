@@ -12,7 +12,8 @@
 //! | `GET /help`, `POST /help` | the menu's link, with plain number inputs showing a precise discount and checking exclusive ends |
 //! | `GET /orders?page=2` | the seller's orders, a page of them: the kit's other components |
 //! | `POST /orders/settings` | the shipping settings: back to the orders, whose toaster says they were saved |
-use corten::{Component, Refusal, form::HintId, i18n::Currency, prelude::*, route::FromUrl};
+//! | `GET /packing`, `POST /packing` | a list the seller puts in order, by dragging or with a button |
+use corten::{Component, Refusal, form::HintId, i18n::Currency, prelude::*};
 use std::time::{Duration, SystemTime};
 
 use corten_ui::{Toast, Toaster};
@@ -83,6 +84,9 @@ pub mod url {
     #[route("/orders/settings", post = settings)]
     pub struct Settings;
 
+    #[route("/packing", get = crate::packing::show, post = crate::packing::reorder)]
+    pub struct Packing;
+
     #[derive(Clone, Copy)]
     #[route(
         "/dialog-draw/{case}", get = crate::dialog_draw::page, patches,
@@ -120,7 +124,8 @@ pub mod url {
 }
 
 /// The app's components: the kit's (`ui::COMPONENTS`) are listed before them, corten-ui's after.
-pub const COMPONENTS: &[Component] = &[Gallery, crate::gallery::Sku, Orders, crate::dialog_draw::HANDLERS];
+pub const COMPONENTS: &[Component] =
+    &[Gallery, crate::gallery::Sku, Orders, crate::packing::Tasks, crate::packing::Said, crate::dialog_draw::HANDLERS];
 
 pub fn app() -> App {
     App::new(url::router())
@@ -250,7 +255,7 @@ async fn home(req: Req, Params(q): Params<url::Home>) -> HtmlResult {
 }
 
 /// The gallery at the view the address names (tab, period, order, sheet), with nothing to report.
-fn at_view<'a>(req: &Req, q: &<url::Home as FromUrl>::Params, none: &'a Errors) -> Gallery<'a> {
+fn at_view<'a>(req: &Req, q: &url::Home, none: &'a Errors) -> Gallery<'a> {
     Gallery {
         tab: q.tab.unwrap_or(MarketTab::Listings),
         period: q.period.unwrap_or(Period::Month),
@@ -356,17 +361,11 @@ async fn sell(req: Req, Form(form): Form<SellForm>) -> HtmlResult {
     req.patch_or(OrderResult { text: &text }, page).await
 }
 
-/// The draft's address a post was sent from (its view: tab, period, order), which a write sends the
-/// browser back to.
-fn here(q: &<url::Home as FromUrl>::Params) -> url::Home {
-    url::Home { tab: q.tab, sale: q.sale, period: q.period, sold: q.sold, sales: q.sales }
-}
-
 /// Answers with a toast as a patch; without JavaScript, sends the browser back to the view of the
 /// draft it was on, whose toaster says it once (`req.redirect_with_notice`).
-async fn save(req: Req, Params(q): Params<url::Home>) -> HtmlResult {
+async fn save(req: Req, Params(here): Params<url::Home>) -> HtmlResult {
     const SAVED: &str = "Draft saved.";
-    req.patch_or(Toast { message: Some(SAVED), failed: false }, || async { req.redirect_with_notice(&here(&q), SAVED) }).await
+    req.patch_or(Toast { message: Some(SAVED), failed: false }, || async { req.redirect_with_notice(&here, SAVED) }).await
 }
 
 /// Refuses to publish the draft (409, the card sold meanwhile) with a failed toast: the toaster
@@ -393,8 +392,7 @@ pub const TAKEN: &str = "Holiday lot";
 /// A name is required, and not the other draft's: refused, the dialog comes back drawn open with
 /// the error, as a patch or in the whole page at the view it was sent from. A taken name is said
 /// for the whole form too (`FormAlert`), as it is about the other draft, not about what was typed.
-async fn rename(req: Req, Params(q): Params<url::Home>, Form(form): Form<RenameForm>) -> HtmlResult {
-    let here = here(&q);
+async fn rename(req: Req, Params(here): Params<url::Home>, Form(form): Form<RenameForm>) -> HtmlResult {
     let name = form.name.trim();
     let f = RenameForm::FIELDS;
     let mut errors = Errors::new();
@@ -407,16 +405,16 @@ async fn rename(req: Req, Params(q): Params<url::Home>, Form(form): Form<RenameF
         return req.redirect_with_notice(&here, format_args!("Renamed to {name}."));
     }
     let dialog = || RenameDialog { here, name, errors: &errors };
-    let page = || async { gallery(&req, Gallery { rename: dialog(), ..at_view(&req, &q, &errors) }) };
+    let page = || async { gallery(&req, Gallery { rename: dialog(), ..at_view(&req, &here, &errors) }) };
     req.invalid(&errors, dialog(), page).await
 }
 
-async fn archive(req: Req, Params(q): Params<url::Home>) -> HtmlResult {
-    menu_action(req, here(&q), "Archived.").await
+async fn archive(req: Req, Params(here): Params<url::Home>) -> HtmlResult {
+    menu_action(req, here, "Archived.").await
 }
 
-async fn watch(req: Req, Params(q): Params<url::Home>) -> HtmlResult {
-    menu_action(req, here(&q), "Watching.").await
+async fn watch(req: Req, Params(here): Params<url::Home>) -> HtmlResult {
+    menu_action(req, here, "Watching.").await
 }
 
 /// A menu item's write: its result as a patch, or back to the view the draft was on.
@@ -446,6 +444,19 @@ async fn settings(req: Req, Form(form): Form<SettingsForm>) -> HtmlResult {
         &url::Orders { page: None, sort: None, payout: None },
         format_args!("Saved: ships from {from} in {days} days on {labels} labels with {note}; shipping emails {emails}."),
     )
+}
+
+/// The packing steps in the layout, with the region that says where a moved one is now.
+pub fn packing_page(req: &Req, order: &crate::packing::Order, said: &str) -> HtmlResult {
+    let t: Msg = req.t();
+    req.page(html! {
+        <Layout req={req} title="Packing | corten-ui" toast={QUIET}>
+            <h1>{t.packing()}</h1>
+            <p>{t.packing_hint()}</p>
+            <div role="status"><crate::packing::Said text={said} /></div>
+            <crate::packing::Tasks t={t} order={order} />
+        </Layout>
+    })
 }
 
 #[derive(Id)]
@@ -538,6 +549,7 @@ fn help_page(req: &Req, ratios: impl Render, result: &str) -> HtmlResult {
             </form>
             {ratios}
             <p role="status"><OrderResult text={result} /></p>
+            <p><a href={url::Packing}>"Put your packing steps in order"</a></p>
             <p><a href={url::Home { tab: None, sale: None, period: None, sold: None, sales: None }}>"Back to the draft"</a></p>
         </Layout>
     })

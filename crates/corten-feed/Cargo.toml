@@ -24,7 +24,7 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
 http-body-util = "0.1"
 
 [lints]
