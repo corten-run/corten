@@ -316,6 +316,28 @@ async fn a_json_body_422_names_the_wrong_top_level_field() {
     );
 }
 
+/// A 5xx a middleware makes of the refusal hides the field with the detail, except under `corten dev`.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_body_refusal_made_a_5xx_does_not_name_its_field() {
+    struct Fails;
+    impl crate::Middleware for Fails {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            let mut res = next.run(req).await;
+            *res.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+            res
+        }
+    }
+
+    let router = App::new(Routes::new()).api(json_fields_api::api).middleware(Fails).router();
+    let req =
+        Request::post("/fields/submit").header("content-type", "application/json").body(Body::from(r#"{"email":7}"#)).unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!body.contains("email") && !body.contains("fields"), "{body}");
+}
+
 #[cfg(feature = "json")]
 #[derive(crate::ToJson)]
 struct JsonBodyErrorShape {
