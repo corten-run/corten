@@ -924,7 +924,11 @@ attribute (`data-tab={tab}`), and an `Option` of it leaves the attribute out whe
 
 A component several pages draw (a filter and sortable table that two screens share) takes where
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
-place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`. A
+place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`, or
+passed on to a handler as its URL; a type parameter (`to: impl Href`) is written the same way, and
+passed on as `to as &dyn Href` (as `to` if it is `Copy`). A form a page's handler holds across an await
+(`req.invalid(&errors, form, page).await`) takes
+`action: &'a (dyn Href + Send + Sync)`, or the handler does not compile as a route's. A
 value that is one of several routes (an app's screens, the links a shared list makes, one per
 column) is an enum whose variants each hold one, `#[derive(Href)] enum Screen<'a> {
 Inventory(url::Inventory), PullSheet(url::PullSheet<'a>) }`, written as `href={screen}`, and the
