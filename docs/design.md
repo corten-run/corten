@@ -16433,6 +16433,13 @@ rules something out.
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
     (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint;
     a route with a `get` and a write (a form's page and its submit) makes its tool of the write.
+    Beside one write or several, `tool(get) = "name"` makes the `get` a tool as well, and
+    `from_route` adds both. This Choice was reopened for it: a REST collection's `GET` and `POST`
+    share a path, so an app wrote its reads again as closures
+    ([#3632 A route with a read and a write cannot offer its read as an MCP tool](https://github.com/corten-run/corten/issues/3632)).
+    The read's tool is the one a `GET`-only route has: the whole query, no body, and `data = T` or
+    `tool_output(get) = T` for its output. `tool_description(get) = ".."` describes it where the
+    route's doc comment describes the write.
     A write's tool is marked `idempotentHint` by the rule `Tools::tool` follows: when its input
     requires a `SubmitKey`, or when the route says `tool(idempotent) = "name"`, a write a repeated
     call leaves as one would. The input is the route's path and query parameters (a
@@ -16456,8 +16463,9 @@ rules something out.
     applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
     tool: a handler for another method that reads its body another way, a path or query
     parameter with a body field's wire name (its serde rename), a handler whose data is not the
-    named output, an `unstaged` route, another method, two writes on one route, and a route
-    generic over a type. A call writes the arguments into the route's URL and body, refusing as
+    named output, an `unstaged` route, another method, `tool` on a route with two writes,
+    `tool(get)` on a route with no `get` or with nothing else, one name for a route's two tools,
+    and a route generic over a type. A call writes the arguments into the route's URL and body, refusing as
     invalid one the input does not have, a missing one and an object where the URL takes text,
     and is sent through the app's own routes, which the router gives an endpoint with a route tool
     as it is made (`Dispatch::bind_route_tools` and `Reentry` in `crates/corten/src/router.rs`): a
@@ -16649,7 +16657,8 @@ rules something out.
     that 401, which names what the endpoint asks in general, not what the refused call lacks;
     requiring `tool(idempotent)` of every write, which marked one that a retry
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
-    needs); letting the route's deadline stage tell the MCP request's connection its deadline,
+    needs); `tool(post) = ".."`, a second way to write `tool = ".."`; letting the route's deadline
+    stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; splicing a
     route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
@@ -16799,7 +16808,9 @@ rules something out.
     loop inserts and of an app with a layer; 2026-12-21, the
     counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
-    `fef01d5a32`.
+    `fef01d5a32`; 2026-12-23, at `366721c008`, `tool(get)`: `collection_routes` and its tests in
+    `crates/corten/src/agent.rs`, and what the build refuses in `crates/corten/tests/handler_message.rs`
+    (`a_read_tool_that_cannot_be_one_says_why`).
 
 96. <a id="choice-patch-address"></a>**A patch never changes the address; the app does, from the part the patch draws.**
     A GET `data-patch` filter whose part is the page at another address puts that address in the

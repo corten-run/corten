@@ -370,6 +370,23 @@ gets its own answer from one handler. A route that says `data = T` takes a `get`
 the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
 the route.
 
+Where a read and a write share a path, as in a REST collection, name the read's tool with
+`tool(get)`:
+
+```rust,ignore
+/// Creates a customer.
+#[route("/customers", get = search, post = create,
+    tool(get) = "customers.search", tool_output(get) = Found, tool_description(get) = "Finds customers.",
+    tool = "customers.create", tool_output = Customer)]
+pub struct Customers {
+    pub tag: Option<String>,
+}
+```
+
+`Tools::from_route::<url::Customers>()` adds both. The read's tool is what a `GET`-only route's
+is, so it takes the whole query and `data = T` can name its output. `tool(get)` also works alone,
+and beside several writes. A route with only a `get` says `tool = "name"`.
+
 The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
 each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
 doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it

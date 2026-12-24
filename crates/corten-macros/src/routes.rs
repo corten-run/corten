@@ -8,7 +8,7 @@
 
 use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
-use crate::tokens::{err, is_punct, q, stream, Error};
+use crate::tokens::{err, is_ident, is_punct, q, stream, Error};
 
 /// The methods a route names a handler for (axum's `routing` functions); `any` is every method,
 /// and the route's only handler.
@@ -45,15 +45,26 @@ struct Routed {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(deadline, compression)`: the stages it goes without.
     without: Option<Without>,
-    /// The MCP tool derived from this route: name, span, and explicit idempotence.
-    tool: Option<(String, Span, bool)>,
-    /// The typed output of the derived tool.
-    tool_output: Option<TokenStream>,
-    /// `tool_description = ".."`: what the derived tool does, as written, for a route whose doc
-    /// comment says something else.
-    tool_description: Option<TokenTree>,
+    /// `tool = ".."`: the MCP tool of its one write, or of its `get` without one.
+    tool: NamedTool,
+    /// `tool(get) = ".."`: the MCP tool of its `get` beside a write.
+    read_tool: NamedTool,
     /// The struct has no fields (`struct Save;`, `struct Save {}`), so no `FromUrl`.
     unit: bool,
+}
+
+/// What a route says of an MCP tool derived from it.
+#[derive(Default)]
+struct NamedTool {
+    /// Its name, and where `tool` is written.
+    name: Option<(String, Span)>,
+    /// `tool(idempotent)`.
+    idempotent: bool,
+    /// `tool_output = T`: its typed output.
+    output: Option<TokenStream>,
+    /// `tool_description = ".."`: what it does, a string literal as written, for a route whose doc
+    /// comment says something else.
+    description: Option<TokenTree>,
 }
 
 /// The stages a route names in `without(..)`, the only four that have a word (docs/router-layers.md):
@@ -143,10 +154,8 @@ struct Serves {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(compression)`: the stages it goes without.
     without: Option<Without>,
-    tool: Option<(String, Span, bool)>,
-    tool_output: Option<TokenStream>,
-    /// `tool_description = ".."`, a string literal.
-    tool_description: Option<TokenTree>,
+    tool: NamedTool,
+    read_tool: NamedTool,
 }
 
 /// What `#[corten::routes(..)]` says: what the handlers share (`state = Db`), the area the
@@ -596,12 +605,15 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     let mut feeds = TokenStream::new();
     feeds.extend(checks);
     for route in &routed {
-        if let Some((tool, at, explicit_idempotent)) = &route.tool {
+        // An impl for each tool the route names, and the calls that add them to an endpoint.
+        let (mut tool_impls, mut adds, mut tool_ty) = (TokenStream::new(), TokenStream::new(), None);
+        for (tool, read) in [(&route.read_tool, true), (&route.tool, false)] {
+            let Some((name, at)) = &tool.name else { continue };
             // The handler the tool calls: the route's one write, or its `get` (validated).
             let Some((method, handler)) = route
                 .handlers
                 .iter()
-                .find(|(method, _)| method.to_string() != "get")
+                .find(|(method, _)| !read && method.to_string() != "get")
                 .or_else(|| route.handlers.iter().find(|(method, _)| method.to_string() == "get"))
             else {
                 continue;
@@ -613,18 +625,18 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     format!("{} has a type parameter, so it cannot be a tool: give its fields concrete types", route.name),
                 );
             };
-            let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
+            let output = tool.output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
             let ty: TokenStream =
                 format!("{module}::{}{}", route.name, route_tool_type_args(args)).parse().expect("route tool type parses");
+            let (which, input) = if read { ("Read", "GetInput") } else { ("Own", "Input") };
+            let which = q(&format!("::corten::agent::__{which}Tool"), &[]);
             let method_name = Ident::new(&method.to_string().to_uppercase(), method.span());
-            let idempotent = Ident::new(if get || *explicit_idempotent { "true" } else { "false" }, *at);
+            let idempotent = Ident::new(if get || tool.idempotent { "true" } else { "false" }, *at);
             // A write beside a `get`: the route's optional query is its page's.
             let beside = !get && route.handlers.iter().any(|(method, _)| method.to_string() == "get");
             let beside = Ident::new(if beside { "true" } else { "false" }, *at);
-            let description = route
-                .tool_description
-                .clone()
-                .unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
+            let description =
+                tool.description.clone().unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
             // A route with no fields has no `FromUrl`, so no parameters.
             let (keys, docs, describe) = if route.unit {
                 (q("&[]", &[]), q("&[]", &[]), TokenStream::new())
@@ -647,7 +659,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             };
             let mut tool_impl = q(
                 "#[automatically_derived]
-                impl ::corten::agent::RouteTool for __A0 {
+                impl ::corten::agent::RouteToolOf<__A13> for __A0 {
                     const __NAME: &'static str = __A1;
                     const __DESCRIPTION: &'static str = __A2;
                     const __INPUT_NAME: &'static str = __A3;
@@ -665,9 +677,9 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 }",
                 &[
                     ty.clone(),
-                    TokenTree::Literal(proc_macro::Literal::string(tool)).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(name)).into(),
                     description.into(),
-                    TokenTree::Literal(proc_macro::Literal::string(&format!("{}Input", route.name))).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(&format!("{}{input}", route.name))).into(),
                     TokenTree::Ident(idempotent).into(),
                     state_ty.clone(),
                     output.clone(),
@@ -677,6 +689,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     describe,
                     body,
                     TokenTree::Ident(beside).into(),
+                    which.clone(),
                 ],
             );
             // A path or query name its body also reads is an error when the crate compiles.
@@ -689,7 +702,21 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     *at,
                 ));
             }
-            feeds.extend(q("::corten::__if_agent! { __A0 }", &[tool_impl]));
+            tool_impls.extend(tool_impl);
+            adds.extend(q(".__add_route_tool::<Self, __A0>()", &[which]));
+            tool_ty = Some(ty);
+        }
+        if let Some(ty) = tool_ty {
+            feeds.extend(q(
+                "::corten::__if_agent! {
+                    __A0
+                    #[automatically_derived]
+                    impl ::corten::agent::RouteTool for __A1 {
+                        fn __add<__T: ::core::marker::Send + 'static>(__t: ::corten::agent::Tools<__T>) -> ::corten::agent::Tools<__T> { __t __A2 }
+                    }
+                }",
+                &[tool_impls, ty, adds],
+            ));
         }
         if let Some(prefetch) = &route.prefetch {
             let Some(args) = &route.args else {
@@ -1391,9 +1418,8 @@ fn scan(
                             patches: None,
                             actions: Vec::new(),
                             without: None,
-                            tool: None,
-                            tool_output: None,
-                            tool_description: None,
+                            tool: NamedTool::default(),
+                            read_tool: NamedTool::default(),
                             unit: false,
                         });
                         start = None;
@@ -1473,8 +1499,7 @@ fn scan(
                         actions: serves.actions,
                         without: serves.without,
                         tool: serves.tool,
-                        tool_output: serves.tool_output,
-                        tool_description: serves.tool_description,
+                        read_tool: serves.read_tool,
                         unit: match tokens.get(i + 2) {
                             Some(TokenTree::Punct(end)) => end.as_char() == ';',
                             Some(TokenTree::Group(body)) => body.delimiter() == Delimiter::Brace && body.stream().is_empty(),
@@ -1617,71 +1642,10 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 }
                 serves.data = Some(stream(data.iter().cloned()));
             }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), TokenTree::Literal(name)]
-                if eq.as_char() == '=' && key.to_string() == "tool" =>
+            [TokenTree::Ident(key), rest @ ..]
+                if matches!(key.to_string().as_str(), "tool" | "tool_output" | "tool_description") =>
             {
-                if serves.tool.is_some() {
-                    return err(key.span(), "tool is named twice");
-                }
-                let text = name.to_string();
-                let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
-                    return err(name.span(), "tool's name is a string: tool = \"items.get\"");
-                };
-                if text.is_empty() {
-                    return err(name.span(), "tool's name is not empty");
-                }
-                serves.tool = Some((text.to_owned(), key.span(), false));
-            }
-            [TokenTree::Ident(key), TokenTree::Group(flags), TokenTree::Punct(eq), TokenTree::Literal(name)]
-                if key.to_string() == "tool" && eq.as_char() == '=' && flags.delimiter() == Delimiter::Parenthesis =>
-            {
-                if serves.tool.is_some() {
-                    return err(key.span(), "tool is named twice");
-                }
-                let inside: Vec<TokenTree> = flags.stream().into_iter().collect();
-                let [TokenTree::Ident(idempotent)] = inside.as_slice() else {
-                    return err(flags.span(), "tool(..) names only idempotent: tool(idempotent) = \"name\"");
-                };
-                if idempotent.to_string() != "idempotent" {
-                    return err(idempotent.span(), "tool(..) names only idempotent: tool(idempotent) = \"name\"");
-                }
-                let text = name.to_string();
-                let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
-                    return err(name.span(), "tool's name is a string: tool(idempotent) = \"items.set\"");
-                };
-                if text.is_empty() {
-                    return err(name.span(), "tool's name is not empty");
-                }
-                serves.tool = Some((text.to_owned(), key.span(), true));
-            }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), output @ ..]
-                if eq.as_char() == '=' && key.to_string() == "tool_output" =>
-            {
-                if serves.tool_output.is_some() {
-                    return err(key.span(), "tool_output is named twice");
-                }
-                if output.is_empty() || !is_path(output) {
-                    return err(output.first().map_or(key.span(), TokenTree::span), "tool_output names the tool's output type: tool_output = AlertSet");
-                }
-                serves.tool_output = Some(stream(output.iter().cloned()));
-            }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), text @ ..]
-                if eq.as_char() == '=' && key.to_string() == "tool_description" =>
-            {
-                if serves.tool_description.is_some() {
-                    return err(key.span(), "tool_description is named twice");
-                }
-                let [TokenTree::Literal(literal)] = text else {
-                    return err(text.first().map_or(key.span(), TokenTree::span), "tool_description is a string: tool_description = \"Sets a price alert.\"");
-                };
-                let written = literal.to_string();
-                if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
-                    return err(literal.span(), "tool_description is a string: tool_description = \"Sets a price alert.\"");
-                }
-                if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
-                    return err(literal.span(), "tool_description is not empty: leave it out and the route's doc comment is the tool's description");
-                }
-                serves.tool_description = Some(text[0].clone());
+                tool_key(&mut serves, key, rest)?;
             }
             // `unstaged`: the route is served outside the app's stages.
             [TokenTree::Ident(key), ..] if key.to_string() == "unstaged" => {
@@ -1846,46 +1810,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             }
         }
     }
-    if let Some((_, at, _)) = &serves.tool {
-        // An unstaged route reads no caller and no body; a tool's call goes through the stages.
-        if serves.unstaged.is_some() {
-            return err(
-                *at,
-                "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
-            );
-        }
-        if let Some((method, _)) = serves
-            .handlers
-            .iter()
-            .find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
-        {
-            return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
-        }
-        let writes: Vec<_> = serves.handlers.iter().filter(|(method, _)| method.to_string() != "get").collect();
-        if writes.len() > 1 {
-            return err(*at, "a route tool calls one handler: give a route with several writes no tool, or split it");
-        }
-        if writes.len() == 1 {
-            if serves.tool_output.is_none() {
-                return err(*at, "a route tool that writes names its output: tool_output = T");
-            }
-        } else if !serves.handlers.iter().any(|(method, _)| method.to_string() == "get") {
-            return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
-        } else if serves.data.is_none() && serves.tool_output.is_none() {
-            return err(*at, "a get route tool names its output: data = T, or tool_output = T");
-        }
-    } else if serves.tool_output.is_some() {
-        return err(
-            serves
-                .tool_output
-                .clone()
-                .and_then(|output| output.into_iter().next())
-                .map_or(Span::call_site(), |token| token.span()),
-            "tool_output belongs to a route with tool = \"name\"",
-        );
-    } else if let Some(description) = &serves.tool_description {
-        return err(description.span(), "tool_description belongs to a route with tool = \"name\"");
-    }
+    check_tools(&serves)?;
     // A screen's data is one answer of its `get`: `req.screen`'s, not a patch the runtime
     // applies nor a feed's rows, so a route says `data` alone of the three.
     if let Some(data) = &serves.data {
@@ -1931,7 +1856,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     if serves.data.is_some() {
         marked.extend(q(", __data", &[]));
     }
-    if serves.tool.is_some() {
+    if serves.tool.name.is_some() || serves.read_tool.name.is_some() {
         marked.extend(q(", __tool", &[]));
     }
     marked.append(&mut keep);
@@ -1941,6 +1866,135 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     let mut cut = Group::new(Delimiter::Bracket, stream([TokenTree::Ident(name.clone()), TokenTree::Group(cut_args)]));
     cut.set_span(attr.span());
     Ok(Some((path.to_string(), lit.span(), serves, cut)))
+}
+
+/// Reads `tool = ".."`, `tool_output = T` or `tool_description = ".."` into the route's own tool,
+/// or, written `tool(get) = ".."`, into its read's. `rest` is what follows `key`.
+fn tool_key(serves: &mut Serves, key: &Ident, rest: &[TokenTree]) -> Result<(), Error> {
+    let mut said = key.to_string();
+    let (words, rest) = match rest {
+        [TokenTree::Group(words), rest @ ..] if words.delimiter() == Delimiter::Parenthesis => (Some(words), rest),
+        _ => (None, rest),
+    };
+    let (mut read, mut idempotent) = (false, false);
+    if let Some(words) = words {
+        let inside: Vec<TokenTree> = words.stream().into_iter().collect();
+        match inside.as_slice() {
+            [word] if is_ident(Some(word), "get") => read = true,
+            [word] if said == "tool" && is_ident(Some(word), "idempotent") => idempotent = true,
+            _ => {
+                let at = inside.last().map_or(words.span(), TokenTree::span);
+                return err(at, match said.as_str() {
+                    "tool" => "tool(..) takes one word: get, for the tool of a get beside a write (always idempotent), or idempotent, for a write that a repeated call leaves as one call would; a write's tool is otherwise tool = \"name\"".to_owned(),
+                    _ => format!("{said}(..) takes only get, for the tool that tool(get) names; the route's own is {said} = .."),
+                });
+            }
+        }
+    }
+    let tool = if read { &mut serves.read_tool } else { &mut serves.tool };
+    if read {
+        said.push_str("(get)");
+    }
+    let value = match rest {
+        [eq, value @ ..] if is_punct(Some(eq), '=') => value,
+        _ => &[],
+    };
+    let at = value.first().map_or(key.span(), TokenTree::span);
+    let twice = match key.to_string().as_str() {
+        "tool" => {
+            let text = if let [TokenTree::Literal(name)] = value { name.to_string() } else { String::new() };
+            let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
+                return err(at, format!("{said}'s name is a string: {said} = \"items.get\""));
+            };
+            if text.is_empty() {
+                return err(at, format!("{said}'s name is not empty"));
+            }
+            tool.idempotent = idempotent;
+            tool.name.replace((text.to_owned(), key.span())).is_some()
+        }
+        "tool_output" => {
+            if !is_path(value) {
+                return err(at, format!("{said} names the tool's output type: {said} = AlertSet"));
+            }
+            tool.output.replace(stream(value.iter().cloned())).is_some()
+        }
+        _ => {
+            let written = if let [TokenTree::Literal(text)] = value { text.to_string() } else { String::new() };
+            if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
+                return err(at, format!("{said} is a string: {said} = \"Sets a price alert.\""));
+            }
+            if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
+                return err(
+                    at,
+                    format!("{said} is not empty: leave it out and the route's doc comment is the tool's description"),
+                );
+            }
+            tool.description.replace(value[0].clone()).is_some()
+        }
+    };
+    if twice {
+        return err(key.span(), format!("{said} is named twice"));
+    }
+    Ok(())
+}
+
+/// Refuses a tool the route's handlers cannot be, and what is said of a tool it does not name.
+fn check_tools(serves: &Serves) -> Result<(), Error> {
+    let get = serves.handlers.iter().any(|(method, _)| method.to_string() == "get");
+    let writes = serves.handlers.len() - usize::from(get);
+    for (tool, read, of) in [(&serves.read_tool, true, "(get)"), (&serves.tool, false, "")] {
+        let Some((_, at)) = &tool.name else {
+            if let Some(output) = &tool.output {
+                let at = output.clone().into_iter().next().map_or(Span::call_site(), |token| token.span());
+                return err(at, format!("tool_output{of} belongs to a route with tool{of} = \"name\""));
+            }
+            if let Some(description) = &tool.description {
+                return err(description.span(), format!("tool_description{of} belongs to a route with tool{of} = \"name\""));
+            }
+            continue;
+        };
+        // An unstaged route reads no caller and no body; a tool's call goes through the stages.
+        if serves.unstaged.is_some() {
+            return err(
+                *at,
+                "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
+            );
+        }
+        if let Some((method, _)) = serves
+            .handlers
+            .iter()
+            .find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
+        {
+            return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
+        }
+        if read && !get {
+            return err(
+                *at,
+                "tool(get) names the tool of the route's get, and this route has no get: a write's tool is tool = \"name\"",
+            );
+        }
+        if read && writes == 0 {
+            return err(*at, "this get has no post, put, patch or delete beside it, so its tool is tool = \"name\": tool(get) is for a get beside a write");
+        }
+        if !read && writes > 1 {
+            return err(*at, "a route tool calls one handler, and this route has several writes: split it. Beside several writes only a get is a tool, tool(get) = \"name\"");
+        }
+        if !read && writes == 1 {
+            if tool.output.is_none() {
+                return err(*at, "a route tool that writes names its output: tool_output = T");
+            }
+        } else if !get {
+            return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
+        } else if serves.data.is_none() && tool.output.is_none() {
+            return err(*at, format!("a get route tool names its output: data = T, or tool_output{of} = T"));
+        }
+    }
+    if let (Some((read, at)), Some((own, _))) = (&serves.read_tool.name, &serves.tool.name) {
+        if read == own {
+            return err(*at, format!("tool(get) and tool are both named \"{own}\": give each tool its own name"));
+        }
+    }
+    Ok(())
 }
 
 /// A handler as `key = ..` names it: a function's path, without type arguments.

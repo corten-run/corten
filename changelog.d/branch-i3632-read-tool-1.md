@@ -1,0 +1,1 @@
+- A route with a `get` and a write can expose both as MCP tools with `tool(get)` and `tool`; `Tools::from_route` adds both ([#3632 A route with a read and a write cannot offer its read as an MCP tool](https://github.com/corten-run/corten/issues/3632)).
