@@ -1576,8 +1576,7 @@ pub mod __private {
 /// Corten's reader, or by serde_json where that reader gives up, which also says why one does not
 /// read: a 415 for another content type, a 400 for JSON that does not parse, and a 422 naming the
 /// field for JSON that does not fit `T` ([`BodyRejection`]). Under [`crate::App::api`], that 422
-/// is a Problem Details document whose `fields` member names the serde path and gives serde's
-/// message without its text position; the 400, 415 and 413 answers do not have `fields`.
+/// is a Problem Details document whose `fields` member names that field's path (`lines[7].qty`).
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
@@ -1731,53 +1730,31 @@ fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, BodyRej
     Ok(value)
 }
 
-/// The field named by a serde data error, when its path and message name one honestly. Serde's
-/// path is the source of the nested part; only its three own field messages supply a missing name.
+/// The path of the field that does not fit and what is wrong with it, or `None` when serde's path
+/// has a part it could not read. serde reports a field that is missing or given twice at the value
+/// that holds it, with the field's name in the message alone, so that name is added to the path.
 #[cfg(feature = "json")]
 fn field(path: &serde_path_to_error::Path, error: &serde_json::Error) -> Option<(String, String)> {
-    use serde_path_to_error::Segment;
-
-    if path.iter().any(|segment| matches!(segment, Segment::Unknown)) {
+    if path.iter().any(|segment| matches!(segment, serde_path_to_error::Segment::Unknown)) {
         return None;
     }
-    let parent = path.iter().next().map(|_| path.to_string());
-    let message = serde_message(error);
-    let name = match parent {
-        Some(parent) => match serde_field_name(&message) {
-            Some(field) if parent != field && !parent.ends_with(&format!(".{field}")) => format!("{parent}.{field}"),
-            _ => parent,
-        },
-        None => serde_field_name(&message)?,
-    };
-    Some((name, message))
-}
-
-/// `serde_json::Error` exposes its position separately, but not its message without it.
-#[cfg(feature = "json")]
-fn serde_message(error: &serde_json::Error) -> String {
     let text = error.to_string();
     let position = format!(" at line {} column {}", error.line(), error.column());
-    text.strip_suffix(&position).unwrap_or(&text).to_owned()
+    let message = text.strip_suffix(&position).unwrap_or(&text);
+    let named = in_message(message);
+    let name = match (path.iter().next(), named) {
+        (Some(_), Some(named)) => format!("{path}.{named}"),
+        (Some(_), None) => path.to_string(),
+        (None, named) => named?.to_owned(),
+    };
+    Some((name, message.to_owned()))
 }
 
-/// The three serde messages that put a client's field name in the error rather than its path.
+/// The field a "missing field" or "duplicate field" message of serde's names.
 #[cfg(feature = "json")]
-fn serde_field_name(message: &str) -> Option<String> {
-    for prefix in ["missing field `", "unknown field `", "duplicate field `"] {
-        let Some(rest) = message.strip_prefix(prefix) else { continue };
-        let (name, suffix) = rest.split_once('`')?;
-        if name.is_empty() {
-            return None;
-        }
-        let valid_suffix = match prefix {
-            "unknown field `" => suffix.starts_with(", expected "),
-            _ => suffix.is_empty(),
-        };
-        if valid_suffix {
-            return Some(name.to_owned());
-        }
-    }
-    None
+fn in_message(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("missing field `").or_else(|| message.strip_prefix("duplicate field `"))?;
+    rest.strip_suffix('`').filter(|name| !name.is_empty() && !name.contains('`'))
 }
 
 #[cold]
@@ -2731,6 +2708,33 @@ mod tests {
             Some("values.odd.key.qty".into())
         );
         assert_eq!(named::<Choice>(r#"{"Move":{"target":"x"}}"#).map(|(name, _)| name), Some("Move.target".into()));
+        assert_eq!(named::<Choice>(r#"{"Move":{}}"#).map(|(name, _)| name), Some("Move.target".into()));
+    }
+
+    /// A field with the name of the value that holds it is named in full.
+    #[test]
+    #[allow(dead_code)]
+    fn a_json_field_named_like_its_parent_keeps_both_names() {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Address {
+            address: String,
+        }
+
+        #[derive(Debug, serde::Deserialize)]
+        struct Input {
+            address: Address,
+        }
+
+        let name = |body: &str| {
+            let mut json = serde_json::Deserializer::from_str(body);
+            let error = serde_path_to_error::deserialize::<_, Input>(&mut json).unwrap_err();
+            field(error.path(), error.inner()).map(|(name, _)| name)
+        };
+        assert_eq!(name(r#"{"address":{}}"#).as_deref(), Some("address.address"));
+        assert_eq!(name(r#"{"address":{"address":"a","address":"b"}}"#).as_deref(), Some("address.address"));
+        assert_eq!(name(r#"{"address":{"address":"a","street":"b"}}"#).as_deref(), Some("address.street"));
+        assert_eq!(name("{}").as_deref(), Some("address"));
     }
 
     #[test]
@@ -2753,11 +2757,13 @@ mod tests {
     }
 
     #[test]
-    fn only_exact_serde_missing_wording_can_supply_a_field_name() {
-        assert_eq!(serde_field_name("missing field `email`"), Some("email".into()));
-        assert_eq!(serde_field_name("unknown field `extra`, expected `value`"), Some("extra".into()));
-        assert_eq!(serde_field_name("duplicate field `email`"), Some("email".into()));
-        assert_eq!(serde_field_name("missing field `secret` from application validation"), None);
+    fn only_serde_s_own_wording_supplies_a_field_name() {
+        assert_eq!(in_message("missing field `email`"), Some("email"));
+        assert_eq!(in_message("duplicate field `email`"), Some("email"));
+        assert_eq!(in_message("unknown field `extra`, expected `value`"), None);
+        assert_eq!(in_message("missing field ``"), None);
+        assert_eq!(in_message("missing field `secret` from application validation"), None);
+        assert_eq!(in_message("missing field `a` or `b`"), None);
     }
 
     #[test]

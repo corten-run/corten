@@ -3688,12 +3688,10 @@ Under the prefix:
    (`Error::new("no item 7").with_status(StatusCode::NOT_FOUND)`); a 5xx message stays in the
    log except under `corten dev`. A failure answered with a JSON body of the handler's own
    passes through, and validation errors are `Errors` as the error, which adds
-   `"fields": {"email": "..."}`. A well-formed JSON body that does not fit its input type is
-   also a 422 with `fields`: its key is serde's path (`lines[7].qty`, for example) and its value
-   is serde's message without the text position. Malformed JSON is 400, a wrong content type is
-   415 and an over-limit body is 413; none has `fields`. An API's own `Api::errors` shape remains
-   unchanged. A route-derived MCP tool uses the Problem Details `detail` as its existing failure
-   message rather than exposing a separate `fields` member.
+   `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
+   with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
+   wrong with it. A body that does not parse (400) has none, nor does an API that answers with its
+   own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless

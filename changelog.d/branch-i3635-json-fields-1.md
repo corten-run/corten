@@ -1,1 +1,1 @@
-- JSON body type errors now name serde's field path in Problem Details `fields` ([#3635 JSON that does not fit its type does not name its field in "fields"](https://github.com/corten-run/corten/issues/3635)).
+- A JSON body that does not fit its type names the field's path (`lines[7].qty`) in the 422's Problem Details `fields` ([#3635 JSON that does not fit its type does not name its field in "fields"](https://github.com/corten-run/corten/issues/3635)).
