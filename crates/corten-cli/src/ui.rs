@@ -3421,7 +3421,8 @@ mod tests {
             let toasts = include_str!("../kit/toasts.css");
             assert!(
                 toasts.contains("background: color-mix(in srgb, var(--destructive) 12%, var(--popover)); color: color-mix(in srgb, var(--destructive) 85%, var(--popover-foreground));")
-                    && toasts.contains("[role=\"status\"] + button:not(:hover) { color: inherit;"),
+                    && toasts.contains("[role=\"status\"] + button { color: inherit; border-color: currentColor; }")
+                    && toasts.contains("[role=\"status\"] + button:hover {\n    color: var(--foreground); border-color: var(--border); background: var(--accent);"),
                 "the failed toast's mix is the one checked here"
             );
             let (ink, popover, fg) =
@@ -3691,6 +3692,60 @@ mod tests {
         }
         selectors.retain(|s| !s.is_empty() && !s.starts_with('@'));
         selectors
+    }
+
+    /// The selectors containing `:hover` that are not under an `@media` asking whether the
+    /// device can hover, with nested rules and media blocks included.
+    fn hover_outside_hover_media(css: &str) -> Vec<String> {
+        let code = code_of(css);
+        let mut media = vec![false];
+        let mut statement = String::new();
+        let mut outside = Vec::new();
+        for c in code.chars() {
+            match c {
+                '{' => {
+                    let header = statement.trim();
+                    if header.contains(":hover") && !*media.last().unwrap() {
+                        outside.push(header.to_string());
+                    }
+                    let compact = header.split_whitespace().collect::<String>();
+                    media.push(*media.last().unwrap() || (compact.starts_with("@media") && compact.contains("(hover:hover)")));
+                    statement.clear();
+                }
+                '}' => {
+                    if media.len() > 1 {
+                        media.pop();
+                    }
+                    statement.clear();
+                }
+                ';' => statement.clear(),
+                c => statement.push(c),
+            }
+        }
+        outside
+    }
+
+    /// Every kit stylesheet keeps hover-only drawing behind the browser's hover capability, even
+    /// when a rule is nested in another at-rule. The small refused examples protect the walker
+    /// from accepting a top-level, unrelated media query or a nested one by accident.
+    #[test]
+    fn kit_hover_rules_only_apply_where_the_device_can_hover() {
+        for (file, css) in KIT.iter().flat_map(|p| p.files.iter()).filter(|(file, _)| file.ends_with(".css")) {
+            assert!(hover_outside_hover_media(css).is_empty(), "{file}: {:?}", hover_outside_hover_media(css));
+        }
+        for css in [
+            ".button:hover { color: red; }",
+            "@media (pointer: coarse) { .button:hover { color: red; } }",
+            "@supports (display: grid) { @media (pointer: fine) { .button:hover { color: red; } } }",
+        ] {
+            assert!(!hover_outside_hover_media(css).is_empty(), "{css} passed");
+        }
+        for css in [
+            "@media (hover: hover) { .button:hover { color: red; } }",
+            "@supports (display: grid) { @media (hover: hover) { .button:hover { color: red; } } }",
+        ] {
+            assert!(hover_outside_hover_media(css).is_empty(), "{css} refused");
+        }
     }
 
     /// Each selector of a look's stylesheet is the look's own (`root` or one of `whole`), or

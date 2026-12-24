@@ -347,6 +347,9 @@ would then win over it, those included.
 
 ## Size
 
+The kit's hover looks apply only where the device can hover, so a tap on a touch screen does not
+leave a control looking hovered.
+
 The kit's CSS goes into `components.css` with the app's own, one cached file, compressed once with
 brotli at level 11 and gzip at level 9. An app that lists every component and the theme's tokens,
 nothing of its own, serves 59,878 bytes, 8,691 with brotli and 9,863 with gzip, what `corten ui add
