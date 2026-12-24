@@ -422,10 +422,12 @@ impl crate::http::IntoResponse for BodyRejection {
             #[cfg(feature = "json")]
             fields,
         } = self;
-        let mut res = crate::cache::unshared(crate::http::IntoResponse::into_response((status, text)));
+        let res = crate::cache::unshared(crate::http::IntoResponse::into_response((status, text)));
         #[cfg(feature = "json")]
         if let Some(fields) = fields {
+            let mut res = res;
             res.extensions_mut().insert(*fields);
+            return res;
         }
         res
     }
