@@ -410,6 +410,7 @@
         "operationId": "item_json",
         "parameters": [
           {
+            "description": "Item id, like item_17.",
             "in": "path",
             "name": "id",
             "required": true,
