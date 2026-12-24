@@ -417,7 +417,7 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
         concat!(
             r#"<div data-scope="exporting-parent"><label data-scope="field"><input data-ref="input" "#,
             r#"data-on='input:field.trim($t) change:shared.run($c/exporting-parent)'></label>"#,
-            r#"<output data-ref="exporting-parent/out" data-ref-value='1' data-key="result"></output>"#,
+            r#"<output data-ref="out" data-ref-value='1' data-key="result"></output>"#,
             r#"<button data-ref="button" data-on='click:exporting_parent.show(@out,$c)'></button></div>"#,
         )
     );
