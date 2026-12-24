@@ -134,7 +134,7 @@ impl Shelf {
     }
 }
 
-fn edit_page<'a>(req: &'a Req, id: Option<usize>, book: &'a Book, errors: &'a Errors) -> impl Document + 'a {
+fn edit_page(req: &Req, id: Option<usize>, book: &Book, errors: &Errors) -> impl Document {
     html! { <Layout req={req} title="A book"><BookForm id={id} book={book} errors={errors} /></Layout> }
 }
 

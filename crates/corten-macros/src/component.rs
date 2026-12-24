@@ -10,7 +10,7 @@ use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, Tok
 
 use crate::{
     style::Css,
-    tokens::{err, is_ident, is_punct, literal, q, stream, Error},
+    tokens::{err, is_ident, is_punct, literal, q, q_at, stream, Error},
 };
 
 /// `css` (the component's own `{name}.css`) or `css = path::Owner` (another component's, from
@@ -219,7 +219,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     check_corten_bindings(body.stream())?;
     let mut fields = TokenStream::new();
     let mut lets = TokenStream::new();
-    let mut elided = false;
+    // A lifetime for each parameter with an elided one.
+    let mut elided: Vec<TokenStream> = Vec::new();
     // `impl Trait` parameters, each a type parameter named after its field, with its bounds.
     let mut impl_params: Vec<(Ident, TokenStream)> = Vec::new();
     // Each parameter's name and type as written, for a view's holes.
@@ -269,7 +270,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         if let Some(span) = marked {
             local.push((field.to_string(), span));
         }
-        let mut ty = name_elided_lifetimes(param[p + 2..].to_vec(), &mut elided);
+        let (mut ty, named) = name_elided_lifetimes(&param[p + 2..], typed.len());
+        elided.extend(named);
         // `children: impl Render` is a type parameter of the struct, as `C: Render` would be.
         let written: Vec<TokenTree> = ty.clone().into_iter().collect();
         if is_ident(written.first(), "impl") {
@@ -280,16 +282,24 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         fields.extend(stream(field_attrs));
         fields.extend(stream(vis.iter().cloned()));
         fields.extend(q("__A0: __A1,", &[TokenTree::Ident(field.clone()).into(), ty]));
-        lets.extend(q(
+        // Located at the parameter, where an error about its lifetime then points.
+        lets.extend(q_at(
+            field.span(),
             "#[allow(unused_variables)] let __A0 = (&::corten::view::__private::Param(&self.__A0)).__param();",
             &[TokenTree::Ident(field.clone()).into()],
         ));
     }
 
-    if elided {
-        // `title: &str` needs a named lifetime in a struct field; every elided one gets the same.
+    if !elided.is_empty() {
+        // `title: &str` needs a named lifetime in a struct field. As in a function's signature, two
+        // parameters have two, so what is given to one says nothing about the other.
         let mut named = vec![TokenTree::Punct(Punct::new('<', Spacing::Alone))];
-        named.extend(lifetime());
+        for (i, lifetime) in elided.into_iter().enumerate() {
+            if i > 0 {
+                named.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
+            }
+            named.extend(lifetime);
+        }
         if generics.len() > 2 {
             named.push(TokenTree::Punct(Punct::new(',', Spacing::Alone)));
             named.extend(generics[1..].iter().cloned());
@@ -907,32 +917,54 @@ fn mark_root(body: &Group, scope: &str) -> Result<Group, Error> {
     Ok(copy)
 }
 
-fn lifetime() -> [TokenTree; 2] {
-    [TokenTree::Punct(Punct::new('\'', Spacing::Joint)), TokenTree::Ident(Ident::new("__corten", Span::call_site()))]
+/// The lifetime of a component's parameter number `param`, `'__corten2`, located at `at`.
+fn lifetime(param: usize, at: Span) -> TokenStream {
+    q_at(at, &format!("'__corten{param}"), &[])
 }
 
-/// `&T` becomes `&'__corten T` and `'_` becomes `'__corten`, except inside `Fn(..)` sugar, where
-/// elision means something else.
-fn name_elided_lifetimes(tokens: Vec<TokenTree>, elided: &mut bool) -> TokenStream {
+/// In the type of parameter number `param`, `&T` becomes `&'__corten2 T` and `'_` becomes
+/// `'__corten2`, except in the arguments of `Fn(..)` sugar and in a `fn(..)` pointer, where elision
+/// means something else. Gives the lifetime too when it named one, located at the first.
+fn name_elided_lifetimes(tokens: &[TokenTree], param: usize) -> (TokenStream, Option<TokenStream>) {
     let mut out: Vec<TokenTree> = Vec::new();
+    let mut named = None;
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
             TokenTree::Punct(p) if p.as_char() == '&' => {
                 out.push(tokens[i].clone());
                 if !is_punct(tokens.get(i + 1), '\'') {
-                    out.extend(lifetime());
-                    *elided = true;
+                    let lifetime = lifetime(param, p.span());
+                    out.extend(lifetime.clone());
+                    named.get_or_insert(lifetime);
                 }
             }
             TokenTree::Punct(p) if p.as_char() == '\'' && is_ident(tokens.get(i + 1), "_") => {
-                out.extend(lifetime());
-                *elided = true;
+                let lifetime = lifetime(param, tokens[i + 1].span());
+                out.extend(lifetime.clone());
+                named.get_or_insert(lifetime);
                 i += 1;
+            }
+            TokenTree::Ident(id) if id.to_string() == "fn" => {
+                // The pointer's own lifetimes, as Rust reads them: `fn(&Row) -> &str` takes any row
+                // and gives what it borrows from it. With no borrowed argument (`fn() -> &str`) the
+                // result borrows what the parameter does.
+                if name_elided_lifetimes(&tokens[i + 1..i + 2], param).1.is_some() {
+                    let end = pointer_end(tokens, i + 2);
+                    out.extend(tokens[i..end].iter().cloned());
+                    i = end;
+                    continue;
+                }
+                out.push(tokens[i].clone());
             }
             TokenTree::Group(g) => {
                 let after_fn = matches!(out.last(), Some(TokenTree::Ident(id)) if matches!(id.to_string().as_str(), "Fn" | "FnMut" | "FnOnce"));
-                let inner = if after_fn { g.stream() } else { name_elided_lifetimes(g.stream().into_iter().collect(), elided) };
+                let mut inner = g.stream();
+                if !after_fn {
+                    let (types, first) = name_elided_lifetimes(&inner.into_iter().collect::<Vec<_>>(), param);
+                    inner = types;
+                    named = named.or(first);
+                }
                 let mut copy = Group::new(g.delimiter(), inner);
                 copy.set_span(g.span());
                 out.push(TokenTree::Group(copy));
@@ -941,7 +973,29 @@ fn name_elided_lifetimes(tokens: Vec<TokenTree>, elided: &mut bool) -> TokenStre
         }
         i += 1;
     }
-    stream(out)
+    (stream(out), named)
+}
+
+/// Where a `fn(..)` pointer whose arguments end before `at` ends: there, or after its `-> T`.
+fn pointer_end(tokens: &[TokenTree], at: usize) -> usize {
+    if !(is_punct(tokens.get(at), '-') && is_punct(tokens.get(at + 1), '>')) {
+        return at;
+    }
+    let mut depth = 0;
+    for (i, token) in tokens.iter().enumerate().skip(at + 2) {
+        match token {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_punct(tokens.get(i - 1), '-') => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+            }
+            TokenTree::Punct(p) if p.as_char() == ',' && depth == 0 => return i,
+            _ => {}
+        }
+    }
+    tokens.len()
 }
 
 /// Splits tokens at top-level `sep`; `<..>` nests (`->` does not close it).

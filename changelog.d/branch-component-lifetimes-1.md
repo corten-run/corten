@@ -1,0 +1,1 @@
+- **Breaking:** a `#[component]` has a lifetime for each parameter with an elided one, not one for all, so a function can give a component two borrowed arguments without naming a lifetime. A type written with one for several, `Label<'a>` for `fn Label(text: &str, title: &str)`, is `Label<'a, 'a>` ([PRLINK](PRURL)).

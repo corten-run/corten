@@ -844,6 +844,28 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// Elided lifetimes are a function's: each parameter that has one gets a lifetime of its own, so a
+/// function can give a component two of its arguments. The struct has them in the parameters'
+/// order, `Line<'_, '_>` here:
+///
+/// ```edition2024
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Line(name: &str, note: &str) -> impl Render {
+///     html! { <p title={note}>{name}</p> }
+/// }
+/// fn line(name: &str, note: &str) -> impl Render {
+///     html! { <Line name={name} note={note} /> }
+/// }
+/// fn first<'n, 't>(line: &Line<'n, 't>) -> &'n str {
+///     line.name
+/// }
+///
+/// assert_eq!(line("Pikachu", "Sold").to_html(), r#"<p title="Sold">Pikachu</p>"#);
+/// assert_eq!(first(&Line { name: "Pikachu", note: "Sold" }), "Pikachu");
+/// ```
+///
 /// A single tag is a view holding its props and construction scope. Borrow it as a view
 /// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
 /// `&view.props` when you explicitly want the fields rather than the view.
