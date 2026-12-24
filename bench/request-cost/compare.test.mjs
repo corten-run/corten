@@ -1248,7 +1248,7 @@ test("every idle feed window requires the parked FIN and one release per connect
     assert.ok(figure(JSON.stringify(run), expect[file]));
     const last = (run.windows ?? [run]).at(-1);
     const proof = last.feedClose;
-    assert.equal(proof.sequence, "idle-feed-fin/v1");
+    assert.equal(proof.sequence, "idle-feed-fin/v2");
     for (const wrong of [undefined, { ...proof, case: "close-own" }, { ...proof, port: 80 },
       { ...proof, sequence: "held-fin/v1" }, { ...proof, connections: 1239 }, { ...proof, requestBytes: 0 },
       { ...proof, released: undefined }, { ...proof, released: { warm: 239, counted: 1001 } },
