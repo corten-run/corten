@@ -1186,6 +1186,16 @@ probe refuses to start when jemalloc is not the allocator in use. With the 64 Ki
 earlier images the nine cases measured then counted up to 22 instructions fewer (`get` 18,972 against 18,987,
 `unstaged` 12,838 against 12,860, `page-browser` the same).
 
+`json-value` alone is counted with a larger thread cache for small blocks
+(`tcache_nslots_small_min:1024,tcache_nslots_small_max:1024`). By default jemalloc keeps at most
+about two slabs' worth of a size, and one of this case's requests takes more, so each request sent
+some back to the arena and fetched them again. What that cost followed how many blocks the program
+had left in those slabs at startup: with 0 to 32 more routes in the app, one build read from 406,736
+to 418,925 instructions a request, in steps, and now reads from 368,840 to 369,088
+([#3683 Request Cost's json-value count steps by 1% to 3% with the number of routes the app registers, so a change that adds no work can fail it](https://github.com/corten-run/corten/issues/3683)).
+So the figure leaves out that traffic with the arena, which an app's allocator does have. The
+allocations are counted as before. Do not compare it with a count of `json-value` taken before this.
+
 ## What a count is not
 
 1. Not a property of Corten alone. The count is of this probe's binary, run one way. Beside

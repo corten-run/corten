@@ -499,6 +499,22 @@ test("only counted reset probes disable page decay", { skip }, async (t) => {
   }
 });
 
+test("json-value is counted with a thread cache that holds a request's small blocks", { skip }, async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "json-value-answer-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const normal = "background_thread:false,tcache_max:524288";
+  for (const [name, options, expected] of /** @type {[string, string[], string][]} */ ([
+    ["json-value", ["--reps", "1"], normal + ",tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
+    ["json-value", ["--allocations"], normal + ",tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
+    ["json-value", ["--answers", out], normal],
+    ["post", ["--reps", "1"], normal],
+  ])) {
+    const run = await running("count.mjs", ["--cases", name, ...options]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.mallocConf, expected, `${name} ${options[0]}`);
+  }
+});
+
 test("a gated body-reset dump disables page decay without inheriting the byte hook", { skip }, async () => {
   for (const options of [["--reps", "1"], ["--allocations"]]) {
     const run = await running("count.mjs", ["--cases", "body-reset-own", "--json", ...options], {
