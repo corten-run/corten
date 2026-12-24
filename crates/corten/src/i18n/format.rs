@@ -1342,6 +1342,7 @@ fn write_time(data: &'static __private::LocaleData, style: TimeStyle, time: Time
     write_fields(data, &fields[..end], 1970, 1, 1, 4, time.hour(), time.minute(), time.second(), 0, out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_fields(
     data: &'static __private::LocaleData,
     fields: &[__private::Field],
