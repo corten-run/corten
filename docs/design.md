@@ -16962,7 +16962,8 @@ rules something out.
     A popover's button is given the platform's own `popovertarget`, which every browser with
     popovers has, when a pointer comes over it or it is clicked. Toggling the popover from the
     click instead would open again the popover that the same press had just dismissed. The popover
-    gets the `command` event too, and refusing it prevents the click.
+    gets the `command` event too, and refusing it prevents the click. A button that stops naming
+    that command or that popover loses the `popovertarget` again.
 
     Not chosen: the code in the runtime itself, which every page would load for browsers that are
     leaving; and saying in the guide which browsers the pattern needs, which leaves each app to

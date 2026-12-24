@@ -35,9 +35,12 @@ const DIALOG = new Map(Object.entries({
   },
 }));
 
+/** The buttons this module made a popover's own, so that it takes back only what it gave. @type {WeakSet<Element>} */
+const bound = new WeakSet();
+
 /** @param {Event} event */
 function invoke(event) {
-  const button = event.composedPath().find((el) => el instanceof HTMLButtonElement && el.hasAttribute("commandfor"));
+  const button = event.composedPath().find((el) => el instanceof HTMLButtonElement && (el.hasAttribute("commandfor") || bound.has(el)));
   if (!(button instanceof HTMLButtonElement)) return;
   const target = /** @type {Document | ShadowRoot} */ (button.getRootNode()).getElementById?.(button.getAttribute("commandfor") ?? "");
   const written = button.getAttribute("command") ?? "";
@@ -52,12 +55,14 @@ function invoke(event) {
   // popovers has. So a press on it does not first dismiss the popover it is about to toggle, as
   // any other press outside does, and the browser runs it, by its own rules, after the click: a
   // refused command refuses the click.
-  if (action) {
-    if (!target?.popover) return;
+  if (action && target?.popover) {
+    bound.add(button);
     Object.assign(button, { popoverTargetElement: target, popoverTargetAction: action });
     if (event.type === "click" && runs() && !asked(target)) event.preventDefault();
     return;
   }
+  // One that names no popover any more must not go on opening the last.
+  if (bound.delete(button)) button.popoverTargetElement = null;
   const run = DIALOG.get(command);
   if (event.type !== "click" || !target || !(own || (run && target instanceof HTMLDialogElement))) return;
   // After every listener has had the click, one that stopped it included, as the browser runs a

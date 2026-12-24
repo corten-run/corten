@@ -134,17 +134,44 @@ export async function commandFallback(browser) {
       }));
     }
     check("a popover's button becomes the platform's own before it is pressed", popovers.join() === "cmd-popover show,cmd-popover hide,cmd-popover toggle", popovers.join());
-    // Without `commandfor` the browser runs the `popovertarget` it was given: what an old one does.
+    // A button with that `popovertarget` and no `commandfor` is what an old browser runs.
     const shown = [];
     for (const id of ["show-popover", "hide-popover", "toggle-popover", "toggle-popover", "unknown"]) {
       const button = page.locator(`#cmd-${id}`);
       await button.dispatchEvent("pointerover");
-      await button.evaluate((el) => el.removeAttribute("commandfor"));
-      await driverStep(`command fallback: press ${id}`, button.press("Enter"), 5000);
+      await button.evaluate((el) => {
+        const { popoverTargetElement, popoverTargetAction } = /** @type {HTMLButtonElement} */ (el);
+        document.querySelector("#cmd-as-old")?.remove();
+        el.after(Object.assign(document.createElement("button"), { id: "cmd-as-old", type: "button", textContent: "old", popoverTargetElement, popoverTargetAction }));
+      });
+      await driverStep(`command fallback: press ${id} as an old browser has it`, page.locator("#cmd-as-old").press("Enter"), 5000);
       shown.push(await page.evaluate(() => document.querySelector("#cmd-popover")?.matches(":popover-open")));
     }
     check("and pressing it shows, hides and toggles the popover, and an unknown command does nothing", shown.join() === "true,false,true,false,false", shown.join());
-    await page.evaluate(() => document.querySelector("#cmd-toggle-popover")?.setAttribute("commandfor", "cmd-popover"));
+    const left = await page.locator("#cmd-toggle-popover").evaluate((el) => {
+      const button = /** @type {HTMLButtonElement} */ (el);
+      const now = () => {
+        button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, composed: true }));
+        return button.popoverTargetElement?.id ?? "none";
+      };
+      const seen = [now()];
+      for (const [name, value] of [["commandfor", "cmd-nowhere"], ["command", "constructor"], ["command", "show-modal"]]) {
+        const was = button.getAttribute(name) ?? "";
+        button.setAttribute(name, value);
+        seen.push(now());
+        button.setAttribute(name, was);
+        seen.push(now());
+      }
+      button.removeAttribute("commandfor");
+      seen.push(now());
+      button.setAttribute("commandfor", "cmd-popover");
+      return seen.join();
+    });
+    check(
+      "a button that stops naming a popover's command stops opening that popover",
+      left === "cmd-popover,none,cmd-popover,none,cmd-popover,none,cmd-popover,none",
+      left,
+    );
     const sent = await page.evaluate(() => {
       const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
       const button = /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-toggle-popover"));
