@@ -18,9 +18,10 @@
 //! 3. `compression`: the answer is never coded and sends no `Vary: accept-encoding`. In an API the
 //!    request's `Accept-Encoding` is not read; outside one it is still read to decide whether to
 //!    tag a page's answer, as it is for a route that keeps the stage.
-//! 4. `allowed_origins`: the API's allowed origins are not read for this route, so it answers no
-//!    preflight, sends no `Access-Control-Allow-Origin`, and refuses a write from one of them as
-//!    it refuses any other site's. In an API's module only.
+//! 4. `allowed_origins`: the API's allowed origins are not read for this route, so Corten answers
+//!    no preflight for it (the `OPTIONS` gets the route's `405`, or runs its `any` or `options`
+//!    handler), adds no `Access-Control-Allow-Origin`, and refuses a write from one of them as it
+//!    refuses any other site's. In an API's module only.
 //!
 //! The rest of the stages (the middleware, the security headers, the cache rule) have no word:
 //! a route that went without them measured no saving, so every route that names words keeps
@@ -646,23 +647,104 @@ impl<const DEADLINE: bool, const ERROR_PAGES: bool> AllRead<DEADLINE, ERROR_PAGE
 
 /// Used by `#[corten::routes]`: a handler that may read a body only where its route keeps the
 /// deadline that ends the read. Without it (`DEADLINE`) its last argument is read from the
-/// request's head (`T` of [`crate::answer::Signature`], whose first element says how its last
-/// argument is read), an app's own extractor too, whatever that implements. Not a public API.
+/// request's head, an app's own extractor too, whatever that implements. It is asked of the routes'
+/// state and the `T` of [`crate::answer::Signature`], whose first element says how the handler's
+/// last argument is read, as a tuple: an app can implement a trait for no tuple unless one of the
+/// trait's own parameters is a type of the app's, as its state would be. Not a public API.
 #[doc(hidden)]
 pub trait ReadsNoBody<const DEADLINE: bool> {}
-impl<T> ReadsNoBody<false> for T {}
-impl ReadsNoBody<true> for ((),) {}
+impl<S, T> ReadsNoBody<false> for (S, T) {}
+impl<S> ReadsNoBody<true> for (S, ((),)) {}
 
-/// Used by `#[corten::routes]`: how a handler's last argument is read, when it is read from the
-/// request's head alone. Not a public API.
+/// Used by `#[corten::routes]`: how a handler's last argument `T` is read, when it is read from the
+/// request's head alone: as a [`FromRequestParts`](crate::extract::FromRequestParts), which is
+/// never given the body. Not a public API, and sealed, so an app cannot say it of a marker of its
+/// own:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{extract::FromRequest, http::StatusCode};
+///
+/// struct Lines(usize);
+/// struct Mine;
+///
+/// impl corten::stage::WithoutDeadline for Lines {}
+/// impl corten::stage::FromTheHead<(), Lines> for Mine {}
+///
+/// impl FromRequest<(), Mine> for Lines {
+///     type Rejection = StatusCode;
+///
+///     async fn from_request(req: corten::http::Request, state: &()) -> std::result::Result<Self, StatusCode> {
+///         let body = <String as FromRequest<()>>::from_request(req, state).await;
+///         body.map(|body| Lines(body.lines().count())).map_err(|_| StatusCode::BAD_REQUEST)
+///     }
+/// }
+///
+/// #[corten::routes(api = ApiRoot)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", post = add, without(deadline))]
+///     pub struct Figure;
+/// }
+///
+/// async fn add(_: Lines) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = App::new(Routes::new()).api(api::api).router(); }
+/// ```
+///
+/// Nor does an extractor pass for one by taking Corten's marker from a reader that has it: `Lines`
+/// is not a `FromRequestParts`, whatever its marker.
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{extract::FromRequest, http::{HeaderMap, StatusCode}};
+///
+/// struct Lines(usize);
+///
+/// impl corten::stage::WithoutDeadline for Lines {}
+///
+/// impl<M> FromRequest<(), M> for Lines
+/// where
+///     HeaderMap: FromRequest<(), M>,
+/// {
+///     type Rejection = StatusCode;
+///
+///     async fn from_request(req: corten::http::Request, state: &()) -> std::result::Result<Self, StatusCode> {
+///         let body = <String as FromRequest<()>>::from_request(req, state).await;
+///         body.map(|body| Lines(body.lines().count())).map_err(|_| StatusCode::BAD_REQUEST)
+///     }
+/// }
+///
+/// #[corten::routes(api = ApiRoot)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", post = add, without(deadline))]
+///     pub struct Figure;
+/// }
+///
+/// async fn add(_: Lines) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = App::new(Routes::new()).api(api::api).router(); }
+/// ```
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "a route that says `without(deadline)` reads no body, since nothing would end the read, and this handler's last argument reads the whole request",
     label = "this handler",
     note = "take the request's head alone (Params, Method, Uri, HeaderMap, ..), or leave deadline out of without(..): a body is read under the route's deadline and body limit"
 )]
-pub trait FromTheHead {}
-impl FromTheHead for crate::handler::private::ViaParts {}
+pub trait FromTheHead<S, T>: head::Sealed {}
+impl<S, T: crate::extract::FromRequestParts<S>> FromTheHead<S, T> for crate::handler::private::ViaParts {}
+
+mod head {
+    pub trait Sealed {}
+    impl Sealed for crate::handler::private::ViaParts {}
+}
 
 // The table in docs/router-layers.md (Readers): what a route that takes each of Corten's readers
 // keeps, of the stages a word can take away. `crate::tests::words` lists every reader against it.

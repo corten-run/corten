@@ -5429,8 +5429,9 @@ impl PlannedWrite {
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
-    /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
-    /// headers and settled private. The request and its unread body are dropped there too.
+    /// origins, or a route that goes without them (`Layer::secure`), the 403 as the API shapes its
+    /// failures, with the policy's headers and settled private. The request and its unread body
+    /// are dropped there too.
     pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
@@ -5448,8 +5449,8 @@ impl PlannedWrite {
     /// the same-origin check reads.
     /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
     /// `Authorization`, and no stage before or after this handler shape answers differently for them:
-    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
-    /// answer carries no `Cache` mark, so
+    /// with no CORS origins, or on a route that goes without them, the same-origin check does not
+    /// read them, a buffered `Json<T>` or text answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.

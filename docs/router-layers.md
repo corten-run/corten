@@ -229,10 +229,11 @@ row fails `cargo test`.
    reads only.
 2. A body is read under a deadline and a limit: the `deadline` rows of the reader table. The
    limit is the scope's and has no word. Where a route names `deadline`, the macro also requires
-   each handler's last argument to be read from the request's head (`stage::FromTheHead`), so an
-   app's own extractor that is given the whole request is refused there whatever word trait the
-   app implements for it: that this one stage ends every read of a body is the compiler's to
-   hold, not the documented obligation's.
+   each handler's last argument to be read from the request's head, as a `FromRequestParts`,
+   which is never given the body (`stage::FromTheHead`, sealed), so an app's own extractor that
+   is given the whole request is refused there whatever trait or marker the app implements for
+   it: that this one stage ends every read of a body is the compiler's to hold, not the
+   documented obligation's.
 3. A reader's context comes from the stage that makes it: the `Signal`, `Nonce`, `Req`,
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
@@ -1508,8 +1509,8 @@ Smallest first, each pull request reviewable and readable alone.
    instructions there, read over the +0.5% budget (`close` +310, `connect-tunnel` +259,
    `post-long-method-byte` +289, `empty-leading-lines` +66). Read again in six alternated rounds
    of three windows a build, their medians were 18,067.5 to 18,021, 17,891 to 17,888.5, 42,138 to
-   42,144.5 and 12,443 to 12,437, so none of the four rises. The second reading explains the
-   first and does not replace it: the hosted count decides.
+   42,144.5 and 12,443 to 12,437: the largest rise is 6.5 (0.015%), `post-long-method-byte`'s. The
+   second reading explains the first and does not replace it: the hosted count decides.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for

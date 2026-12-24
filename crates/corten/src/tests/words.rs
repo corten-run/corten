@@ -179,6 +179,14 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "its OPTIONS is the route's own 405");
     let (status, headers, _) = words_call(&router, "OPTIONS", "/api/near", &preflight).await;
     assert!(status.is_success() && headers.contains_key("access-control-allow-origin"), "{status}: {headers:?}");
+    // A route that takes `OPTIONS` runs its handler, and Corten adds no origin to the answer.
+    let router = words_write_app().router();
+    for path in ["/api/any", "/api/options"] {
+        let ran = WORDS_WRITTEN.get();
+        let (status, headers, body) = words_send(&router, "OPTIONS", path, &preflight, "").await;
+        assert_eq!((status, body.as_str(), WORDS_WRITTEN.get() - ran), (StatusCode::OK, "ok", 1), "{path}");
+        assert!(!headers.contains_key("access-control-allow-origin"), "{path}: {headers:?}");
+    }
 }
 
 #[tokio::test]
@@ -719,6 +727,12 @@ mod words_writes {
 
     #[route("/api/least", post = words_write, without(deadline, compression, allowed_origins))]
     pub struct Least;
+
+    #[route("/api/any", any = words_write, without(allowed_origins))]
+    pub struct Any;
+
+    #[route("/api/options", options = words_write, without(allowed_origins))]
+    pub struct Options;
 }
 
 /// The app's own writes, one with a named post.
@@ -827,10 +841,10 @@ async fn a_cross_site_write_to_a_named_stack_is_refused_with_its_scope_s_full_li
     // Each with the names its words take out of `Vary`.
     for (kept, named, body, lines, gone) in [
         ("/api/kept", "/api/uncoded", "note", api, &["accept-encoding"][..]),
-        ("/api/kept", "/api/own", "note", api, &["origin"]),
-        ("/api/kept", "/api/both", "note", api, &["accept-encoding", "origin"]),
+        ("/api/kept", "/api/own", "note", api, &[]),
+        ("/api/kept", "/api/both", "note", api, &["accept-encoding"]),
         ("/api/kept", "/api/unbounded", "", api, &[]),
-        ("/api/kept", "/api/least", "", api, &["accept-encoding", "origin"]),
+        ("/api/kept", "/api/least", "", api, &["accept-encoding"]),
         ("/note", "/note-plain", "note", app, &[]),
         ("/note", "/note-plain?do=gone", "", app, &[]),
         ("/note", "/note-least", "", app, &["accept-encoding"]),
@@ -844,6 +858,9 @@ async fn a_cross_site_write_to_a_named_stack_is_refused_with_its_scope_s_full_li
             assert_eq!(status, StatusCode::FORBIDDEN, "{at}: {answer}");
             let (_, mut full, expected) = words_send(&router, "POST", kept, site, body).await;
             let (vary, mut full_vary) = (varies(&mut headers), varies(&mut full));
+            for name in gone {
+                assert!(full_vary.iter().any(|each| each == name), "{at}: {kept} names no {name} to take out");
+            }
             full_vary.retain(|name| !gone.contains(&name.as_str()));
             assert_eq!(vary, full_vary, "{at}: what Vary names");
             assert_eq!((&headers, &answer), (&full, &expected), "{at}: the lines a route naming no word sends");

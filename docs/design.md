@@ -2784,8 +2784,9 @@ rules something out.
     request, page, nonce, client-IP, client-zone,
     upgrade or live context, cannot answer a document, feed, relay or switch, and is refused when
     middleware would run without a deadline. Outside an API it also omits `error_pages`. A route
-    without `allowed_origins` is allowed only where an API has origins to omit; it sends no CORS
-    header, answers no preflight and refuses a write from one of them, since they no longer widen
+    without `allowed_origins` is allowed only where an API has origins to omit; Corten adds no CORS
+    header to its answers, leaves a preflight to the route (its 405, or its `any` or `options`
+    handler) and refuses a write from one of them, since they no longer widen
     its same-origin check. A route without `compression` never codes its answer and
     does not send `Vary: accept-encoding`. These rules and the reader and answer tables live in
     [Router layers](router-layers.md); the implementation is in `App::build_router`, `Stack`,
@@ -3426,9 +3427,11 @@ rules something out.
     exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
     reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
     rather than drop the line unseen); measured (a write that names words, `bench/request-cost`
-    at `90e7ad2517` against `18247eb5ea`: `words-write`, a text `POST` without `allowed_origins`,
+    at `90e7ad2517` against `18247eb5ea`, the median of three windows of 1,000 requests a case:
+    `words-write`, a text `POST` without `allowed_origins`,
     16,686 to 9,866 instructions a request and 10 allocations to 5, `post` 9,865 to 9,864, and
-    the reading of the four cases that missed the budget and did not rise when read again, in
+    four cases over the budget by up to 1.719%, which rose by at most 6.5 instructions (0.015%)
+    when read again in six rounds of three windows a build, in
     [Router layers](router-layers.md#the-order-it-is-built-in), step 6); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,

@@ -2497,9 +2497,11 @@ it alone measured fewer cycles a request than the same route keeping it
    In an API the offer is not read; outside one it is still read to decide whether to tag a
    page's answer, as for a route that keeps the stage (below).
 4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
-   route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
-   the route's 405), so only a page of the app's own origin, or a client that is not a browser,
-   reads it. A write from one of those origins is refused `403`, as any other site's is. Such a
+   route: Corten sends no `Access-Control-Allow-Origin` for it and answers no preflight, so only a
+   page of the app's own origin, or a client that is not a browser, reads it. A preflight's
+   `OPTIONS` gets the route's 405, or on a route with an `any` or `options` handler runs that
+   handler, whose answer Corten adds no `Access-Control-Allow-Origin` to either. A write from one
+   of those origins is refused `403`, as any other site's is. Such a
    route can take the API's planned read or planned write
    ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
    otherwise gives none of its routes.

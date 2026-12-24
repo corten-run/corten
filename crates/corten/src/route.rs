@@ -5332,7 +5332,7 @@ pub mod __private {
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
-        T: crate::stage::ReadsNoBody<DEADLINE>,
+        (S, T): crate::stage::ReadsNoBody<DEADLINE>,
     {
         assert!(
             !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),
@@ -5997,6 +5997,11 @@ pub mod __private {
                 fn into_handler(self) -> F {
                     self
                 }
+            }
+
+            impl<S, M: crate::stage::FromTheHead<S, $last>, $($ty,)* $last> crate::stage::ReadsNoBody<true>
+                for (S, (M, $($ty,)* $last,))
+            {
             }
         };
     }
