@@ -1103,7 +1103,15 @@ With a database, set the pool's wait for a connection well under the app's deadl
 (`App::deadline`): sqlx's `acquire_timeout` and Corten's deadline are both 30 seconds by default,
 so with the database down every page that reads it waits the whole deadline and the visitor learns
 nothing sooner. `PgPoolOptions::new().acquire_timeout(Duration::from_secs(5))` fails those pages
-in 5 seconds. The readiness check needs no timeout of its own.
+in 5 seconds. The readiness check needs no timeout of its own:
+
+```rust,ignore
+let pool = db.clone();
+app.ready(move || {
+    let pool = pool.clone();
+    async move { sqlx::query("SELECT 1").execute(&pool).await.is_ok() }
+})
+```
 
 ## Data
 
@@ -1221,7 +1229,9 @@ What it sends is what the app's own pages send, typed the same way:
    value its type's (`5` for a `u32`, `Condition::Mint`, text for a `String` or an `Entry`). A
    value the type cannot hold goes through the name made untyped: a word the form refuses
    (`.field(f.condition.untyped(), "mint")`), the blank an empty number input sends. A form with
-   nothing filled is `.post(&route)` alone. A `GET` has no fields; its query is the route's, and a
+   nothing filled is `.post(&route)` alone. A list is one `.field` for each item
+   (`.field(f.pick, 0).field(f.pick, 2)`), and the value of a `#[fields(map)]` key is text
+   (`.field(f.counts.at(&sku), "3")`). A `GET` has no fields; its query is the route's, and a
    GET form's checkbox (`?mine=on`, where a link writes `true`) is a `Local`.
 3. A request asks for HTML as a browser's page load does. `.mode(Mode::Action)` asks as the
    runtime's `data-patch` submit does, `Mode::Navigation` as its link, `Mode::Data` as a client
@@ -2757,6 +2767,9 @@ but an unstaged one):
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
 
+By the second row, a page asked for with a cookie of the app's is `private`, so give a cookie that few
+pages read the path those pages are at ([a cart's count](views.md#the-document)).
+
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
 plain `private`, or `no-store`), so a CDN that obeys them does not keep one visitor's answer for
@@ -3749,8 +3762,13 @@ Under the prefix:
    passes through, and validation errors are `Errors` as the error, which adds
    `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
    with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
-   wrong with it. A body that does not parse (400) has none, nor does an API that answers with its
-   own `Api::errors` shape.
+   wrong with it. Only the first is named, since reading stops there. To name the first fault of each
+   field (without the path inside it), give the fields a type of the app's own that keeps the error,
+   `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
+   written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
+   left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
+   unreadable. Its `FromJsonSchema` answers `T`'s. A body that does not parse (400) has no
+   `fields`, nor does an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
