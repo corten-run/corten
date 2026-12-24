@@ -1744,6 +1744,44 @@ fn a_prefixed_entry_the_app_no_longer_has_is_left_out() {
     assert!(err.to_string().contains("n.due: "), "the error names the parameter: {err}");
 }
 
+/// What a module with an error leaves (here the error is a post named with a keyword, a stage named
+/// twice, a route with no handler and, below, an argument the module does not take): its links, its
+/// posts' addresses and its router, so the app's uses of those are not reported too.
+#[corten_macros::__refused_routes]
+mod refused_url {
+    /// Refused: its `post(move)`, not its `post(save)`.
+    #[route("/boards/{id}", get = board, post(save) = save, post(move) = place, no_store, no_store)]
+    #[derive(Clone)]
+    pub struct Board<'a> {
+        pub id: &'a str,
+        pub page: Option<u32>,
+    }
+
+    #[route("/nothing")]
+    pub struct Nothing;
+}
+
+#[corten_macros::__refused_routes(api = Root, state = std::sync::Arc<u8>, stat = u8)]
+mod refused_api {
+    #[route("/api")]
+    pub struct Root;
+
+    #[route("/api/one", get = one, get = one)]
+    pub struct One;
+}
+
+#[test]
+fn a_refused_routes_module_keeps_its_links_and_its_router() {
+    use crate::prelude::*;
+    let board = refused_url::Board { id: "a b", page: Some(2) };
+    assert_eq!(board.save().to_string(), "/boards/a%20b?page=2&do=save");
+    assert_eq!(html! { <a href={board}>"x"</a> }.to_html(), r#"<a href="/boards/a%20b?page=2">x</a>"#);
+    assert_eq!(refused_url::Nothing.href(), "/nothing");
+    assert_eq!(refused_api::One.href(), "/api/one");
+    let _: fn() -> crate::Routes = refused_url::router;
+    let _: fn(crate::Api<refused_api::Root>, std::sync::Arc<u8>) -> crate::Api<refused_api::Root> = refused_api::api;
+}
+
 /// Every kind of parameter a route has, which its handler reads back as the link wrote it.
 #[crate::routes]
 mod params_url {

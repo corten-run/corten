@@ -2161,6 +2161,15 @@ rules something out.
     the two left are neither met nor cleared by it until they are counted against a comparable
     axum run.
 
+    Request Cost now counts an error page three ways, and the app's error page in place of a
+    failure marked as one visitor's (another Corten app's, relayed by a middleware) or as having
+    drawn a submit key takes that failure's map too, emptied first. `d7ba133c9f` made that page
+    keep the mark, which had cost two allocations a request: counted by hand, `error-page-relayed`
+    makes 54 at `d666701dc2`, which lost the mark, 56 at main `55ec86b1ee` and 54 at `0a927b5e60`,
+    in 43,546, 45,441 and 45,228 instructions. The other two cases and the router's `404` with that
+    page (a scratch case, not in the kit) cost 12, 12 and 7 instructions more at `0a927b5e60` than
+    at `55ec86b1ee` (26,120, 27,291 and 22,260), with as many allocations.
+
     Stands on: platform (RFC 9110 9.1: an origin server SHOULD answer `501` to a method it does
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
     for a method the server knows that the target resource does not support, and MUST carry
@@ -2369,8 +2378,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-22, at `0561029779`, `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only
-    as a dev-dependency of `corten`; 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    Last checked: 2026-12-23, at `0a927b5e60`, the error page's instructions and allocations, by
+    `bench/request-cost`'s `error-page` cases (callgrind, by hand); 2026-12-22, at `0561029779`,
+    `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only as a dev-dependency of `corten`;
+    2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
     `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
     extra values and collision state together on demand;
     2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
@@ -16422,6 +16433,13 @@ rules something out.
     A route names its tool, `tool = "name"`, on its `GET` (read-only) or on its one other method
     (`POST`, `PUT`, `PATCH` or `DELETE`), and `Tools::from_route::<R>()` adds it to an endpoint;
     a route with a `get` and a write (a form's page and its submit) makes its tool of the write.
+    Beside one write or several, `tool(get) = "name"` makes the `get` a tool as well, and
+    `from_route` adds both. This Choice was reopened for it: a REST collection's `GET` and `POST`
+    share a path, so an app wrote its reads again as closures
+    ([#3632 A route with a read and a write cannot offer its read as an MCP tool](https://github.com/corten-run/corten/issues/3632)).
+    The read's tool is the one a `GET`-only route has: the whole query, no body, and `data = T` or
+    `tool_output(get) = T` for its output. `tool_description(get) = ".."` describes it where the
+    route's doc comment describes the write.
     A write's tool is marked `idempotentHint` by the rule `Tools::tool` follows: when its input
     requires a `SubmitKey`, or when the route says `tool(idempotent) = "name"`, a write a repeated
     call leaves as one would. The input is the route's path and query parameters (a
@@ -16445,8 +16463,9 @@ rules something out.
     applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
     tool: a handler for another method that reads its body another way, a path or query
     parameter with a body field's wire name (its serde rename), a handler whose data is not the
-    named output, an `unstaged` route, another method, two writes on one route, and a route
-    generic over a type. A call writes the arguments into the route's URL and body, refusing as
+    named output, an `unstaged` route, another method, `tool` on a route with two writes,
+    `tool(get)` on a route with no `get` or with nothing else, one name for a route's two tools,
+    and a route generic over a type. A call writes the arguments into the route's URL and body, refusing as
     invalid one the input does not have, a missing one and an object where the URL takes text,
     and is sent through the app's own routes, which the router gives an endpoint with a route tool
     as it is made (`Dispatch::bind_route_tools` and `Reentry` in `crates/corten/src/router.rs`): a
@@ -16571,6 +16590,10 @@ rules something out.
     all is `Internal` for each call, whatever the arguments: the app's fault. Arguments that give
     a path another of the app's routes answers (`new` for `/items/{id}` beside `/items/new`), or
     none does, are `Invalid`, their message naming the path, since the caller can correct them.
+    A closure tool that fails with a `corten::Error` follows the same table, but its 401 is always
+    `Forbidden`, since a closure's failure is its tool's result, in a 200 with no challenge, and the
+    401 that tells a client where to get a token is the endpoint's `Identify`'s to give before any
+    tool runs ([Choice 93](#choice-tool-caller)).
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
@@ -16634,7 +16657,8 @@ rules something out.
     that 401, which names what the endpoint asks in general, not what the refused call lacks;
     requiring `tool(idempotent)` of every write, which marked one that a retry
     repeats as safe; a failure kind of its own for the tool (`ToolError` has the kinds the table
-    needs); letting the route's deadline stage tell the MCP request's connection its deadline,
+    needs); `tool(post) = ".."`, a second way to write `tool = ".."`; letting the route's deadline
+    stage tell the MCP request's connection its deadline,
     which made the connection's shutdown bound the route's, not its request's; the endpoint's body
     limit on the route's successful answer, which no closure tool's output has; splicing a
     route's JSON in unparsed because the route's type writes well-formed JSON, which a middleware's
@@ -16784,7 +16808,9 @@ rules something out.
     loop inserts and of an app with a layer; 2026-12-21, the
     counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
-    `fef01d5a32`.
+    `fef01d5a32`; 2026-12-23, at `366721c008`, `tool(get)`: `collection_routes` and its tests in
+    `crates/corten/src/agent.rs`, and what the build refuses in `crates/corten/tests/handler_message.rs`
+    (`a_read_tool_that_cannot_be_one_says_why`).
 
 96. <a id="choice-patch-address"></a>**A patch never changes the address; the app does, from the part the patch draws.**
     A GET `data-patch` filter whose part is the page at another address puts that address in the

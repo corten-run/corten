@@ -4,16 +4,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export const POST_CLOSE_SEQUENCE = "held-fin/v1";
 export const REFUSAL_CLOSE_SEQUENCE = "parked-fin/v2";
-export const FEED_CLOSE_SEQUENCE = "idle-feed-fin/v1";
+export const FEED_CLOSE_SEQUENCE = "idle-feed-fin/v2";
 
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
- * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
+ * @param {((socket: number, listener: number) => void) | undefined} [onAccept] When absent, only one connection is expected.
  * @param {{ shutWrite?(): void, wrote?(bytes: number): void, receive?(asked: number, ok: boolean, result: number): void, reading?(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
 function socketReads(onAccept, closing) {
   let call;
   let operation = "";
   let asked = 0;
   let socket;
+  let listener = 0;
   let writeClosed = false;
   return (/** @type {string} */ line) => {
     const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom|shutdown|close|writev?|sendto|sendmsg)\s*\(\s*(\d+)(?=\s*[,)])/.exec(line);
@@ -24,6 +25,7 @@ function socketReads(onAccept, closing) {
       const closeSocket = closing && operation === "close";
       asked = receive ? Number(receive[1]) : 0;
       const write = closing?.wrote && /^(write|send)/.test(operation);
+      if (operation.startsWith("accept")) listener = Number(start[3]);
       call = operation.startsWith("accept") || (Number(start[3]) === socket && (receive || shutWrite || closeSocket || write)) ? start[1] : undefined;
     }
     if (!call || !line.startsWith(call)) return 0;
@@ -61,14 +63,14 @@ function socketReads(onAccept, closing) {
     }
     if (!ok) return 0;
     if (!onAccept && socket !== undefined) throw new Error("split trace holds more than one accepted connection");
-    onAccept?.();
+    onAccept?.(value, listener);
     socket = value;
     writeClosed = false;
     return 0;
   };
 }
 
-/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, invalid?: true, eof?: true, closed?: true}} CloseRead */
+/** @typedef {{first?: "waiting" | "other", parked?: true, poll?: string, wakeWrite?: true, wakePending?: string, strayWrite?: true, invalid?: true, eof?: true, closed?: true}} CloseRead */
 
 /** @param {CloseRead} close @param {number} asked @param {boolean} ok @param {number} result @param {boolean} [parked] */
 function closeRead(close, asked, ok, result, parked) {
@@ -122,19 +124,27 @@ function followLines(path, consume) {
 /** Apply the same accepted-socket checks live and to the complete log.
  * @param {number} requestBytes */
 function feedTrace(requestBytes) {
-  let accepted = 0, received = 0, written = 0, turns = 0;
+  let accepted = 0, received = 0, written = 0, turns = 0, socket = 0, listener = 0, reactor = 0, wakeFd = 0;
+  /** @type {1 | 2 | undefined} */
+  let expectedTurns;
   let close = /** @type {CloseRead} */ ({});
   const fail = () => { throw new Error("expected idle feed write, reactor wait, FIN and close on connection " + accepted); };
-  const read = socketReads(() => {
-    if (accepted && !close.closed) fail();
+  const read = socketReads((fd, from) => {
+    if (accepted && (!close.closed || close.strayWrite)) fail();
     accepted++;
+    socket = fd;
+    listener = from;
     received = written = turns = 0;
     close = {};
   }, {
     wrote(bytes) {
-      if (!bytes || received !== requestBytes || written) fail();
+      if (!bytes || received !== requestBytes || written || close.wakePending) fail();
+      const wakeWrite = close.wakeWrite === true;
+      const turnsForWake = wakeWrite ? 2 : 1;
+      if (expectedTurns === undefined) expectedTurns = turnsForWake;
+      else if (expectedTurns !== turnsForWake) fail();
       written = bytes;
-      close = { first: "waiting" };
+      close = { first: "waiting", ...(wakeWrite && { wakeWrite: true }) };
       turns = 0;
     },
     reading(asked, ok, result) {
@@ -142,7 +152,7 @@ function feedTrace(requestBytes) {
       if (!close.first) {
         if (ok || result !== 11) fail();
         close.first = "waiting";
-      } else if (!ok || close.poll || turns !== 2) fail();
+      } else if (!ok || close.poll || turns !== (written ? expectedTurns : 2)) fail();
       else if (written) {
         if (result !== 0) fail();
         close.eof = true;
@@ -159,9 +169,29 @@ function feedTrace(requestBytes) {
       // Accept resets the per-socket total, even when the descriptor is reused.
       const bytes = read(line);
       received += bytes;
+      // The thread's next line is the result of the wake it is in: whole, and no other call's.
+      if (close.wakePending && /^SYSCALL\[\d+,1\]/.test(line)) {
+        if (!line.startsWith(close.wakePending + " ") || /\) sys_/.test(line) || !/--> Success\((?:0x)?8\)/.test(line)) fail();
+        close.wakePending = undefined;
+      }
+      const polled = /^SYSCALL\[\d+,1\]\(\d+\) sys_epoll_p?wait\s*\(\s*(\d+)\s*,/.exec(line);
+      if (polled) reactor = Number(polled[1]);
+      // Besides the answer, the one write a feed may make is the whole eventfd wake.
+      const wake = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(writev?|sendto|sendmsg)\s*\(\s*(\d+)\s*,(?:\s*[^,]+\s*,\s*(\d+)\s*\))?/.exec(line);
+      // After a close no feed is open. Only a process told to stop writes there, and only after
+      // the last connection: the next accept refuses such a write.
+      if (wake && close.closed) close.strayWrite = true;
+      else if (wake && Number(wake[3]) !== socket && accepted && received === requestBytes) {
+        const fd = Number(wake[3]);
+        if (written || close.wakeWrite || wake[2] !== "write" || wake[4] !== "8" || fd === listener || fd === reactor || (wakeFd && wakeFd !== fd)) fail();
+        wakeFd = fd;
+        close.wakeWrite = true;
+        if (/--> \[async\]/.test(line)) close.wakePending = wake[1];
+        else if (!/--> Success\((?:0x)?8\)/.test(line)) fail();
+      }
       const pending = close.poll;
       closePark(close, line);
-      if (!pending && close.poll && ++turns > 2) fail();
+      if (!pending && close.poll && ++turns > (written ? expectedTurns : 2)) fail();
       if (pending && !close.poll && !/--> Success\((?:0x)?1\)/.test(line)) fail();
       if (close.invalid) fail();
     },
@@ -170,7 +200,7 @@ function feedTrace(requestBytes) {
       // The first ready turn is the socket registration or the timer waker. Hold
       // the request and FIN until the next non-zero-timeout wait is outstanding.
       if (accepted !== connection || (bytes && !written)) return false;
-      if (!(drained ? close.closed : close.poll && turns === 2)) return false;
+      if (!(drained ? close.closed : close.poll && turns === (written ? expectedTurns : 2))) return false;
       if (written !== bytes) fail();
       return true;
     },

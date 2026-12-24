@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 129 slots \(107 distinct configurations\)/);
+  assert.match(found.markdown, /all 132 slots \(110 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -956,7 +956,9 @@ test("release comparisons normalize only build markers proved by each side's pag
   // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
   // when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
   // a key of its own, and the two sides' keys compress to different lengths.
+  // So has the error page, whose layout is not `page`'s.
   const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
+  const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
   function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
     for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
       const asset = `/corten/${digit.repeat(12)}/corten.js`;
@@ -964,8 +966,8 @@ test("release comparisons normalize only build markers proved by each side's pag
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
-        const shell = name.startsWith("page-caller-") ? keys[side] : pageShell;
+      for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
+        const shell = name.startsWith("page-caller-") ? keys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
         const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
         const file = join(paths[side], "answers", `${name}.http`);
         // A build without the switch refuses the own-connection case.
@@ -989,7 +991,8 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]);
+  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"];
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), marked);
   assert.equal(report.importMap, undefined);
   // The same document but for the caller's key, and yet a different length on the wire.
   const sent = ["base", "head"].map((side) => /content-length: (\d+)/.exec(readFileSync(join(at[side], "answers", "page-caller-browser.http"), "latin1"))[1]);
@@ -998,7 +1001,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), marked);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
@@ -1031,6 +1034,17 @@ test("release comparisons normalize only build markers proved by each side's pag
       return changed;
     }, undefined, false, "page-caller-cookie") });
     assert.throws(() => releaseReport(altered.root, RELEASE), /page-caller-cookie: unexplained wire difference/);
+  }
+  for (const alter of [
+    (text) => text.replaceAll(errorKeys.head, "b".repeat(16)),
+    (text) => text.replace(`content="${errorKeys.head}"`, 'content="cccccccccccccccc"'),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, undefined, false, "error-page-private") });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /error-page-private: unexplained wire difference/);
   }
   const shared = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, undefined, false, "page", { ...callerKeys, head: "b".repeat(16) }) });
   assert.throws(() => releaseReport(shared.root, RELEASE), /page-caller-(browser|cookie): unexplained wire difference/);
@@ -1125,9 +1139,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 236 is the current larger part: 221 kept runs of its own plus 15 moved allocations. A larger
+  // 242 is the current larger part: 227 kept runs of its own plus 15 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 236);
+  assert.ok(Math.max(kept.length, turnover.length) <= 242);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -1234,7 +1248,7 @@ test("every idle feed window requires the parked FIN and one release per connect
     assert.ok(figure(JSON.stringify(run), expect[file]));
     const last = (run.windows ?? [run]).at(-1);
     const proof = last.feedClose;
-    assert.equal(proof.sequence, "idle-feed-fin/v1");
+    assert.equal(proof.sequence, "idle-feed-fin/v2");
     for (const wrong of [undefined, { ...proof, case: "close-own" }, { ...proof, port: 80 },
       { ...proof, sequence: "held-fin/v1" }, { ...proof, connections: 1239 }, { ...proof, requestBytes: 0 },
       { ...proof, released: undefined }, { ...proof, released: { warm: 239, counted: 1001 } },

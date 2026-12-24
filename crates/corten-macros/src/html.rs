@@ -2148,7 +2148,7 @@ impl Cursor {
         let mut tokens = stream([keyword]);
         tokens.extend(head);
         let mut changed = false;
-        let body = self.branch(&body, &mut changed)?;
+        let body = self.branch("a for", &body, &mut changed)?;
         if changed {
             if has_raw_delimiters(&body, self.raw_text.is_some()) {
                 return err(span, ambiguous_raw_text("the loop body can change the parsing context of later iterations"));
@@ -2158,7 +2158,12 @@ impl Cursor {
         Ok(Node::Block { head: vec![tokens], bodies: vec![body], arms: false })
     }
 
-    fn branch(&self, group: &Group, changed: &mut bool) -> Result<Vec<Node>, Error> {
+    /// The markup in the braces of a `for`, an `if` or an arm of a `match` (`what`).
+    fn branch(&self, what: &str, group: &Group, changed: &mut bool) -> Result<Vec<Node>, Error> {
+        // An expression alone in them, braced once as it is everywhere else in markup.
+        if let Some(first) = group.stream().into_iter().next().filter(starts_no_markup) {
+            return err(first.span(), braced_once(what, &group.stream().to_string()));
+        }
         let mut cursor = self.inner(group);
         let nodes = cursor.nodes(None, false)?;
         *changed |= cursor.opaque != self.opaque;
@@ -2174,7 +2179,7 @@ impl Cursor {
             let (cond, body) = self.until_brace("if", false)?;
             keyword.extend(cond);
             heads.push(keyword);
-            bodies.push(self.branch(&body, &mut changed)?);
+            bodies.push(self.branch("an if", &body, &mut changed)?);
             if !is_ident(self.peek(), "else") {
                 break;
             }
@@ -2187,7 +2192,7 @@ impl Cursor {
             match self.next() {
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
                     heads.push(keyword);
-                    bodies.push(self.branch(&g, &mut changed)?);
+                    bodies.push(self.branch("an else", &g, &mut changed)?);
                     break;
                 }
                 _ => return err(span, "expected { ... } or if after else"),
@@ -2226,7 +2231,13 @@ impl Cursor {
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {
                     let g = g.clone();
                     cursor.next();
-                    self.branch(&g, &mut changed)?
+                    self.branch("a match arm", &g, &mut changed)?
+                }
+                Some(first) if starts_no_markup(first) => {
+                    return err(
+                        first.span(),
+                        format!("unexpected `{first}`: a match arm is markup, so an expression in one takes two pairs of braces, the arm's and its own: .. => {{ {{expression}} }}"),
+                    );
                 }
                 _ => {
                     let node = cursor.node(false)?;
@@ -2247,6 +2258,24 @@ impl Cursor {
         }
         Ok(Node::Block { head: heads, bodies, arms: true })
     }
+}
+
+/// Whether a token starts nothing markup can hold: not an element, text, an expression in braces, a
+/// `for`, an `if`, a `match` or a `let`.
+fn starts_no_markup(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(id) => !matches!(id.to_string().as_str(), "for" | "if" | "match" | "let"),
+        TokenTree::Punct(p) => p.as_char() != '<',
+        TokenTree::Group(g) => g.delimiter() != Delimiter::Brace,
+        TokenTree::Literal(_) => false,
+    }
+}
+
+/// What is wrong with an expression (`written`) that has only the braces of `what` around it.
+fn braced_once(what: &str, written: &str) -> String {
+    // Short enough to read as an example, and no element in it.
+    let written = if written.len() > 40 || written.contains(['<', '\n']) { "expression" } else { written.trim() };
+    format!("the braces of {what} hold markup, as an element does: put the expression in braces of its own, {{ {{{written}}} }}, and text in quotes")
 }
 
 fn ambiguous_raw_text(reason: &str) -> String {
@@ -3609,11 +3638,18 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
 #[cfg(test)]
 mod tests {
     use super::{
-        breaks_out, foreign_breakout, local_path, lost_if_whole, parsing_within, patch_top, raw_text_boundary, reads_as_text,
-        refused_path, text_only_element, Attr, Node, Parsing, RawTextBoundary, TopPlace, TopRead, BREAKOUT, DECIDING_HEAD,
-        MATH_HTML_POINTS, RAW_TEXT, SVG_HTML_POINTS, TABLE_PARTS, TEMPLATE_HEAD, TEXT_ONLY,
+        braced_once, breaks_out, foreign_breakout, local_path, lost_if_whole, parsing_within, patch_top, raw_text_boundary,
+        reads_as_text, refused_path, text_only_element, Attr, Node, Parsing, RawTextBoundary, TopPlace, TopRead, BREAKOUT,
+        DECIDING_HEAD, MATH_HTML_POINTS, RAW_TEXT, SVG_HTML_POINTS, TABLE_PARTS, TEMPLATE_HEAD, TEXT_ONLY,
     };
     use proc_macro::TokenStream;
+
+    #[test]
+    fn an_expression_with_only_a_branch_s_braces_is_told_to_take_its_own() {
+        let said = braced_once("a match arm", "shown(a)");
+        assert!(said.starts_with("the braces of a match arm hold markup") && said.contains("{ {shown(a)} }"), "{said}");
+        assert!(braced_once("an if", "name <b>\"x\"</b>").contains("{ {expression} }"));
+    }
 
     #[test]
     fn html_raw_text_boundary_depends_on_the_holder_and_delimiter() {
