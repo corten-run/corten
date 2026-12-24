@@ -58,7 +58,9 @@ answered `501 Not Implemented` unless the app registers a [CONNECT handler](#con
 A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
 All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
-second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
+second, so a connection closes within a tenth of the timeout of it (at most a second either way),
+and up to 50 ms after that if part of a head, or a next request, has arrived and the client keeps
+its side open. It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
 comes after: a write that finds the connection's send buffer full may wait that long for room,
 or the connection closes, so a client that sends requests and stops reading cannot hold its
