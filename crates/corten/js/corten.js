@@ -123,6 +123,8 @@ const trusted = (() => {
 const fromHere = (url) => url !== "" && new URL(url).origin === location.origin;
 /** The part module, beside the runtime: a variable, so the build leaves it a module of its own. */
 const PART = "./part.js";
+/** The commands of a dialog's or popover's button (js/commands.js), beside the runtime, the same way. */
+const COMMANDS = "./commands.js";
 /**
  * Has the part module (`js/part.js`) read the parts the page waits for (`ReadAgain::now`): imported
  * once the page loaded with one (its head preloads the module) or markup the server sent, or a
@@ -4186,6 +4188,11 @@ if (!EMBED && ALONE && devStart) {
   const checks = FULL ? "/corten/dev.js" : "/corten/handlers-dev.js";
   import(checks);
 }
+
+// A button that opens a dialog or a popover with no script (`command`, `commandfor`), in a browser
+// without them (Chrome before 135, Firefox before 144, Safari before 26.2): a module does what they
+// do, which no other browser fetches. (Not in a document that holds its scripts inline, as above.)
+if (!EMBED && ALONE && !("commandForElement" in HTMLButtonElement.prototype)) import(COMMANDS);
 
 // App::client_zone: the browser's time zone, kept in a cookie for the server's ClientZone. Written
 // on each full load, so a visitor who travels is followed from their next page.

@@ -871,6 +871,11 @@ pub const HANDLERS_JS: &str = include_str!("../js/dist/handlers.js");
 /// that draws such a part.
 pub(crate) const PART_JS: &str = include_str!("../js/dist/part.js");
 
+/// What a button's `command` does to a dialog or a popover: `js/commands.js` minified by
+/// `scripts/build-js.mjs`, served beside the runtime at [`commands_path`] and loaded only by a
+/// browser without Invoker Commands (docs/design.md#choice-command-fallback).
+pub(crate) const COMMANDS_JS: &str = include_str!("../js/dist/commands.js");
+
 /// The runtime's checks under `corten dev` (`js/dev.js`), served at `/corten/dev.js` by a dev
 /// server only.
 pub(crate) const DEV_JS: &str = include_str!("../js/dev.js");
@@ -900,11 +905,15 @@ pub(crate) mod fnv {
     }
 }
 
-const CLIENT_HASH: u64 = fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes());
+const CLIENT_HASH: u64 = fnv::extend(
+    fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes()),
+    COMMANDS_JS.as_bytes(),
+);
 static CLIENT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{:012x}", CLIENT_HASH >> 16));
 static RUNTIME_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/corten.js", runtime_version()));
 static HANDLERS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/handlers.js", runtime_version()));
 static PART_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/part.js", runtime_version()));
+static COMMANDS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/commands.js", runtime_version()));
 
 /// Content hash of the client code Corten serves; it changes whenever the runtime does.
 pub fn runtime_version() -> &'static str {
@@ -945,6 +954,12 @@ impl script::Runtime {
 /// `/corten/{version}/part.js`, cached forever.
 pub(crate) fn part_path() -> &'static str {
     &PART_URL
+}
+
+/// URL of the button commands' module ([`COMMANDS_JS`]), beside the runtime, which imports it from
+/// there: `/corten/{version}/commands.js`, cached forever.
+pub(crate) fn commands_path() -> &'static str {
+    &COMMANDS_URL
 }
 
 /// Streams fragments to `<corten-live src="...">` as server-sent events. Each item is applied like a
@@ -1199,13 +1214,15 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], and the
-/// part module's, at [`part_path`], versioned and cached forever.
+/// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], the part
+/// module's, at [`part_path`], and the button commands', at [`commands_path`], versioned and cached
+/// forever.
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
         .route(runtime_url(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
         .route(handlers_path(), router::get(|headers: HeaderMap| async move { HANDLERS.respond(&headers) }))
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
+        .route(commands_path(), router::get(|headers: HeaderMap| async move { COMMANDS.respond(&headers) }))
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
@@ -1220,6 +1237,7 @@ struct Served {
 static RUNTIME: Served = Served::new(RUNTIME_JS);
 static HANDLERS: Served = Served::new(HANDLERS_JS);
 static PART: Served = Served::new(PART_JS);
+static COMMANDS: Served = Served::new(COMMANDS_JS);
 
 impl Served {
     const fn new(source: &'static str) -> Self {
