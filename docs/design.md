@@ -7663,11 +7663,23 @@ rules something out.
     `Entry<LocalDateTime>` field keeps the text as sent, as `Entry<u32>` does. A
     `LocalDateTime` is not an instant (no `Into<SystemTime>`, not a `DateValue`), so a clock
     reading is not written or stored as one without its zone (a `compile_fail` example on the
-    type). `Entry` now holds a sealed `EntryValue` (a number, a `Day` or a `LocalDateTime`, a
-    `compile_fail` example for an app's own) rather than numbers alone, so `<input type="date">`
+    type). `Entry` holds a sealed `EntryValue` (a number, a `Day`, a `TimeOfDay` or a
+    `LocalDateTime`, a `compile_fail` example for an app's own) rather than numbers alone, so `<input type="date">`
     became `Entry<Day>` at no further cost, and `day.start(zone)` is where a picked day begins
     (the first instant its clock reads the day: its midnight, or, where the clocks skip midnight,
     the change; `day.start(&input.zone)` in a form that carries its zone); `day.midnight_utc()`, the same as `day.start(Utc)`, is deprecated for it.
+
+    A time that names no day, such as a shop's opening hour, is a `TimeOfDay`. It reads and writes
+    what an `<input type="time">` holds, so a form takes one as `Entry<TimeOfDay>`, and
+    `t.time(time, style)` writes it in the reader's locale. It is no more an instant than a
+    `LocalDateTime` is (no `Into<SystemTime>`, not a `DateValue`, a `compile_fail` example on the
+    type), and only it is written without a zone: `t.time` writes an instant with one, as before,
+    and there is no style that leaves it out, so a page cannot show an instant's time and drop the
+    zone it is in. The two zone-free patterns are the locale's own, written by the generator and
+    checked against `Intl` with the rest: cutting the zone off the pattern with one is wrong where
+    the zone comes first (`zh`) or the time is itself written another way beside it (`ko`, `th`,
+    `fr-BE`). `Day::weekday()` is a day's `Weekday`, and `WeekdayStyle` writes it in the locale,
+    alone or with the month and day.
 
     The zone a form is read in is the one it was drawn in, and the form carries it. `req.zone()`
     is not the same across the two requests: it is UTC on a browser's first page, which loads the
@@ -7782,9 +7794,9 @@ rules something out.
     zone. Asking the visitor for their zone in the form (a `<select>` of zones): an app can, and the
     zone it posts is a `FormZone` then; most forms have no room for it. Temporal's other answers
     (`earlier`, `later`, `reject`) as options: one answer is one way to do it, and no app has asked
-    which of two `01:30`s a visitor meant. `<input type="time">`: a time of day names no day, so it
-    is no instant in any zone, and a type for it would be a new concept no app has needed; an app
-    with a date and a time posts one `datetime-local`. A `Bounds` for times (`min`, `max` and
+    which of two `01:30`s a visitor meant. A `TimeStyle` without the zone, for an instant: a time
+    whose reader cannot tell which zone it is in. Reading a day and a `TimeOfDay` from two inputs
+    into one instant: an app with a date and a time posts one `datetime-local`. A `Bounds` for times (`min`, `max` and
     `step` written once for the input and the handler): a time's bounds are mostly instants known
     only at the request (now, when a listing went up), so the handler compares the instants.
     `Serialize` and JSON for `LocalDateTime`: an API sends an instant with its offset (RFC 3339,
@@ -7832,7 +7844,7 @@ rules something out.
     is a compile error, one way to do each thing and a small surface: Values 2, 3, 4, 5 and 6).
 
     Revisit when: an app needs to ask a visitor which of two repeated times they meant, or to
-    refuse a skipped one; an app needs a time of day alone; the tz database gives a zone two
+    refuse a skipped one; the tz database gives a zone two
     changes of offset within two days (the all-zones test fails after a jiff-tzdb update); the
     runtime can redraw a first page's dates and times in the zone it reports, so a first page
     need not be in UTC; a way appears to tie a form's hidden zone input to its time fields at
@@ -7840,7 +7852,8 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
+    Last checked: 2026-12-23, on `17fd4f370d`, `TimeOfDay`'s two patterns and `WeekdayStyle`'s four
+    against `Intl` for every locale in `scripts/locale-data.mjs`; 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
     `compatible()` still chooses the earlier instant in a fold and moves forward across
     a gap. The POSIX rules that find those transitions across year boundaries changed,
     not the bundled database;

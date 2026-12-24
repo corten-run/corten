@@ -33,6 +33,8 @@ for (const [tag, kind, input, expected] of rows("cases.tsv")) {
   // A relative time is not a script's format: RelativeTime has the browser's Intl write it, and
   // locale-data.mjs checked the server's data against Intl.
   if (what === "relative") continue;
+  // Nor is a time of day, which has no instant for a script to pass.
+  if (what === "clock") continue;
   if (what === "number") {
     const format = formatter(specs.get(`${tag} number`));
     check(`${tag} number ${input}`, format(input), expected);

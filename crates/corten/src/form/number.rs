@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use serde::de::{self, Deserialize, Deserializer, Visitor};
 
 use crate::form::{FormZone, Numeric};
-use crate::i18n::{Day, LocalDateTime};
+use crate::i18n::{Day, LocalDateTime, TimeOfDay};
 use crate::view::{AttrValue, Render};
 
 /// `text` read as a number of type `T`, in HTML's syntax for a number (what an
@@ -119,7 +119,8 @@ pub(crate) fn whole_magnitude(w: &Written<'_>) -> Option<u128> {
 }
 
 /// A field as the user typed it, and what it reads as: a number (`Entry<u32>`), a day
-/// (`Entry<Day>`, an `<input type="date">`) or a date and time (`Entry<LocalDateTime>`, an
+/// (`Entry<Day>`, an `<input type="date">`), a time of day (`Entry<TimeOfDay>`, an
+/// `<input type="time">`) or a date and time (`Entry<LocalDateTime>`, an
 /// `<input type="datetime-local">`), for a value a user enters, whose mistake is a message beside
 /// the field, not the error page a typed field (`qty: u32`) gives one that does not read. Blank,
 /// not sent (a disabled input) or unreadable, its [`value`](Entry::value) is `None`, and the form
@@ -187,8 +188,8 @@ pub(crate) fn whole_magnitude(w: &Written<'_>) -> Option<u128> {
 /// assert_eq!((repair.live_at.text(), repair.live_at.at(&repair.zone)), (Some("yesterday"), None));
 /// ```
 ///
-/// An `Entry` holds a number, a [`Day`] or a [`LocalDateTime`], each read in the syntax its input
-/// sends:
+/// An `Entry` holds a number, a [`Day`], a [`TimeOfDay`] or a [`LocalDateTime`], each read in the
+/// syntax its input sends:
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -205,8 +206,8 @@ pub struct Entry<T> {
 }
 
 /// What an [`Entry`] holds: a number ([`Numeric`], read as [`read_number`] reads it), a [`Day`]
-/// (`2026-09-02`) or a [`LocalDateTime`] (`2026-11-13T14:05`). Sealed: each reads the syntax its
-/// input sends, which an app's own type has no input for.
+/// (`2026-09-02`), a [`TimeOfDay`] (`14:05`) or a [`LocalDateTime`] (`2026-11-13T14:05`). Sealed:
+/// each reads the syntax its input sends, which an app's own type has no input for.
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -225,7 +226,7 @@ pub struct Entry<T> {
 ///     }
 /// }
 /// ```
-#[diagnostic::on_unimplemented(message = "an Entry holds a number, a Day or a LocalDateTime, not `{Self}`")]
+#[diagnostic::on_unimplemented(message = "an Entry holds a number, a Day, a TimeOfDay or a LocalDateTime, not `{Self}`")]
 pub trait EntryValue: Copy + Render + fmt::Debug + sealed::Sealed + 'static {
     /// `text` read as the field's value, `None` when it does not read.
     #[doc(hidden)]
@@ -236,6 +237,7 @@ mod sealed {
     pub trait Sealed {}
     impl<T: super::Numeric> Sealed for T {}
     impl Sealed for super::Day {}
+    impl Sealed for super::TimeOfDay {}
     impl Sealed for super::LocalDateTime {}
 }
 
@@ -253,6 +255,12 @@ impl EntryValue for Day {
 
 impl EntryValue for LocalDateTime {
     fn read_entry(text: &str) -> Option<LocalDateTime> {
+        text.parse().ok()
+    }
+}
+
+impl EntryValue for TimeOfDay {
+    fn read_entry(text: &str) -> Option<TimeOfDay> {
         text.parse().ok()
     }
 }
@@ -499,13 +507,16 @@ mod tests {
     }
 
     #[test]
-    fn a_day_or_a_date_and_time_entry_keeps_its_text_and_reads_it() {
+    fn a_day_time_of_day_or_date_and_time_entry_keeps_its_text_and_reads_it() {
         use crate::i18n::parse_timestamp;
         let (chicago_winter, utc) = (FormZone::read("-06:00").unwrap(), FormZone::read("UTC").unwrap());
         let day = Entry::<Day>::typed("2026-09-02");
         assert_eq!(day.value().map(|d| d.to_string()).as_deref(), Some("2026-09-02"));
         let bad = Entry::<Day>::typed("09/02/2026");
         assert_eq!((bad.value(), bad.text(), bad.is_blank()), (None, Some("09/02/2026"), false));
+        let time = Entry::<TimeOfDay>::typed("15:04:05.25");
+        assert_eq!(time.value().map(|t| t.to_string()).as_deref(), Some("15:04:05.25"));
+        assert_eq!(Entry::<TimeOfDay>::typed("15:04:60").value(), None);
         let when = Entry::<LocalDateTime>::typed("2026-11-13T14:05");
         assert_eq!(when.at(&chicago_winter), parse_timestamp("2026-11-13T20:05:00Z"));
         for text in ["", "  ", "2026-11-13", "2026-11-13T14:05Z", "2026-02-30T12:00"] {

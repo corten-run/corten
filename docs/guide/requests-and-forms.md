@@ -781,7 +781,7 @@ type of its own that implements `Deserialize`.
 |---|---|---|
 | `String`, a number, a unit-variant enum | the key's one value; sent twice is a 422 that names the field | `<input>`, `<select>`, a radio group drawn with one option checked |
 | `Entry<T>` of a number type | the text as sent and the number it reads as, `None` when blank or not a number | an `<input type="number">` the user types in |
-| `Entry<Day>`, `Entry<LocalDateTime>` | the text as sent and the day, or the date and time on the visitor's clock, it reads as, `None` when blank or not one | an `<input type="date">` or `<input type="datetime-local">` the user fills in |
+| `Entry<Day>`, `Entry<TimeOfDay>`, `Entry<LocalDateTime>` | the text as sent and the day, time of day, or date and time on the visitor's clock, it reads as, `None` when blank or not one | an `<input type="date">`, `<input type="time">` or `<input type="datetime-local">` the user fills in |
 | `FormZone` | the zone the form was drawn in, the only zone its date and time fields are read in; not one, or not sent, is a 422 that names the field | the hidden input a `DrawZone` draws, `zone.field(f.zone)` |
 | `bool`, with `#[serde(default)]` | `true` for `on` or `true`, `false` when missing | a checkbox: `on` when checked, nothing when not |
 | `Option<T>` | `None` when missing or blank | an empty `<input type="number">` sends `max=`; a radio group with none checked sends nothing |
@@ -989,14 +989,17 @@ check, and refuses those with the field's message. A tz database zone's rules en
 9999-12-30 UTC (jiff's range): past that a time is neither drawn (`None`, no attribute) nor read
 (`None`, the field's message), rather than taken as UTC.
 
-A `LocalDateTime` is not an instant, so `t.date` and a field typed as one do not take it. A day
+A `LocalDateTime` is not an instant, so `t.date` and a field typed as one do not take it. A
+`TimeOfDay` is a clock reading with no date or zone, and `t.time(time, style)` writes it in the
+reader's locale without a zone. It cannot become a `SystemTime`; use an instant and its zone when
+the value identifies a moment. A day
 (`<input type="date">`) is an `Entry<Day>` in no zone, and `day.start(&input.zone)` is the instant
 it begins where the visitor is, in the zone the form carries, a `GET` form's query included: the
 first instant the clock there reads the day, as Temporal's `startOfDay` gives, so where the clocks
 skip midnight it is the change, not `00:00` moved forward by the gap as a typed time would be
 (`day.start(req.zone())` only for a day that comes with no form, such as a link's parameter). A
-time of day alone (`<input type="time">`) names no day, so it has no reader; a date
-and a time the user picks together are one `datetime-local`.
+time of day alone (`<input type="time">`) is an `Entry<TimeOfDay>`; a date and a time the user
+picks together are one `datetime-local`.
 
 `#[derive(Fields)]` refuses a `bool` or `Vec` field without `#[serde(default)]`, since the browser
 sends nothing when no box is checked and the form would fail exactly then. A required list is a
