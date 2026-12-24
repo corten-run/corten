@@ -1321,6 +1321,8 @@ mod tests {
         /// The page of the list,
         /// from 1.
         page: Option<u32>,
+        /// The id to start after, a name the path has too.
+        id: Option<u32>,
     }
 
     /// A list's order, written in its URL.
@@ -1483,6 +1485,12 @@ mod tests {
                     "name": "page",
                     "in": "query",
                     "description": "The page of the list,\nfrom 1.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+                {
+                    "name": "id",
+                    "in": "query",
+                    "description": "The id to start after, a name the path has too.",
                     "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
                 },
             ]),

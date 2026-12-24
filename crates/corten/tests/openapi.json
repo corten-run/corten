@@ -294,6 +294,16 @@
               "minimum": 0,
               "type": "integer"
             }
+          },
+          {
+            "description": "The id to start after, a name the path has too.",
+            "in": "query",
+            "name": "id",
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
