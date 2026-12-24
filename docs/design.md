@@ -2747,7 +2747,7 @@ rules something out.
     ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs),
     [`tests/layout.rs`](../crates/corten/src/tests/layout.rs)) and, in three browsers, that nothing
     typed meets another person
-    ([`outside-callers.mjs`](../scripts/smoke/outside-callers.mjs)), at `CHECKED`; the tests of the
+    ([`outside-callers.mjs`](../scripts/smoke/outside-callers.mjs)), at `af414df574`; the tests of the
     address read and the refused 404
     (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
     `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
