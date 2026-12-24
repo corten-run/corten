@@ -2597,8 +2597,15 @@ rules something out.
     team where its stylesheet, policy and deadline are one for all; the prefix as a type on
     `Identify`, checked against every route of a module, which every caller type would name to serve
     the few that read an address, and which would not see a middleware's or an unlisted route's read;
-    and a 400 for a value that does not parse, which would tell a team's name from what cannot be
-    one. The first value a request keeps on its `Signal` is inline (in practice, a route's one
+    a 400 for a value that does not parse, which would tell a team's name from what cannot be
+    one; and a caller type's own word that no layout draws it, which would leave it out of the
+    [page's key](#choice-app-owns-document) so that its pages and public ones swap. The document
+    would then outlive the person: text typed in the header, a count patched into it and a page
+    fetched ahead of a click each met the next person at the same browser in trials of one, and
+    the app's word covers only what its layout draws. A link between the two kinds of page has
+    `data-reload` instead, and is asked for once
+    ([#3637 A link between a page that takes the caller and one that does not asks for the page twice](https://github.com/corten-run/corten/issues/3637)).
+    The first value a request keeps on its `Signal` is inline (in practice, a route's one
     caller lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
@@ -2718,11 +2725,16 @@ rules something out.
     production, which a check at startup or compile time would then stop; or a way to give the `App`
     a route is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
-    two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer
-    credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
-    `caller::bearer` answers alike.
+    two challenges on one 401, or a token68 one; or a public page can say who is asking and stay
+    shared, which would let the runtime tell one person's document from the next's; or an app needs
+    to tell unreadable bearer credentials (a value outside visible ASCII, two `Authorization`
+    lines) from none, which `caller::bearer` answers alike.
 
-    Last checked: 2026-12-23, the tests of the address read and the refused 404
+    Last checked: 2026-12-23, the requests of a link between a public page and a caller's, with
+    `data-reload` (one) and without (two), in Chromium, Firefox and WebKit, by a stand-in server at
+    `32f583cf46`, and what met the next person in the trial of a caller out of the key
+    ([#3647 Keep a caller no layout draws out of its pages' shell key](https://github.com/corten-run/corten/pull/3647)),
+    the tests of the address read and the refused 404
     (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
     `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
     with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`
