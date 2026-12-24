@@ -13657,10 +13657,10 @@ rules something out.
     sets, with the release suite and Request Cost checks on the exact base and candidate trees.
     A green constituent is not a green merge. There is no fallback now: a native failure is fixed
     or the change causing it is reverted, and a release requires a passing long run on that
-    `main` tip. [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
-    tracked the boundaries the gate does not reach. Its last two are fixed tests: a request, a
-    pipelined pair and both kinds of end over real TLS (`h1_tls.rs`), and a binary body across
-    reads (`h1_body.rs`). Real scheduling stays outside the gate.
+    `main` tip. [#2365 The own HTTP/1.1 connection has no test over a real TLS handshake and shutdown](https://github.com/corten-run/corten/issues/2365)
+    tracked the boundaries the gate does not reach. Its last two are fixed tests: real
+    TLS (`h1_tls.rs`: the handshake, a request, a pipelined pair, a client's end with and without
+    `close_notify`, and the server's shutdown), and a binary body across reads (`h1_body.rs`). Real scheduling stays outside the gate.
 
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
