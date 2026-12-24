@@ -93,7 +93,8 @@ async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
         assert!(cache.contains("private"), "{path} {shopper:?}: {cache}");
     }
     let (status, refused, _) = ask("/cart", None).await;
-    assert_eq!((status, refused), (StatusCode::FORBIDDEN, public.clone()), "the error page's layout is the same too");
+    let (_, unknown, _) = ask("/no-such-page", None).await;
+    assert_eq!((status, refused), (StatusCode::FORBIDDEN, unknown), "a refusal adds nothing to the error page's key");
 
     let (_, viewer, _) = ask("/viewer", None).await;
     assert_ne!(viewer, public);
