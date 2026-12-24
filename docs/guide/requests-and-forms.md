@@ -2750,16 +2750,20 @@ req.patch_or(History { at: &at, sales: &sales, patched: true }, || async { req.p
 ```js
 /** @param {string} to */
 export function address(to) {
-  // On the way to another page: changing the address now would cancel that.
-  if (window.navigation?.transition) return;
-  history.replaceState(history.state, "", to);
+  // On the way to another page: changing the address now would cancel that. Once it has stopped, look
+  // again after a turn, since the next link may be what stopped it.
+  const leaving = window.navigation?.transition;
+  if (leaving) leaving.finished.catch(() => setTimeout(() => address(to)));
+  else history.replaceState(history.state, "", to);
 }
 ```
 
 A reload, a bookmark and a return with Back or forward then read the page with the filter. A patch
-that fails, or one the user left for another page, draws nothing, so the address stays with what is
-on screen. What else on the page carries the filter (another form's hidden inputs, a link) goes in
-the same patch, or it keeps the old one.
+that fails, or that was on its way when the user followed a link, draws nothing, so the address stays
+with what is on screen. One sent after that (a search's timer) still draws on the way out: the address
+changes only if the user stops the navigation, and Back from the next page returns to the old one.
+What else on the page carries the filter (another form's hidden inputs, a link) goes in the same
+patch, or it keeps the old one.
 
 Start with the plain GET form above, and use this only for a [search as you type](#search-as-you-type)
 or where the rest of the page costs too much to read for one part:
