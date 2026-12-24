@@ -126,6 +126,7 @@ export async function packing(browser) {
 
   // Someone else's order: a page only looked at leaves it, and a move made on the old one is refused.
   const other = await page.context().newPage();
+  const { posted: otherPosted } = counted(other);
   await other.goto(at);
   await other.waitForLoadState("networkidle");
   await drag(page, 1, 3);
@@ -133,8 +134,7 @@ export async function packing(browser) {
   const theirs = (await tasks(page)).join();
   const looked = await handleAt(other, 1);
   await other.mouse.click(looked.x, looked.y);
-  await other.waitForTimeout(200);
-  const left = (await saved(page)) === theirs;
+  const left = (await otherPosted(0)) && (await saved(page)) === theirs;
   await drag(other, 4, 0);
   const refused = await shown(other.locator(saidAt, { hasText: REFUSED }));
   check(
@@ -223,9 +223,10 @@ export async function packing(browser) {
     const held = async () => {
       sends.length = 0;
       const [from, past] = [await handleAt(touch, 1), await handleAt(touch, 2)];
+      const name = (await tasks(touch))[1];
       await finger("touchStart", [{ ...from, id: 0 }]);
       await finger("touchMove", [{ x: from.x, y: past.y + 6, id: 0 }]);
-      await touch.waitForTimeout(100);
+      await shown(touch.locator("form li").nth(2).filter({ hasText: name }));
       return { x: from.x, y: past.y + 6, id: 0 };
     };
     await touch.waitForLoadState("networkidle");
@@ -278,26 +279,34 @@ export async function packing(browser) {
   const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
   await plain.goto(at);
   order = await tasks(plain);
-  await plain.getByRole("button", { name: `Move up: ${order[3]}` }).click();
-  await plain.waitForLoadState();
-  check(
-    "a list put in order, no script: the button moves its row and the page says so",
-    (await tasks(plain)).join() === placed(order, 3, 2) && (await plain.getByText(`${order[3]} is now 3 of 5.`).isVisible()) && plain.url() === at,
-  );
+  // The form posts back to the page's own address, so what only the next page shows says that it is there.
+  /** @param {Page} on @param {string} task @param {import("@playwright/test").Locator} next */
+  const pressed = async (on, task, next) => {
+    await on.getByRole("button", { name: `Move up: ${task}` }).click();
+    const there = await shown(next);
+    await on.waitForLoadState();
+    return there;
+  };
+  /** Row `n`, once it is `task`. @param {Page} on @param {number} n @param {string} task */
+  const row = (on, n, task) => on.locator("form li").nth(n).filter({ hasText: task });
+  const up = await pressed(plain, order[3], row(plain, 2, order[3]));
+  check("a list put in order, no script: the button moves its row", up && (await tasks(plain)).join() === placed(order, 3, 2) && plain.url() === at);
+  const toldPlain = "a list put in order, no script: the page says where the row is now";
+  // The notice rides in a `__Host-` cookie, which must be Secure.
+  if (engine === "webkit") skip(toldPlain, "Playwright's WebKit never sends a Secure cookie back over http");
+  else check(toldPlain, await shown(plain.getByText(`${order[3]} is now 3 of 5.`)));
 
   // The order changes under a page: its refusal is above the list.
   const under = await plain.context().newPage();
   await under.goto(at);
-  await under.getByRole("button", { name: /^Move up/ }).first().click();
-  await under.waitForLoadState();
+  const second = (await tasks(under))[1];
+  const changed = await pressed(under, second, row(under, 0, second));
   const theirsNow = (await tasks(under)).join();
-  await plain.getByRole("button", { name: /^Move up/ }).last().click();
-  await plain.waitForLoadState();
-  const text = (await shown(plain.getByText(REFUSED))) ? await plain.getByText(REFUSED).boundingBox() : null;
+  const text = (await pressed(plain, (await tasks(plain))[4], plain.getByText(REFUSED))) ? await plain.getByText(REFUSED).boundingBox() : null;
   const list = await plain.locator("form ol").boundingBox();
   check(
     "a list put in order, no script: a refusal is said above the list, which is the saved order",
-    text !== null && list !== null && text.y + text.height <= list.y && (await tasks(plain)).join() === theirsNow,
+    changed && text !== null && list !== null && text.y + text.height <= list.y && (await tasks(plain)).join() === theirsNow,
   );
   await plain.context().close();
 }
