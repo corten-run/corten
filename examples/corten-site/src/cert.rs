@@ -515,9 +515,7 @@ mod tests {
                 }
             }
         }
-        for group in [Workload::LiveDelivery] {
-            assert!(TRAILING.iter().any(|trailing| trailing.0 == group), "{}", group.dir());
-        }
+        assert!(TRAILING.iter().any(|trailing| trailing.0 == Workload::LiveDelivery));
         let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
         let found = behind_corten(table);
         assert_eq!(found.len(), 2);
