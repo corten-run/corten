@@ -94,6 +94,7 @@ dependencies = [
  "corten-run",
  "corten-ui",
  "futures-util",
+ "percent-encoding",
  "sqlx",
  "tokio",
 ]

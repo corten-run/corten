@@ -20,7 +20,7 @@ render of that component reserves that size once (a 1-byte render right after a 
 | `"Price"` | text (source whitespace between tags is never output) |
 | `{expr}` | an expression, escaped: anything that implements `Render` (strings, numbers, `Option`, other views) or else `Display`. `raw(html)` prints trusted HTML; markup a view rendered ahead goes in `req.rendered(view)` (a `corten::Rendered`) instead, which keeps the sizes and scripts its render noted. Not inside `<script>` or `<style>`: their text must be literal |
 | `href={url::Item { id: &id }}`, `aria-label={("Remove ", &item.name)}` | an attribute: a link is a route, and a tuple prints its parts without building a string. A path in the app written as text (`href="/items"`, `action="/watch"`) does not compile ([below](#typed-links-and-messages)) |
-| `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing; `None` leaves the attribute out. A form's `value={flag}` therefore sends nothing useful: write the word, `value={if flag { "true" } else { "false" }}` |
+| `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing, but in `value` it prints `true` or `false`, which a form's `bool` field reads; `None` leaves the attribute out |
 | `class={selected.then_some(Selected)}` | the component's scoped class when selected. In a `#[component(view)]`, [a handler can switch it](scripts.md#reading-and-writing) with `row.selected = true`, and a `#[local] selected: bool` parameter keeps it on the row's element, out of the row's data; use `selected.then_some("danger")` for a fixed name from an outside stylesheet |
 | `<input {..e.aria(field)}>` | spreads `Attrs` |
 | `for`, `if`/`else`, `match`, `let` | as in Rust, with markup in the braces; patterns too (`if let Shape::Circle { r } = shape`) |
@@ -919,8 +919,7 @@ attribute (`data-tab={tab}`), and an `Option` of it leaves the attribute out whe
 
 A component several pages draw (a filter and sortable table that two screens share) takes where
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
-place on a page, `route.at(Id)`), written straight into `action={action}` with no `String` (`Href`
-is `corten::Href`, not in the prelude). A
+place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`. A
 value that is one of several routes (an app's screens, the links a shared list makes, one per
 column) is an enum whose variants each hold one, `#[derive(Href)] enum Screen<'a> {
 Inventory(url::Inventory), PullSheet(url::PullSheet<'a>) }`, written as `href={screen}`, and the
@@ -1002,6 +1001,8 @@ html! {
     <td>{t.signed_money(Minor(sale.cents - cost.cents), USD)}</td>         // +$3.20, -$1.23, $0.00
     <p>{t.item_pending(t.date_time(at, DateStyle::Medium, TimeStyle::Short))}</p> // Mar 22, 2026, 12:00 PM UTC
     <p>{t.account_member_since(t.date(joined, MonthStyle::Long))}</p>     // Member since March 2025
+    <p>{t.opening_at(t.time(opening, TimeStyle::Short))}</p>               // 3:04 PM
+    <p>{t.weekday(t.date(day, WeekdayStyle::MonthShort))}</p>              // Sun, Mar 22
 }
 ```
 
@@ -1025,7 +1026,9 @@ every locale writes reads back, so a form never reads money
 as a float or with a parser of its own. `MonthStyle` writes the month and year without the day, in
 the locale's order and words (`Mar 2026`, `März 2026`), and `DayStyle` the month and day without
 the year (`Mar 2`, `2 mars`), for a chart's axis or a week's row whose year the page says once;
-neither has a time, so `t.date_time` takes neither. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
+neither has a time, so `t.date_time` takes neither. `WeekdayStyle::Short` and `Long` write the
+weekday alone (`Sun`, `Sunday`), while `MonthShort` and `MonthLong` add the month and day
+(`Sun, Mar 22`, `Sunday, March 22`). They work with a `Day` or an instant. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
 of your own (`corten::i18n::Zone`, for one with daylight saving time) says otherwise, so a page
 reads the same wherever it is rendered; `parse_timestamp` reads the RFC 3339 text APIs send.
 For dates where the visitor is ("your listings come back on Nov 2"), the app turns on Corten's

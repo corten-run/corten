@@ -2578,11 +2578,35 @@ rules something out.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
-    refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
-    to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. The first
-    value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
-    second value moves both into a list. A 401 from
+    refuses (sign in, 401, 403, 404, 429, 503), and a routes module's `caller = T` holds every
+    handler in it to that at compile time, so a route added later is covered. The lookup runs only
+    when a handler or middleware reads it, once per request, and reading it makes the answer
+    private. A caller may depend on a part of the address that every route of a module starts with
+    (a member of the team in `/t/{team}`): its `Identify` reads that part with
+    `Params::<R>::of(parts)`, `R` being any route struct with that path. It is compared with the
+    matched route's path as both are written, by whole segments and parameter names, and its values
+    are those the router matched, so it never reads another parameter's value or a URL a middleware
+    rewrote. A route not under `R` is a logged 500, the app's mistake, and so are an `R` with a
+    required query field, since only the path is read, and a request whose `Signal` the app took
+    out: a lookup would then be kept with the request, which a handler may hand to another app at
+    another address. A value that does not parse is a 404, as one that names no record is.
+    `Refused::not_found` is that 404: the answer `Error::not_found` is, so a lookup can refuse a
+    private team as it refuses a missing one. What is left of a refusal in it (it is never shared,
+    whatever a middleware says for a shared cache, and its page has the key of a refused caller) is
+    the same for both. Not chosen: a parameter in an area's prefix, which would make an area one per
+    team where its stylesheet, policy and deadline are one for all; the prefix as a type on
+    `Identify`, checked against every route of a module, which every caller type would name to serve
+    the few that read an address, and which would not see a middleware's or an unlisted route's read;
+    a 400 for a value that does not parse, which would tell a team's name from what cannot be
+    one; and a caller type's own word that no layout draws it, which would leave it out of the
+    [page's key](#choice-app-owns-document) so that its pages and public ones swap. The document
+    would then outlive the person: text typed in the header, a count patched into it and a page
+    fetched ahead of a click each met the next person at the same browser in trials of one, and
+    the app's word covers only what its layout draws. A link between the two kinds of page has
+    `data-reload` instead, and is asked for once
+    ([#3637 A link between a page that takes the caller and one that does not asks for the page twice](https://github.com/corten-run/corten/issues/3637)).
+    The first value a request keeps on its `Signal` is inline (in practice, a route's one
+    caller lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
@@ -2674,7 +2698,9 @@ rules something out.
     handler reads anyway); bet (a challenge's realm and error code are literals, or configuration
     an app builds one `Challenge` from at startup, so checking them when a challenge is made finds
     a mistake in the first test that refuses a request or when the app starts, and a value from a
-    store or a request is the app's to clean); platform (RFC 9110 15.5.2: a 401 MUST send
+    store or a request is the app's to clean); bet (a caller read on a route outside its address is
+    a 500 on every request to it, so the first test of that route finds it, and a check at compile
+    time is not worth a second thing to declare); platform (RFC 9110 15.5.2: a 401 MUST send
     `WWW-Authenticate`; RFC 6750 (3) for Bearer's parameters and (2.1) for the credentials
     `caller::bearer` reads, with the scheme in any case (RFC 9110 11.1) and one `Authorization`
     line (RFC 9110 5.3); RFC 7617 (2) for Basic's realm;
@@ -2692,14 +2718,27 @@ rules something out.
     the bet above).
 
     Revisit when: an app needs an access rule a type cannot name and a handler cannot check
-    without repeating it in every handler of a module; or a way to give the `App` a route is
-    found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
+    without repeating it in every handler of a module (a rule on the address the module's routes
+    share was one, which
+    [#3633 A caller cannot read its route's address through a type, and a refusal cannot say "not found"](https://github.com/corten-run/corten/issues/3633)
+    reported and `Params::of` answers); or a caller on a route outside its address reaches
+    production, which a check at startup or compile time would then stop; or a way to give the `App`
+    a route is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
-    two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer
-    credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
-    `caller::bearer` answers alike.
+    two challenges on one 401, or a token68 one; or a public page can say who is asking and stay
+    shared, which would let the runtime tell one person's document from the next's; or an app needs
+    to tell unreadable bearer credentials (a value outside visible ASCII, two `Authorization`
+    lines) from none, which `caller::bearer` answers alike.
 
-    Last checked: 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
+    Last checked: 2026-12-23, the requests of a link between a public page and a caller's, with
+    `data-reload` (one) and without (two), in Chromium, Firefox and WebKit, by a stand-in server at
+    `32f583cf46`, and what met the next person in the trial of a caller out of the key
+    ([#3647 Keep a caller no layout draws out of its pages' shell key](https://github.com/corten-run/corten/pull/3647)),
+    the tests of the address read and the refused 404
+    (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
+    `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
+    with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`
+    concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
     callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
     that hold `caller = T`
@@ -7636,11 +7675,23 @@ rules something out.
     `Entry<LocalDateTime>` field keeps the text as sent, as `Entry<u32>` does. A
     `LocalDateTime` is not an instant (no `Into<SystemTime>`, not a `DateValue`), so a clock
     reading is not written or stored as one without its zone (a `compile_fail` example on the
-    type). `Entry` now holds a sealed `EntryValue` (a number, a `Day` or a `LocalDateTime`, a
-    `compile_fail` example for an app's own) rather than numbers alone, so `<input type="date">`
+    type). `Entry` holds a sealed `EntryValue` (a number, a `Day`, a `TimeOfDay` or a
+    `LocalDateTime`, a `compile_fail` example for an app's own) rather than numbers alone, so `<input type="date">`
     became `Entry<Day>` at no further cost, and `day.start(zone)` is where a picked day begins
     (the first instant its clock reads the day: its midnight, or, where the clocks skip midnight,
     the change; `day.start(&input.zone)` in a form that carries its zone); `day.midnight_utc()`, the same as `day.start(Utc)`, is deprecated for it.
+
+    A time that names no day, such as a shop's opening hour, is a `TimeOfDay`. It reads and writes
+    what an `<input type="time">` holds, so a form takes one as `Entry<TimeOfDay>`, and
+    `t.time(time, style)` writes it in the reader's locale. It is no more an instant than a
+    `LocalDateTime` is (no `Into<SystemTime>`, not a `DateValue`, a `compile_fail` example on the
+    type), and only it is written without a zone: `t.time` writes an instant with one, as before,
+    and there is no style that leaves it out, so a page cannot show an instant's time and drop the
+    zone it is in. The two zone-free patterns are the locale's own, written by the generator and
+    checked against `Intl` with the rest: cutting the zone off the pattern with one is wrong where
+    the zone comes first (`zh`) or the time is itself written another way beside it (`ko`, `th`,
+    `fr-BE`). `Day::weekday()` is a day's `Weekday`, and `WeekdayStyle` writes it in the locale,
+    alone or with the month and day.
 
     The zone a form is read in is the one it was drawn in, and the form carries it. `req.zone()`
     is not the same across the two requests: it is UTC on a browser's first page, which loads the
@@ -7755,9 +7806,9 @@ rules something out.
     zone. Asking the visitor for their zone in the form (a `<select>` of zones): an app can, and the
     zone it posts is a `FormZone` then; most forms have no room for it. Temporal's other answers
     (`earlier`, `later`, `reject`) as options: one answer is one way to do it, and no app has asked
-    which of two `01:30`s a visitor meant. `<input type="time">`: a time of day names no day, so it
-    is no instant in any zone, and a type for it would be a new concept no app has needed; an app
-    with a date and a time posts one `datetime-local`. A `Bounds` for times (`min`, `max` and
+    which of two `01:30`s a visitor meant. A `TimeStyle` without the zone, for an instant: a time
+    whose reader cannot tell which zone it is in. Reading a day and a `TimeOfDay` from two inputs
+    into one instant: an app with a date and a time posts one `datetime-local`. A `Bounds` for times (`min`, `max` and
     `step` written once for the input and the handler): a time's bounds are mostly instants known
     only at the request (now, when a listing went up), so the handler compares the instants.
     `Serialize` and JSON for `LocalDateTime`: an API sends an instant with its offset (RFC 3339,
@@ -7805,7 +7856,7 @@ rules something out.
     is a compile error, one way to do each thing and a small surface: Values 2, 3, 4, 5 and 6).
 
     Revisit when: an app needs to ask a visitor which of two repeated times they meant, or to
-    refuse a skipped one; an app needs a time of day alone; the tz database gives a zone two
+    refuse a skipped one; the tz database gives a zone two
     changes of offset within two days (the all-zones test fails after a jiff-tzdb update); the
     runtime can redraw a first page's dates and times in the zone it reports, so a first page
     need not be in UTC; a way appears to tie a form's hidden zone input to its time fields at
@@ -7813,7 +7864,8 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
+    Last checked: 2026-12-23, on `17fd4f370d`, `TimeOfDay`'s two patterns and `WeekdayStyle`'s four
+    against `Intl` for every locale in `scripts/locale-data.mjs`; 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
     `compatible()` still chooses the earlier instant in a fold and moves forward across
     a gap. The POSIX rules that find those transitions across year boundaries changed,
     not the bundled database;
@@ -12220,6 +12272,25 @@ rules something out.
     The rule then required identical answers against the previous head, so no pilot ran.
     Neither a release pass nor subtracting two rows supplies that missing reading.
 
+    The eight-row review, 2026-12-24. Keep +2%. The next four rows, read as above:
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-12-15 | `plain` | 42 | +0.02% to +0.60% | -0.59% to -0.02% | -0.72% to +0.07% |
+    | 2026-12-15 | `unstaged` | 30 | -0.51% to +0.33% | -0.32% to +0.52% | -0.97% to -0.20% |
+    | 2026-12-20 | `plain` | 53 | -0.41% to +0.62% | -0.62% to +0.41% | -2.69% to -1.99% |
+    | 2026-12-20 | `unstaged` | 21 | -0.16% to +0.69% | -0.68% to +0.17% | -1.95% to -0.87% |
+    | 2026-12-22 | `plain` | 26 | -0.26% to +0.37% | -0.37% to +0.26% | -0.59% to +0.09% |
+    | 2026-12-22 | `unstaged` | 13 | -0.15% to +0.81% | -0.80% to +0.15% | -0.02% to +0.82% |
+    | 2026-12-23 | `plain` | 11 | -0.81% to +0.44% | -0.44% to +0.82% | -0.89% to -0.39% |
+    | 2026-12-23 | `unstaged` | 11 | -0.83% to +0.67% | -0.67% to +0.84% | -0.69% to +0.32% |
+
+    All eight A/As resolved, on three CPU models. Over the eight rows the largest A/A bound is
+    +0.84%, so +2% is still more than twice what the kit reads between two builds that are the
+    same. No release comparison has a lower bound above zero and the largest upper bound is
+    +0.82%, so no row tests +2%, as none did at four. More rows of this kind would not either,
+    so the count of rows is no longer a reason to come back; a lower bound above zero is.
+
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
     The page's `corten-shell` key now includes a hash of the running executable. Even a
     padded relink changes the key, so an unmodified comparison would reject `plain` against
@@ -12446,12 +12517,12 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Four runs are kept. Against the release all but the second read both
-    workloads; only the fourth ran the previous-head comparison, and it read only `unstaged`
-    there. This does not establish that coverage; its threshold, `main` at least +2% over the
-    release on a workload by the lower bound of its cycles, which the maintainer settled on
-    2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    the four rows' release A/A bounds are what the kit resolved and not what rise a
+    release can carry. Eight runs are kept. Against the release all but the second read both
+    workloads; the previous-head comparison began with the fourth, which read only `unstaged`
+    there, and the four since read both. This does not establish that coverage; its threshold,
+    `main` at least +2% over the release on a workload by the lower bound of its cycles, which
+    the maintainer settled on 2026-11-27, is the rise worth an issue, and a smaller one is not,
+    which no run shows: the eight rows' release A/A bounds are what the kit resolved and not what rise a
     release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
@@ -12618,10 +12689,9 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; the trend reaches eight rows or a release
-    comparison first has a lower bound above zero, whichever comes first, to reconsider +2%
-    against the A/As and any measured rise; another row leaves the same workload unread, or
-    one row leaves all workloads unread, so check what accumulated costs the trend misses
+    last release counted inside the budget; a release comparison of the trend first has a
+    lower bound above zero, to reconsider +2% against the A/As and that rise; another row
+    leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
     on 2026-12-14);
     a release from `main` ships without a candidate trend record that meets the release policy,
@@ -12672,7 +12742,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-18, the exception for a change that keeps an atomic's operations, read
+    Last checked: 2026-12-24, the eight-row review against the gated `results/report.json` files at
+    `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
+    2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
     count of room left, which keeps its one compare-and-swap loop and one release. No new run;
     2026-12-18, the spans of one binary's idle readings with the freeing of idle buffers at
@@ -16483,7 +16555,8 @@ rules something out.
     that answers `Mixed<T>`, since such a `get` answers a screen, never a patch the runtime
     applies (a route says `data` or `patches`, not both). The build refuses what cannot be one
     tool: a handler for another method that reads its body another way, a path or query
-    parameter with a body field's wire name (its serde rename), a handler whose data is not the
+    parameter of the tool's input with a body field's wire name (its serde rename; one the input
+    leaves out may have it, as a collection's filter does: [#3643 A write's MCP tool refuses an optional query field with a body field's name, though the tool leaves that field out](https://github.com/corten-run/corten/issues/3643)), a handler whose data is not the
     named output, an `unstaged` route, another method, `tool` on a route with two writes,
     `tool(get)` on a route with no `get` or with nothing else, one name for a route's two tools,
     and a route generic over a type. A call writes the arguments into the route's URL and body, refusing as
@@ -17233,9 +17306,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `[package.metadata.corten] scripts = "ui"`, so an app's own components never collide with
     them. Two of an app's own scripts with one file name are a startup error that names both.
 11. <a id="limit-caller-types"></a>A route's type says who may use it ([Choice 27](#choice-caller-types)), not which record:
-    a check that depends on the record (the author, the organization) stays in its handler, a
-    check the compiler does not see. That an area's or an API's routes are under its prefix is
-    checked when a routes module that holds the prefix's struct expands, `cargo check` included;
+    a check that depends on the record (the author) stays in its handler, a check the compiler does
+    not see. A caller may depend on a record the address names for every route of a module (a team,
+    an organization), read with `Params::of`; that the routes it is used on have that address is
+    checked when a request reads it, a 500, and not by the compiler. That an area's or an API's
+    routes are under its prefix is checked when a routes module that holds the prefix's struct expands, `cargo check` included;
     a route given to `Area::route` or `Api::route` by hand, or by a routes module whose prefix's
     struct is in another module, is checked by a `const` assertion in a generic method, which
     the compiler evaluates only when it generates the code that calls that method. So is a route
@@ -17793,6 +17868,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     It checks the scripting-on parse, including templates whose contents can be copied,
     and, when it finds an HTML `<noscript>`, the scripting-off parse, where it checks
     fallback markup only outside inert template contents.
+    The browser's development check for a row added twice reads the id of each element added to
+    the page, not one inside it, since an icon drawn in each row may repeat a definition's.
 
 34. <a id="limit-relay-stream-order"></a>JetStream stream order is not always Corten feed
     order. Postgres commits each feed's sequence under its row lock. The relay submits

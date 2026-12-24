@@ -84,7 +84,7 @@
 //! a cookie-only `Identify` that answers [`Refused::sign_in`](crate::Refused::sign_in) gives an
 //! agent a `Bearer` challenge it cannot meet, since that `Identify` never reads a token. A rule
 //! the tools share with routes is a caller type over the token-reading one (below). A refusal is
-//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 429, or 503 when who
+//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 404, 429, or 503 when who
 //! is asking cannot be known now), its message, and its `WWW-Authenticate` or `Retry-After`, in
 //! JSON-RPC's envelope. Every tool of an endpoint takes the same first argument, `()` for anyone or
 //! a `Caller<T>`, and an endpoint whose tools take one identifies every request to it
@@ -751,8 +751,9 @@ fn forwarded(name: &HeaderName) -> bool {
 /// # fn main() {}
 /// ```
 ///
-/// A path or query parameter and a body field of one name would be one argument with two meanings,
-/// so they do not compile, by the names the URL and the body read (a body field's serde rename):
+/// A path or query parameter of the tool's input and a body field of one name would be one argument
+/// with two meanings, so they do not compile, by the names the URL and the body read (a body field's
+/// serde rename):
 ///
 /// ```compile_fail,E0080
 /// use corten::prelude::*;
@@ -797,6 +798,57 @@ fn forwarded(name: &HeaderName) -> bool {
 /// mod routes {
 ///     #[route("/items/{id}", post = save, tool(idempotent) = "items.save", tool_output = Saved)]
 ///     pub struct Item { pub id: String }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A write beside a `get` takes no query parameter a request may leave out, since those are the
+/// page's or the read's, so one may have a body field's name:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name.unwrap_or_default() }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: Option<String> } // GET /customers?name=ada
+/// }
+/// # fn main() {}
+/// ```
+///
+/// One the route requires is the write's too, so it may not:
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: String }
 /// }
 /// # fn main() {}
 /// ```
@@ -1045,19 +1097,20 @@ where
     T::__body(generator)
 }
 
-/// Fails the build, as a `const _` the routes module writes, when one of a route tool's path or
-/// query names (`keys`, a `#[route(query)]` set's and a `#[route(prefix)]` family's included) is
-/// a name its handler's body reads.
+/// Fails the build, as a `const _` the routes module writes, when a path or query name of a route
+/// tool's input (`keys`, a `#[route(query)]` set's included) is a name its handler's body reads:
+/// the names [`route_input`] takes, so not a `#[route(prefix)]` family's, nor, for a write beside
+/// a `get`, one a request may leave out.
 #[doc(hidden)]
-pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], _: &H)
+pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], beside_get: bool, _: &H)
 where
     H: crate::route::__private::RouteHandler<T, S>,
     T: RouteToolBodyArgs,
 {
-    no_body_name(keys, T::__FIELD_NAMES);
+    no_body_name(keys, beside_get, T::__FIELD_NAMES);
 }
 
-const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
+const fn no_body_name(keys: &[crate::route::__private::Key], beside_get: bool, body: &[&str]) {
     use crate::route::__private::Key;
     let mut at = 0;
     while at < keys.len() {
@@ -1065,30 +1118,23 @@ const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
             Key::Name(name) | Key::ReadOnly(name) => {
                 let mut field = 0;
                 while field < body.len() {
-                    if same_text(name.as_bytes(), body[field].as_bytes(), false) {
+                    if same_text(name.as_bytes(), body[field].as_bytes()) {
                         panic!("a route tool's path or query parameter and its body read one name, one argument with two meanings: rename one");
                     }
                     field += 1;
                 }
             }
-            Key::Prefix(prefix) => {
-                let mut field = 0;
-                while field < body.len() {
-                    if same_text(prefix.as_bytes(), body[field].as_bytes(), true) {
-                        panic!("a route tool's body reads a name its #[route(prefix)] family reads: rename one");
-                    }
-                    field += 1;
-                }
-            }
-            Key::Set(set) => no_body_name(set, body),
+            Key::Optional(_) if beside_get => {}
+            Key::Set(set) | Key::Optional(set) => no_body_name(set, beside_get, body),
+            Key::Prefix(_) => {}
         }
         at += 1;
     }
 }
 
-/// `a` is `b`, or with `prefix` starts it.
-const fn same_text(a: &[u8], b: &[u8], prefix: bool) -> bool {
-    if a.len() > b.len() || (!prefix && a.len() != b.len()) {
+/// `a` is `b`.
+const fn same_text(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
         return false;
     }
     let mut at = 0;
@@ -2888,6 +2934,9 @@ impl<A: Send + 'static> Tools<A> {
                 let message = "who is asking cannot be known now".to_string();
                 return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
             }
+            Told::Misplaced => {
+                return rpc_error(Value::Null, StatusCode::INTERNAL_SERVER_ERROR, -32603, "internal error".into());
+            }
         };
         let invalid = status == StatusCode::UNAUTHORIZED && sent_bearer(headers);
         self.refused_caller(Value::Null, status, message, challenge, retry_after, invalid)
@@ -2951,6 +3000,7 @@ impl<A: Send + 'static> Tools<A> {
         let message = message.unwrap_or(match status {
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::FORBIDDEN => "not allowed",
+            StatusCode::NOT_FOUND => "not found",
             StatusCode::TOO_MANY_REQUESTS => "too many requests",
             _ => "refused",
         });
@@ -4509,6 +4559,132 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), ["GET /derived/feeds/news.xml /derived/feeds/{name} client"]);
     }
 
+    /// A team's address, which its MCP endpoint and its notes start with.
+    #[derive(crate::Route)]
+    #[route("/teams/{team}")]
+    struct TeamAt {
+        #[allow(dead_code)]
+        team: String,
+    }
+
+    std::thread_local! {
+        /// The teams this test's thread looked a [`Mate`] up in, in order.
+        static MATES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Who the token names, in the team the address names: `red` is in the red team only, `both` in
+    /// the red and the blue one.
+    #[derive(Clone, Hash)]
+    struct Mate {
+        team: String,
+        agent: String,
+    }
+
+    impl<S: Sync> crate::Identify<S> for Mate {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Params(at) = crate::Params::<TeamAt>::of(parts)?;
+            MATES.with(|teams| teams.borrow_mut().push(at.team.clone()));
+            let crate::Caller(Agent(agent)) = crate::Caller::<Agent>::find(parts, state).await?;
+            match (at.team.as_str(), agent.as_str()) {
+                ("red", "red" | "both") | ("blue", "both") => Ok(Mate { team: at.team, agent }),
+                ("quiet", _) => Err(crate::Refused::not_found().message("no such team")),
+                _ => Err(crate::Refused::not_found()),
+            }
+        }
+    }
+
+    async fn team_note(
+        crate::Caller(mate): crate::Caller<Mate>,
+        crate::Params(at): crate::Params<team_routes::TeamNote>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} in {} reads {}/{}", mate.agent, mate.team, at.team, at.id) }))
+    }
+
+    #[crate::routes]
+    mod team_routes {
+        #[route("/teams/{team}/notes/{id}", get = team_note, tool = "team.note", tool_output = DerivedValue)]
+        pub struct TeamNote {
+            pub team: String,
+            pub id: u32,
+        }
+    }
+
+    /// The caller an MCP endpoint found by its own address is not the caller of the route a tool
+    /// call reaches: each is looked up for the team its own address names.
+    #[tokio::test]
+    async fn a_tool_s_route_finds_its_caller_by_its_own_address() {
+        async fn note(router: &Router, endpoint: &str, token: &str, team: &str) -> (StatusCode, Value, Vec<String>) {
+            let message = call("team.note", json!({ "team": team, "id": 7 }));
+            let req = Request::post(endpoint).header("content-type", "application/json");
+            let req = req.header("authorization", format!("Bearer {token}")).body(Body::from(message.to_string())).unwrap();
+            let (status, _, body) = send(router, req).await;
+            (status, serde_json::from_str(&body).unwrap(), MATES.with(|teams| std::mem::take(&mut *teams.borrow_mut())))
+        }
+        let tools = Tools::<crate::Caller<Mate>>::new("team", "1.0").from_route::<team_routes::TeamNote>();
+        let anyone = Tools::<()>::new("any", "1.0").from_route::<team_routes::TeamNote>();
+        let mut routes = team_routes::router();
+        routes.0 = routes.0.route("/teams/{team}/mcp", tools.route::<()>().0).route("/mcp", anyone.route::<()>().0);
+        let router = crate::App::new(routes).router();
+
+        for (token, team) in [("both", "blue"), ("both", "red"), ("red", "red")] {
+            let (status, body, asked) = note(&router, "/teams/red/mcp", token, team).await;
+            let want = format!("{token} in {team} reads {team}/7");
+            assert_eq!((status, &body["result"]["structuredContent"]["value"]), (StatusCode::OK, &json!(want)), "{body}");
+            assert_eq!(asked, ["red", team], "the endpoint's team, then the route's");
+        }
+        // Let in by the red team's endpoint, and not by the blue team's route: the failure a team
+        // that is not there is.
+        let (status, private, asked) = note(&router, "/teams/red/mcp", "red", "blue").await;
+        assert_eq!((status, &private["result"]["isError"]), (StatusCode::OK, &json!(true)), "{private}");
+        assert_eq!(asked, ["red", "blue"]);
+        assert_eq!(note(&router, "/teams/red/mcp", "red", "nowhere").await.1, private);
+        // An endpoint for anyone, whose calls are each for the team they name.
+        let (_, body, asked) = note(&router, "/mcp", "red", "red").await;
+        assert_eq!(body["result"]["structuredContent"]["value"], "red in red reads red/7", "{body}");
+        assert_eq!(asked, ["red"]);
+        assert_eq!(note(&router, "/mcp", "red", "blue").await.1, private);
+    }
+
+    /// The endpoint answers a refused 404 in JSON-RPC's envelope, with the refusal's message or
+    /// "not found", one answer for a private team and a missing one; and a caller read where its
+    /// address is not is the app's mistake, a 500 that does not say why.
+    #[tokio::test]
+    async fn an_endpoint_whose_caller_is_not_found_is_a_404() {
+        async fn list(router: &Router, endpoint: &str) -> (StatusCode, HeaderMap, String) {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+            let req = Request::post(endpoint).header("content-type", "application/json").header("authorization", "Bearer red");
+            send(router, req.body(Body::from(message)).unwrap()).await
+        }
+        let tools = || {
+            let ping = |_: crate::Caller<Mate>, _: Nothing| async { Ok(Pong { pong: true }) };
+            Tools::new("team", "1.0").read_tool("ping", "Answers pong", ping).route::<()>().0
+        };
+        let table = Table::new().route("/teams/{team}/mcp", tools()).route("/mcp", tools());
+        let router = crate::App::new(crate::Routes::from(table)).router();
+        assert_eq!(list(&router, "/teams/red/mcp").await.0, StatusCode::OK);
+        let private = list(&router, "/teams/blue/mcp").await;
+        assert_eq!(private, list(&router, "/teams/nowhere/mcp").await);
+        let (status, headers, body) = private;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let error =
+            |code: i64, message: &str| json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": message } });
+        assert_eq!((status, body), (StatusCode::NOT_FOUND, error(-32001, "not found")));
+        assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
+        let (status, _, body) = list(&router, "/teams/quiet/mcp").await;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body).unwrap()),
+            (StatusCode::NOT_FOUND, error(-32001, "no such team"))
+        );
+
+        let lines = Lines(Default::default());
+        let _guard = log_to(&lines);
+        let (status, _, body) = list(&router, "/mcp").await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, body), (StatusCode::INTERNAL_SERVER_ERROR, error(-32603, "internal error")));
+        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("/teams/{team}"), "{logged}");
+    }
+
     async fn derived_where(
         crate::ConnectionInfo(name): crate::ConnectionInfo<&'static str>,
         crate::ClientIp(ip): crate::ClientIp,
@@ -4815,6 +4991,7 @@ mod tests {
         crate::Params(item): crate::Params<beside_routes::Beside>,
         crate::Json(body): crate::Json<DerivedBody>,
     ) -> crate::JsonResult<DerivedValue> {
+        assert_eq!((item.note, item.least.count), (None, None), "the body's, not the query's");
         let value = format!("{} v{} {:?} {:?} {}", item.id, item.version, item.offers, item.tag, body.note);
         Ok(crate::Json(DerivedValue { value }))
     }
@@ -4838,8 +5015,19 @@ mod tests {
             /// Which offers the page shows.
             pub offers: Option<super::BesideOffers>,
             pub tag: Vec<String>,
+            /// Only offers with this note, which the write's body has a field for.
+            pub note: Option<String>,
+            #[route(query)]
+            pub least: Least,
             /// The version the write replaces.
             pub version: u32,
+        }
+
+        /// A set with another name of the body's.
+        #[derive(crate::Route)]
+        #[route(query)]
+        pub struct Least {
+            pub count: Option<u32>,
         }
 
         /// Saves a note alone.
@@ -4857,7 +5045,8 @@ mod tests {
 
     /// The tool of a write on a page's route says what the write does, not what the page is, and
     /// does not take what the page reads: a query parameter a request may leave out is the page's,
-    /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
+    /// and one it may not is the write's too. So the page's may have a body field's name. A write on
+    /// a route of its own takes its whole URL.
     #[tokio::test]
     async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
         let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();

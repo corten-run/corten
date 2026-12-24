@@ -1664,7 +1664,7 @@ fn an_older_name_is_read_and_never_written() {
     }
     // The route counts the older name with its own, though no link writes it.
     use crate::route::__private::{Key, ReadKeys};
-    assert!(<Terms as ReadKeys>::__KEYS.iter().any(|k| matches!(k, Key::ReadOnly("search"))));
+    assert!(<Terms as ReadKeys>::__KEYS.iter().any(|k| matches!(k, Key::Optional([Key::ReadOnly("search")]))));
 }
 
 /// A `FromQuery` set inside a derived one, beside the outer set's own names.
