@@ -13651,13 +13651,16 @@ rules something out.
     multiple connections, the committed CONNECT boundary, head-limit timing and the boundaries
     the generator cannot reach. Generated streams do not cover every framing composition, split,
     long body, malformed app response, arbitrary switched traffic, real scheduling, IO read
-    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS. The
+    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS;
+    `h1_tls.rs` runs rustls. The
     hosted long gate uses seed 20261124 and nine additional 30,000-stream seeds for both feature
     sets, with the release suite and Request Cost checks on the exact base and candidate trees.
     A green constituent is not a green merge. There is no fallback now: a native failure is fixed
     or the change causing it is reverted, and a release requires a passing long run on that
     `main` tip. [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
-    tracks the remaining TLS and scheduling coverage.
+    tracked the boundaries the gate does not reach. Its last two are fixed tests: a request, a
+    pipelined pair and both kinds of end over real TLS (`h1_tls.rs`), and a binary body across
+    reads (`h1_body.rs`). Real scheduling stays outside the gate.
 
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
@@ -13671,7 +13674,8 @@ rules something out.
     each. The slowest new client in two liveness runs took 2.8 seconds with Corten against 1.6
     and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
-    remains the tracker. The current fairness bound is two body pieces per poll (`PIECES`), with the
+    tracked that wait and closed on 2026-12-12, once [#3104 Give the app at most two body pieces a poll on Corten's own connection](https://github.com/corten-run/corten/pull/3104)
+    had brought it below hyper's. The current fairness bound is two body pieces per poll (`PIECES`), with the
     body end not counted as a piece. A piece also takes in the small chunks already read behind it,
     up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
