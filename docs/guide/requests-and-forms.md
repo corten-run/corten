@@ -1034,6 +1034,10 @@ async fn search(req: Req, Params(search): Params<url::Search<'_>>) -> HtmlResult
 }
 ```
 
+A route that owns its fields (`pub q: Option<String>`) comes as itself, so the handler can clone it if
+it derives `Clone`, link to it and go back to it: `req.redirect(&url::Items { page: None, ..at.clone() })`.
+One that borrows a field comes as a struct of the same fields, from which a link is written again.
+
 A missing parameter is `None` for an `Option`, empty for a list, and a field's
 `#[serde(default)]` for anything else, as a link leaves those out. A word an enum parameter
 does not have (`?state=due_now` after the app renamed it, or an address edited by hand) reads as

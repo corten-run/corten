@@ -281,9 +281,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     Ok(out)
 }
 
-/// `FromUrl`, for `corten::Params`: the struct's fields, owned (`__ItemParams`), read back from a
-/// request. Only for a struct with fields and no type parameters whose fields are each owned or a
-/// reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
+/// `FromUrl`, for `corten::Params`: the struct itself when it owns its fields, else a struct of
+/// them owned (`__ItemParams`), read back from a request. Only for a struct with fields and no type
+/// parameters whose fields are each owned or a reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
 fn from_url(
     item: &Item,
     fields: &[Field],
@@ -342,10 +342,17 @@ fn from_url(
         body.extend(ty.clone());
         body.extend(q(",", &[]));
     }
-    let mut out = q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]);
-    out.extend(item.vis.clone());
-    out.extend(q("struct", &[]));
-    out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    // A route that owns its fields is its own `Params`, with its derives and its links.
+    let owns = item.impl_generics.is_empty()
+        && fields.iter().zip(&types).all(|(f, ty)| crate::tokens::stream(f.ty.iter().cloned()).to_string() == ty.to_string());
+    let twin = if owns { Ident::new("Self", Span::call_site()) } else { twin };
+    let mut out = TokenStream::new();
+    if !owns {
+        out.extend(q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]));
+        out.extend(item.vis.clone());
+        out.extend(q("struct", &[]));
+        out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    }
 
     // The path's parameters, in its order, as a tuple axum's `Path` reads.
     let in_path = |f: &Field| segments.iter().any(|s| matches!(s, Segment::Param(n) | Segment::Rest(n) if *n == f.name));

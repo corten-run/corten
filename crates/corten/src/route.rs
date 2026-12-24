@@ -3599,6 +3599,10 @@ impl fmt::Write for Encode<'_> {
 /// enum does not have (an old bookmark) reads as missing, and a prefixed entry holding one is
 /// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
 ///
+/// A route that owns its fields comes as itself, with what it derives and its links:
+/// `req.redirect(&url::Items { page: None, ..at.clone() })`. One that borrows any comes as a struct
+/// of the same fields.
+///
 /// So the link and the handler cannot disagree about a parameter's name or type, and a handler
 /// of a route with a parameter in its path must take the route's `Params`: in a
 /// `#[corten::routes]` module, one that reads another route's, or none, does not compile.
@@ -4122,7 +4126,7 @@ impl crate::response::IntoResponse for ParamsRejection {
     note = "Params<R> reads the parameters of a #[derive(Route)] struct with fields, each owned or a reference (&'a str, &'a [T], &'a T)"
 )]
 pub trait FromUrl {
-    /// The route's fields, owned.
+    /// The route itself when it owns its fields, else a struct of them, owned.
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
