@@ -2366,6 +2366,8 @@ fn clashes(app: &[(String, String)], pieces: &[&Piece]) -> Vec<(String, String, 
 
 #[cfg(test)]
 mod tests {
+    use super::code_of;
+
     use super::{
         INIT, KIT, Lacking, OWN_THEME_MODULE, Piece, WAS, apply, clashes, depend_on_ui, depend_on_ui_at, fnv, from_workspace,
         is_corten_line, kit_text, lacks, list_in, list_ui_widgets, merge3, merged, namesake_note, namesakes, own_theme, report,

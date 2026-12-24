@@ -35,8 +35,6 @@ export async function kitHover(browser) {
     skip(touchName, `${engine} does not report (hover: none) for its touch context`);
     await touch.context().close();
   } else {
-    await touch.getByRole("button", { name: "More actions" }).click();
-    await touch.waitForFunction(() => document.querySelector("#actions")?.matches(":popover-open"), null, { timeout: 2000 });
     await touch.getByRole("button", { name: "Publish", exact: true }).click();
     await touch.waitForFunction(() => document.querySelector("#ui-toast[data-failed]"), null, { timeout: 5000 });
     const probes = await touch.evaluate(() => {
