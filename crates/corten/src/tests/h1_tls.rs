@@ -25,7 +25,7 @@ const KEY: &[u8] = include_bytes!("tls_key.der");
 /// [`Served`] over TLS: `serve_wrapped`'s own serving, with a stop of the test's.
 async fn serve(table: Table, own: bool) -> Served {
     let key = pki_types::PrivateKeyDer::Pkcs8(KEY.into());
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
@@ -48,7 +48,7 @@ async fn serve(table: Table, own: bool) -> Served {
 async fn connect(server: &Served) -> Client {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CERTIFICATE.into()).unwrap();
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
