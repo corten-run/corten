@@ -441,18 +441,25 @@ if (HANDLERS) {
 const doubled = new WeakSet();
 
 /**
- * Warns of an element just added whose id another on the page has: a row `view::Append` or a
+ * Warns of each element just added whose id another on the page has: a row `view::Append` or a
  * script adds to a list that shows it already. Only its own id, not one inside it: an icon drawn in
- * each row may repeat the id of a definition.
- * @param {Element} el
+ * each row may repeat the id of a definition. The page's ids are read once for all of them.
+ * @param {Iterable<Element>} added
  */
-function twice(el) {
-  const id = attrOf(el, "id");
-  if (!id || doubled.has(el)) return;
-  const all = document.querySelectorAll(`[id="${CSS.escape(id)}"]`);
-  if (all.length < 2) return;
-  for (const one of all) doubled.add(one);
-  console.warn(`corten: ${id} was added to a page that has an element with that id, so both show, and a patch changes only the first: add rows the list does not have (view::Append adds what it is given), or send the row itself, not in an Append, to draw it again`, el);
+function twice(added) {
+  /** The first element added with each id, and what has it. @type {Map<string, { el: Element, all: Element[] }>} */
+  const ids = new Map();
+  for (const el of added) {
+    const id = attrOf(el, "id");
+    if (id && !ids.has(id) && !doubled.has(el) && Reflect.get(Node.prototype, "isConnected", el)) ids.set(id, { el, all: [] });
+  }
+  if (!ids.size) return;
+  for (const one of document.querySelectorAll("[id]")) ids.get(attrOf(one, "id") ?? "")?.all.push(one);
+  for (const [id, { el, all }] of ids) {
+    if (all.length < 2) continue;
+    for (const one of all) doubled.add(one);
+    console.warn(`corten: ${id} was added to a page that has an element with that id, so both show, and a patch changes only the first: add rows the list does not have (view::Append adds what it is given), or send the row itself, not in an Append, to draw it again`, el);
+  }
 }
 
 /** @param {Element} root */
@@ -480,7 +487,7 @@ ready.then(() =>
       }
       setTimeout(() => {
         for (const el of drawn) if (Reflect.get(Node.prototype, "isConnected", el)) checkAll(/** @type {Element} */ (el));
-        for (const el of added) if (Reflect.get(Node.prototype, "isConnected", el)) twice(el);
+        twice(added);
       });
     }).observe(document.documentElement, {
       childList: true,
