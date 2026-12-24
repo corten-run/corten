@@ -499,13 +499,13 @@ test("only counted reset probes disable page decay", { skip }, async (t) => {
   }
 });
 
-test("json-value is counted with a thread cache that holds a request's small blocks", { skip }, async (t) => {
+test("json-value alone is counted with a larger thread cache, which jemalloc must accept", { skip }, async (t) => {
   const out = mkdtempSync(join(tmpdir(), "json-value-answer-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   const normal = "background_thread:false,tcache_max:524288";
   for (const [name, options, expected] of /** @type {[string, string[], string][]} */ ([
-    ["json-value", ["--reps", "1"], normal + ",tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
-    ["json-value", ["--allocations"], normal + ",tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
+    ["json-value", ["--reps", "1"], normal + ",abort_conf:true,tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
+    ["json-value", ["--allocations"], normal + ",abort_conf:true,tcache_nslots_small_min:1024,tcache_nslots_small_max:1024"],
     ["json-value", ["--answers", out], normal],
     ["post", ["--reps", "1"], normal],
   ])) {

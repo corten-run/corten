@@ -116,7 +116,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";
-  if (callgrind?.wideCache) env.MALLOC_CONF += ",tcache_nslots_small_min:1024,tcache_nslots_small_max:1024";
+  if (callgrind?.wideCache) env.MALLOC_CONF += ",abort_conf:true,tcache_nslots_small_min:1024,tcache_nslots_small_max:1024";
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
   delete env.PROBE_REQUESTED_BYTES;

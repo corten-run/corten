@@ -230,7 +230,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
- * `wideCache` counts it with room in the allocator's thread cache for every small block a request takes.
+ * `wideCache` counts it with a larger thread cache in the allocator, which steadies its count (README.md, The allocator).
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
@@ -379,8 +379,9 @@ const off = {
     "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
   // A JSON body of no fixed shape, read whole as a `Value` (`Json<serde_json::Value>`) by a
-  // handler that takes nothing else, which answers how many records the document holds. Its 693
-  // allocations overflow jemalloc's default thread cache (README.md, The allocator).
+  // handler that takes nothing else, which answers how many records the document holds. With
+  // jemalloc's default thread cache its count steps with what startup allocated (README.md, The
+  // allocator).
   "json-value": {
     configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS), wideCache: true,
     request: post("/value/count", "application/json", VALUE_WIRE),

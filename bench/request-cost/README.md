@@ -1187,14 +1187,19 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
 `unstaged` 12,838 against 12,860, `page-browser` the same).
 
 `json-value` alone is counted with a larger thread cache for small blocks
-(`tcache_nslots_small_min:1024,tcache_nslots_small_max:1024`). By default jemalloc keeps at most
-about two slabs' worth of a size, and one of this case's requests takes more, so each request sent
-some back to the arena and fetched them again. What that cost followed how many blocks the program
-had left in those slabs at startup: with 0 to 32 more routes in the app, one build read from 406,736
-to 418,925 instructions a request, in steps, and now reads from 368,807 to 369,088
+(`tcache_nslots_small_min:1024,tcache_nslots_small_max:1024`), and with `abort_conf:true`, so
+jemalloc stops the probe if it does not know those settings. With the default cache the count moved in
+steps with the number of routes the app registers, which this request does not use: with 0 to 32 more
+routes, one build read from 406,736 to 418,925 instructions a request, and now reads from 368,807 to
+369,088
 ([#3683 Request Cost's json-value count steps by 1% to 3% with the number of routes the app registers, so a change that adds no work can fail it](https://github.com/corten-run/corten/issues/3683)).
-So the figure leaves out that traffic with the arena, which an app's allocator does have. The
-allocations are counted as before. Do not compare it with a count of `json-value` taken before this.
+The likely cause, which was not traced to a block size, is that one of these requests takes more small
+blocks than the default cache keeps, so each sent some back to the arena and fetched them again, at a
+cost that followed what startup had left there. Limits of 128, 200, 256 and 512 still stepped within
+33 more routes; 1,024 reads the same as 2,048 at every number tried up to 256. So the figure leaves
+out work an app's allocator does have, about 9% of it, and a change that alters only the sizes or the
+reuse of this case's blocks, and not their number, can pass unseen here. The allocations are counted
+as before. Do not compare the figure with one taken before this.
 
 ## What a count is not
 
