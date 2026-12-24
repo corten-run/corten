@@ -2367,9 +2367,9 @@ fn clashes(app: &[(String, String)], pieces: &[&Piece]) -> Vec<(String, String, 
 #[cfg(test)]
 mod tests {
     use super::{
-        INIT, KIT, Lacking, OWN_THEME_MODULE, Piece, WAS, apply, clashes, depend_on_ui, depend_on_ui_at, fnv, from_workspace,
-        is_corten_line, kit_text, lacks, list_in, list_ui_widgets, merge3, merged, namesake_note, namesakes, own_theme, report,
-        role_tokens, sources, stamp_of, stamped, styled_components, undeclared, unified, wire_app,
+        INIT, KIT, Lacking, OWN_THEME_MODULE, Piece, WAS, apply, clashes, code_of, depend_on_ui, depend_on_ui_at, fnv,
+        from_workspace, is_corten_line, kit_text, lacks, list_in, list_ui_widgets, merge3, merged, namesake_note, namesakes,
+        own_theme, report, role_tokens, sources, stamp_of, stamped, styled_components, undeclared, unified, wire_app,
     };
 
     fn piece(name: &str) -> &'static Piece {
@@ -3421,7 +3421,8 @@ mod tests {
             let toasts = include_str!("../kit/toasts.css");
             assert!(
                 toasts.contains("background: color-mix(in srgb, var(--destructive) 12%, var(--popover)); color: color-mix(in srgb, var(--destructive) 85%, var(--popover-foreground));")
-                    && toasts.contains("[role=\"status\"] + button:not(:hover) { color: inherit;"),
+                    && toasts.contains("[role=\"status\"] + button { color: inherit; border-color: currentColor; }")
+                    && toasts.contains("[role=\"status\"] + button:hover {\n    color: var(--foreground); border-color: var(--border); background: var(--accent);"),
                 "the failed toast's mix is the one checked here"
             );
             let (ink, popover, fg) =
@@ -3691,6 +3692,75 @@ mod tests {
         }
         selectors.retain(|s| !s.is_empty() && !s.starts_with('@'));
         selectors
+    }
+
+    /// The rules that would hover on a touch screen or lose another state there: one with `:hover`
+    /// that no `@media (hover: hover)` holds, written just so (`not` or a list would mean
+    /// something else), and one in that block that is not a hover rule alone (a selector of its
+    /// list without `:hover`, or `:focus` beside it). Nested rules and blocks are read too.
+    fn misplaced_hover(css: &str) -> Vec<String> {
+        let code = code_of(css);
+        let mut media = vec![false];
+        let mut statement = String::new();
+        let mut misplaced = Vec::new();
+        for c in code.chars() {
+            match c {
+                '{' => {
+                    let header = statement.trim();
+                    let held = *media.last().unwrap();
+                    let mut depth = 0;
+                    let hovers = header
+                        .split(|c| {
+                            depth += i32::from(c == '(') - i32::from(c == ')');
+                            c == ',' && depth == 0
+                        })
+                        .all(|selector| selector.contains(":hover"));
+                    let alone = hovers && !header.contains(":focus");
+                    if !header.starts_with('@') && if held { !alone } else { header.contains(":hover") } {
+                        misplaced.push(header.to_string());
+                    }
+                    media.push(held || header.split_whitespace().eq(["@media", "(hover:", "hover)"]));
+                    statement.clear();
+                }
+                '}' => {
+                    if media.len() > 1 {
+                        media.pop();
+                    }
+                    statement.clear();
+                }
+                ';' => statement.clear(),
+                c => statement.push(c),
+            }
+        }
+        misplaced
+    }
+
+    /// Every kit stylesheet draws a hover look only where the device can hover, and nothing else
+    /// waits on that. A browser keeps `:hover` on the last thing tapped (#3670).
+    #[test]
+    fn kit_hover_rules_only_apply_where_the_device_can_hover() {
+        for (file, css) in KIT.iter().flat_map(|p| p.files.iter()).filter(|(file, _)| file.ends_with(".css")) {
+            assert!(misplaced_hover(css).is_empty(), "{file}: {:?}", misplaced_hover(css));
+        }
+        for css in [
+            ".button:hover { color: red; }",
+            "@media (pointer: coarse) { .button:hover { color: red; } }",
+            "@supports (display: grid) { @media (pointer: fine) { .button:hover { color: red; } } }",
+            "@media not (hover: hover) { .button:hover { color: red; } }",
+            "@media (hover: hover), print { .button:hover { color: red; } }",
+            "@media (hover: hover) { .button:hover, .button:focus-visible { color: red; } }",
+            "@media (hover: hover) { .button:is(:hover, :focus-visible) { color: red; } }",
+            "@media (hover: hover) { .button:hover, .button[aria-expanded] { color: red; } }",
+        ] {
+            assert!(!misplaced_hover(css).is_empty(), "{css} passed");
+        }
+        for css in [
+            "@media (hover: hover) { .button:hover { color: red; } }",
+            "@media (hover: hover) { .button:not(:has(a, b)):hover, .link:hover { color: red; } }",
+            "@supports (display: grid) { @media (hover: hover) { .button:hover { color: red; } } }",
+        ] {
+            assert!(misplaced_hover(css).is_empty(), "{css} refused");
+        }
     }
 
     /// Each selector of a look's stylesheet is the look's own (`root` or one of `whole`), or
