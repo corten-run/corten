@@ -254,7 +254,12 @@ export async function commandFallback(browser) {
       };
       names("show-popover", "cmd-form");
       await press();
+      if (button.popoverTargetElement !== form) said.push("not the form's");
       names("show-popover", "cmd-plain");
+      await press();
+      // Only an own command is for an element that is not HTML.
+      box.append(Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "svg"), { id: "cmd-svg" }));
+      names("show-popover", "cmd-svg");
       await press();
       names("close", "cmd-dialog");
       button.addEventListener("click", () => names("show-modal", "cmd-late"), { once: true });

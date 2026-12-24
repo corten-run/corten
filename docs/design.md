@@ -16976,9 +16976,11 @@ rules something out.
     not after them, since `popovertarget` runs as the click ends; so a click listener that changes
     which popover the button names, or whether it names one, changes the next press and not this
     one. A script that puts its own `popovertarget` on a button that has the module's must set the
-    attribute, not the property, and `popovertargetaction` with it. A button in a closed shadow root
-    is not seen. The service worker does not fetch the module at install, since most browsers never
-    need it. An MCP App's view can fetch no module, so it has the browser's own commands or none.
+    attribute, not the property, and `popovertargetaction` with it; and a copy it makes of such a
+    button (`cloneNode`) opens nothing until it drops the empty `popovertarget`, so copy it from a
+    `<template>`. A button in a closed shadow root is not seen. The service worker does not fetch the
+    module at install, since most browsers never need it. An MCP App's view can fetch no module, so
+    it has the browser's own commands or none.
 
     Stands on: platform (the browser versions above; `popovertarget` runs after the click, and a
     press on such a button does not dismiss its popover first); measured (the check adds 81 bytes to
