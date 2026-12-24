@@ -1578,7 +1578,8 @@ and closes without dispatching. Shutdown grace covers calls and writes already i
 further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
 admission into `503`s at idle expiry or shutdown.
 
-A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock,
+and so does any orderly close once it begins to shut the write side.
 On an admission `503`, the server also drops the service clone before flushing or draining.
 Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
 unread input.
