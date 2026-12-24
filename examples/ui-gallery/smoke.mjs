@@ -12,6 +12,7 @@ import { checkboxGroup } from "./smoke/checkbox-group.mjs";
 import { requiredWhen } from "./smoke/required-when.mjs";
 import { inputGroup } from "./smoke/input-group.mjs";
 import { button } from "./smoke/button.mjs";
+import { kitHover } from "./smoke/kit-hover.mjs";
 import { formReset } from "./smoke/form-reset.mjs";
 import { tabs } from "./smoke/tabs.mjs";
 import { sortTable } from "./smoke/sort-table.mjs";
@@ -58,6 +59,7 @@ await runSmoke(async (browser) => {
   const { floor, floorRequired } = await requiredWhen(page);
   const { floorGroup } = await inputGroup(floor, page, floorRequired);
   await button(page, floor, lastResult, floorGroup, qty);
+  await kitHover(browser);
   await formReset(us, page, qty, qtyButtons, shipsValid, browser);
   const { tab, period, showing } = await tabs(page);
   await sortTable(page, tab);

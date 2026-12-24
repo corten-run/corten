@@ -2527,3 +2527,320 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// A component generic over its link writes it in `href={..}` as a typed route is written: a type
+/// parameter bound by `Route` or `Href`, given by value, as a prop (a reference) or by a function,
+/// with the opt-out of a route not to prefetch, in every URL attribute.
+#[test]
+fn a_component_generic_over_its_link_writes_it() {
+    use crate::prelude::*;
+
+    #[derive(Route)]
+    #[route("/orders")]
+    struct Orders<'a> {
+        page: Option<u32>,
+        q: Option<&'a str>,
+    }
+    #[derive(Route)]
+    #[route("/report", prefetch = false)]
+    struct Report;
+    #[derive(Href)]
+    enum Screen<'a> {
+        Orders(Orders<'a>),
+        Report(Report),
+    }
+
+    #[component]
+    fn Pager<R: Route>(at: impl Fn(u32) -> R) -> impl Render {
+        html! { <a href={at(2)}>"2"</a> }
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to} aria-label="To">"To"</a> }
+    }
+    #[component]
+    fn Shown(to: impl Route) -> impl Render {
+        html! { <form action={to}><img src={to} alt=""></form> }
+    }
+    #[component]
+    fn Titled<T: std::fmt::Display>(title: T) -> impl Render {
+        html! { <p title={title}></p> }
+    }
+
+    let orders = |page| Orders { page: Some(page), q: Some("a&b") };
+    assert_eq!(Pager { at: orders }.to_html(), r#"<a href="/orders?page=2&amp;q=a%26b">2</a>"#);
+    assert_eq!(To { to: orders(3) }.to_html(), r#"<a href="/orders?page=3&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: Report }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Report(Report) }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Orders(orders(4)) }.to_html(), r#"<a href="/orders?page=4&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: &Report as &dyn Href }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(
+        To { to: crate::Local::parse("/a?b=1&c=2").unwrap() }.to_html(),
+        r#"<a href="/a?b=1&amp;c=2" aria-label="To">To</a>"#
+    );
+    assert_eq!(Shown { to: Report }.to_html(), r#"<form action="/report"><img src="/report" alt=""></form>"#);
+    // Text of a type parameter is written as before, escaped.
+    assert_eq!(Titled { title: "a<\"b\"" }.to_html(), r#"<p title="a&lt;&quot;b&quot;"></p>"#);
+    // A link that is not an attribute value of its own.
+    let uri = crate::http::Uri::from_static("https://example.com/p?a=1&b=2");
+    let address = uri.clone();
+    assert_eq!(html! { <a href={address}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2">x</a>"#);
+    let place = crate::route::Elsewhere::at(&uri, "fees");
+    assert_eq!(html! { <a href={place}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2#fees">x</a>"#);
+}
+
+/// A type with a text of its own that is also a link and no `AttrValue`: an attribute has its text,
+/// escaped, however many references it is behind, and nothing about prefetching.
+#[test]
+fn a_link_with_a_text_of_its_own_is_written_as_its_text() {
+    use crate::prelude::*;
+
+    struct Linked;
+    impl std::fmt::Display for Linked {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Href for Linked {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/linked")
+        }
+        fn prefetch(&self) -> bool {
+            false
+        }
+    }
+    struct Routed;
+    impl std::fmt::Display for Routed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Route for Routed {
+        type Data = crate::route::NoData;
+        const PATH: &'static str = "/routed";
+        fn write_href(&self, out: &mut String, _: bool) {
+            out.push_str("/routed")
+        }
+        fn may_prefetch(&self) -> bool {
+            false
+        }
+    }
+    fn shown<T: crate::Route + std::fmt::Display>(both: T) -> String {
+        html! { <a href={both} title={&both}>"x"</a> }.to_html()
+    }
+
+    let text = r#"<a href="a &quot;b&quot; &amp; &lt;c" title="a &quot;b&quot; &amp; &lt;c">x</a>"#;
+    assert_eq!(html! { <a href={Linked} title={Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Linked} title={&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Linked} title={&&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={Routed} title={Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Routed} title={&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Routed} title={&&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(shown(Routed), text);
+}
+
+/// A link known only by its bound is escaped in an attribute whatever its type does with `html`, by
+/// value and by reference.
+#[test]
+fn a_link_known_only_by_its_bound_is_escaped_in_an_attribute() {
+    use crate::prelude::*;
+
+    /// Writes the same for an attribute as for a header.
+    struct Plain;
+    impl crate::Href for Plain {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/a?b=\"1\"&c=<'2'>")
+        }
+    }
+    fn given<L: Href>(to: impl Fn() -> L) -> String {
+        html! { <a href={to()}>"x"</a> }.to_html()
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to}>"x"</a> }
+    }
+
+    let escaped = r#"<a href="/a?b=&quot;1&quot;&amp;c=&lt;&#39;2&#39;&gt;">x</a>"#;
+    assert_eq!(given(|| Plain), escaped);
+    assert_eq!(To { to: Plain }.to_html(), escaped);
+    assert_eq!(html! { <a href={Plain}>"x"</a> }.to_html(), escaped);
+}
+
+/// `#[derive(Href)]` writes nothing about a reference to the enum: the enum compiles without a
+/// warning, over a borrowed link of any type, and beside the app's own `impl` for the reference.
+#[test]
+fn a_derived_link_leaves_a_reference_to_it_to_the_app() {
+    use crate::prelude::*;
+
+    #[deny(warnings)]
+    mod nav {
+        use crate::prelude::*;
+
+        #[derive(Route)]
+        #[route("/inventory")]
+        pub(crate) struct Inventory;
+
+        #[derive(Href)]
+        pub enum Screen {
+            Inventory(Inventory),
+        }
+    }
+    #[derive(Href)]
+    enum Held<'a, T>
+    where
+        &'a T: Href,
+    {
+        Link(&'a T),
+    }
+    trait Named {
+        fn name(&self) -> &'static str;
+    }
+    impl<L: Href> Named for L {
+        fn name(&self) -> &'static str {
+            "a link"
+        }
+    }
+    impl Named for &nav::Screen {
+        fn name(&self) -> &'static str {
+            "a screen"
+        }
+    }
+
+    let screen = nav::Screen::Inventory(nav::Inventory);
+    assert_eq!(<&nav::Screen as Named>::name(&&screen), "a screen");
+    assert_eq!(screen.with_href(str::to_owned), "/inventory");
+    assert_eq!(crate::route::link(&Held::Link(&nav::Inventory)), "/inventory");
+}
+
+/// A form two routes share holds its link across an await, as a refused write does, and the
+/// handler's future stays `Send`.
+#[tokio::test]
+async fn a_link_a_component_was_given_is_held_across_an_await() {
+    #[derive(crate::Route)]
+    #[route("/recipes/{id}")]
+    struct Edit {
+        id: u32,
+    }
+    #[component]
+    fn Editor<'a>(action: &'a (dyn crate::Href + Send + Sync)) -> impl Render {
+        html! { <form action={action}></form> }
+    }
+    async fn refused() -> String {
+        let to = Edit { id: 7 };
+        let form = Editor { action: &to };
+        tokio::task::yield_now().await;
+        form.to_html()
+    }
+    fn served<F: std::future::Future<Output = String> + Send>(answer: F) -> F {
+        answer
+    }
+    assert_eq!(served(refused()).await, r#"<form action="/recipes/7"></form>"#);
+}
+
+/// What a route owns is read from its types, however they are written: a path in a tuple, a type a
+/// macro is given and a struct with an empty `<>`. A `'static` borrow is one too, read as its owned form.
+#[test]
+fn a_route_owns_its_fields_however_their_types_are_written() {
+    use crate::route::FromUrl;
+    mod dim {
+        #[derive(Clone, serde::Deserialize)]
+        pub struct Of<T>(pub T);
+        impl<T: std::fmt::Display> std::fmt::Display for Of<T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    }
+    #[derive(Clone, crate::Route)]
+    #[route("/pairs")]
+    struct Pairs {
+        #[route(prefix = "a.")]
+        paths: Vec<(std::string::String, String)>,
+        #[route(prefix = "b.")]
+        generic: Vec<(String, dim::Of<u32>)>,
+    }
+    macro_rules! made {
+        ($name:ident, $t:ty) => {
+            #[derive(crate::Route)]
+            #[route("/made")]
+            struct $name {
+                sort: $t,
+            }
+        };
+    }
+    made!(Made, Option<String>);
+    made!(MadeStatic, Option<&'static str>);
+    #[derive(crate::Route)]
+    #[route("/empty")]
+    #[rustfmt::skip]
+    struct Empty<> {
+        page: Option<u32>,
+    }
+    #[derive(crate::Route)]
+    #[route("/static")]
+    struct Static {
+        q: Option<&'static str>,
+        name: Option<std::borrow::Cow<'static, str>>,
+    }
+
+    /// Compiles only where a route is its own `Params`.
+    fn itself<R: FromUrl<Params = R, Path = ()>>(query: &str) -> R {
+        R::__read((), query).unwrap()
+    }
+    let pairs = itself::<Pairs>("a.x=1&b.y=2");
+    assert_eq!(pairs.clone().href(), "/pairs?a.x=1&b.y=2");
+    assert_eq!(itself::<Made>("sort=new").href(), "/made?sort=new");
+    assert_eq!(itself::<Empty>("page=2").href(), "/empty?page=2");
+    let held = <Static as FromUrl>::__read((), "q=a&name=b").unwrap();
+    assert_eq!((held.q, held.name), (Some(String::from("a")), Some(String::from("b"))));
+    let held = <MadeStatic as FromUrl>::__read((), "sort=new").unwrap();
+    assert_eq!(held.sort, Some(String::from("new")));
+}
+
+/// A route that owns its fields is its own `Params`: a handler has its derives, its links and a
+/// redirect to it. One that borrows comes as its fields, owned.
+#[tokio::test]
+async fn a_route_that_owns_its_fields_is_its_own_params() {
+    async fn list(req: Req, Params(at): Params<url_owned::Items>) -> HtmlResult {
+        match at.page {
+            Some(1) => req.redirect(&url_owned::Items { page: None, ..at.clone() }),
+            _ => req.redirect(&at),
+        }
+    }
+    async fn find(req: Req, Params(at): Params<url_owned::Find<'_>>) -> HtmlResult {
+        let (q, shelf): (Option<String>, String) = (at.q, at.shelf);
+        req.redirect(&url_owned::Find { q: q.as_deref(), shelf: &shelf, page: Some(at.page.unwrap_or(1) + 1) })
+    }
+    #[crate::routes]
+    mod url_owned {
+        #[derive(Clone, crate::Route)]
+        #[route(query)]
+        pub struct View {
+            pub sort: Option<String>,
+        }
+        #[route("/items/{kind}", get = list)]
+        #[derive(Clone)]
+        pub struct Items {
+            pub kind: String,
+            pub page: Option<u32>,
+            pub tag: Vec<String>,
+            #[route(query)]
+            pub view: View,
+        }
+        #[route("/shelves/{shelf}", get = find)]
+        pub struct Find<'a> {
+            pub shelf: &'a str,
+            pub q: Option<&'a str>,
+            pub page: Option<u32>,
+        }
+    }
+    let app = App::new(url_owned::router()).router();
+    for (from, to) in [
+        ("/items/a%20b?page=1&tag=x&tag=y&sort=new", "/items/a%20b?tag=x&tag=y&sort=new"),
+        ("/items/a%20b?page=2&tag=x", "/items/a%20b?page=2&tag=x"),
+        ("/shelves/7?q=n%26m&page=2", "/shelves/7?q=n%26m&page=3"),
+    ] {
+        let res = app.clone().oneshot(Request::get(from).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()["location"], to, "{from}: {}", res.status());
+    }
+}

@@ -4917,9 +4917,9 @@ rules something out.
     cost more than the waits they avoid. A peer that does not delay its acknowledgements is not a
     reason: the writes made while one is unacknowledged still wait a round trip.
 
-    Last checked: 2026-12-16, Tokio 1.54.2's `TcpListener::accept` and
-    `TcpStream::new_accepted` against the listener at `bc8818d14f`: neither sets
-    `TCP_NODELAY`;
+    Last checked: 2026-12-23, Tokio 1.55.0's `TcpListener::accept` and
+    `TcpStream::new_accepted`: neither sets `TCP_NODELAY`, and `accept`'s documentation now says so;
+    2026-12-16, the same two in Tokio 1.54.2 against the listener at `bc8818d14f`: neither sets it;
     2026-11-11, `bench/nodelay` with nginx 1.29.8 on Docker Desktop's Linux 6.18.58
     VM on this branch with and without the line (its Rust as at `a833b4e3`), and callgrind
     (valgrind 3.19.0, rustc 1.99.1) on `efbd210d` and the change; 2026-11-11, hyper 1.12.0 and
@@ -8015,7 +8015,7 @@ rules something out.
     required or optional, with its operation in the document unchanged); measured (a held
     connection's memory with the step in a scope of its own, two runs a build, in Last
     checked under 2026-12-12; the boxed task's counts, allocations, idle readings and sizes, in
-    Last checked under 2026-12-19); platform (Tokio 1.54.2 aligns a task's cell to 128 bytes on
+    Last checked under 2026-12-19); platform (Tokio 1.55.0 aligns a task's cell to 128 bytes on
     x86-64 and aarch64, keeps 104 bytes in it around the future and writes a task's stage by
     value each time it changes, `runtime/task/core.rs`; jemalloc 5.3.0 has four size classes
     to each doubling, 1,024 then 1,280, 2,048 then 2,560); value (correctness
@@ -8063,7 +8063,9 @@ rules something out.
     or lays out its cell otherwise (it is read again at each Tokio release that changes
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
-    Last checked: 2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
+    Last checked: 2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
+    how a stage is written are the same, and only a lint attribute and a test's spelling differ;
+    2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
     once a step before HTTP takes turns ([Choice 92](#choice-handshake-turns), which changed where
     the task is spawned): the sizes are as they were, 992 bytes for a connection with no step in
     the kit's probe and 1,024 with Tokio's multi-thread runtime compiled in, boxed in both, and
@@ -13447,7 +13449,7 @@ rules something out.
     same three that fail on variant t, because they assert that a connection's first wait makes
     its timer; rewritten for the second wait, all pass.
 
-    Stands on: platform (tokio 1.54.2, the version in `Cargo.lock`: the timer wheel of a runtime
+    Stands on: platform (tokio 1.55.0, the version in `Cargo.lock`: the timer wheel of a runtime
     has one lock, which `Sleep`'s first registration and its drop take, and `Sleep::reset` to a
     time not earlier than a timer still set is a compare-and-swap that takes none, the timer
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
@@ -13548,7 +13550,14 @@ rules something out.
     run at tokio 1.53 (the least the crate allows since [Choice 88](#choice-worker-timer); 1.47
     when this was written), or built without `tokio_unstable`, shows no gain where apps run.
 
-    Last checked: 2026-12-16, `deadline.rs` at `bc8818d14f` against Tokio 1.54.2:
+    Last checked: 2026-12-23, Tokio 1.55.0's `runtime/time` and `time/sleep.rs` against 1.54.2's:
+    a timer's registration and its drop still take the wheel's one lock, and `Sleep::reset` to a
+    later time is still the compare-and-swap that takes none. The driver now wakes a parked thread
+    for an earlier timer after it lets go of that lock, and on a `current_thread` runtime only when
+    the thread is parked. It parks for the exact time left to the wheel's next millisecond, not for
+    whole milliseconds, but mio 1.2.6 rounds that up to whole milliseconds for epoll, so a park on
+    Linux ends when it did. The per-worker timer still needs `tokio_unstable`;
+    2026-12-16, `deadline.rs` at `bc8818d14f` against Tokio 1.54.2:
     `runtime/time` and `time/sleep.rs` are unchanged from 1.54.1, including the wheel
     lock and the compare-and-swap for a later deadline. The per-worker timer still
     needs `tokio_unstable`. The waker replaced differently is a task's join waker,
@@ -13666,13 +13675,17 @@ rules something out.
     multiple connections, the committed CONNECT boundary, head-limit timing and the boundaries
     the generator cannot reach. Generated streams do not cover every framing composition, split,
     long body, malformed app response, arbitrary switched traffic, real scheduling, IO read
-    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS. The
-    hosted long gate uses seed 20261124 and nine additional 30,000-stream seeds for both feature
-    sets, with the release suite and Request Cost checks on the exact base and candidate trees.
+    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS;
+    `h1_tls.rs` runs rustls. The hosted long gate uses seed 20261124 and nine additional
+    30,000-stream seeds for both feature sets, with the release suite and Request Cost checks on
+    the exact base and candidate trees.
     A green constituent is not a green merge. There is no fallback now: a native failure is fixed
     or the change causing it is reverted, and a release requires a passing long run on that
-    `main` tip. [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
-    tracks the remaining TLS and scheduling coverage.
+    `main` tip. [#2365 The own HTTP/1.1 connection has no test over a real TLS handshake and shutdown](https://github.com/corten-run/corten/issues/2365)
+    tracked the boundaries the gate does not reach. Its last two are fixed tests: real TLS
+    (`h1_tls.rs`: the handshake, a request, a pipelined pair, a client's end with and without
+    `close_notify`, and the server's shutdown), and a binary body across reads (`h1_body.rs`).
+    Real scheduling stays outside the gate.
 
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
@@ -13686,7 +13699,8 @@ rules something out.
     each. The slowest new client in two liveness runs took 2.8 seconds with Corten against 1.6
     and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
-    remains the tracker. The current fairness bound is two body pieces per poll (`PIECES`), with the
+    tracked that wait and closed on 2026-12-12, once [#3104 Give the app at most two body pieces a poll on Corten's own connection](https://github.com/corten-run/corten/pull/3104)
+    had brought it below hyper's. The current fairness bound is two body pieces per poll (`PIECES`), with the
     body end not counted as a piece. A piece also takes in the small chunks already read behind it,
     up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
@@ -13784,12 +13798,13 @@ rules something out.
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     platform (the look before a
-    handler without a waker, in Tokio 1.54.2, and in 1.53.0 and 1.53.1, the least the crate
+    handler without a waker, in Tokio 1.55.0, and in 1.53.0 and 1.53.1, the least the crate
     allows: the I/O driver sets a socket's readiness from each epoll event before it wakes any
     waker, so it records an edge no waker waits for; `Registration::try_io` returns `WouldBlock`
     without a call where it holds no read readiness, and clears what it read only when its
     closure returns `WouldBlock`, by a clear checked against the readiness's tick;
-    `PollEvented::poll_read` clears readiness after a short read, on epoll and kqueue alike
+    `PollEvented::poll_read` clears readiness after a short read (from 1.55.0, one under 1 GiB,
+    since the system can cap a longer one), on epoll and kqueue alike
     unless `mio_unsupported_force_poll_poll` is set); measured (the placement readings of the
     look, each at its own head: plan 1, `unstaged` and `pipelined`, at `873593888b` against
     `2f2f139a92`; plan 2, `multiworker` (kind 1), at `7242a556db` against `46ac20be9d`; plan 3,
@@ -13894,7 +13909,8 @@ rules something out.
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
     `595d2d4704`; 2026-12-02, HttpArena memory and liveness at `4614847263`; 2026-12-18, idle
-    freeing and turnover readings at `bb6151f79b` and `598f3109b1`; 2026-12-19, Tokio readiness
+    freeing and turnover readings at `bb6151f79b` and `598f3109b1`; 2026-12-23, Tokio's readiness
+    in 1.55.0; 2026-12-19, Tokio readiness
     and socket behavior in 1.54.2, 1.53.1 and 1.53.0; 2026-12-16, the native writer,
     transfer-coding and gate rules at `7fb5e9366e`, `bc8818d14f` and `95bcd11922`.
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
@@ -14222,7 +14238,11 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-19, at `c628fc8d6c`, the per-core TCP-only gap traced to `accept4` on
+    Last checked: 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
+    another thread writes to the driver only when the worker is parked, for two atomic swaps on the
+    worker's own runtime at each park that may block. It adds no worker, changes no socket
+    registration and leaves the shared runtime's timer lock in place;
+    2026-12-19, at `c628fc8d6c`, the per-core TCP-only gap traced to `accept4` on
     the shared socket, and 16 sockets of their own against it, on 64 CPUs (above);
     2026-12-16, at `bc8818d14f`, Tokio 1.54.2's current-thread
     scheduler against 1.54.1: a guard restores the driver if parking unwinds. It
@@ -15643,7 +15663,7 @@ rules something out.
     ([tokio-rs/tokio#8587 io: add `AsyncFd::register` and deprecate `AsyncFd::new`](https://github.com/tokio-rs/tokio/pull/8587)):
     its replacements, `register` and `register_with_interest`, are `unsafe`, which
     [Rule 11](#rule-no-unsafe) keeps out of the crate, and are not in 1.53.0, and no safe
-    constructor is left (read in 1.54.2 and on Tokio's `master` at `tokio-rs/tokio@c0187b1b03`); the worker's `OwnedFd` is behind
+    constructor is left (read in 1.55.0); the worker's `OwnedFd` is behind
     an `Arc` and only read, never replaced, taken back or closed while it is registered, which is
     what the `unsafe` replacement asks its caller to promise; rustix 1.1.6's safe `timerfd_create`
     and `timerfd_settime`, which keep
@@ -15686,7 +15706,10 @@ rules something out.
     (then the waits end there, as a park hook ends them); or the workers' I/O driver changes
     (io_uring) so the `timerfd` is no longer read with the sockets.
 
-    Last checked: 2026-12-19, the queue by step and the busy worker's look, counted and screened
+    Last checked: 2026-12-23, Tokio 1.55.0's `current_thread` park, builder and `AsyncFd`: `park`
+    still polls its driver once without blocking when `on_thread_park` left work, no option sets
+    the timer's resolution, and `AsyncFd`'s only safe constructors are still the deprecated ones;
+    2026-12-19, the queue by step and the busy worker's look, counted and screened
     on `4e6528ff62` against main `3fcc18ca9f` and the commit before this Choice, `67df237c33`,
     with the ring alone and FX beside it (kept under `evidence/timer-perwait-plans`), and on
     `a3097a2899`, whose code is the same, tested: a wait behind the timer's step reading no clock
@@ -16154,7 +16177,7 @@ rules something out.
     that always has requests ready the steps get one poll for each 61 tasks, so a burst's
     newcomers wait for the server's requests instead of sharing its workers with them.
 
-    Stands on: platform (Tokio 1.54.2 runs ready tasks in the order they were woken, runs a
+    Stands on: platform (Tokio 1.55.0 runs ready tasks in the order they were woken, runs a
     task woken by the one it just ran next, three in a row at most, wakes a task that called
     `yield_now` after its next poll of the I/O driver, polls the driver every 61 tasks while it
     has tasks to run, and moves a queued task to another worker only when that one has nothing
@@ -16198,7 +16221,10 @@ rules something out.
     holding its requests longer than the 10 ms bound allows for; or the step is given a place
     of its own to run (then the turns are that place's).
 
-    Last checked: 2026-12-19, Tokio 1.54.2 (`Cargo.lock`) read for the order of ready tasks, the
+    Last checked: 2026-12-23, Tokio 1.55.0 (`Cargo.lock`) read for what this stands on: unchanged.
+    A worker that parks while no other is looking for work now checks the queues once more, so a
+    task queued just before it parks is not left for the next wake;
+    2026-12-19, Tokio 1.54.2 read for the order of ready tasks, the
     task run next, `yield_now`, the 61 tasks between two driver polls and when a worker takes
     another's task; 2026-12-19, the bursts on Linux 7.0.0 (a c-8, Xeon Platinum 8280, the server
     in the host's network on 4 CPUs, `net.core.somaxconn` raised to 65,535), the arena entry
