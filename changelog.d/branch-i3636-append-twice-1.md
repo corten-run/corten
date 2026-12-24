@@ -1,0 +1,1 @@
+- `corten dev` warns in the browser console when an element is added to the page with an id another one has, such as a row `view::Append` adds to a list that shows it already ([#3636 view::Append adds a row the page already shows, with no warning under corten dev](https://github.com/corten-run/corten/issues/3636)).
