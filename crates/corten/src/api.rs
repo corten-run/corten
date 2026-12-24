@@ -807,7 +807,7 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
     let fields = "";
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
-        None => problem(status, detail.filter(|_| open).unwrap_or(""), &fields).into_bytes(),
+        None => problem(status, detail.filter(|_| open).unwrap_or(""), fields).into_bytes(),
     };
     let (mut parts, _) = res.into_parts();
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
