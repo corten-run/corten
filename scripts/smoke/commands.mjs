@@ -172,6 +172,87 @@ export async function commandFallback(browser) {
       left === "cmd-popover,none,cmd-popover,none,cmd-popover,none,cmd-popover,none",
       left,
     );
+    // A `popovertarget` of the page's own is its fallback, and stays: before the module has seen the
+    // button, and written over the module's. No pointer comes over the button here: a press by key
+    // brings none.
+    const owned = await page.evaluate(async () => {
+      const other = Object.assign(document.createElement("div"), { id: "cmd-other", popover: "auto", textContent: "other" });
+      const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
+      popover.after(other);
+      const button = /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-toggle-popover")?.cloneNode(true));
+      for (const name of ["popovertarget", "popovertargetaction"]) button.removeAttribute(name);
+      button.id = "cmd-owned";
+      popover.after(button);
+      /** Clicks it, and says what it has then. */
+      const press = () => {
+        button.click();
+        for (const el of [popover, other]) if (el.matches(":popover-open")) el.hidePopover();
+        return `${button.popoverTargetElement?.id ?? "none"} ${button.popoverTargetAction}`;
+      };
+      const seen = [press()];
+      button.removeAttribute("commandfor");
+      seen.push(press(), String(button.hasAttribute("popovertargetaction")));
+      button.setAttribute("commandfor", "cmd-popover");
+      button.setAttribute("command", "hide-popover");
+      seen.push(press());
+      button.setAttribute("popovertarget", "cmd-other");
+      seen.push(press());
+      button.setAttribute("popovertargetaction", "show");
+      seen.push(press());
+      button.removeAttribute("commandfor");
+      seen.push(press());
+      other.remove();
+      button.remove();
+      return seen.join();
+    });
+    check(
+      "a button keeps a popovertarget of the page's own, and gives back only the module's",
+      owned === "cmd-popover toggle,none toggle,false,cmd-popover hide,cmd-other toggle,cmd-other show,cmd-other show",
+      owned,
+    );
+    const late = await page.evaluate(async () => {
+      const main = /** @type {HTMLElement} */ (document.querySelector("main"));
+      const add = (/** @type {Element} */ to, /** @type {string} */ tag, /** @type {Record<string, string>} */ attrs) => {
+        const el = document.createElement(tag);
+        for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+        to.append(el);
+        return el;
+      };
+      const box = add(main, "section", {});
+      add(box, "dialog", { id: "cmd-late" });
+      add(box, "p", { id: "cmd-plain" });
+      const form = add(box, "form", { id: "cmd-form", popover: "" });
+      for (const name of ["dispatchEvent", "hasAttribute", "popover"]) add(form, "input", { name });
+      const button = /** @type {HTMLButtonElement} */ (add(box, "button", { type: "button" }));
+      /** @type {string[]} */
+      const said = [];
+      const listen = (/** @type {any} */ event) => event.isTrusted || said.push(`${event.command} to ${event.target.id}`);
+      addEventListener("command", listen, true);
+      const names = (/** @type {string} */ command, /** @type {string} */ target) => {
+        button.setAttribute("command", command);
+        button.setAttribute("commandfor", target);
+      };
+      const press = async () => {
+        button.click();
+        await new Promise((resolve) => setTimeout(() => setTimeout(resolve)));
+      };
+      names("show-popover", "cmd-form");
+      await press();
+      names("show-popover", "cmd-plain");
+      await press();
+      names("show-modal", "cmd-dialog");
+      button.addEventListener("click", () => names("show-modal", "cmd-late"), { once: true });
+      await press();
+      const open = [...document.querySelectorAll("dialog[open]")].map((el) => el.id).join();
+      removeEventListener("command", listen, true);
+      box.remove();
+      return `${said.join()}; open: ${open}`;
+    });
+    check(
+      "a form whose fields hide its members and an element that is no popover get the event, and a click listener may change what the button names",
+      late === "show-popover to cmd-form,show-popover to cmd-plain,show-modal to cmd-late; open: cmd-late",
+      late,
+    );
     const sent = await page.evaluate(() => {
       const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
       const button = /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-toggle-popover"));
