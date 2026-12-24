@@ -16,8 +16,9 @@ was left, as full page loads do. A `Public` answer the app keeps can be given pa
 while its handler makes it again, or in place of a failure. A read that offers compression, as a
 browser's does, takes fewer instructions in most cases, signed in or not, and so does such a JSON
 write to an `Api` route; a page route's failure takes a few hundred more, for a `Vary` it did not
-send before. 0.7.0 includes the fix in
-[0.6.1](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.6.1.md). The one breaking
+send before. 0.7.0 includes the security fix in
+[0.6.1](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.6.1.md), for
+[GHSA-h2xw-h585-w2gh An error page could let a shared cache keep one visitor's failure](https://github.com/corten-run/corten/security/advisories/GHSA-h2xw-h585-w2gh). The one breaking
 note comes first.
 
 - **Breaking:** A `GET` or `HEAD` that asks for `application/json` from a page without data now gets
