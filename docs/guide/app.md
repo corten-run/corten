@@ -1103,7 +1103,15 @@ With a database, set the pool's wait for a connection well under the app's deadl
 (`App::deadline`): sqlx's `acquire_timeout` and Corten's deadline are both 30 seconds by default,
 so with the database down every page that reads it waits the whole deadline and the visitor learns
 nothing sooner. `PgPoolOptions::new().acquire_timeout(Duration::from_secs(5))` fails those pages
-in 5 seconds. The readiness check needs no timeout of its own.
+in 5 seconds. The readiness check needs no timeout of its own:
+
+```rust,ignore
+let pool = db.clone();
+app.ready(move || {
+    let pool = pool.clone();
+    async move { sqlx::query("SELECT 1").execute(&pool).await.is_ok() }
+})
+```
 
 ## Data
 
@@ -1221,7 +1229,9 @@ What it sends is what the app's own pages send, typed the same way:
    value its type's (`5` for a `u32`, `Condition::Mint`, text for a `String` or an `Entry`). A
    value the type cannot hold goes through the name made untyped: a word the form refuses
    (`.field(f.condition.untyped(), "mint")`), the blank an empty number input sends. A form with
-   nothing filled is `.post(&route)` alone. A `GET` has no fields; its query is the route's, and a
+   nothing filled is `.post(&route)` alone. A list is one `.field` for each item
+   (`.field(f.pick, 0).field(f.pick, 2)`), and the value of a `#[fields(map)]` key is text
+   (`.field(f.counts.at(&sku), "3")`). A `GET` has no fields; its query is the route's, and a
    GET form's checkbox (`?mine=on`, where a link writes `true`) is a `Local`.
 3. A request asks for HTML as a browser's page load does. `.mode(Mode::Action)` asks as the
    runtime's `data-patch` submit does, `Mode::Navigation` as its link, `Mode::Data` as a client
@@ -2134,15 +2144,23 @@ A step of the app's own is a `Middleware`, given once to `App::middleware`; seve
 run in order:
 
 ```rust
-use std::time::Duration;
-use corten::{http::{HeaderValue, IntoResponse, Request, Response}, prelude::*};
+use std::{sync::Arc, time::Duration};
+use corten::{http::{HeaderValue, IntoResponse, Request, Response}, prelude::*, security::Nonce, Signal};
 
+/// Gives each request an id, for its answer's `X-Request-Id` and for the page.
 struct RequestId;
+
+#[derive(Clone)]
+struct Id(Arc<str>);
 
 impl Middleware for RequestId {
     async fn call(&self, req: Request, next: impl Next) -> Response {
+        let id = Nonce::generate().0; // 128 random bits as text
+        if let Some(signal) = req.extensions().get::<Signal>() {
+            signal.provide(Id(id.clone())); // for `req.provided::<Id>()`
+        }
         let mut res = next.run(req).await;
-        res.headers_mut().insert("x-request-id", HeaderValue::from_static("r-1"));
+        res.headers_mut().insert("x-request-id", HeaderValue::from_str(&id).expect("ASCII"));
         res
     }
 }
@@ -2158,9 +2176,44 @@ impl Middleware for RateLimit {
     }
 }
 
-let app = App::new(Routes::new()).middleware((RequestId, RateLimit));
-# let _ = app.router();
+async fn error_page(failure: Failure, req: Req) -> HtmlResult {
+    let (title, text) = failure.default_text();
+    let id = req.provided::<Id>();
+    req.page(html! {
+        <Layout req={&req} title={title}>
+            <p>{text}</p>
+            if let Some(Id(id)) = &id { <p>"Request "{id}</p> }
+        </Layout>
+    })
+}
+
+fn app() -> App<impl Middleware> {
+    App::new(Routes::new()).middleware((RequestId, RateLimit)).error_page(error_page, ())
+}
+# #[component]
+# fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang={req.lang()}><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     let app = app().test();
+#     let mut seen = Vec::new();
+#     for status in [404, 429] {
+#         let ask = app.get(&corten::Local::parse("/nope").unwrap());
+#         let flood = corten::http::HeaderName::from_static("x-flood");
+#         let answer = if status == 429 { ask.header(flood, "1").await } else { ask.await };
+#         let id = answer.headers()["x-request-id"].to_str().unwrap().to_string();
+#         assert_eq!(answer.status(), status);
+#         assert!(answer.text().contains(&format!("<p>Request {id}</p>")), "{}", answer.text());
+#         assert!(!seen.contains(&id));
+#         seen.push(id);
+#     }
+# }
 ```
+
+An `App` with middleware is another type than `App`, so a function that returns one says
+`App<impl Middleware>`, as `app` does. A page that reads a provided value is that visitor's, so it is
+sent `private, no-cache` ([views](views.md#the-document)).
 
 Whatever a middleware answers (the 429 above) leaves through stages 7 and 8 like a handler's
 answer, so it gets the error page (with the headers it set, `Retry-After` included), the security
@@ -2713,6 +2766,9 @@ but an unstaged one):
 | a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller, or whose page read a value provided for the request ([`req.provided`](views.md#the-document)) | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
+
+By the second row, a page asked for with a cookie of the app's is `private`, so give a cookie that few
+pages read the path those pages are at ([a cart's count](views.md#the-document)).
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -3706,10 +3762,16 @@ Under the prefix:
    passes through, and validation errors are `Errors` as the error, which adds
    `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
    with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
-   wrong with it. So is the 400 for a path or query parameter that does not fit: the first one, by the
-   name the URL uses, and what was expected (`"fields": {"limit": "invalid value, expected u32"}`),
-   without the value sent. A body that does not parse (400) has none, nor does a set whose
-   `FromQuery` refuses, nor an API that answers with its own `Api::errors` shape.
+   wrong with it. Only the first is named, since reading stops there. To name the first fault of each
+   field (without the path inside it), give the fields a type of the app's own that keeps the error,
+   `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
+   written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
+   left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
+   unreadable. Its `FromJsonSchema` answers `T`'s. The 400 for a path or query parameter that does not
+   fit has `fields` too: the first one, by the name the URL uses, and what was expected
+   (`"fields": {"limit": "invalid value, expected u32"}`), without the value sent. A body that does
+   not parse (400) has no `fields`, nor does a set whose `FromQuery` refuses, nor an API that answers
+   with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
@@ -3849,10 +3911,12 @@ handler (`operationId: price`), summarized by the route's doc comment, with `id`
 integer in the path and `currency` an optional string in the query, a 200 whose body is `Price`'s
 JSON Schema, and a `default` response for every failure, a Problem Details document (or the API's
 own JSON, with `Api::errors`). A `Json<T>` argument is the request body, with `T`'s schema as it
-is read. Each parameter has its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
+is read. Each parameter has its field's doc comment as its description, a `#[route(query)]` set's
+included, and its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
 which it must be); a parameter whose type has none fails the document, naming the type, as a
-body's does. It is required unless it is an `Option`, a list or has a serde default. Schemas are the ones
-`corten::types` and MCP tools use, under `components/schemas`.
+body's does. It is required unless it is an `Option`, a list or has a serde default. Whoever can
+fetch the document reads these comments, `#[doc(hidden)]` or not, so write a note that is not for
+them with `//`. Schemas are the ones `corten::types` and MCP tools use, under `components/schemas`.
 
 Every argument and answer of a handler in such a module says how it appears, checked when the
 crate compiles, so no route is left out or described as less than it is. Corten's extractors and
@@ -4803,8 +4867,10 @@ async fn sign_in() -> &'static str {
 7. A page whose layout shows the team takes `Caller<Member>` in its handler, and `Member` holds the
    team: a navigation keeps the layout that is on the page unless the handler's caller differs, so
    if only the layout read the caller, going to another team would leave the old one in the header.
-8. An area's prefix is a plain path with no parameters, so a team's routes are a module with
-   `caller = Member`, as here, and not an area of their own.
+8. Where every page of a team has one caller, its routes are a module with `caller = Member`, as here.
+   Where some have another (settings for the owners alone), each caller's routes are a module of
+   their own, and the modules are one area at the plain path before the parameter (`/t`), since an
+   area's prefix takes no parameters: [Pages for members of a team](../start/members.md) is that app.
 
 [examples/auction-room](../../examples/auction-room) refuses each way: its `Identify` sends someone
 signed out to sign in, answers `Refused::unavailable` when its SQLite store cannot answer, and
@@ -4912,7 +4978,7 @@ How the common cases look:
 | A page in an area that another permission opens (`/account/purchases/{id}/review`) | a second module in the area with its own caller, `.area(\|area\| reviews::area(orders::area(area)))` |
 | Anyone reads, signed-in users write (reviews, a price alert posted back to its page) | the `get` handler takes `Option<Caller<Viewer>>`, the `post` handler `Caller<Viewer>` |
 | Private everywhere (an internal tool) | `caller = Staff` on the app's routes module, and the sign-in route (and any webhook) in a module without it |
-| A team's or tenant's pages (`/t/{team}/..`) | `caller = Member` on their routes module, whose `identify` reads `{team}` with `Params::of` ([above](#who-is-asking)) |
+| A team's or tenant's pages (`/t/{team}/..`) | `caller = Member` on their routes module, whose `identify` reads `{team}` with `Params::of` ([above](#who-is-asking)); with a stricter caller for some, two modules of one area at `/t` ([a whole app](../start/members.md)) |
 | An API only some callers may use | handlers that take `Caller<Partner>` and return `JsonResult<T>` |
 | Only the author edits, members see their organization's records at an address that does not name it | the handler, which loads the record |
 | A payment provider's scripts and frames, or style attributes in rich text, on some pages | an area with `.policy(..)` ([below](#a-policy-for-part-of-the-app)) |
@@ -5358,12 +5424,13 @@ it and then failed (refused, say) gives the error page the caller it found, with
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
 still shows them signed in), and a lookup that failed because the store was down is not tried
 again. A middleware's own request extensions do not reach it: the handler took that request,
-and keeping them for a failure would copy every request's. Who is asking is a `Caller`, and a
+and keeping them for a failure would copy every request's. A value a middleware makes for the page
+(a request id to quote to support) is given with `signal.provide(id)` and read here with
+`req.provided::<Id>()`, as in [the middleware example](#your-own-middleware); it is `None` for a
+write another site sent, which is refused before the middleware. Who is asking is a `Caller`, and a
 trace span goes in `App::layer`, around the error page too. Start the span there, name it
 from `MatchedPath` in middleware when a route matches, and record the final status back in
-the layer. A request id a middleware makes can
-go on the answer as a header (which the error page keeps), but the page's body cannot show it.
-When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
+the layer. When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
 out rather than not at all. Keeping the credentials for it is measured below.
 
 `failure.detail()` is what went wrong, under `corten dev` only; in production it is logged as
