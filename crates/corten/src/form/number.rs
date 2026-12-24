@@ -507,13 +507,16 @@ mod tests {
     }
 
     #[test]
-    fn a_day_or_a_date_and_time_entry_keeps_its_text_and_reads_it() {
+    fn a_day_time_of_day_or_date_and_time_entry_keeps_its_text_and_reads_it() {
         use crate::i18n::parse_timestamp;
         let (chicago_winter, utc) = (FormZone::read("-06:00").unwrap(), FormZone::read("UTC").unwrap());
         let day = Entry::<Day>::typed("2026-09-02");
         assert_eq!(day.value().map(|d| d.to_string()).as_deref(), Some("2026-09-02"));
         let bad = Entry::<Day>::typed("09/02/2026");
         assert_eq!((bad.value(), bad.text(), bad.is_blank()), (None, Some("09/02/2026"), false));
+        let time = Entry::<TimeOfDay>::typed("15:04:05.25");
+        assert_eq!(time.value().map(|t| t.to_string()).as_deref(), Some("15:04:05.25"));
+        assert_eq!(Entry::<TimeOfDay>::typed("15:04:60").value(), None);
         let when = Entry::<LocalDateTime>::typed("2026-11-13T14:05");
         assert_eq!(when.at(&chicago_winter), parse_timestamp("2026-11-13T20:05:00Z"));
         for text in ["", "  ", "2026-11-13", "2026-11-13T14:05Z", "2026-02-30T12:00"] {
