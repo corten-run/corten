@@ -122,5 +122,26 @@ export async function commandFallback(browser) {
       }));
     }
     check("a popover's button becomes the platform's own before it is pressed", popovers.join() === "cmd-popover show,cmd-popover hide,cmd-popover toggle", popovers.join());
+    const sent = await page.evaluate(() => {
+      const popover = /** @type {HTMLElement} */ (document.querySelector("#cmd-popover"));
+      const button = /** @type {HTMLButtonElement} */ (document.querySelector("#cmd-toggle-popover"));
+      /** @type {string[]} */
+      const said = [];
+      const press = () => button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      popover.addEventListener("command", (/** @type {any} */ event) => {
+        if (event.isTrusted) return;
+        said.push(`${event.command} from ${event.source.id}`);
+        if (popover.dataset.refuse) event.preventDefault();
+      });
+      said.push(`went ${press()}`);
+      popover.dataset.refuse = "yes";
+      said.push(`went ${press()}`);
+      return said.join();
+    });
+    check(
+      "a popover gets the command event too, and refusing it refuses the click that would toggle it",
+      sent === "toggle-popover from cmd-toggle-popover,went true,toggle-popover from cmd-toggle-popover,went false",
+      sent,
+    );
   });
 }

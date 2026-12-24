@@ -16951,23 +16951,25 @@ rules something out.
     Both builds of the runtime test for `commandForElement` as they start and, without it, import
     `js/commands.js`, served beside them (`/corten/{version}/commands.js`). It listens on the
     window, so a button a patch adds needs nothing, and acts once every listener has had the click,
-    as the browser does, unless one prevented it. A dialog's command and an app's own first reach
-    their target as a `command` event, which may refuse the first.
+    as the browser does, unless one prevented it. Its target first gets the `command` event, an app's
+    own command included, and may refuse it.
 
     A popover's button is given the platform's own `popovertarget`, which every browser with
     popovers has, when a pointer comes over it or it is clicked. Toggling the popover from the
-    click instead would open again the popover that the same press had just dismissed.
+    click instead would open again the popover that the same press had just dismissed. The popover
+    gets the `command` event too, and refusing it prevents the click.
 
     Not chosen: the code in the runtime itself, which every page would load for browsers that are
     leaving; and saying in the guide which browsers the pattern needs, which leaves each app to
     write this listener and later remove it.
 
-    Limits: a press before the module has arrived does nothing, as before. The command runs in a task
-    just after the click, not at its end, since a script has no later moment in it that a stopped
-    click also reaches. A popover's button sends no `command` event. The service worker does
-    not fetch the module at install, since most browsers never need it; one that does has it in its
-    caches from the first page. An MCP App's view can fetch no module, so it has the browser's own
-    commands or none.
+    Limits: a press before the module has arrived does nothing, as before. The command runs in a
+    task just after the click, not at its end, since a script has no later moment in it that a
+    stopped click also reaches. A popover's `command` event comes before the page's click listeners,
+    not after them, since `popovertarget` runs as the click ends. The service worker does not fetch
+    the module at install, since most browsers never need it; one that does has it in its caches
+    from the first page. An MCP App's view can fetch no module, so it has the browser's own commands
+    or none.
 
     Stands on: platform (the browser versions above; `popovertarget` runs after the click, and a
     press on such a button does not dismiss its popover first); measured (the check adds 81 bytes to

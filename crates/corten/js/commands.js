@@ -6,8 +6,8 @@
 // `/corten/{version}/commands.js` (corten::runtime_routes). To go once every browser Corten runs in
 // has them (docs/design.md#choice-command-fallback).
 //
-// It does the built-in commands of a dialog and sends the `command` event for them and for an app's
-// own (`command="--name"`). A popover's button is the platform's older one, which sends none.
+// It does the built-in commands, and sends the `command` event for them and for an app's own
+// (`command="--name"`).
 
 /** A popover's commands, as the `popovertargetaction` that does each. @type {Record<string, string>} */
 const POPOVER = { "show-popover": "show", "hide-popover": "hide", "toggle-popover": "toggle" };
@@ -37,22 +37,27 @@ function invoke(event) {
   const own = written.startsWith("--");
   const command = own ? written : written.toLowerCase();
   const action = POPOVER[command];
+  // In a form only `type="button"` runs one.
+  const runs = () => !button.matches(":disabled") && (!button.form || button.type === "button");
+  // As a `CommandEvent`, which such a browser has no class for: its target may refuse the command.
+  const asked = (/** @type {Element} */ on) => on.dispatchEvent(Object.assign(new Event("command", { cancelable: true }), { command, source: button }));
   // A popover's button becomes the platform's own (`popovertarget`), which every browser with
   // popovers has. So a press on it does not first dismiss the popover it is about to toggle, as
-  // any other press outside does, and the browser runs it, by its own rules, after the click.
+  // any other press outside does, and the browser runs it, by its own rules, after the click: a
+  // refused command refuses the click.
   if (action) {
-    if (target?.popover) Object.assign(button, { popoverTargetElement: target, popoverTargetAction: action });
+    if (!target?.popover) return;
+    Object.assign(button, { popoverTargetElement: target, popoverTargetAction: action });
+    if (event.type === "click" && runs() && !asked(target)) event.preventDefault();
     return;
   }
   const run = DIALOG[command];
   if (event.type !== "click" || !target || !(own || (run && target instanceof HTMLDialogElement))) return;
   // After every listener has had the click, one that stopped it included, as the browser runs a
-  // command: a listener may prevent it. In a form only `type="button"` runs one.
+  // command: a listener may prevent it.
   setTimeout(() => {
-    if (event.defaultPrevented || button.matches(":disabled") || (button.form && button.type !== "button") || !target.isConnected) return;
-    // As a `CommandEvent`, which such a browser has no class for: its target may refuse the command.
-    const asked = Object.assign(new Event("command", { cancelable: true }), { command, source: button });
-    if (target.dispatchEvent(asked) && target.isConnected) run?.(/** @type {HTMLDialogElement} */ (target), button.getAttribute("value") ?? undefined);
+    if (event.defaultPrevented || !runs() || !target.isConnected) return;
+    if (asked(target) && target.isConnected) run?.(/** @type {HTMLDialogElement} */ (target), button.getAttribute("value") ?? undefined);
   });
 }
 
