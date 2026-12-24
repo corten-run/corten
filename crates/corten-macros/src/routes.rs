@@ -521,9 +521,9 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     &[call, TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into()],
                 );
             }
-            // `without(..)`: the `get` handler checked against the words, at its name as `patches` is:
-            // what it reads, that it reads no body, and what it answers.
-            if let (Some(without), "get") = (&route.without, method.to_string().as_str()) {
+            // `without(..)`: each of the route's handlers checked against the words, at its name as
+            // `patches` is: what it reads, and what it answers.
+            if let Some(without) = &route.without {
                 let flag = |word| TokenTree::Ident(Ident::new(if without.has(word) { "true" } else { "false" }, at));
                 let mut check = respan(
                     q(
@@ -1349,14 +1349,6 @@ fn scan(
                         }
                         if serves.handlers.is_empty() {
                             return err(without.at, format!("without(..) says which stages {name}'s handlers go without, and it has none: #[route(\"{path}\", get = .., without(compression))]"));
-                        }
-                        // Until a body has its own rules on such a route, it answers reads only
-                        // (`get`, which `HEAD` takes too), as an unstaged route does.
-                        if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "get") {
-                            return err(method.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: give it get = .. alone, and serve {method} on a route that keeps them"));
-                        }
-                        if let Some((action, _)) = serves.actions.first() {
-                            return err(action.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: serve post({action}) on a route that keeps them"));
                         }
                     }
                     if serves.handlers.is_empty()

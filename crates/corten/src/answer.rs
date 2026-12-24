@@ -3003,7 +3003,7 @@ macro_rules! arities {
         impl<const DEADLINE: bool, const ERROR_PAGES: bool, $($ty: crate::stage::Reads<DEADLINE, ERROR_PAGES>,)*>
             crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
         // A handler's `Signature` names how its last argument is read first: from the head alone.
-        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody for (M, $($ty,)*) {}
+        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody<true> for (M, $($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };

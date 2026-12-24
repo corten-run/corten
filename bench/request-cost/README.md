@@ -72,6 +72,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-deadline` | `words-api`: an API with no allowed origin and no middleware | `GET /wait?a=1&b=2` with only `Host`, to a route whose handler waits once (it yields to the runtime) and, where the commit has the words, says `without(deadline)` | `3` |
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
+| `words-write` | `words-write`: an API that names one allowed origin, with a route tree of its own | The `post` request, with no `Origin` and a handler that reads the typed query and the body as a `String`, to a route that, where the commit lets a write name the stages it goes without, says `without(allowed_origins)`: with the word it takes the planned write, which an API that names an origin gives none of its routes | `23` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
@@ -354,10 +355,11 @@ read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
-`get` or its controls. The four `words-` cases each count a route that names one stage it goes
-without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), step 5). The
+`get` or its controls. The five `words-` cases each count a route that names one stage it goes
+without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), steps 5 and 6). The
 probe's `build.rs` reads whether the built commit's Corten has the words (its
-`crates/corten/src/stage.rs`): with them each route names its word, and without them the same
+`crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
+word, and without them the same
 route keeps every stage, so a pull request that adds a word, or changes what one saves, is
 counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any

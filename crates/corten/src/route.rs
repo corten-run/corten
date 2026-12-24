@@ -4315,8 +4315,8 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
         Methods(self.0.named(name), self.1, self.2, std::marker::PhantomData)
     }
 
-    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked the
-    /// route's `get` handler against those words (`__private::without`): the stages the route
+    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked each of
+    /// the route's handlers against those words (`__private::without`): the stages the route
     /// goes without, a bit each ([`crate::stage`]). Not a public API.
     #[doc(hidden)]
     pub fn __without(mut self, words: u8) -> Self {
@@ -5318,9 +5318,10 @@ pub mod __private {
     {
     }
 
-    /// `without(..)`: the route's `get` handler takes only what a route without those stages may
+    /// `without(..)`: a handler of the route takes only what a route without those stages may
     /// read (`DEADLINE`, `ERROR_PAGES`: [`crate::stage::WithoutDeadline`],
-    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body, and does not answer what keeps them
+    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body where the deadline
+    /// is gone, and does not answer what keeps them
     /// ([`crate::Answer::KEEPS_STAGES`]). A `const` that runs nothing but its assertion: the
     /// bounds are the check, at the handler's name in `#[route(..)]`, and the answer's when the
     /// const is evaluated, which `cargo check` does too.
@@ -5331,7 +5332,7 @@ pub mod __private {
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
-        T: crate::stage::ReadsNoBody,
+        T: crate::stage::ReadsNoBody<DEADLINE>,
     {
         assert!(
             !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),

@@ -2776,13 +2776,17 @@ rules something out.
     A route's stack is built once. Every route keeps the safety floor: the host check, same-origin
     check for writes, panic response, response security headers, API JSON failures and HSTS where
     configured. `without(deadline, error_pages, compression, allowed_origins)` is the only
-    partial form. It is a typed read-only route form. `unstaged` is the only all-stage omission.
+    partial form. It is a typed route form: each of the route's handlers, a write's as a read's,
+    is held to the words. `unstaged` is the only all-stage omission, and answers reads only.
     A route that names a stage it cannot safely omit is rejected at compile time or app startup.
-    A route without `deadline` cannot read request, page, caller, nonce, client-IP, client-zone,
+    A route without `deadline` cannot read a body, which that stage ends
+    ([Choice 30](#choice-deadline-body)), by Corten's readers or an extractor of the app's, nor
+    request, page, nonce, client-IP, client-zone,
     upgrade or live context, cannot answer a document, feed, relay or switch, and is refused when
     middleware would run without a deadline. Outside an API it also omits `error_pages`. A route
     without `allowed_origins` is allowed only where an API has origins to omit; it sends no CORS
-    header and answers no preflight. A route without `compression` never codes its answer and
+    header, answers no preflight and refuses a write from one of them, since they no longer widen
+    its same-origin check. A route without `compression` never codes its answer and
     does not send `Vary: accept-encoding`. These rules and the reader and answer tables live in
     [Router layers](router-layers.md); the implementation is in `App::build_router`, `Stack`,
     `Layer` and `Applied`.
@@ -2820,7 +2824,9 @@ rules something out.
     sees a refused write. A planned answer takes the negotiated coding and compiled policy fields;
     a declined answer uses the ordinary stages without negotiating the offer twice. A `String`
     body that is not UTF-8 gets the stages' 400; `Bytes` takes the body as bytes. A planned
-    handler is compiled only when its own binding constants permit it.
+    handler is compiled only when its own binding constants permit it. A route that names words
+    takes either plan on the same terms, with what it names left out of the plan: without
+    `allowed_origins` its API may name origins, and without `compression` its answer is not coded.
 
     The native plan is an optimization, not a new policy. It must be byte-equivalent to the staged
     service apart from the documented dynamic fields, and it must leave public routers, outer
@@ -17316,7 +17322,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage; with `unstaged`, none; or, with `without(..)` on a read, every stage but the
+    takes every stage; with `unstaged`, none; or, with `without(..)`, on a read or a write, every stage but the
     ones it names of `deadline`, `error_pages` (outside an API), `compression` and
     `allowed_origins` (in an API) ([Choice 28](#choice-fixed-stages)). The middleware, the security
     headers and the cache rule have no word: a route that needs a stage but not the app's
@@ -17325,7 +17331,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     changes where the fixed work runs, not what a route may omit. Missing context now fails
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes. A
     route that names words is held to an unstaged route's limits on where it is declared and
-    what its path can reach ([Choice 28](#choice-fixed-stages)), answers reads only and reads no body.
+    what its path can reach ([Choice 28](#choice-fixed-stages)). Its handlers may read a body only
+    while it keeps `deadline`, and no word takes away the same-origin check on a write.
     An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,

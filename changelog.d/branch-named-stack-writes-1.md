@@ -1,0 +1,1 @@
+- A route that writes or reads a body can now name the stages it goes without, as a read could: `post = save, without(compression)` keeps the same-origin check and the body limit, and one that reads a body must keep `deadline`, or it does not compile ([Leaving stages out of a route](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-route-without-some-stages)).

@@ -1807,6 +1807,57 @@ async fn planned_text_write_pipeline_matches_the_layered_service() {
     eager.stop().await;
 }
 
+/// A write on a route that names stages it goes without, planned: byte for byte what the stages
+/// answer with the same words, for an answer, a coding offer the route does not take, each refusal
+/// and a body that stops arriving. The API names an origin, so its write that keeps them is the
+/// stages' on both.
+#[tokio::test]
+async fn a_planned_named_write_matches_the_layered_service() {
+    use super::words::words_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    let native = Served::start(words_write_app(), true).await;
+    let eager = Served::start(
+        words_write_app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for (path, named) in [("/api/own", true), ("/api/both", true), ("/api/kept", false)] {
+        let post = |fields: &str, body: &[u8]| {
+            let mut request =
+                format!("POST {path} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+            request.extend_from_slice(body);
+            request
+        };
+        let near = if named { 403 } else { 200 };
+        let request = [
+            post("", b"20"),
+            post("Accept-Encoding: gzip, deflate, br\r\n", b"20"),
+            post("X-Api-Key: probe\r\n", b"20"),
+            post("Origin: https://near.example\r\n", b"20"),
+            post("Origin: https://elsewhere.test\r\n", b"20"),
+            post("", b"11111111111111111"),
+            post("", b"2\xff"),
+            post("Connection: close\r\n", b"22"),
+        ]
+        .concat();
+        let (runs, refusals) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get());
+        let got = native.closed(&request).await;
+        let taken = (PLANNED_WRITE_RUNS.get() - runs, PLANNED_REFUSALS.get() - refusals);
+        let expected = eager.closed(&request).await;
+        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{path}");
+        assert_eq!(statuses(&got), [200, 200, 200, near, 403, 413, 400, 200], "{path}: {got:?}");
+        // The key is off the plan's list; the two sites' writes are the plan's own refusals.
+        assert_eq!(taken, if named { (5, 2) } else { (0, 0) }, "{path}");
+        let stalled = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n2");
+        let (got, closed) = native.within(&stalled, Duration::from_secs(2)).await;
+        let (expected, ended) = eager.within(&stalled, Duration::from_secs(2)).await;
+        assert_eq!(statuses(&got), [408], "{path}: {got:?}");
+        assert_eq!((undated(got.as_bytes()), closed), (undated(expected.as_bytes()), ended), "{path}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
 /// A text body that stops arriving is the stages' 408 at the scope's deadline, and a handler that
 /// waits past it their 503, on the plan as on the stages; the connection ends as it does there.
 #[tokio::test]
