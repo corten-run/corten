@@ -281,7 +281,7 @@ fn group_bytes(current: Option<&str>, stat: Option<&str>, held: u64) -> u64 {
 fn quota(max: &str) -> Option<f64> {
     let (quota, period) = max.trim().split_once(' ')?;
     let (quota, period) = (quota.parse::<f64>().ok()?, period.parse::<f64>().ok()?);
-    (quota > 0.0 && period > 0.0).then(|| quota / period)
+    (quota > 0.0 && period > 0.0).then_some(quota / period)
 }
 
 /// The CPU time every CPU has spent so far, from the first line of `/proc/stat`: busy and idle,
