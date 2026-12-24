@@ -17772,6 +17772,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     It checks the scripting-on parse, including templates whose contents can be copied,
     and, when it finds an HTML `<noscript>`, the scripting-off parse, where it checks
     fallback markup only outside inert template contents.
+    The browser's development check for a row added twice reads the id of each element added to
+    the page, not one inside it, since an icon drawn in each row may repeat a definition's.
 
 34. <a id="limit-relay-stream-order"></a>JetStream stream order is not always Corten feed
     order. Postgres commits each feed's sequence under its row lock. The relay submits

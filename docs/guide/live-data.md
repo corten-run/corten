@@ -141,7 +141,8 @@ so `cursor` refuses it (a panic in debug builds; in release the fragment goes wi
 
 A list that only grows is sent a piece at a time: each event adds the rows the page does not have
 with `view::Append`, and its cursor is the number of the last one. `Append` does not check what the
-list has already, so the cursor is what keeps a row from being shown twice after a reconnect.
+list has already, so the cursor is what keeps a row from being shown twice after a reconnect. A row
+sent with an id the page has is warned of in the browser console under `corten dev`.
 
 ```rust
 use std::{collections::HashMap, sync::Arc};

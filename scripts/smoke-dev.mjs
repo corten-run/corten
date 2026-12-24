@@ -255,6 +255,40 @@ try {
   const attrFlag = await drawn.evaluate(() => CSS.supports("selector([data-state=READY s])")) ? '[data-state="READY" s]' : '[data-state="ready" i]';
   await drawn.close();
 
+  // A row `view::Append` adds to a list that shows it is warned of (#3636); one it does not show,
+  // an id repeated inside rows (an icon's definition) and a row drawn again by its own id are not.
+  {
+    const news = await browser.newPage();
+    /** @type {string[]} */
+    const twice = [];
+    news.on("console", (m) => m.type() === "warning" && m.text().includes(" was added to a page that has ") && twice.push(m.text()));
+    let answer = "";
+    await news.route(base + "/news*", async (route) => {
+      if (route.request().headers().corten !== "action") return route.continue();
+      const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "gzip" } });
+      await route.fulfill({ response: res, body: answer || (await res.text()) });
+    });
+    await news.goto(base + "/news");
+    const list = await news.evaluate(() => document.querySelector("#load-more")?.closest("section")?.querySelector("ol")?.id);
+    const rows = () => news.locator(`#${list} > li`).count();
+    const before = await rows();
+    /** @param {string} html @param {number} count */
+    const send = async (html, count) => {
+      answer = html;
+      await news.evaluate(() => /** @type {HTMLFormElement} */ (document.getElementById("load-more")).requestSubmit());
+      await news.waitForFunction(([id, n]) => document.querySelectorAll(`#${id} > li`).length === n, [list, count]);
+      // The checks run a task after the change.
+      await news.evaluate(() => new Promise((done) => setTimeout(() => setTimeout(done))));
+    };
+    const row = (/** @type {string} */ id) => `<li id="${id}"><svg><defs><g id="shape"></g></defs></svg>${id}</li>`;
+    await send(`<template id="${list}" data-append>${row("story-a")}${row("story-b")}</template>`, before + 2);
+    await send(`${row("story-a")}`, before + 2);
+    check("dev mode does not warn of a new row, one drawn again or an id repeated inside rows", twice.length === 0, twice.join("; "));
+    await send(`<template id="${list}" data-append>${row("story-b")}${row("story-c")}</template>`, before + 4);
+    check("dev mode warns of a row an append adds twice", twice.length === 1 && twice[0].startsWith("corten: story-b was added "), twice.join("; "));
+    await news.close();
+  }
+
   const dialogSheet = '<link rel="stylesheet" href="/dialog-fixture.css">';
   /** @param {import("@playwright/test").Page} page @param {string} markup @param {string} css */
   async function dialogFixture(page, markup, css) {
