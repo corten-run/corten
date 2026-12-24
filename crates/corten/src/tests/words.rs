@@ -1025,7 +1025,7 @@ async fn a_write_on_a_named_stack_drops_what_is_kept_at_its_path_answered_or_dro
         assert!(kept("made again").await, "{path}");
         {
             let waiting = [("sec-fetch-site", "same-origin"), ("x-wait", "1")];
-            let mut write = Box::pin(words_send(&router, "POST", path, &waiting, ""));
+            let mut write = std::pin::pin!(words_send(&router, "POST", path, &waiting, ""));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(std::future::Future::poll(write.as_mut(), &mut cx).is_pending(), "{path}: the write waits in its handler");
         }
