@@ -91,6 +91,9 @@ against its build, use [Verify a prebuilt binary](docs/guide/getting-started.md#
 (GitHub artifact attestations and `SHA256SUMS`;
 [design Choice 49](docs/design.md#choice-release-verification)).
 
+Then [Start here](docs/start/README.md): short pages that each build one small app, such as a
+form, a sign-in, a JSON API or a live page.
+
 ## Example
 
 A form posts a name. With JavaScript, `greet` sends only the greeting and leaves the form
@@ -333,6 +336,9 @@ baseline, round r20, in [On the server](docs/performance.md#on-the-server).
 | Taking over 1,000 server-rendered rows | 10.2 ms, 101 bytes of memory per row |
 
 ## Documentation
+
+New to Corten: [Start here](docs/start/README.md) says which page to read for what you want to
+build. Each is one small app with its test. The guides below cover each subject in full.
 
 | Guide | What it covers |
 |---|---|

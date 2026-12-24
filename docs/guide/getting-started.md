@@ -343,4 +343,6 @@ module checks both when the app compiles, and `App` adds everything a production
 handler from where the module is declared (`home` beside `mod url`), so a `use` that brings a
 handler in goes above the module; one inside it is a compile error that says so.
 
-Next: [the app's defaults](app.md), then [views](views.md).
+Next: [Start here](../start/README.md) has a short page for each kind of app (a form, a sign-in, an
+API, a live page) and says which guide answers what. The guides are for looking things up; you do
+not need to read them first.

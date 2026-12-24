@@ -130,6 +130,13 @@
       "targets": [
         {
           "kind": [
+            "lib"
+          ],
+          "name": "auction_room",
+          "src_path": "/repo/examples/auction-room/src/lib.rs"
+        },
+        {
+          "kind": [
             "bin"
           ],
           "name": "auction-room",

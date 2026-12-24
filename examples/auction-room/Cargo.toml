@@ -15,5 +15,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # Its RUSTSEC-2026-0459 exception, and when it is revisited: docs/design.md#choice-msrv.
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 
+[dev-dependencies]
+# For docs/start/members.md, a doctest of src/lib.rs. Corten itself depends on it.
+percent-encoding = "2"
+
 [lints]
 workspace = true
