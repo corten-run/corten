@@ -1,6 +1,6 @@
 //! Requests to an app in its tests, without a socket: `app.test()` gives a [`Client`], which
 //! sends a request through the finished app (its layers, middleware and error page included) and
-//! gives back the whole [`Answer`].
+//! gives back the whole [`Answer`], or reads a live stream an event at a time ([`Call::stream`]).
 //!
 //! ```
 //! # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -94,17 +94,20 @@
 //! ```
 
 use std::{
+    collections::VecDeque,
     fmt::{self, Display},
     future::{Future, IntoFuture},
     marker::PhantomData,
     net::{IpAddr, SocketAddr},
     pin::Pin,
+    time::Duration,
 };
 
-use crate::http::Body;
+use crate::{body::BodyDataStream, http::Body};
 
 use crate::Router;
 use bytes::Bytes;
+use futures_util::StreamExt;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use tower_service::Service;
 
@@ -116,6 +119,81 @@ use crate::{
 
 /// What a browser's `Accept` asks for on a page load.
 const BROWSER_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+/// The HTML standard's parser of an event stream, for [`LiveStream`].
+#[derive(Default)]
+struct Parser {
+    bytes: Vec<u8>,
+    events: VecDeque<LiveEvent>,
+    id: Option<String>,
+    name: String,
+    data: String,
+    has_data: bool,
+    started: bool,
+}
+
+impl Parser {
+    /// Reads the lines `bytes` ends. At the stream's `end` a last `\r` ends one too, and what is
+    /// left of an event with no empty line after it is no event.
+    fn read(&mut self, bytes: &[u8], end: bool) {
+        self.bytes.extend_from_slice(bytes);
+        while let Some((line, consumed)) = self.next_line(end) {
+            self.bytes.drain(..consumed);
+            self.line(&line);
+        }
+    }
+
+    fn next_line(&self, end: bool) -> Option<(Vec<u8>, usize)> {
+        for (at, byte) in self.bytes.iter().copied().enumerate() {
+            let width = match byte {
+                b'\n' => 1,
+                b'\r' if at + 1 < self.bytes.len() => 1 + usize::from(self.bytes[at + 1] == b'\n'),
+                b'\r' if end => 1,
+                _ => continue,
+            };
+            return Some((self.bytes[..at].to_vec(), at + width));
+        }
+        None
+    }
+
+    fn line(&mut self, bytes: &[u8]) {
+        let line = std::str::from_utf8(bytes).expect("a test's live stream is not valid UTF-8");
+        let line = if std::mem::replace(&mut self.started, true) { line } else { line.strip_prefix('\u{feff}').unwrap_or(line) };
+        if line.is_empty() {
+            return self.dispatch();
+        }
+        if line.starts_with(':') {
+            return;
+        }
+        let (field, value) =
+            line.split_once(':').map_or((line, ""), |(field, value)| (field, value.strip_prefix(' ').unwrap_or(value)));
+        match field {
+            "event" => self.name = value.to_owned(),
+            "data" => {
+                self.data.push_str(value);
+                self.data.push('\n');
+                self.has_data = true;
+            }
+            "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+            // `retry` tells a browser when to reconnect, and an unknown field says nothing.
+            _ => {}
+        }
+    }
+
+    fn dispatch(&mut self) {
+        if !self.has_data {
+            self.name.clear();
+            return;
+        }
+        self.data.pop();
+        self.events.push_back(LiveEvent {
+            id: self.id.clone(),
+            name: if self.name.is_empty() { "message".to_string() } else { std::mem::take(&mut self.name) },
+            text: std::mem::take(&mut self.data),
+        });
+        self.has_data = false;
+    }
+}
 
 /// Sends requests to an app in its tests: [`crate::App::test`]. Clones send to the same app, so
 /// its state, sessions and stores are shared, as a server's requests share them.
@@ -359,7 +437,40 @@ impl<'c, K> Call<'c, K> {
         self
     }
 
-    async fn send(self) -> Answer {
+    /// Opens a server-sent event stream, asking for one as a browser's `EventSource` does unless
+    /// the test set an `Accept`. `next` waits five seconds by default; use
+    /// [`LiveStream::timeout`] to choose another limit.
+    ///
+    /// ```no_run
+    /// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+    /// let mut stream = app.get(route).stream().await;
+    /// let event = stream.next().await.unwrap();
+    /// assert_eq!(event.name(), "message");
+    /// # }
+    /// ```
+    pub async fn stream(mut self) -> LiveStream {
+        if matches!(self.mode, Mode::Document) {
+            self.headers.entry(header::ACCEPT).or_insert(HeaderValue::from_static("text/event-stream"));
+        }
+        let res = self.response().await;
+        assert!(
+            is_stream(&res),
+            "a test calls .stream(), but the answer was {} with content type {:?}",
+            res.status(),
+            res.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+        );
+        let (parts, body) = res.into_parts();
+        LiveStream {
+            body: body.into_data_stream(),
+            parser: Parser::default(),
+            timeout: Duration::from_secs(5),
+            body_ended: false,
+            status: parts.status,
+            headers: parts.headers,
+        }
+    }
+
+    async fn response(self) -> Response<Body> {
         let Call { client, method, uri, mode, mut headers, cookies, body, peer, kind: _ } = self;
         match mode {
             Mode::Document => {
@@ -405,18 +516,128 @@ impl<'c, K> Call<'c, K> {
         let mut router = client.router.clone();
         let Ok(()) = std::future::poll_fn(|cx| Service::<Request<Body>>::poll_ready(&mut router, cx)).await;
         let Ok(res) = router.call(req).await;
-        let streams = res
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|kind| kind.to_str().ok())
-            .is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("text/event-stream"));
-        assert!(
-            !streams,
-            "the answer is a live stream, which has no end to read to: send it with app.router() and read it as it comes"
-        );
+        res
+    }
+
+    async fn send(self) -> Answer {
+        let res = self.response().await;
+        assert!(!is_stream(&res), "a test awaited a live stream as a whole; use .stream() to read its events");
         let (parts, body) = res.into_parts();
         let bytes = crate::body::to_bytes(body, usize::MAX).await.expect("the app's answer is read to its end");
         Answer(Response::from_parts(parts, bytes))
+    }
+}
+
+fn is_stream(res: &Response<Body>) -> bool {
+    res.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("text/event-stream"))
+}
+
+/// One event read from a [`LiveStream`]. A clean end is `None` from [`LiveStream::next`].
+///
+/// ```no_run
+/// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+/// let mut stream = app.get(route).stream().await;
+/// let event = stream.next().await.unwrap();
+/// assert_eq!(event.id(), Some("v7"));
+/// # }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct LiveEvent {
+    id: Option<String>,
+    name: String,
+    text: String,
+}
+
+impl LiveEvent {
+    /// The last event ID set by the stream, or `None` when no ID has been set or an empty `id:`
+    /// line cleared it. The value persists across events that do not have their own `id:` line.
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref().filter(|id| !id.is_empty())
+    }
+
+    /// The event name. An event without an `event:` line is named `message`, as the server-sent
+    /// events standard specifies.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The joined `data:` lines.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Deserializes the event's data as JSON. It panics when the data is not valid `T`.
+    #[cfg(feature = "json")]
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        serde_json::from_str(self.text()).expect("a live stream event's data is not valid JSON")
+    }
+}
+
+/// A bounded reader for a server-sent event response opened with [`Call::stream`]. Dropping it
+/// drops the response body, like a browser closing its live connection.
+///
+/// ```no_run
+/// # async fn example(app: &corten::testing::Client, route: &impl corten::testing::Address) {
+/// let mut stream = app.get(route).stream().await;
+/// let _event = stream.next().await;
+/// # }
+/// ```
+pub struct LiveStream {
+    body: BodyDataStream,
+    parser: Parser,
+    timeout: Duration,
+    body_ended: bool,
+    status: StatusCode,
+    headers: HeaderMap,
+}
+
+impl LiveStream {
+    /// Changes the limit for each [`LiveStream::next`] call. The default is five seconds.
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The response status.
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The response headers.
+    pub fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// Reads the next event, skipping comments and waiting at most the configured timeout.
+    ///
+    /// A cleanly ended response returns `None`. A timeout, body error or malformed UTF-8 stream
+    /// panics with the reason, like an ordinary [`Call`] failure. Under Tokio's
+    /// `start_paused` test clock, the timeout advances when the runtime is idle, so a test does
+    /// not wait five wall-clock seconds.
+    pub async fn next(&mut self) -> Option<LiveEvent> {
+        let timeout = self.timeout;
+        tokio::time::timeout(timeout, self.read())
+            .await
+            .unwrap_or_else(|_| panic!("a test's live stream .next() timed out after {timeout:?}"))
+    }
+
+    async fn read(&mut self) -> Option<LiveEvent> {
+        while self.parser.events.is_empty() && !self.body_ended {
+            // A body that is always ready still lets the timeout run.
+            tokio::task::coop::consume_budget().await;
+            match self.body.next().await {
+                Some(Ok(bytes)) => self.parser.read(&bytes, false),
+                Some(Err(error)) => panic!("a test's live stream failed while reading: {error}"),
+                None => {
+                    self.body_ended = true;
+                    self.parser.read(&[], true);
+                }
+            }
+        }
+        self.parser.events.pop_front()
     }
 }
 
@@ -526,6 +747,15 @@ impl Answer {
 mod tests {
     use super::*;
     use crate::{prelude::*, ClientIp};
+    use futures_util::Stream;
+    use std::{
+        convert::Infallible,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        task::{Context, Poll},
+    };
 
     // Only its field names are used: the form a test fills.
     #[derive(crate::Fields)]
@@ -538,10 +768,26 @@ mod tests {
         zone: FormZone,
     }
 
+    #[cfg(feature = "feed")]
+    #[derive(Clone, serde::Serialize)]
+    struct FeedItem {
+        id: String,
+    }
+
+    #[cfg(feature = "feed")]
+    impl crate::feed::Row for FeedItem {
+        fn id(&self) -> &str {
+            &self.id
+        }
+    }
+
     #[crate::routes]
     mod url {
         #[route("/echo", get = echo, post = echo, delete = echo)]
         pub struct Echo;
+
+        #[route("/live", get = live)]
+        pub struct Live;
 
         #[route("/ip", get = ip)]
         pub struct Ip;
@@ -575,6 +821,10 @@ mod tests {
         )
     }
 
+    async fn live() -> crate::LiveResponse {
+        crate::live(futures_util::stream::iter([String::from(r#"<p id="live">live</p>"#)]))
+    }
+
     async fn ip(ClientIp(ip): ClientIp) -> String {
         ip.to_string()
     }
@@ -585,6 +835,354 @@ mod tests {
 
     fn client() -> Client {
         App::new(url::router()).test()
+    }
+
+    fn local(path: &str) -> Local {
+        Local::parse(path).unwrap()
+    }
+
+    fn event_client(chunks: Vec<String>) -> Client {
+        let chunks = Arc::new(chunks);
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let chunks = chunks.clone();
+                async move {
+                    let chunks = (*chunks).clone();
+                    let body =
+                        futures_util::stream::iter(chunks.into_iter().map(|chunk| Ok::<_, Infallible>(Bytes::from(chunk))));
+                    crate::http::Response::builder()
+                        .status(StatusCode::ACCEPTED)
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .header(header::CACHE_CONTROL, "no-cache")
+                        .header(header::SET_COOKIE, "token=v7; Path=/")
+                        .body(Body::from_stream(body))
+                        .unwrap()
+                }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn sse_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new()
+                    .id("sse-1")
+                    .event("patch")
+                    .data("from sse")]))
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    #[cfg(feature = "feed")]
+    fn feed_client() -> Client {
+        let feed = crate::feed::Feed::new([FeedItem { id: "i1".into() }]);
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let feed = feed.clone();
+                async move { feed.live(crate::feed::Since(None)) }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn malformed_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b"data: \xff\n\n")) });
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn header_event_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/header-events",
+            crate::router::get(|headers: HeaderMap| async move {
+                let id =
+                    headers.get(HeaderName::from_static("last-event-id")).and_then(|value| value.to_str().ok()).unwrap_or("none");
+                let body = Body::from(format!("id: {id}\ndata: ready\n\n"));
+                crate::http::Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    fn bus_client() -> Client {
+        let sender = Arc::new(Mutex::new(None));
+        let stream_sender = sender.clone();
+        let publish_sender = sender.clone();
+        let routes = crate::router::Table::new()
+            .route(
+                "/events",
+                crate::router::get(move || {
+                    let sender = stream_sender.clone();
+                    async move {
+                        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                        *sender.lock().unwrap() = Some(tx);
+                        let fragments = futures_util::stream::unfold(rx, |mut rx| async move {
+                            Some((crate::Fragment::new(rx.recv().await?), rx))
+                        });
+                        crate::live(fragments)
+                    }
+                }),
+            )
+            .route(
+                "/publish",
+                crate::router::post(move || {
+                    let sender = publish_sender.clone();
+                    async move {
+                        sender.lock().unwrap().take().unwrap().send(r#"<p id="message">published</p>"#.into()).unwrap();
+                        "published"
+                    }
+                }),
+            );
+        App::new(Routes::from(routes)).test()
+    }
+
+    struct PendingBody(Arc<AtomicBool>);
+
+    impl Stream for PendingBody {
+        type Item = Result<Bytes, Infallible>;
+
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
+        }
+    }
+
+    impl Drop for PendingBody {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn pending_client(dropped: Arc<AtomicBool>) -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(move || {
+                let dropped = dropped.clone();
+                async move {
+                    crate::http::Response::builder()
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(PendingBody(dropped)))
+                        .unwrap()
+                }
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    struct EndsAfterEvent(u8);
+
+    impl Stream for EndsAfterEvent {
+        type Item = Result<Bytes, Infallible>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            match self.0 {
+                0 => {
+                    self.0 = 1;
+                    Poll::Ready(Some(Ok(Bytes::from_static(b"data: final\n\r"))))
+                }
+                1 => {
+                    self.0 = 2;
+                    Poll::Ready(None)
+                }
+                _ => panic!("the live stream body was polled after it ended"),
+            }
+        }
+    }
+
+    fn end_after_event_client() -> Client {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(EndsAfterEvent(0)))
+                    .unwrap()
+            }),
+        );
+        App::new(Routes::from(routes)).test()
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "use .stream() to read its events")]
+    async fn awaiting_a_live_answer_names_the_stream_call() {
+        let _ = client().get(&url::Live).await;
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_skips_comments_handles_chunks_and_reports_end() {
+        let app = event_client(
+            [
+                "\u{feff}: heartbeat\r",
+                "\nid: cursor-7\r\nevent: notice\r\ndata: first\r\ndata: second\r\n\r",
+                "\nid: cursor-8\ndata: next\n\n",
+                "data: cleared\n\nid:\ndata: no cursor\n\n",
+                "data: unfinished\n",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        );
+        let mut stream = app.get(&local("/events")).stream().await;
+        let event = stream.next().await;
+        assert_eq!(stream.status(), StatusCode::ACCEPTED);
+        assert_eq!(stream.headers()[header::CACHE_CONTROL], "private, no-cache");
+        assert_eq!(stream.headers()[header::SET_COOKIE], "token=v7; Path=/");
+        let event = event.expect("the first event");
+        assert_eq!(event.id(), Some("cursor-7"));
+        assert_eq!(event.name(), "notice");
+        assert_eq!(event.text(), "first\nsecond");
+        let event = stream.next().await.expect("the second event");
+        assert_eq!(event.id(), Some("cursor-8"));
+        let event = stream.next().await.expect("the event before clearing the cursor");
+        assert_eq!(event.id(), Some("cursor-8"));
+        assert_eq!(event.text(), "cleared");
+        let event = stream.next().await.expect("the event after clearing the cursor");
+        assert_eq!(event.id(), None);
+        assert_eq!(event.text(), "no cursor");
+        assert!(stream.next().await.is_none(), "a finite stream reports its end, and an unfinished event is none");
+    }
+
+    #[test]
+    fn a_character_split_between_chunks_is_read_whole() {
+        let mut parser = Parser::default();
+        for byte in "event: prix\ndata: 5 \u{20ac}\n\n".as_bytes() {
+            parser.read(&[*byte], false);
+        }
+        let event = parser.events.pop_front().unwrap();
+        assert_eq!((event.name(), event.text()), ("prix", "5 \u{20ac}"));
+    }
+
+    /// One address that answers with a page or a stream by what the request accepts.
+    #[tokio::test]
+    async fn a_stream_is_asked_for_as_a_browser_asks() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|headers: HeaderMap| async move {
+                let accept = headers[header::ACCEPT].to_str().unwrap().to_owned();
+                crate::sse::response(futures_util::stream::iter([crate::sse::Event::new().data(&accept)]))
+            }),
+        );
+        let app = App::new(Routes::from(routes)).test();
+        let to = local("/events");
+        assert_eq!(app.get(&to).stream().await.next().await.unwrap().text(), "text/event-stream");
+        let chosen = app.get(&to).header(header::ACCEPT, "text/event-stream, text/html");
+        assert_eq!(chosen.stream().await.next().await.unwrap().text(), "text/event-stream, text/html");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream .next() timed out")]
+    async fn a_stream_of_comments_that_never_waits_still_times_out() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::repeat_with(|| Ok::<_, Infallible>(Bytes::from_static(b":\n\n")));
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
+            }),
+        );
+        let app = App::new(Routes::from(routes)).test();
+        let mut stream = app.get(&local("/events")).stream().await.timeout(Duration::from_millis(50));
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_sends_last_event_id_and_reads_one_app_post() {
+        let mut headers = header_event_client()
+            .get(&local("/header-events"))
+            .header(HeaderName::from_static("last-event-id"), "cursor-7")
+            .stream()
+            .await;
+        assert_eq!(headers.next().await.unwrap().id(), Some("cursor-7"));
+
+        let app = bus_client();
+        let mut stream = app.get(&local("/events")).stream().await;
+        assert_eq!(app.post(&local("/publish")).await.text(), "published");
+        assert_eq!(stream.next().await.unwrap().text(), r#"<p id="message">published</p>"#);
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_finishes_a_last_event_without_polling_after_eof() {
+        let mut stream = end_after_event_client().get(&local("/events")).stream().await;
+        assert_eq!(stream.next().await.unwrap().text(), "final");
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stream_reader_reads_an_event_as_sse_writes_it() {
+        let mut stream = sse_client().get(&local("/events")).stream().await;
+        let event = stream.next().await.unwrap();
+        assert_eq!((event.id(), event.name(), event.text()), (Some("sse-1"), "patch", "from sse"));
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "feed")]
+    async fn a_stream_reader_reads_a_feed_s_events() {
+        let mut feed = feed_client().get(&local("/events")).stream().await;
+        assert_eq!(feed.next().await.unwrap().name(), "sync");
+        assert!(feed.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "a test's live stream .next() timed out")]
+    async fn a_stream_reader_has_a_bounded_next() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut stream = pending_client(dropped).get(&local("/events")).stream().await.timeout(Duration::from_secs(5));
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(
+        expected = r#"a test calls .stream(), but the answer was 404 Not Found with content type Some("text/html; charset=utf-8")"#
+    )]
+    async fn opening_a_non_stream_answer_is_refused() {
+        let _ = client().get(&local("/missing")).stream().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream is not valid UTF-8")]
+    async fn malformed_stream_data_is_refused() {
+        let mut stream = malformed_client().get(&local("/events")).stream().await;
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a test's live stream failed while reading")]
+    async fn a_stream_body_error_is_refused() {
+        let routes = crate::router::Table::new().route(
+            "/events",
+            crate::router::get(|| async {
+                let body = futures_util::stream::once(async { Err::<Bytes, _>(std::io::Error::other("broken")) });
+                crate::http::Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from_stream(body))
+                    .unwrap()
+            }),
+        );
+        let mut stream = App::new(Routes::from(routes)).test().get(&local("/events")).stream().await;
+        let _ = stream.next().await;
+    }
+
+    #[tokio::test]
+    async fn dropping_a_stream_reader_drops_its_body() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let stream = pending_client(dropped.clone()).get(&local("/events")).stream().await;
+        drop(stream);
+        assert!(dropped.load(Ordering::SeqCst), "dropping the reader closes its body");
     }
 
     #[tokio::test]
