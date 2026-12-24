@@ -1322,6 +1322,7 @@ mod tests {
         /// from 1.
         page: Option<u32>,
         /// The id to start after, a name the path has too.
+        #[doc(hidden)]
         id: Option<u32>,
     }
 
@@ -1494,7 +1495,7 @@ mod tests {
                     "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
                 },
             ]),
-            "each by its field's doc comment, a set's too"
+            "each by its field's doc comment, a set's and a #[doc(hidden)] field's too"
         );
         assert_eq!(
             price["responses"]["200"]["content"]["application/json"]["schema"],
