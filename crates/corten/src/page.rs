@@ -600,7 +600,7 @@ impl<R: crate::Route> crate::view::Attrs for Nav<'_, R> {
     fn render_attrs(&self, out: &mut String) {
         let start = out.len() + r#" href=""#.len();
         out.push_str(r#" href=""#);
-        crate::Route::write_href(self.to, out, true);
+        crate::Route::__write_href_html(self.to, out);
         // A derived route's path holds no character escaping changes, and the comparison stops
         // before the query, so the written text is compared. A hand-written route whose path was
         // escaped is compared as its unescaped URL.
@@ -6060,7 +6060,7 @@ impl<R: crate::route::Route> Render for ReadAgainFrom<R> {
         use std::fmt::Write;
         drew_whole(Drew::ReadFrom);
         let _ = write!(out, r#"<template data-corten-read-again="{}" data-from=""#, self.again.seconds());
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }
@@ -6080,7 +6080,7 @@ impl<R: crate::route::Route> Render for ReadNow<R> {
         crate::script::uses(crate::script::PART_MODULE);
         drew_whole(Drew::ReadNow);
         out.push_str(r#"<template data-corten-read-now data-from=""#);
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }

@@ -1990,6 +1990,14 @@ pub(crate) fn escape_from_within(out: &mut String, range: std::ops::Range<usize>
     out.extend_from_within(start..range.end);
 }
 
+/// Escapes what `out` holds from `start` on, as [`escape_into`] writes it.
+pub(crate) fn escape_from(out: &mut String, start: usize) {
+    if crate::ascii::any(&out.as_bytes()[start..], crate::ascii::html) {
+        let text = out.split_off(start);
+        escape_each(&text, out);
+    }
+}
+
 /// The index of the first byte from `from` on that `escape_into` replaces. Most text has none, so
 /// it skips eight bytes at a time while none of them is one, and finds it in those eight with the
 /// table.

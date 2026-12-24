@@ -1070,7 +1070,8 @@ may never be logged. A value that only contains dots
 user name, a file key), so no link reaches the check. A route's own path with a `.` or `..`
 segment, or that text after a parameter, does not compile. These are checks of
 `#[derive(Route)]` links: a `Route` written by hand writes its own values in `write_href`, and
-nothing checks them.
+nothing checks them. It writes the URL plain, each value percent-encoded and `&` between query
+pairs; Corten escapes it where a page holds it.
 
 Links write a route's parameters by name with `Display`, so `Params` refuses what would read them
 back differently: a `#[serde(..)]` key on the route struct that links do not follow (`alias`,
