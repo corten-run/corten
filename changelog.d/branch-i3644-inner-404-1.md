@@ -1,0 +1,1 @@
+- An app that another app's handler passes a request to answers a URL it has no route for as it does when asked itself: its middleware and error page no longer see the outer route's `MatchedPath` ([#3644 An inner app's unknown URL keeps the outer route's MatchedPath, so its 404 page is drawn for the outer address](https://github.com/corten-run/corten/issues/3644)).
