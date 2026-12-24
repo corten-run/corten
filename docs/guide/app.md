@@ -3769,9 +3769,10 @@ Under the prefix:
    left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
    unreadable. Its `FromJsonSchema` answers `T`'s. The 400 for a path or query parameter that does not
    fit has `fields` too: the first one, by the name the URL uses, and what was expected
-   (`"fields": {"limit": "invalid value, expected u32"}`), without the value sent. A body that does
-   not parse (400) has no `fields`, nor does a set whose `FromQuery` refuses, nor an API that answers
-   with its own `Api::errors` shape.
+   (`"fields": {"limit": "invalid value, expected u32"}`), in words that leave out the value sent
+   (what a type of the app's own expects is said in its words). A body that does not parse (400) has no
+   `fields`, nor does a set whose `FromQuery` refuses, an answer a middleware writes over the refusal,
+   or an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless

@@ -368,6 +368,31 @@ pub(crate) struct RefusedField {
     pub(crate) message: String,
 }
 
+/// A [`RefusedField`] on the response that refuses, with what that answers: a middleware that
+/// writes an answer of its own over it leaves the extension behind, which says nothing of that one.
+#[derive(Clone)]
+struct Refusal {
+    status: StatusCode,
+    text: Bytes,
+    field: RefusedField,
+}
+
+impl RefusedField {
+    /// Puts the field on `res`, the refusal it caused.
+    #[cold]
+    pub(crate) fn refuse(self, res: &mut crate::http::Response) {
+        let text = res.body().held().cloned().unwrap_or_default();
+        let refusal = Refusal { status: res.status(), text, field: self };
+        res.extensions_mut().insert(refusal);
+    }
+
+    /// The field that refused, while `res` still is that refusal: its status and its text.
+    pub(crate) fn of(res: &crate::http::Response) -> Option<&RefusedField> {
+        let refusal = res.extensions().get::<Refusal>()?;
+        (refusal.status == res.status() && res.body().held() == Some(&refusal.text)).then_some(&refusal.field)
+    }
+}
+
 impl BodyRejection {
     #[cold]
     fn missing_deadline() -> Self {
@@ -427,7 +452,7 @@ impl crate::http::IntoResponse for BodyRejection {
         #[cfg(feature = "json")]
         if let Some(fields) = fields {
             let mut res = res;
-            res.extensions_mut().insert(*fields);
+            fields.refuse(&mut res);
             return res;
         }
         res

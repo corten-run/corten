@@ -4082,7 +4082,7 @@ impl ParamsRejection {
         let mut res = crate::form::FormRejection::invalid(status, what, error).into_response();
         // For the failure as JSON ([`crate::api::render_json_failure`]).
         if let Some(parameter) = parameter {
-            res.extensions_mut().insert(parameter);
+            parameter.refuse(&mut res);
         }
         ParamsRejection(Box::new(res))
     }

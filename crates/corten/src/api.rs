@@ -792,16 +792,12 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
         detail
     };
     let shown = shown(status, detail, dev);
-    // Only what the client may see: a hidden 5xx's message is not replaced by a stand-in, and the
-    // field of a refused request a middleware made a 5xx of is hidden with it.
+    // Only what the client may see: a hidden 5xx's message is not replaced by a stand-in.
     let open = dev || !status.is_server_error();
-    let fields = res
-        .extensions()
-        .get::<crate::extract::RefusedField>()
-        .filter(|_| open && shape.is_none())
-        .map_or_else(String::new, |field| {
-            format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
-        });
+    // Of the refusal alone: an answer a middleware wrote over it has none.
+    let fields = crate::extract::RefusedField::of(&res).filter(|_| shape.is_none()).map_or_else(String::new, |field| {
+        format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
+    });
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
         None => problem(status, detail.filter(|_| open).unwrap_or(""), &fields).into_bytes(),

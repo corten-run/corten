@@ -30,7 +30,7 @@ pub struct FormError {
     unknown_word: bool,
     /// A path parameter's, read with the query (one followed by text in its segment).
     in_path: bool,
-    /// What of the message can be told apart from the value sent.
+    /// What of the message can be said without the value sent.
     says: Says,
 }
 
@@ -44,23 +44,25 @@ enum Message {
 
 const _: () = assert!(size_of::<FormError>() <= size_of::<String>() + size_of::<usize>());
 
-/// How an error's message is made, so that what was expected can be said without the value the
-/// client sent, which serde's own messages repeat.
+/// Where in an error's message the words after the value begin (`, expected u32`), so that what was
+/// expected can be said without the value the client sent, which serde's own messages repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Says {
+struct Says(u32);
+
+impl Says {
     /// The words of the app's own type, which may hold the value anywhere.
-    Anything,
+    const ANYTHING: Says = Says(0);
     /// No value: the whole message can be repeated.
-    NoValue,
-    /// These words, the value, then `, expected ` and what was.
-    InvalidType,
-    InvalidValue,
-    UnknownVariant,
+    const NO_VALUE: Says = Says(u32::MAX);
+
+    fn from(at: usize) -> Says {
+        u32::try_from(at).map_or(Says::ANYTHING, Says)
+    }
 }
 
 impl FormError {
     fn new(message: impl Into<String>) -> Self {
-        FormError { message: Message::Text(message.into()), unknown_word: false, in_path: false, says: Says::Anything }
+        FormError { message: Message::Text(message.into()), unknown_word: false, in_path: false, says: Says::ANYTHING }
     }
 
     /// A path parameter that did not read.
@@ -72,8 +74,8 @@ impl FormError {
         self.in_path
     }
 
-    /// The error, about the route's parameter `name`: `message` says what is wrong with it and
-    /// never repeats the value.
+    /// The error, about the route's parameter `name`: `message` says what is wrong with it. Corten's
+    /// words never repeat the value; an app's `Deserialize` can put it in what it expects.
     #[cold]
     pub(crate) fn about(self, name: impl Into<String>, message: impl Into<String>) -> Self {
         let parameter = RefusedField { name: name.into(), message: message.into() };
@@ -101,17 +103,22 @@ impl FormError {
 
     /// The message without the value the client sent: `invalid value, expected u32`.
     fn without_value(&self) -> String {
-        let what = match self.says {
-            Says::NoValue => return self.text().to_owned(),
-            Says::Anything | Says::InvalidValue => "invalid value",
-            Says::InvalidType => "invalid type",
-            Says::UnknownVariant => "unknown variant",
-        };
-        // The last one, since the value stands before it and may hold these words itself.
-        match self.text().rfind(", expected ").filter(|_| self.says != Says::Anything) {
-            Some(at) => format!("{what}{}", &self.text()[at..]),
-            None => what.to_owned(),
+        let text = self.text();
+        match self.says {
+            Says::NO_VALUE => text.to_owned(),
+            Says::ANYTHING => "invalid value".to_owned(),
+            // serde's words before the value: "invalid type: ..", "unknown variant `..".
+            Says(at) => {
+                let what = text.split([':', '`']).next().unwrap_or_default().trim_end();
+                format!("{what}{}", text.get(at as usize..).unwrap_or_default())
+            }
         }
+    }
+
+    /// serde's message for a value that is not what was `expected`, marked where the value ends.
+    fn unlike(what: &str, unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        let value = format!("{what}: {unexpected}");
+        FormError { says: Says::from(value.len()), ..FormError::new(format!("{value}, expected {expected}")) }
     }
 }
 
@@ -131,28 +138,26 @@ impl de::Error for FormError {
     // serde's own wording in each, marked so the value can be left out of it.
     #[cold]
     fn invalid_type(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
-        let message = <de::value::Error as de::Error>::invalid_type(unexpected, expected).to_string();
-        FormError { says: Says::InvalidType, ..FormError::new(message) }
+        FormError::unlike("invalid type", unexpected, expected)
     }
 
     #[cold]
     fn invalid_value(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
-        let message = <de::value::Error as de::Error>::invalid_value(unexpected, expected).to_string();
-        FormError { says: Says::InvalidValue, ..FormError::new(message) }
+        FormError::unlike("invalid value", unexpected, expected)
     }
 
     #[cold]
     fn invalid_length(len: usize, expected: &dyn de::Expected) -> Self {
         let message = <de::value::Error as de::Error>::invalid_length(len, expected).to_string();
-        FormError { says: Says::NoValue, ..FormError::new(message) }
+        FormError { says: Says::NO_VALUE, ..FormError::new(message) }
     }
 
     #[cold]
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
         // Marked too so a query parameter can read the word as missing. An enum with no words
-        // expects none, so its message ends in no `, expected `.
+        // expects none, so its message says so in serde's words instead.
         let message = <de::value::Error as de::Error>::unknown_variant(variant, expected).to_string();
-        let says = if expected.is_empty() { Says::Anything } else { Says::UnknownVariant };
+        let says = if expected.is_empty() { Says::ANYTHING } else { Says::from("unknown variant ``".len() + variant.len()) };
         FormError { unknown_word: true, says, ..FormError::new(message) }
     }
 }
@@ -871,7 +876,7 @@ impl<'b> Values<'_, 'b> {
             [] => Err(FormError::new("no value")),
             _ => {
                 let message = format!("sent {} times; a field that takes several values is a Vec", self.0.len());
-                Err(FormError { says: Says::NoValue, ..FormError::new(message) })
+                Err(FormError { says: Says::NO_VALUE, ..FormError::new(message) })
             }
         }
     }
