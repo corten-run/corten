@@ -166,11 +166,13 @@ pub trait Identify<S>: Clone + Hash + Send + Sync + 'static {
     ///
     /// The answer is private either way, and carries a hash of the caller beside its key: when a
     /// page for someone else follows one for this caller, whatever public pages came between, it
-    /// is still loaded in full, so nothing typed or drawn for one is there for the other.
+    /// is still loaded in full, so nothing typed or drawn for one is there for the other. What was
+    /// typed is also forgotten between this caller's pages and public ones.
     ///
     /// Leave it `true` where a layout draws so much as a link by whether there is one, itself or
     /// through a [layout read](crate::LayoutRead) or a live part: the header drawn for one person
-    /// would stay on screen for the public pages after it. An element marked `page` is sent with
+    /// would stay on screen for the public pages after it. A debug build answers a page that draws
+    /// a layout read of such a caller with an error; the rest is the app's to keep. An element marked `page` is sent with
     /// each page, so it may draw the caller either way. A caller this one's lookup reads
     /// ([`Caller::find`]) is in the key or not by its own type's word.
     const IN_LAYOUT: bool = true;
@@ -718,7 +720,7 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
     // even when a layout read looked the caller up first. A layout read's (`crate::LayoutRead`)
     // is noted on the read instead, since a client navigation does not start it.
     match parts.extensions.get::<crate::layout::Asking>() {
-        Some(asking) => asking.mark(),
+        Some(asking) => asking.found(T::IN_LAYOUT),
         None => {
             if !marked.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 // One no layout draws is told beside the page's key, not in it.

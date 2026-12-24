@@ -2591,9 +2591,13 @@ rules something out.
     Its hash follows the key in `corten-shell`, after a period, because the runtime keeps more of
     a page than its layout: what a person typed and did not send goes back into the fields when
     they go back. It remembers the first such hash a document's pages gave, and a page with another
-    loads in full, whatever pages for no one came between. Two such types that hash differently
-    are two people to it, which costs a full load and shows nobody another's page. It is the app's
-    word because Corten sees the layout's markup, not which values it came from. An empty `Hash`
+    loads in full, whatever pages for no one came between. A page for no one does not say who is
+    asking, so between one and a page for someone the runtime forgets what was typed, as the full
+    load did, and keeps it only between pages that name the same person or no one. Two such types
+    that hash differently are two people to it, which costs a full load and shows nobody another's
+    page. It is the app's word because Corten sees the layout's markup, not which values it came
+    from; a [layout read](#choice-layout-reads) is the one place it does see, so a debug build
+    refuses a page that draws a read of such a caller. An empty `Hash`
     is not taken as that word: a unit struct derives one, and a layout may draw a link by whether
     there is a caller at all. A caller may depend on a part of the address that every route of a
     module starts with (a member of the team in `/t/{team}`): its `Identify` reads that part with
@@ -2702,7 +2706,8 @@ rules something out.
     take, so no route given to the `App` skips them, an unstaged route's arguments standing in for
     its answer's); bet (most of an app's access rules are
     about who is asking, which a type can name, and the rest depend on the record, which the
-    handler reads anyway); bet (a challenge's realm and error code are literals, or configuration
+    handler reads anyway); bet (an app knows which of its caller types its layouts draw, and says
+    `IN_LAYOUT = false` of no other: outside a layout read Corten cannot check it); bet (a challenge's realm and error code are literals, or configuration
     an app builds one `Challenge` from at startup, so checking them when a challenge is made finds
     a mistake in the first test that refuses a request or when the app starts, and a value from a
     store or a request is the app's to clean); bet (a caller read on a route outside its address is
@@ -2737,8 +2742,13 @@ rules something out.
     credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
     `caller::bearer` answers alike.
 
-    Last checked: 2026-12-23, the test that a caller no layout draws is private and out of the
-    page's key ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs)), at `de49bae1a2`, the tests of the address read and the refused 404
+    Last checked: 2026-12-23, the tests that a caller no layout draws is private, out of the page's
+    key and refused in a layout read
+    ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs),
+    [`tests/layout.rs`](../crates/corten/src/tests/layout.rs)) and, in three browsers, that nothing
+    typed meets another person
+    ([`outside-callers.mjs`](../scripts/smoke/outside-callers.mjs)), at `CHECKED`; the tests of the
+    address read and the refused 404
     (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
     `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
     with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`

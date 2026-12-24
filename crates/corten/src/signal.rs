@@ -1373,6 +1373,15 @@ mod tests {
         assert!(outer.is_personal() && outer.key_drawn() && !outer.asked_language());
         assert_eq!(outer.callers(), 0, "a caller's hash stays with the signal that read it");
         assert_eq!(STAGES.get(), 0, "no stages outside a poll");
+
+        // A caller no layout draws is as private.
+        SEEN.set(0);
+        let outer = Signal::default();
+        let custody = Custody::start(&outer);
+        Signal::default().mark_outside(7);
+        drop(custody);
+        assert!(outer.is_personal(), "read on another signal");
+        assert_eq!(outer.outside(), 0, "whose hash stays there too");
         SEEN.set(0);
     }
 

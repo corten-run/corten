@@ -7,7 +7,7 @@ use std::{
     marker::PhantomData,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
         Arc, Mutex, PoisonError,
     },
     task::{Context, Poll},
@@ -392,13 +392,26 @@ pub(crate) struct Given(pub Arc<Mutex<Vec<Gift>>>);
 /// On a request's head while a layout read starts: a caller the read looks up
 /// ([`crate::Caller::find`], [`crate::ClientIp`]) is noted here instead of in the page's key,
 /// since a client navigation does not start the read, and makes the answer private only when the
-/// read's value is drawn.
+/// read's value is drawn. 0 until then, else [`ASKED`], with [`OUTSIDE`] for a type that says no
+/// layout draws it.
 #[derive(Clone)]
-pub(crate) struct Asking(Arc<AtomicBool>);
+pub(crate) struct Asking(Arc<AtomicU8>);
+
+/// The read looked up who is asking.
+const ASKED: u8 = 1;
+/// It did as a type that says no layout draws it ([`crate::Identify::IN_LAYOUT`]).
+const OUTSIDE: u8 = 2;
 
 impl Asking {
+    /// Notes that the read looked up who is asking.
     pub(crate) fn mark(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.fetch_or(ASKED, Ordering::Relaxed);
+    }
+
+    /// Notes a caller looked up, whose type says whether a layout may draw it. The last one's word
+    /// stands: a type's lookup may read another ([`crate::Caller::find`]), and is noted after it.
+    pub(crate) fn found(&self, in_layout: bool) {
+        self.0.store(if in_layout { ASKED } else { ASKED | OUTSIDE }, Ordering::Relaxed);
     }
 }
 
@@ -448,7 +461,7 @@ enum Step {
 struct Started {
     index: usize,
     step: Step,
-    asked: Arc<AtomicBool>,
+    asked: Arc<AtomicU8>,
 }
 
 /// The reads started for one request.
@@ -870,6 +883,25 @@ impl StartHere {
             (shared.clone(), refused, *error_waits)
         };
         self.finish(pending.signal.is_error_page() && !error_waits).await;
+        // A read of a caller whose type says no layout draws it: the page's key leaves them out, so
+        // what is drawn here would stay on screen for the next person. A debug build refuses it.
+        let outside = self.lock().reads.0.iter().find_map(|Started { index, step, asked }| {
+            let drawn = matches!(step, Step::Done(_)) && asked.load(Ordering::Relaxed) & OUTSIDE != 0;
+            drawn.then(|| shared.layout_reads.get(*index)).flatten().map(|read| read.name())
+        });
+        if let Some(name) = outside {
+            if !cfg!(debug_assertions) || pending.signal.is_error_page() {
+                draws_outside(name);
+            } else {
+                let message = format!(
+                    "the page draws later::<{name}>(), which looked up a caller whose type says no layout draws it (Identify::IN_LAYOUT is false): leave IN_LAYOUT true on that type, or draw this in <main>, from the handler"
+                );
+                return crate::cache::unshared_in_place_of(
+                    res.extensions(),
+                    crate::page::unserved(shared.dev, message).into_response(),
+                );
+            }
+        }
         let (head, body) = res.into_parts();
         let page = match crate::body::to_bytes(body, usize::MAX).await {
             Ok(page) => page,
@@ -907,7 +939,7 @@ impl StartHere {
         }
         for Started { index, step, asked } in &here.reads.0 {
             if let (Step::Done(value), Some(read)) = (step, shared.layout_reads.get(*index)) {
-                values.push((read.id(), &**value, asked.load(Ordering::Relaxed)));
+                values.push((read.id(), &**value, asked.load(Ordering::Relaxed) != 0));
             }
         }
         let out = splice(page, pending.places.token, &pending.places.slots, |_, slot, out| {
@@ -964,6 +996,16 @@ fn not_given(name: &'static str) {
     }
 }
 
+/// A release build's page, or an error page, that draws a read of a caller whose type says no
+/// layout draws it (a debug build refuses the page): logged once.
+#[cold]
+fn draws_outside(name: &'static str) {
+    static LOGGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    if first_time(&LOGGED, name) {
+        tracing::warn!("corten: a page draws later::<{name}>(), which looked up a caller whose type says no layout draws it (Identify::IN_LAYOUT is false), so one person's may stay on screen for the next: leave IN_LAYOUT true on that type");
+    }
+}
+
 /// A release build's page that draws a read the app does not start (a debug build refuses the
 /// page): logged once.
 #[cold]
@@ -1012,7 +1054,7 @@ impl Here {
             if !wanted(read.id()) {
                 continue;
             }
-            let asked = Arc::new(AtomicBool::new(false));
+            let asked = Arc::new(AtomicU8::new(0));
             parts.extensions.insert(Asking(asked.clone()));
             // A read that panics as it starts draws nothing, as one that panics while polled does:
             // the error page starts reads outside the handler's guard, and a layout read is not

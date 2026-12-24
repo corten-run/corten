@@ -2006,6 +2006,80 @@ mod layout_reads {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     }
 
+    /// Who has the cart, a caller whose type says no layout draws it.
+    #[derive(Clone, Hash)]
+    struct Shopper;
+
+    impl<S: Sync> crate::Identify<S> for Shopper {
+        const IN_LAYOUT: bool = false;
+
+        async fn identify(_: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
+            Ok(Shopper)
+        }
+    }
+
+    /// A caller a layout may draw, whose lookup reads the shopper.
+    #[derive(Clone, Hash)]
+    struct Member;
+
+    impl<S: Sync> crate::Identify<S> for Member {
+        async fn identify(parts: &http::request::Parts, state: &S) -> std::result::Result<Self, crate::Refused> {
+            Caller::<Shopper>::find(parts, state).await.map(|_| Member)
+        }
+    }
+
+    /// A read that looks up a `T`.
+    struct Reads<T>(std::marker::PhantomData<T>);
+
+    impl<T: crate::Identify<()>> LayoutRead for Reads<T> {
+        type Value = bool;
+
+        fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = bool> + Send + 'static> {
+            let parts = parts.clone();
+            Some(async move { Caller::<T>::find(&parts, &()).await.is_ok() })
+        }
+
+        fn view(found: &bool) -> impl Render + '_ {
+            html! { <b>{if *found { "found" } else { "none" }}</b> }
+        }
+    }
+
+    /// A read that draws a caller whose type says no layout does would leave one person's name on
+    /// screen for the next, so a debug build refuses the page and says how to fix it. One that is
+    /// not drawn, or whose own type may be drawn, is fine.
+    #[tokio::test]
+    async fn a_read_that_draws_a_caller_no_layout_draws_is_an_error() {
+        fn page<T: crate::Identify<()>>(drawn: bool) -> Router {
+            let routes = Table::new().route(
+                "/",
+                get(move |req: Req| async move {
+                    req.page::<ForOne>(html! {
+                        <html>
+                            <head><title>"Shop"</title><Corten /></head>
+                            <body>
+                                <header>{drawn.then(later::<Reads<T>>)}</header>
+                                <main></main>
+                            </body>
+                        </html>
+                    })
+                }),
+            );
+            App::new(Routes::from(routes)).layout_read(Reads::<T>(std::marker::PhantomData)).router()
+        }
+        let (status, _, body) = call(page::<Shopper>(true), "GET", None).await;
+        if cfg!(debug_assertions) {
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            assert!(!body.contains("<b>found</b>"), "{body}");
+        } else {
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, _, body) = call(page::<Shopper>(false), "GET", None).await;
+        assert_eq!(status, StatusCode::OK, "not drawn: {body}");
+        let (status, _, body) = call(page::<Member>(true), "GET", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("<b>found</b>"), "its own type's word, not that of the one it reads: {body}");
+    }
+
     #[tokio::test]
     async fn a_read_that_looks_up_the_caller_makes_the_page_private_and_keeps_the_key_a_navigation_gets() {
         let (_, headers, ada) = call_with(shop(CartCount::default(), Duration::ZERO), "GET", "/who", None, None).await;

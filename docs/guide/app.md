@@ -4599,9 +4599,13 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `Caller<Shopper>`, under one header), say `const IN_LAYOUT: bool = false;` in its `Identify`:
    it stays out of the key and the pages swap. The runtime is told who it is beside the key, so
    the first page for someone else still loads in full, whatever public pages came between, and
-   nothing typed for one person is there for the next. Never say it where a layout draws the caller
-   or whether there is one, itself, through a [layout read](views.md#the-document) or in a live
-   part: a public page does not say who is asking, so their header would stay on screen there after
+   nothing typed for one person is there for the next: what was typed and not sent comes back on
+   Back only between pages for the same caller, or between public ones. A page the runtime fetched
+   ahead of a click is used for up to 10 seconds, as any page is, so one may still show who was
+   asking then. Two such types with different data are two people to the runtime, and a link
+   between their pages loads in full; let one hold only the other, or share one type. Never say it where a layout draws the caller
+   or whether there is one, itself, through a [layout read](views.md#the-document) (which a debug
+   build refuses) or in a live part: a public page does not say who is asking, so their header would stay on screen there after
    they sign out in another tab. Let both pages take the same `Option<Caller<Viewer>>` instead.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known

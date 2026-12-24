@@ -3,8 +3,8 @@ import { driverStep, reportChecksAfter, withPage, check, skip } from "./helpers.
 
 /**
  * A page for a caller no layout draws (`Identify::IN_LAYOUT`) beside public ones: it is asked for
- * once and swapped in, and the next page for someone else loads in full, with nothing the first
- * person typed.
+ * once and swapped in, and the next page for someone else loads in full. What was typed goes back
+ * into a page only where the same one was asking all the while.
  * @param {import("@playwright/test").Browser} browser @param {typeof check} [output] @param {Buffer | string} [bundle]
  */
 export async function outsideCallers(browser, output = check, bundle) {
@@ -28,22 +28,21 @@ export async function outsideCallers(browser, output = check, bundle) {
       if (path === "/favicon.ico") return route.fulfill({ status: 204 });
       const nav = request.headers().corten === "nav";
       asked.push(`${nav ? "nav" : "load"} ${path}`);
-      const cart = path === "/cart";
-      const shell = cart ? `${key}.${hashes[who]}` : key;
-      const body = cart
-        ? `<h1>Cart of ${who}</h1><form method="post" action="/cart"><input name="note"></form>`
-        : `<h1>${path}</h1>`;
+      const own = path === "/cart" || path === "/orders";
+      const shell = own ? `${key}.${hashes[who]}` : key;
+      const body = `<h1>${own ? `${path} of ${who}` : path}</h1><form method="post"><input name="note"></form>`;
       return route.fulfill({
         contentType: "text/html",
         headers: { "corten-shell": shell, "cache-control": "no-store", ...(nav ? { "corten-page": "1" } : {}) },
         body: nav ? body : `<!doctype html><title>Shop</title><meta name="corten-shell" content="${shell}"><script type="module" src="/runtime.js"></script>
-          <nav><a href="/" data-no-prefetch>Shop</a> <a href="/cart" data-no-prefetch>Cart</a> <a href="/about" data-no-prefetch>About</a></nav><main>${body}</main>`,
+          <nav><a href="/" data-no-prefetch>Shop</a> <a href="/cart" data-no-prefetch>Cart</a> <a href="/orders" data-no-prefetch>Orders</a> <a href="/contact" data-no-prefetch>Contact</a> <a href="/about" data-no-prefetch>About</a></nav><main>${body}</main>`,
       });
     });
     const names = [
       "a public page and a caller's no layout draws swap, each asked for once",
-      "Back to one's own page brings back what one typed",
+      "Back between one person's pages, and between public ones, brings back what was typed",
       "a page for someone else loads in full after public pages, without what the last person typed",
+      "what was typed on a public page is not there after a page for someone, whoever asked for it",
       "signing in as someone else on a caller's page loads in full",
     ];
     await page.goto(`${origin}/`);
@@ -65,26 +64,54 @@ export async function outsideCallers(browser, output = check, bundle) {
       note: await page.evaluate(() => document.querySelector("input")?.value ?? null),
       asked: asked.splice(0).join(),
     });
+    const type = (/** @type {string} */ text) => driverStep("outsideCallers: page: fill", page.locator("input").fill(text), 30_000);
     asked.length = 0;
     await mark();
-    await go("Cart", "Cart of ada");
-    await driverStep("outsideCallers: page: fill", page.locator("input").fill("for ada"), 30_000);
+    await go("Cart", "/cart of ada");
     await go("About", "/about");
     const swapped = await seen();
     report(names[0], swapped.kept && swapped.asked === "nav /cart,nav /about" && !errors.length, JSON.stringify({ swapped, errors }));
-    await back("Cart of ada");
+
+    await type("on about");
+    await go("Contact", "/contact");
+    await back("/about");
+    const open = await seen();
+    await go("Cart", "/cart of ada");
+    await type("for ada");
+    await go("Orders", "/orders of ada");
+    await back("/cart of ada");
     const own = await seen();
-    report(names[1], own.kept && own.note === "for ada" && !errors.length, JSON.stringify({ own, errors }));
+    report(names[1], open.kept && open.note === "on about" && own.kept && own.note === "for ada" && !errors.length, JSON.stringify({ open, own, errors }));
+
     await go("About", "/about");
     await seen();
     who = "ben";
-    await back("Cart of ben");
+    await back("/cart of ben");
     const other = await seen();
     report(names[2], !other.kept && other.note === "" && other.asked === "nav /cart,load /cart" && !errors.length, JSON.stringify({ other, errors }));
-    await mark();
+
+    // Typed on a public page: by one person who then opened their own, and by one who did not
+    // before the next person did. Either way the document has not named a second person yet.
+    const notes = [];
+    for (const next of ["ada", "ben"]) {
+      who = "ada";
+      await page.goto(`${origin}/contact`);
+      await mark();
+      await type("ada's");
+      who = next;
+      await go("Cart", `/cart of ${next}`);
+      who = "ben";
+      await back("/contact");
+      notes.push(await seen());
+    }
+    report(names[3], notes.every((state) => state.kept && state.note === "") && !errors.length, JSON.stringify({ notes, errors }));
+
+    who = "ben";
+    await go("Cart", "/cart of ben");
+    await seen();
     who = "ada";
-    await go("Cart", "Cart of ada");
+    await go("Orders", "/orders of ada");
     const next = await seen();
-    report(names[3], !next.kept && next.asked === "nav /cart,load /cart" && !errors.length, JSON.stringify({ next, errors }));
+    report(names[4], !next.kept && next.asked === "nav /orders,load /orders" && !errors.length, JSON.stringify({ next, errors }));
   }), output);
 }

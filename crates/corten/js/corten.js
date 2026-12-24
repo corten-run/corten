@@ -2593,21 +2593,26 @@ function inView(el, leave) {
 }
 
 /**
- * The shell key the server printed for this document and, for a page that took a caller no layout
- * draws (`Identify::IN_LAYOUT`), who they are: of this document, or of the first page swapped in
- * that says.
+ * The shell key the server printed for this document and, for pages that took a caller no layout
+ * draws (`Identify::IN_LAYOUT`), who they are: the first this document's pages named, and the one
+ * the last page named, if it named anyone.
+ * @type {(string | undefined)[] | null}
  */
 const shell = FULL ? (queryOne(metas, 'meta[name="corten-shell"]')?.getAttribute("content") ?? "").split(".") : null;
+if (shell) shell[2] = shell[1];
 
 /**
  * True when a page response belongs to another shell, or is for someone else than an earlier page
  * of this document was, whatever pages for no one came between: the document must be loaded in
- * full, so what the runtime keeps of the pages it drew (`typedIn`) never meets another person's.
+ * full. Between a page for someone and one for no one, which does not say who is asking, only what
+ * the user typed (`typedIn`) is forgotten, as that load would.
  * @param {Response} res
  */
 function shellChanged(res) {
   if (!shell) return false;
   const [key, by] = (res.headers.get("corten-shell") ?? "").split(".");
+  if (by !== shell[2]) typedIn.clear(), (typedFields = typedRefs = undefined);
+  shell[2] = by;
   shell[1] ??= by;
   return !!key && !!shell[0] && (key !== shell[0] || (!!by && by !== shell[1]));
 }

@@ -477,7 +477,8 @@ The read looks the caller up with `Caller::find`, which shares the request's one
 handler. A page that draws a value a read looked a caller up for is private, but that caller is
 not part of the page's key: a navigation does not start the read, so its key must not depend on
 it. A handler that takes the caller still keys the page by them, unless its type says
-`IN_LAYOUT = false`, which a type a layout read draws must not say. Signing in or out is a write
+`IN_LAYOUT = false`, which a type a layout read draws must not say (a debug build answers such a
+page with an error). Signing in or out is a write
 that redirects, which draws the layout again; a sign-out in another tab shows in this one at its
 next full load.
 
