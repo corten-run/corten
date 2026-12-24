@@ -1079,6 +1079,9 @@ mod words_named {
 
         #[route("/api/routes", get = routes)]
         pub struct AtRoutes;
+
+        #[route("/api/own", post = __P::HANDLER, without(deadline))]
+        pub struct AtOwn;
     }
 
     /// A state, an area and a handler whose types have one letter.
@@ -1087,6 +1090,41 @@ mod words_named {
         #[route("/s", get = P::answer)]
         pub struct S;
     }
+
+    mod inside {
+        #[derive(crate::Route)]
+        #[route("/s/inside")]
+        pub struct Inside;
+    }
+
+    /// An area inside that one, whose prefix the module brings in, and a state of the type `__P`.
+    #[crate::routes(area = Inside, state = __P)]
+    mod nested {
+        use super::inside::Inside;
+
+        #[route("/s/inside/typed", get = __P::answer)]
+        pub struct Typed;
+    }
+
+    /// A type named as a generic parameter around the registration would be.
+    #[derive(Clone)]
+    #[allow(non_camel_case_types)]
+    struct __P;
+
+    impl __P {
+        const HANDLER: fn(http::HeaderMap) -> std::future::Ready<&'static str> = |_| std::future::ready("its own");
+
+        async fn answer(crate::extract::State(_): crate::extract::State<__P>) -> &'static str {
+            "__P::answer"
+        }
+    }
+
+    /// What every type has by the name of `__P`'s handler, a generic parameter too: it reads the body.
+    trait Takes {
+        const HANDLER: Taker = |body| std::future::ready(format!("every type's read {body}"));
+    }
+
+    impl<T> Takes for T {}
 
     #[derive(Clone)]
     struct P;
@@ -1108,13 +1146,21 @@ mod words_named {
     #[tokio::test]
     async fn a_handler_is_the_one_its_route_names_and_no_name_of_the_macros() {
         let taker: Taker = |body| std::future::ready(format!("the state read {body}"));
-        let router = App::new(plain::router(taker)).area(|area| letters::area(area, P)).api(|api| api::api(api, taker)).router();
+        let router = App::new(plain::router(taker))
+            .area(|area| letters::area(area, P))
+            .area(|area| nested::area(area, __P))
+            .api(|api| api::api(api, taker))
+            .router();
+        // `Takes` is one a handler could be taken from.
+        assert_eq!(<P as Takes>::HANDLER("a body".into()).await, "every type's read a body");
         for (method, path, answer) in [
             ("POST", "/state", "the function"),
             ("POST", "/api/state", "the function"),
             ("GET", "/routes", "the routes"),
             ("GET", "/api/routes", "the routes"),
+            ("POST", "/api/own", "its own"),
             ("GET", "/s", "P::answer"),
+            ("GET", "/s/inside/typed", "__P::answer"),
         ] {
             let (status, _, body) = words_send(&router, method, path, &[], if method == "POST" { "a body" } else { "" }).await;
             assert_eq!((status, body.as_str()), (StatusCode::OK, answer), "{method} {path}");

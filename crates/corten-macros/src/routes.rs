@@ -1035,7 +1035,9 @@ fn expand_within(
     };
     let container = Ident::new(container, Span::call_site());
     let function = Ident::new(function, Span::call_site());
-    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix];
+    let at = prefix.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
+    let names =
+        [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
     let doc = TokenTree::Literal(proc_macro::Literal::string(&format!("The routes of this module {doc}")));
     let mut item = q("#[doc = __A0]", &[doc.into()]);
     item.extend(match &state {
@@ -1058,6 +1060,8 @@ fn expand_within(
         ),
     });
     items.extend(item);
+    // Named in the module, so its path is read from there, as the function's is.
+    items.extend(q("#[doc(hidden)] pub type __CortenPrefix = __A0;", &[prefix]));
     items.extend(q(
         "#[doc(hidden)]
         pub struct __CortenRoutes;
@@ -1073,14 +1077,22 @@ fn expand_within(
     *tokens.last_mut().expect("the module body") = TokenTree::Group(module_body);
     let mut out: TokenStream = tokens.into_iter().collect();
     let state = state.unwrap_or_else(|| q("()", &[]));
-    // The prefix is named where the module is declared too, so its type stays generic here; the
-    // container's own check (`Area::route`, `Api::route`) holds each route under its prefix. A
-    // generic parameter has no hygiene, so its name is one an app's type does not have.
+    // The container's own check (`Area::route`, `Api::route`) holds each route under its prefix,
+    // which is the module's `__CortenPrefix` here: a generic parameter has no hygiene, so a handler
+    // or a state could mean it by a type's name. The bound's place is the prefix's as written, so
+    // that is where one that is no route is an error, not at the calls below.
+    let is_prefix = respan(q("__A0::__CortenPrefix: ::corten::Prefix", &[TokenTree::Ident(module.clone()).into()]), at);
     out.extend(q(
         "#[automatically_derived]
-        impl<__P: ::corten::Prefix> __A0::__CortenWithin<__A2, __P> for __A0::__CortenRoutes {
+        impl __A0::__CortenWithin<__A2, __A0::__CortenPrefix> for __A0::__CortenRoutes
+        where
+            __A6,
+        {
             #[allow(unused_variables)]
-            fn __within(__A4: ::corten::__A3<__P>, __A5: __A2) -> ::corten::__A3<__P> {
+            fn __within(
+                __A4: ::corten::__A3<__A0::__CortenPrefix>,
+                __A5: __A2,
+            ) -> ::corten::__A3<__A0::__CortenPrefix> {
                 __A4 __A1
             }
         }",
@@ -1091,6 +1103,7 @@ fn expand_within(
             TokenTree::Ident(container).into(),
             bound("routes"),
             bound("state"),
+            is_prefix,
         ],
     ));
     out
