@@ -500,6 +500,7 @@ test("only counted reset probes disable page decay", { skip }, async (t) => {
 });
 
 test("json-value alone is counted with a larger thread cache, which jemalloc must accept", { skip }, async (t) => {
+  assert.deepEqual(Object.keys(cases).filter((name) => cases[name]?.wideCache), ["json-value"]);
   const out = mkdtempSync(join(tmpdir(), "json-value-answer-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   const normal = "background_thread:false,tcache_max:524288";
