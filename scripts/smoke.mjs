@@ -28,6 +28,7 @@ import { prefetch, navAlso, navAmp, navFar, navNul, navTies } from "./smoke/pref
 import { pageRefresh } from "./smoke/page-refresh.mjs";
 import { dataClients } from "./smoke/data-clients.mjs";
 import { svgNavigation } from "./smoke/svg-nav.mjs";
+import { outsideCallers } from "./smoke/outside-callers.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 import { runtimeBuilds } from "./smoke/runtime-builds.mjs";
 
@@ -88,6 +89,7 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   await navFar(browser, swaps);
   await navNul(browser, swaps);
   await svgNavigation(browser);
+  await outsideCallers(browser);
   await pageRefresh(page, swaps, noSwaps, errors, signsIn);
   await uploads(page, live, errors, signsIn);
   await dataClients(page, browser);

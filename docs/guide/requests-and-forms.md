@@ -120,7 +120,7 @@ whose answer must change one answers its page ([layout reads](views.md#the-docum
 [`App::api`](app.md#json-only-routes) instead, where every answer is JSON. The layout around `<main>` renders on full
 loads and on a write's own page ([the document](views.md#the-document)), not on a navigation; every page carries a key hashed from the
 caller its handler read (if any; by value, so a rule that holds only another caller keys as that
-one does), the deploy and its layout, and when a navigation answers with a different key
+one does; not one [no layout draws](app.md#who-is-asking)), the deploy and its layout, and when a navigation answers with a different key
 (sign-in, a new release, a page in another layout) the runtime loads the whole document instead.
 
 The deploy includes the runtime, assets, configured head and the application build,

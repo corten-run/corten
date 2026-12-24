@@ -261,7 +261,11 @@ struct Inner {
     locale_read: std::sync::Mutex<Vec<&'static str>>,
     /// The first callers marked, so one marked again (a rule that holds only the caller it is
     /// over, the error page's [`crate::ClientIp`] looked up again) is not mixed in twice.
-    marked: [AtomicU64; 4],
+    marked: [AtomicU64; 3],
+    /// The hash of the callers no layout draws ([`crate::Identify::IN_LAYOUT`]), 0 for none: who the
+    /// page is for, beside its key and not in it. In a word the callers above left, so the signal
+    /// stays the size it was.
+    outside: AtomicU64,
     /// Values kept for the request: a caller type's lookup ([`crate::Caller`]), its handler, its
     /// middleware, a caller type that is a rule over another and its error page share one, as do
     /// Corten's other per-request values. The first stays inline; a second moves both into a list.
@@ -821,7 +825,7 @@ impl Signal {
     }
 
     /// Marks the request as read by who is asking, whose hash is `hash`: mixed into the page's
-    /// key once, however many caller types hash the same. Past the first four distinct hashes a
+    /// key once, however many caller types hash the same. Past the first three distinct hashes a
     /// repeat is mixed in again, which changes the key (a full load), never takes a caller out.
     pub(crate) fn mark_caller(&self, hash: u64) {
         saw(SAW_PERSONAL);
@@ -834,6 +838,16 @@ impl Signal {
         }
         self.0.personal.store(true, Ordering::Relaxed);
         self.0.callers.fetch_add(hash, Ordering::Relaxed);
+    }
+
+    /// Marks the request as read by a caller no layout draws ([`crate::Identify::IN_LAYOUT`]),
+    /// whose hash is `hash`: out of the page's key, and told to the runtime beside it. Types that
+    /// hash the same are one, as in [`Signal::mark_caller`], while no other is mixed in.
+    pub(crate) fn mark_outside(&self, hash: u64) {
+        self.mark_personal();
+        if self.0.outside.load(Ordering::Relaxed) != hash {
+            self.0.outside.fetch_add(hash, Ordering::Relaxed);
+        }
     }
 
     /// The request's one cell for a lookup of its type, made the first time it is asked for.
@@ -1206,6 +1220,11 @@ impl Signal {
         self.0.callers.load(Ordering::Relaxed)
     }
 
+    /// The callers no layout draws read so far, as one hash (0 for none).
+    pub(crate) fn outside(&self) -> u64 {
+        self.0.outside.load(Ordering::Relaxed)
+    }
+
     /// Aborts with `reason` unless it already aborted; the first reason stays.
     pub(crate) fn abort(&self, reason: Abort) {
         let code = reason as u8 + 1;
@@ -1510,7 +1529,7 @@ mod tests {
         assert_eq!(signal.reason(), Some(Abort::Disconnected));
     }
 
-    /// A caller marked again is mixed in once among the first four; past them a repeat changes
+    /// A caller marked again is mixed in once among the first three; past them a repeat changes
     /// the key (a full load) and never takes a caller out of it.
     #[test]
     fn a_caller_marked_again_is_mixed_in_once() {
@@ -1518,14 +1537,18 @@ mod tests {
         signal.mark_caller(1);
         signal.mark_caller(1);
         assert_eq!(signal.callers(), 1);
-        for hash in [2, 4, 8, 16] {
+        for hash in [2, 4, 8] {
             signal.mark_caller(hash);
         }
-        assert_eq!(signal.callers(), 31);
+        assert_eq!(signal.callers(), 15);
+        signal.mark_caller(4);
+        assert_eq!(signal.callers(), 15, "among the first three");
         signal.mark_caller(8);
-        assert_eq!(signal.callers(), 31, "among the first four");
-        signal.mark_caller(16);
-        assert_eq!(signal.callers(), 47, "the fifth is mixed in again, not taken out");
+        assert_eq!(signal.callers(), 23, "the fourth is mixed in again, not taken out");
+        assert_eq!(signal.outside(), 0);
+        signal.mark_outside(3);
+        signal.mark_outside(3);
+        assert_eq!((signal.outside(), signal.callers()), (3, 23), "one no layout draws is kept apart");
     }
 
     #[tokio::test]

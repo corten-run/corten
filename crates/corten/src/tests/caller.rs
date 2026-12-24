@@ -64,14 +64,17 @@ impl<S: Sync> crate::Identify<S> for Shopper {
 }
 
 /// A caller no layout draws is private to them and out of the page's key, so a link between their
-/// page and one that takes no caller swaps `<main>`; one a layout may draw still keys the page.
+/// page and one that takes no caller swaps `<main>`; who they are is after the key, so the runtime
+/// loads a page for someone else in full. One a layout may draw still keys the page.
 #[tokio::test]
 async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
-    fn says(req: &Req, what: &str) -> HtmlResult {
-        req.test_page("Shop", html! { <p>{what}</p> })
+    /// A page whose handler asks for a shared cache, so only the caller's mark makes it private.
+    fn says(req: &Req, what: &str) -> impl IntoResponse {
+        ([("cache-control", "public, max-age=60")], req.test_page("Shop", html! { <p>{what}</p> }))
     }
     let routes = || {
         routes()
+            .route("/open", get(|req: Req| async move { says(&req, "open") }))
             .route("/cart", get(|req: Req, Caller(who): Caller<Shopper>| async move { says(&req, &who.0) }))
             .route("/maybe", get(|req: Req, _: Option<Caller<Shopper>>| async move { says(&req, "maybe") }))
             .route("/both", get(|req: Req, _: Caller<Shopper>, _: Caller<Viewer>| async move { says(&req, "both") }))
@@ -86,22 +89,41 @@ async fn a_caller_no_layout_draws_is_out_of_the_page_key() {
             }
             let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
             let header = |name: &str| res.headers().get(name).map_or(String::new(), |value| value.to_str().unwrap().to_owned());
-            (res.status(), header("corten-shell"), header("cache-control"))
+            let shell = header("corten-shell");
+            let (key, who) = shell.split_once('.').map_or((shell.as_str(), None), |(key, who)| (key, Some(who.to_owned())));
+            (res.status(), key.to_owned(), who, header("cache-control"))
         }
     };
-    let (_, public, _) = ask("/", None).await;
+    let (_, public, nobody, cache) = ask("/open", None).await;
+    assert_eq!((nobody, cache.as_str()), (None, "public, max-age=60"), "a page that takes no caller names no one");
+    let mut whos = Vec::new();
     for (path, shopper) in [("/cart", Some("ann")), ("/cart", Some("ben")), ("/maybe", Some("ann")), ("/maybe", None)] {
-        let (status, key, cache) = ask(path, shopper).await;
+        let (status, key, who, cache) = ask(path, shopper).await;
         assert_eq!((status, &key), (StatusCode::OK, &public), "{path} {shopper:?}");
-        assert!(cache.contains("private"), "{path} {shopper:?}: {cache}");
+        assert!(cache.contains("private") && !cache.contains("public"), "{path} {shopper:?}: {cache}");
+        let who = who.expect("named after the key");
+        assert!(who.len() == 16 && who.bytes().all(|digit| digit.is_ascii_hexdigit()), "{who}");
+        whos.push(who);
     }
-    let (status, refused, _) = ask("/cart", None).await;
-    let (_, unknown, _) = ask("/no-such-page", None).await;
+    assert_eq!(whos[0], whos[2], "one person on two pages");
+    assert!(whos[0] != whos[1] && whos[0] != whos[3] && whos[1] != whos[3], "someone else, and no one: {whos:?}");
+    let (status, refused, who, _) = ask("/cart", None).await;
+    let (_, unknown, _, _) = ask("/no-such-page", None).await;
     assert_eq!((status, refused), (StatusCode::FORBIDDEN, unknown), "a refusal adds nothing to the error page's key");
+    assert_eq!(who.as_ref(), Some(&whos[3]), "refused, as no one is");
 
-    let (_, viewer, _) = ask("/viewer", None).await;
+    let (_, viewer, who, _) = ask("/viewer", None).await;
     assert_ne!(viewer, public);
-    assert_eq!(ask("/both", Some("ann")).await.1, viewer, "keyed by the caller a layout may draw alone");
+    assert_eq!(who, None, "a caller a layout may draw is in the key alone");
+    let (_, both, who, _) = ask("/both", Some("ann")).await;
+    assert_eq!((both, who.as_ref()), (viewer, Some(&whos[0])), "each in its own place");
+
+    // The document says what its header does.
+    let document = Request::get("/cart").header("shopper", "ann").body(Body::empty()).unwrap();
+    let (parts, body) = app(routes(), Some("ada")).oneshot(document).await.unwrap().into_parts();
+    let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert_eq!(parts.headers["corten-shell"], format!("{public}.{}", whos[0]).as_str());
+    assert_eq!(meta_content(&body, "corten-shell"), parts.headers["corten-shell"]);
 }
 
 /// A rule over [`Viewer`]: one who may sell.

@@ -12,6 +12,7 @@ import { secondRuntime } from "./second-runtime.mjs";
 import { styles } from "./styles.mjs";
 import { queuedPage } from "./submit-queue.mjs";
 import { svgNavigation } from "./svg-nav.mjs";
+import { outsideCallers } from "./outside-callers.mjs";
 import { trustedTypes } from "./trusted-types.mjs";
 import { openOwnedContext, openPage } from "./helpers.mjs";
 import { idleFeedDisconnect } from "./feeds.mjs";
@@ -19,10 +20,11 @@ import { idleFeedDisconnect } from "./feeds.mjs";
 const dataSaver = (browser) => prefetch(false, {}, [], browser, [], null, "no swaps");
 const policy = (browser) => trustedTypes({ request: { get: async () => ({ headers: () => ({}) }) } }, browser);
 const svg = (browser) => svgNavigation(browser, () => {}, "");
+const callers = (browser) => outsideCallers(browser, () => {}, "");
 const never = new Promise(() => {});
 
 for (const run of [namedFormNavigation, generatedFormViews, formSubmission, liveRegionControls, appendPatches, patchAddress,
-  dataSaver, navAlso, navAmp, navFar, navNul, navTies, screenRead, secondRuntime, styles, queuedPage, svg, policy, idleFeedDisconnect]) {
+  dataSaver, navAlso, navAmp, navFar, navNul, navTies, screenRead, secondRuntime, styles, queuedPage, svg, callers, policy, idleFeedDisconnect]) {
   test(run.name + ": stalled first page closes its owning context", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     t.mock.method(console, "log", () => {});

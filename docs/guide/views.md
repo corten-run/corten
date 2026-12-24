@@ -295,7 +295,8 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 
 So the layout costs a navigation nothing, and what the layout shows that a navigation cannot
 update (the signed-in user, from a `Caller` the handler took) is covered by the page key: when it
-changes, the runtime loads the next page in full. Keep a layout's props to what most pages set (the title,
+changes, the runtime loads the next page in full. A caller type that says `IN_LAYOUT = false` is
+not in the key, so [no layout may draw it](app.md#who-is-asking). Keep a layout's props to what most pages set (the title,
 their head tags); a page that needs a different document uses another layout. Each
 `html!` document gets its own key, even when one `macro_rules!` invocation generates
 several layouts. A link between them loads the whole page without `data-reload`.
@@ -475,7 +476,8 @@ inside `<main>` draws the value on a full load and nothing on a navigation, and 
 The read looks the caller up with `Caller::find`, which shares the request's one lookup with the
 handler. A page that draws a value a read looked a caller up for is private, but that caller is
 not part of the page's key: a navigation does not start the read, so its key must not depend on
-it. A handler that takes the caller still keys the page by them. Signing in or out is a write
+it. A handler that takes the caller still keys the page by them, unless its type says
+`IN_LAYOUT = false`, which a type a layout read draws must not say. Signing in or out is a write
 that redirects, which draws the layout again; a sign-out in another tab shows in this one at its
 next full load.
 

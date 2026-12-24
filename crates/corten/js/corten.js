@@ -2592,16 +2592,24 @@ function inView(el, leave) {
   }
 }
 
-/** The shell key the server printed for this document. */
-const shellKey = FULL ? (queryOne(metas, 'meta[name="corten-shell"]')?.getAttribute("content") ?? null) : null;
+/**
+ * The shell key the server printed for this document and, for a page that took a caller no layout
+ * draws (`Identify::IN_LAYOUT`), who they are: of this document, or of the first page swapped in
+ * that says.
+ */
+const shell = FULL ? (queryOne(metas, 'meta[name="corten-shell"]')?.getAttribute("content") ?? "").split(".") : null;
 
 /**
- * True when a page response belongs to another shell: the document must be loaded in full.
+ * True when a page response belongs to another shell, or is for someone else than an earlier page
+ * of this document was, whatever pages for no one came between: the document must be loaded in
+ * full, so what the runtime keeps of the pages it drew (`typedIn`) never meets another person's.
  * @param {Response} res
  */
 function shellChanged(res) {
-  const key = res.headers.get("corten-shell");
-  return key !== null && shellKey !== null && key !== shellKey;
+  if (!shell) return false;
+  const [key, by] = (res.headers.get("corten-shell") ?? "").split(".");
+  shell[1] ??= by;
+  return !!key && !!shell[0] && (key !== shell[0] || (!!by && by !== shell[1]));
 }
 
 /**

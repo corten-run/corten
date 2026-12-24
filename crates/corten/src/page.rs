@@ -2716,6 +2716,22 @@ impl Req {
         self.shared.key_base ^ self.signal.callers().rotate_left(1) ^ shell ^ area ^ locale
     }
 
+    /// The page's `corten-shell`: the 16 hex digits of its key ([`Req::key`]). A page that took a
+    /// caller no layout draws ([`crate::Identify::IN_LAYOUT`]) has a period and theirs after it, so
+    /// the runtime, which swaps such a page in beside a public one, still loads the first page for
+    /// someone else in full.
+    fn shell<'d>(&self, digits: &'d mut [u8; 33]) -> &'d str {
+        let key = self.key(crate::view::SHELL.get());
+        let who = self.signal.outside();
+        if who == 0 {
+            return crate::ascii::hex(key, digits.first_chunk_mut().expect("33 bytes hold 16"));
+        }
+        crate::ascii::hex(key, digits.first_chunk_mut().expect("33 bytes hold 16"));
+        digits[16] = b'.';
+        crate::ascii::hex(who, digits.last_chunk_mut().expect("33 bytes hold 16"));
+        std::str::from_utf8(digits).expect("hex digits and a period are ASCII")
+    }
+
     /// When the work for this request should stop, and why: the server's `request.signal`. See
     /// [`crate::Signal`]; work the handler awaits stops without it.
     pub fn signal(&self) -> &crate::Signal {
@@ -3003,9 +3019,9 @@ impl Req {
         if self.shared.dev && !swap {
             unruled_vars(&out, &vars)?;
         }
-        // Its 16 hex digits, written once for the head and the header.
-        let mut digits = [0; 16];
-        let key = crate::ascii::hex(self.key(crate::view::SHELL.get()), &mut digits);
+        // Written once for the head and the header.
+        let mut digits = [0; 33];
+        let key = self.shell(&mut digits);
         let mut tags = String::new();
         if swap {
             self.section_links(&mut tags);
@@ -3530,9 +3546,9 @@ impl Req {
     }
 
     /// Adds the shell key, which tells the runtime whether the page around `<main>` is still current.
-    /// `res` already varies as [`Req::vary`] says; `key` is the key's 16 hex digits.
+    /// `res` already varies as [`Req::vary`] says; `key` is what [`Req::shell`] wrote.
     fn finish(&self, mut res: Response, key: &str) -> Response {
-        res.headers_mut().insert(SHELL_HEADER, HeaderValue::from_str(key).expect("hex is a valid header"));
+        res.headers_mut().insert(SHELL_HEADER, HeaderValue::from_str(key).expect("hex digits and a period are a valid header"));
         self.content_language(&mut res);
         if let Some(notice) = &self.notice {
             // Shown once: this page is the one it was for, drawn here or by the runtime.

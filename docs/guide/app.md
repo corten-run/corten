@@ -254,10 +254,10 @@ corten::serve(app).await
 The layout around `<main>` renders on full page loads and on a write's own page (a form drawn
 again, [layout reads](views.md#the-document)); a client navigation gets the `<title>`, the page's
 head tags and `<main>`'s children. Every page carries a key hashed from the
-caller its handler read (if any), the deploy and the [layout](views.md#the-document) that
-rendered it. When a navigation or a form answer arrives with a different key
-(sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document.
+caller its handler read (if any, and unless [no layout draws them](#who-is-asking)), the deploy
+and the [layout](views.md#the-document) that rendered it. When a navigation or a form answer
+arrives with a different key (sign-in, sign-out, a new release, a page in another layout), the
+runtime loads the whole document.
 
 The deploy includes the runtime, assets, configured head and the application build,
 read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
@@ -4597,9 +4597,12 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    asks for it twice: the runtime learns that the key differs only from the answer. Where the
    layout draws nothing of a caller (a shop whose product pages are `Public` and whose cart takes
    `Caller<Shopper>`, under one header), say `const IN_LAYOUT: bool = false;` in its `Identify`:
-   it stays out of the key and the pages swap. Never where a layout draws the caller or whether
-   there is one, or one person's header stays on screen for the next; there, let both pages take
-   the same `Option<Caller<Viewer>>`.
+   it stays out of the key and the pages swap. The runtime is told who it is beside the key, so
+   the first page for someone else still loads in full, whatever public pages came between, and
+   nothing typed for one person is there for the next. Never say it where a layout draws the caller
+   or whether there is one, itself, through a [layout read](views.md#the-document) or in a live
+   part: a public page does not say who is asking, so their header would stay on screen there after
+   they sign out in another tab. Let both pages take the same `Option<Caller<Viewer>>` instead.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.

@@ -164,9 +164,14 @@ pub trait Identify<S>: Clone + Hash + Send + Sync + 'static {
     /// }
     /// ```
     ///
-    /// Leave it `true` where a layout draws so much as a link by whether there is one: the header
-    /// drawn for one person would stay on screen for the next. An element marked `page` is sent
-    /// with each page, so it may draw the caller either way. A caller this one's lookup reads
+    /// The answer is private either way, and carries a hash of the caller beside its key: when a
+    /// page for someone else follows one for this caller, whatever public pages came between, it
+    /// is still loaded in full, so nothing typed or drawn for one is there for the other.
+    ///
+    /// Leave it `true` where a layout draws so much as a link by whether there is one, itself or
+    /// through a [layout read](crate::LayoutRead) or a live part: the header drawn for one person
+    /// would stay on screen for the public pages after it. An element marked `page` is sent with
+    /// each page, so it may draw the caller either way. A caller this one's lookup reads
     /// ([`Caller::find`]) is in the key or not by its own type's word.
     const IN_LAYOUT: bool = true;
 
@@ -243,7 +248,8 @@ impl Refused {
     ///
     /// Two things still differ from the 404 of a handler that read no caller, and neither says which
     /// of the two it was: a refusal is never shared, so it drops what a middleware says for a shared
-    /// cache, and it has the page's key of a refused caller (`corten-shell`).
+    /// cache, and its `corten-shell` is a refused caller's, in the page's key or beside it
+    /// ([`Identify::IN_LAYOUT`]).
     pub fn not_found() -> Self {
         Refused(Why::Refusal { status: StatusCode::NOT_FOUND, message: None, header: None })
     }
@@ -699,19 +705,13 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
             // `Staff<R>(Viewer, PhantomData<R>)`) hashes as it does, and a hash is marked once, so
             // pages for one person behind different rules share the layout. A rule that holds data
             // of its own (an org, a role) is keyed by that data too. A refusal is keyed by its
-            // type, so a layout that reads several rules as `Option` is keyed by which passed. One
-            // no layout draws (`Identify::IN_LAYOUT`) marks the answer private and adds nothing.
-            let hash = if T::IN_LAYOUT {
-                let mut hasher = std::hash::DefaultHasher::new();
-                match &found {
-                    Ok(found) => Some(found).hash(&mut hasher),
-                    Err(_) => std::any::type_name::<T>().hash(&mut hasher),
-                }
-                hasher.finish()
-            } else {
-                0
-            };
-            (Found(found), hash, std::sync::atomic::AtomicBool::new(false))
+            // type, so a layout that reads several rules as `Option` is keyed by which passed.
+            let mut hasher = std::hash::DefaultHasher::new();
+            match &found {
+                Ok(found) => Some(found).hash(&mut hasher),
+                Err(_) => std::any::type_name::<T>().hash(&mut hasher),
+            }
+            (Found(found), hasher.finish(), std::sync::atomic::AtomicBool::new(false))
         })
         .await;
     // Marked by the first reader that is not a layout read, so the handler's read keys the page
@@ -721,7 +721,12 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         Some(asking) => asking.mark(),
         None => {
             if !marked.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                signal.mark_caller(*hash);
+                // One no layout draws is told beside the page's key, not in it.
+                if T::IN_LAYOUT {
+                    signal.mark_caller(*hash);
+                } else {
+                    signal.mark_outside(*hash);
+                }
             }
         }
     }

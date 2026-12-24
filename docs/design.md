@@ -837,7 +837,8 @@ rules something out.
    handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
-   requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a
+   requests read (a page's `ETag` is its body's, beside it). A period and a second hash follow it
+   for a caller no layout draws ([Choice 27](#choice-caller-types)). `corten-notice` hands the runtime a
    redirect's notice (`req.redirect_with_notice`) the page it swaps in (a navigation's answer, or
    the document after a write) did not draw, which it dispatches as `corten:notice`; the notice
    itself rides to the page in the `__Host-corten-notice` cookie, since `fetch` follows the redirect
@@ -2587,10 +2588,15 @@ rules something out.
     by the full load, so a caller type no layout draws says so (`Identify::IN_LAYOUT`) and stays
     out of the key
     ([#3637 A link between a page that takes the caller and one that does not asks for the page twice](https://github.com/corten-run/corten/issues/3637)).
-    It is the app's word because Corten sees the layout's markup, not which values it came from. An
-    empty `Hash` is not taken as that word: a unit struct derives one, and a layout may draw a link
-    by whether there is a caller at all. A caller may depend on a part of the address that every route of a module starts with
-    (a member of the team in `/t/{team}`): its `Identify` reads that part with
+    Its hash follows the key in `corten-shell`, after a period, because the runtime keeps more of
+    a page than its layout: what a person typed and did not send goes back into the fields when
+    they go back. It remembers the first such hash a document's pages gave, and a page with another
+    loads in full, whatever pages for no one came between. Two such types that hash differently
+    are two people to it, which costs a full load and shows nobody another's page. It is the app's
+    word because Corten sees the layout's markup, not which values it came from. An empty `Hash`
+    is not taken as that word: a unit struct derives one, and a layout may draw a link by whether
+    there is a caller at all. A caller may depend on a part of the address that every route of a
+    module starts with (a member of the team in `/t/{team}`): its `Identify` reads that part with
     `Params::<R>::of(parts)`, `R` being any route struct with that path. It is compared with the
     matched route's path as both are written, by whole segments and parameter names, and its values
     are those the router matched, so it never reads another parameter's value or a URL a middleware
@@ -2723,9 +2729,9 @@ rules something out.
     share was one, which
     [#3633 A caller cannot read its route's address through a type, and a refusal cannot say "not found"](https://github.com/corten-run/corten/issues/3633)
     reported and `Params::of` answers); or a caller on a route outside its address reaches
-    production, which a check at startup or compile time would then stop; or Corten can tell which callers a
-    layout draws, so that `IN_LAYOUT` need not be said; or a way to give the `App`
-    a route is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
+    production, which a check at startup or compile time would then stop; or Corten can tell which
+    callers a layout draws, so that `IN_LAYOUT` need not be said; or a way to give the `App` a route
+    is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
     two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer
     credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
