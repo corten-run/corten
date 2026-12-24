@@ -2606,8 +2606,8 @@ rules something out.
     another address. A value that does not parse is a 404, as one that names no record is.
     `Refused::not_found` is that 404: the answer `Error::not_found` is, so a lookup can refuse a
     private team as it refuses a missing one. What is left of a refusal in it (it is never shared,
-    whatever a middleware says for a shared cache, and its page has the key of a refused caller) is
-    the same for both. Not chosen: a parameter in an area's prefix, which would make an area one per
+    whatever a middleware says for a shared cache, and its page's `corten-shell` is a refused
+    caller's) is the same for both. Not chosen: a parameter in an area's prefix, which would make an area one per
     team where its stylesheet, policy and deadline are one for all; the prefix as a type on
     `Identify`, checked against every route of a module, which every caller type would name to serve
     the few that read an address, and which would not see a middleware's or an unlisted route's read;
