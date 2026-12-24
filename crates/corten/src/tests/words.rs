@@ -942,7 +942,9 @@ async fn a_body_that_stops_arriving_on_a_named_stack_ends_at_its_deadline() {
             let request = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{sent}");
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut read = Vec::new();
-            stream.read_to_end(&mut read).await.expect("the answer, then the connection closed");
+            // Of the paused clock, so a body nothing ends fails here and does not hang.
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(600), stream.read_to_end(&mut read)).await;
+            closed.expect("a deadline ends the read").expect("the answer, then the connection closed");
             let got = String::from_utf8_lossy(&read);
             assert!(got.starts_with("HTTP/1.1 408"), "{path} with {lines:?}: {got}");
             assert_eq!(began.elapsed(), std::time::Duration::from_millis(50), "{path} with {lines:?}: at the deadline");
