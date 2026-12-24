@@ -84,7 +84,7 @@
 //! a cookie-only `Identify` that answers [`Refused::sign_in`](crate::Refused::sign_in) gives an
 //! agent a `Bearer` challenge it cannot meet, since that `Identify` never reads a token. A rule
 //! the tools share with routes is a caller type over the token-reading one (below). A refusal is
-//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 429, or 503 when who
+//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 404, 429, or 503 when who
 //! is asking cannot be known now), its message, and its `WWW-Authenticate` or `Retry-After`, in
 //! JSON-RPC's envelope. Every tool of an endpoint takes the same first argument, `()` for anyone or
 //! a `Caller<T>`, and an endpoint whose tools take one identifies every request to it
@@ -2888,6 +2888,9 @@ impl<A: Send + 'static> Tools<A> {
                 let message = "who is asking cannot be known now".to_string();
                 return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
             }
+            Told::Misplaced => {
+                return rpc_error(Value::Null, StatusCode::INTERNAL_SERVER_ERROR, -32603, "internal error".into());
+            }
         };
         let invalid = status == StatusCode::UNAUTHORIZED && sent_bearer(headers);
         self.refused_caller(Value::Null, status, message, challenge, retry_after, invalid)
@@ -2951,6 +2954,7 @@ impl<A: Send + 'static> Tools<A> {
         let message = message.unwrap_or(match status {
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::FORBIDDEN => "not allowed",
+            StatusCode::NOT_FOUND => "not found",
             StatusCode::TOO_MANY_REQUESTS => "too many requests",
             _ => "refused",
         });
@@ -4507,6 +4511,132 @@ mod tests {
         let (status, _, body) = send(&router, req.body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(*seen.lock().unwrap(), ["GET /derived/feeds/news.xml /derived/feeds/{name} client"]);
+    }
+
+    /// A team's address, which its MCP endpoint and its notes start with.
+    #[derive(crate::Route)]
+    #[route("/teams/{team}")]
+    struct TeamAt {
+        #[allow(dead_code)]
+        team: String,
+    }
+
+    std::thread_local! {
+        /// The teams this test's thread looked a [`Mate`] up in, in order.
+        static MATES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Who the token names, in the team the address names: `red` is in the red team only, `both` in
+    /// the red and the blue one.
+    #[derive(Clone, Hash)]
+    struct Mate {
+        team: String,
+        agent: String,
+    }
+
+    impl<S: Sync> crate::Identify<S> for Mate {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Params(at) = crate::Params::<TeamAt>::of(parts)?;
+            MATES.with(|teams| teams.borrow_mut().push(at.team.clone()));
+            let crate::Caller(Agent(agent)) = crate::Caller::<Agent>::find(parts, state).await?;
+            match (at.team.as_str(), agent.as_str()) {
+                ("red", "red" | "both") | ("blue", "both") => Ok(Mate { team: at.team, agent }),
+                ("quiet", _) => Err(crate::Refused::not_found().message("no such team")),
+                _ => Err(crate::Refused::not_found()),
+            }
+        }
+    }
+
+    async fn team_note(
+        crate::Caller(mate): crate::Caller<Mate>,
+        crate::Params(at): crate::Params<team_routes::TeamNote>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} in {} reads {}/{}", mate.agent, mate.team, at.team, at.id) }))
+    }
+
+    #[crate::routes]
+    mod team_routes {
+        #[route("/teams/{team}/notes/{id}", get = team_note, tool = "team.note", tool_output = DerivedValue)]
+        pub struct TeamNote {
+            pub team: String,
+            pub id: u32,
+        }
+    }
+
+    /// The caller an MCP endpoint found by its own address is not the caller of the route a tool
+    /// call reaches: each is looked up for the team its own address names.
+    #[tokio::test]
+    async fn a_tool_s_route_finds_its_caller_by_its_own_address() {
+        async fn note(router: &Router, endpoint: &str, token: &str, team: &str) -> (StatusCode, Value, Vec<String>) {
+            let message = call("team.note", json!({ "team": team, "id": 7 }));
+            let req = Request::post(endpoint).header("content-type", "application/json");
+            let req = req.header("authorization", format!("Bearer {token}")).body(Body::from(message.to_string())).unwrap();
+            let (status, _, body) = send(router, req).await;
+            (status, serde_json::from_str(&body).unwrap(), MATES.with(|teams| std::mem::take(&mut *teams.borrow_mut())))
+        }
+        let tools = Tools::<crate::Caller<Mate>>::new("team", "1.0").from_route::<team_routes::TeamNote>();
+        let anyone = Tools::<()>::new("any", "1.0").from_route::<team_routes::TeamNote>();
+        let mut routes = team_routes::router();
+        routes.0 = routes.0.route("/teams/{team}/mcp", tools.route::<()>().0).route("/mcp", anyone.route::<()>().0);
+        let router = crate::App::new(routes).router();
+
+        for (token, team) in [("both", "blue"), ("both", "red"), ("red", "red")] {
+            let (status, body, asked) = note(&router, "/teams/red/mcp", token, team).await;
+            let want = format!("{token} in {team} reads {team}/7");
+            assert_eq!((status, &body["result"]["structuredContent"]["value"]), (StatusCode::OK, &json!(want)), "{body}");
+            assert_eq!(asked, ["red", team], "the endpoint's team, then the route's");
+        }
+        // Let in by the red team's endpoint, and not by the blue team's route: the failure a team
+        // that is not there is.
+        let (status, private, asked) = note(&router, "/teams/red/mcp", "red", "blue").await;
+        assert_eq!((status, &private["result"]["isError"]), (StatusCode::OK, &json!(true)), "{private}");
+        assert_eq!(asked, ["red", "blue"]);
+        assert_eq!(note(&router, "/teams/red/mcp", "red", "nowhere").await.1, private);
+        // An endpoint for anyone, whose calls are each for the team they name.
+        let (_, body, asked) = note(&router, "/mcp", "red", "red").await;
+        assert_eq!(body["result"]["structuredContent"]["value"], "red in red reads red/7", "{body}");
+        assert_eq!(asked, ["red"]);
+        assert_eq!(note(&router, "/mcp", "red", "blue").await.1, private);
+    }
+
+    /// The endpoint answers a refused 404 in JSON-RPC's envelope, with the refusal's message or
+    /// "not found", one answer for a private team and a missing one; and a caller read where its
+    /// address is not is the app's mistake, a 500 that does not say why.
+    #[tokio::test]
+    async fn an_endpoint_whose_caller_is_not_found_is_a_404() {
+        async fn list(router: &Router, endpoint: &str) -> (StatusCode, HeaderMap, String) {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+            let req = Request::post(endpoint).header("content-type", "application/json").header("authorization", "Bearer red");
+            send(router, req.body(Body::from(message)).unwrap()).await
+        }
+        let tools = || {
+            let ping = |_: crate::Caller<Mate>, _: Nothing| async { Ok(Pong { pong: true }) };
+            Tools::new("team", "1.0").read_tool("ping", "Answers pong", ping).route::<()>().0
+        };
+        let table = Table::new().route("/teams/{team}/mcp", tools()).route("/mcp", tools());
+        let router = crate::App::new(crate::Routes::from(table)).router();
+        assert_eq!(list(&router, "/teams/red/mcp").await.0, StatusCode::OK);
+        let private = list(&router, "/teams/blue/mcp").await;
+        assert_eq!(private, list(&router, "/teams/nowhere/mcp").await);
+        let (status, headers, body) = private;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let error =
+            |code: i64, message: &str| json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": message } });
+        assert_eq!((status, body), (StatusCode::NOT_FOUND, error(-32001, "not found")));
+        assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
+        let (status, _, body) = list(&router, "/teams/quiet/mcp").await;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body).unwrap()),
+            (StatusCode::NOT_FOUND, error(-32001, "no such team"))
+        );
+
+        let lines = Lines(Default::default());
+        let _guard = log_to(&lines);
+        let (status, _, body) = list(&router, "/mcp").await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, body), (StatusCode::INTERNAL_SERVER_ERROR, error(-32603, "internal error")));
+        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("/teams/{team}"), "{logged}");
     }
 
     async fn derived_where(

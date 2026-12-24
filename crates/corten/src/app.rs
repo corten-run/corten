@@ -2389,7 +2389,7 @@ impl<M: Middleware> App<M> {
         // The same path routed in two places (the app's routes and an area's) is one route to the router,
         // with the methods of both.
         let mut pages: Vec<(&'static str, bool)> = Vec::new();
-        let written: Vec<&str> = self
+        let written: Vec<&'static str> = self
             .pages
             .iter()
             .chain(self.areas.iter().flat_map(|area| &area.pages))
@@ -2397,6 +2397,7 @@ impl<M: Middleware> App<M> {
             .chain(self.api_paths.iter().copied())
             .collect();
         crate::route::assert_no_clash(&written);
+        shared.text_after = written.iter().copied().filter(|route| crate::route::has_text_after(route)).collect();
         for &(pattern, get) in self.pages.iter().chain(self.areas.iter().flat_map(|area| &area.pages)) {
             match pages.iter_mut().find(|(p, _)| *p == pattern) {
                 Some((_, has)) => *has |= get,

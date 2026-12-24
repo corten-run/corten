@@ -2508,8 +2508,9 @@ back what the user had last ticked or typed in a form, and so does the runtime. 
 drawn from its address, so without it the box can say one thing and the list another: tick "In
 stock", go Back, and the whole list is there with the box still ticked. With it a page that is
 loaded again, or drawn again by the runtime, has its controls as the server drew them, which is what
-the address says. Without JavaScript a browser can also show the page it kept as it was left, and
-then the box stays ticked until the page is loaded again.
+the address says. Where the browser goes back by itself (no JavaScript, or no Navigation API), it can
+also show the page it kept as it was left, and then the box stays ticked until the page is loaded
+again.
 
 `apply` is the component's script; the runtime has no attribute for it, since a behavior is a
 function the markup calls ([scripts](scripts.md)). On the form, `change` from any control applies
@@ -2632,14 +2633,15 @@ rather than for page 2:
 
 ```rust,ignore
 let rows = store.results_after(&q, at.after).await?; // the rows after the one with that id
-let last = rows.last().map(|r| r.id);
+let last = rows.last().map(|r| r.id).or(at.after); // no rows left: the page keeps its place
 let more = html! { {Append(ResultsId, html! { for r in &rows { <Result r={r} /> } })} <LoadMore after={last} /> };
 req.patch_or(more, || async { req.page(results_page(&req, &q, last)) }).await // every row up to `last`
 ```
 
 The address does not change with an appended page, so a reload shows the first page again;
 a list whose length must survive a reload puts it in the address with a link instead.
-`examples/watchlist`'s news page has both.
+`examples/watchlist`'s news page has both. It asks for the next stories by how many the page shows,
+not by the last one's id, because its stories do not change.
 
 ### A filter that redraws one part
 

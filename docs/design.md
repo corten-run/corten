@@ -2578,19 +2578,36 @@ rules something out.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
-    refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
-    to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private and puts the
-    caller in the page's key ([Choice 10](#choice-app-owns-document)), since a layout may draw it
-    and one person's header must not stay on screen for the next. A link between a page that takes a
-    caller and one that takes none is then asked for twice, by the runtime and by the full load, so
-    a caller type no layout draws says so (`Identify::IN_LAYOUT`) and stays out of the key
+    refuses (sign in, 401, 403, 404, 429, 503), and a routes module's `caller = T` holds every
+    handler in it to that at compile time, so a route added later is covered. The lookup runs only
+    when a handler or middleware reads it, once per request, and reading it makes the answer
+    private and puts the caller in the page's key ([Choice 10](#choice-app-owns-document)), since a
+    layout may draw it and one person's header must not stay on screen for the next. A link between
+    a page that takes a caller and one that takes none is then asked for twice, by the runtime and
+    by the full load, so a caller type no layout draws says so (`Identify::IN_LAYOUT`) and stays
+    out of the key
     ([#3637 A link between a page that takes the caller and one that does not asks for the page twice](https://github.com/corten-run/corten/issues/3637)).
     It is the app's word because Corten sees the layout's markup, not which values it came from. An
     empty `Hash` is not taken as that word: a unit struct derives one, and a layout may draw a link
-    by whether there is a caller at all. The first
-    value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
-    second value moves both into a list. A 401 from
+    by whether there is a caller at all. A caller may depend on a part of the address that every route of a module starts with
+    (a member of the team in `/t/{team}`): its `Identify` reads that part with
+    `Params::<R>::of(parts)`, `R` being any route struct with that path. It is compared with the
+    matched route's path as both are written, by whole segments and parameter names, and its values
+    are those the router matched, so it never reads another parameter's value or a URL a middleware
+    rewrote. A route not under `R` is a logged 500, the app's mistake, and so are an `R` with a
+    required query field, since only the path is read, and a request whose `Signal` the app took
+    out: a lookup would then be kept with the request, which a handler may hand to another app at
+    another address. A value that does not parse is a 404, as one that names no record is.
+    `Refused::not_found` is that 404: the answer `Error::not_found` is, so a lookup can refuse a
+    private team as it refuses a missing one. What is left of a refusal in it (it is never shared,
+    whatever a middleware says for a shared cache, and its page has the key of a refused caller) is
+    the same for both. Not chosen: a parameter in an area's prefix, which would make an area one per
+    team where its stylesheet, policy and deadline are one for all; the prefix as a type on
+    `Identify`, checked against every route of a module, which every caller type would name to serve
+    the few that read an address, and which would not see a middleware's or an unlisted route's read;
+    and a 400 for a value that does not parse, which would tell a team's name from what cannot be
+    one. The first value a request keeps on its `Signal` is inline (in practice, a route's one
+    caller lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
@@ -2682,7 +2699,9 @@ rules something out.
     handler reads anyway); bet (a challenge's realm and error code are literals, or configuration
     an app builds one `Challenge` from at startup, so checking them when a challenge is made finds
     a mistake in the first test that refuses a request or when the app starts, and a value from a
-    store or a request is the app's to clean); platform (RFC 9110 15.5.2: a 401 MUST send
+    store or a request is the app's to clean); bet (a caller read on a route outside its address is
+    a 500 on every request to it, so the first test of that route finds it, and a check at compile
+    time is not worth a second thing to declare); platform (RFC 9110 15.5.2: a 401 MUST send
     `WWW-Authenticate`; RFC 6750 (3) for Bearer's parameters and (2.1) for the credentials
     `caller::bearer` reads, with the scheme in any case (RFC 9110 11.1) and one `Authorization`
     line (RFC 9110 5.3); RFC 7617 (2) for Basic's realm;
@@ -2700,16 +2719,24 @@ rules something out.
     the bet above).
 
     Revisit when: an app needs an access rule a type cannot name and a handler cannot check
-    without repeating it in every handler of a module; or Corten can tell which callers a layout
-    draws, so that `IN_LAYOUT` need not be said; or a way to give the `App` a route is
-    found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
+    without repeating it in every handler of a module (a rule on the address the module's routes
+    share was one, which
+    [#3633 A caller cannot read its route's address through a type, and a refusal cannot say "not found"](https://github.com/corten-run/corten/issues/3633)
+    reported and `Params::of` answers); or a caller on a route outside its address reaches
+    production, which a check at startup or compile time would then stop; or Corten can tell which callers a
+    layout draws, so that `IN_LAYOUT` need not be said; or a way to give the `App`
+    a route is found that does not pass `Routes` or `Methods`; or an HTTP authentication scheme for a
     session cookie is registered, which `Refused::sign_in`'s 401 would then name; or an app needs
     two challenges on one 401, or a token68 one; or an app needs to tell unreadable bearer
     credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
     `caller::bearer` answers alike.
 
     Last checked: 2026-12-23, the test that a caller no layout draws is private and out of the
-    page's key ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs)), at `de49bae1a2`; 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
+    page's key ([`tests/caller.rs`](../crates/corten/src/tests/caller.rs)), at `de49bae1a2`, the tests of the address read and the refused 404
+    (`crates/corten/src/tests/caller.rs`, and an MCP tool's call of a team's route in
+    `crates/corten/src/agent.rs`) at `f8f9d8cc4d`, and those of a request handed to another app,
+    with its `Signal` and without it, at `382a14bc89`; 2026-12-20, the inline-first `Kept`
+    concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
     callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
     that hold `caller = T`
@@ -17222,9 +17249,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `[package.metadata.corten] scripts = "ui"`, so an app's own components never collide with
     them. Two of an app's own scripts with one file name are a startup error that names both.
 11. <a id="limit-caller-types"></a>A route's type says who may use it ([Choice 27](#choice-caller-types)), not which record:
-    a check that depends on the record (the author, the organization) stays in its handler, a
-    check the compiler does not see. That an area's or an API's routes are under its prefix is
-    checked when a routes module that holds the prefix's struct expands, `cargo check` included;
+    a check that depends on the record (the author) stays in its handler, a check the compiler does
+    not see. A caller may depend on a record the address names for every route of a module (a team,
+    an organization), read with `Params::of`; that the routes it is used on have that address is
+    checked when a request reads it, a 500, and not by the compiler. That an area's or an API's
+    routes are under its prefix is checked when a routes module that holds the prefix's struct expands, `cargo check` included;
     a route given to `Area::route` or `Api::route` by hand, or by a routes module whose prefix's
     struct is in another module, is checked by a `const` assertion in a generic method, which
     the compiler evaluates only when it generates the code that calls that method. So is a route
