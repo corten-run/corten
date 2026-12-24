@@ -1036,8 +1036,7 @@ fn expand_within(
     let container = Ident::new(container, Span::call_site());
     let function = Ident::new(function, Span::call_site());
     let at = prefix.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
-    let names =
-        [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
+    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
     let doc = TokenTree::Literal(proc_macro::Literal::string(&format!("The routes of this module {doc}")));
     let mut item = q("#[doc = __A0]", &[doc.into()]);
     item.extend(match &state {
