@@ -507,7 +507,7 @@ pub enum DayStyle {
 }
 
 /// A weekday alone, or with its month and day, for [`t.date`](super) (`en`). Written as Intl
-/// writes `{ weekday }`, `{ weekday, month: "short" }` and `{ weekday, month, day }`.
+/// writes `{ weekday: "short" }` and `{ weekday: "long" }`, alone and with `{ month, day }`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WeekdayStyle {
     /// `Sun`
@@ -522,8 +522,8 @@ pub enum WeekdayStyle {
 
 /// What [`t.date`](super) and `t.js().date` take: a [`DateStyle`], a [`MonthStyle`] for the
 /// month and year alone, a [`DayStyle`] for the month and day alone, or a [`WeekdayStyle`] for a
-/// weekday alone or with its month and day. `t.date_time` takes a
-/// `DateStyle` only, so a month and year (or a month and day) with a time does not compile.
+/// weekday alone or with its month and day. `t.date_time` takes a `DateStyle` only, so none of
+/// the others compiles with a time.
 pub trait DateOnly: Copy + sealed::Sealed {
     #[doc(hidden)]
     fn index(self) -> u8;
@@ -536,7 +536,8 @@ mod sealed {
     impl Sealed for super::DayStyle {}
     impl Sealed for super::WeekdayStyle {}
 
-    /// [`super::DateValue`]'s: an instant or a [`super::Day`], nothing else.
+    /// [`super::DateValue`]'s (an instant or a [`super::Day`]) and [`super::TimeValue`]'s (an
+    /// instant or a [`super::TimeOfDay`]), nothing else.
     pub trait Value {}
     impl<T: Into<std::time::SystemTime>> Value for T {}
     impl Value for super::Day {}
@@ -1325,6 +1326,7 @@ impl When {
 /// Writes a date's fields in `style`: `local` is seconds since 1970-01-01 at `offset` seconds
 /// east of UTC (the offset is only shown, for a pattern with a zone).
 fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offset: i32, out: &mut dyn Write) -> fmt::Result {
+    use __private::Field as F;
     let days = local.div_euclid(86_400);
     let second_of_day = local.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
@@ -1332,30 +1334,6 @@ fn write_date(data: &'static __private::LocaleData, style: u8, local: i64, offse
     let hour = (second_of_day / 3600) as u32;
     let minute = (second_of_day / 60 % 60) as u32;
     let second = (second_of_day % 60) as u32;
-    write_fields(data, data.dates[usize::from(style)], year, month, day, weekday, hour, minute, second, offset, out)
-}
-
-fn write_time(data: &'static __private::LocaleData, style: TimeStyle, time: TimeOfDay, out: &mut dyn Write) -> fmt::Result {
-    // After the weekday styles.
-    let fields = data.dates[22 + style as usize];
-    write_fields(data, fields, 1970, 1, 1, 4, time.hour(), time.minute(), time.second(), 0, out)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_fields(
-    data: &'static __private::LocaleData,
-    fields: &[__private::Field],
-    year: i64,
-    month: u32,
-    day: u32,
-    weekday: usize,
-    hour: u32,
-    minute: u32,
-    second: u32,
-    offset: i32,
-    out: &mut dyn Write,
-) -> fmt::Result {
-    use __private::Field as F;
     let mut buf = [0u8; 24];
     let mut number = |n: i64, two: bool, out: &mut dyn Write| -> fmt::Result {
         let text = itoa(n.unsigned_abs(), two, &mut buf);
@@ -1364,7 +1342,7 @@ fn write_fields(
         }
         write_digits(data, text, out)
     };
-    for field in fields {
+    for field in data.dates[usize::from(style)] {
         match *field {
             F::Text(text) => out.write_str(text)?,
             F::Year => number(year, false, out)?,
@@ -1928,7 +1906,9 @@ pub struct OnTime {
 
 impl OnTime {
     fn write(&self, out: &mut dyn Write) -> fmt::Result {
-        write_time(self.data, self.style, self.time, out)
+        // The styles without a zone, after the weekday styles. They read no date and no offset.
+        let seconds = self.time.hour() * 3600 + self.time.minute() * 60 + self.time.second();
+        write_date(self.data, 22 + self.style as u8, i64::from(seconds), 0, out)
     }
 }
 

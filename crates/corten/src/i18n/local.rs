@@ -389,7 +389,7 @@ impl LocalDateTime {
 /// A time of day on a clock, with no date or zone: what `<input type="time">` sends. It names
 /// neither an instant nor a date.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use corten::i18n::TimeOfDay;
 /// use std::time::SystemTime;
 ///

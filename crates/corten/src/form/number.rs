@@ -188,8 +188,8 @@ pub(crate) fn whole_magnitude(w: &Written<'_>) -> Option<u128> {
 /// assert_eq!((repair.live_at.text(), repair.live_at.at(&repair.zone)), (Some("yesterday"), None));
 /// ```
 ///
-/// An `Entry` holds a number, a [`Day`], a [`TimeOfDay`] or a [`LocalDateTime`], each read in the syntax its input
-/// sends:
+/// An `Entry` holds a number, a [`Day`], a [`TimeOfDay`] or a [`LocalDateTime`], each read in the
+/// syntax its input sends:
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -206,8 +206,8 @@ pub struct Entry<T> {
 }
 
 /// What an [`Entry`] holds: a number ([`Numeric`], read as [`read_number`] reads it), a [`Day`]
-/// (`2026-09-02`), a [`TimeOfDay`] (`14:05`) or a [`LocalDateTime`] (`2026-11-13T14:05`). Sealed: each reads the syntax its
-/// input sends, which an app's own type has no input for.
+/// (`2026-09-02`), a [`TimeOfDay`] (`14:05`) or a [`LocalDateTime`] (`2026-11-13T14:05`). Sealed:
+/// each reads the syntax its input sends, which an app's own type has no input for.
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
