@@ -13661,15 +13661,16 @@ rules something out.
     the generator cannot reach. Generated streams do not cover every framing composition, split,
     long body, malformed app response, arbitrary switched traffic, real scheduling, IO read
     errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS;
-    `h1_tls.rs` runs rustls. The
-    hosted long gate uses seed 20261124 and nine additional 30,000-stream seeds for both feature
-    sets, with the release suite and Request Cost checks on the exact base and candidate trees.
+    `h1_tls.rs` runs rustls. The hosted long gate uses seed 20261124 and nine additional
+    30,000-stream seeds for both feature sets, with the release suite and Request Cost checks on
+    the exact base and candidate trees.
     A green constituent is not a green merge. There is no fallback now: a native failure is fixed
     or the change causing it is reverted, and a release requires a passing long run on that
     `main` tip. [#2365 The own HTTP/1.1 connection has no test over a real TLS handshake and shutdown](https://github.com/corten-run/corten/issues/2365)
-    tracked the boundaries the gate does not reach. Its last two are fixed tests: real
-    TLS (`h1_tls.rs`: the handshake, a request, a pipelined pair, a client's end with and without
-    `close_notify`, and the server's shutdown), and a binary body across reads (`h1_body.rs`). Real scheduling stays outside the gate.
+    tracked the boundaries the gate does not reach. Its last two are fixed tests: real TLS
+    (`h1_tls.rs`: the handshake, a request, a pipelined pair, a client's end with and without
+    `close_notify`, and the server's shutdown), and a binary body across reads (`h1_body.rs`).
+    Real scheduling stays outside the gate.
 
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
