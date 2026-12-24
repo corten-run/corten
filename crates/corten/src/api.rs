@@ -796,10 +796,13 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
     // field of a refused body a middleware made a 5xx of is hidden with it.
     let open = dev || !status.is_server_error();
     #[cfg(feature = "json")]
-    let fields = res.extensions().get::<crate::extract::JsonBodyField>().filter(|_| open && shape.is_none()).map_or_else(
-        String::new,
-        |field| format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message)),
-    );
+    let fields = res
+        .extensions()
+        .get::<crate::extract::JsonBodyField>()
+        .filter(|_| open && shape.is_none())
+        .map_or_else(String::new, |field| {
+            format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
+        });
     #[cfg(not(feature = "json"))]
     let fields = "";
     let body = match shape {
