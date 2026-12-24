@@ -1,6 +1,8 @@
 ## 0.6.1 (2026-12-23)
 
-0.6.1 is 0.6.0 with one fix and no API change. To take it, run `cargo update -p corten-run`, naming
+0.6.1 is a security release: 0.6.0 with the fix for
+[GHSA-h2xw-h585-w2gh An error page could let a shared cache keep one visitor's failure](https://github.com/corten-run/corten/security/advisories/GHSA-h2xw-h585-w2gh)
+and no API change. Versions 0.2.0 to 0.6.0 are affected. To take it, run `cargo update -p corten-run`, naming
 every other Corten crate your app depends on in the same command (`-p corten-ui`), then rebuild and
 redeploy.
 
