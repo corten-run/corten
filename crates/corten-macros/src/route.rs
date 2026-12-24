@@ -283,7 +283,8 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 
 /// `FromUrl`, for `corten::Params`: the struct itself when it owns its fields, else a struct of
 /// them owned (`__ItemParams`), read back from a request. Only for a struct with fields and no type
-/// parameters whose fields are each owned or a reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
+/// parameters whose fields are each owned or a reference (`&'a str`, `&'a [T]`, `&'a T`); for
+/// another, `Params` does not compile and says so.
 fn from_url(
     item: &Item,
     fields: &[Field],
@@ -342,9 +343,10 @@ fn from_url(
         body.extend(ty.clone());
         body.extend(q(",", &[]));
     }
-    // A route that owns its fields is its own `Params`, with its derives and its links.
-    let owns = item.impl_generics.is_empty()
-        && fields.iter().zip(&types).all(|(f, ty)| crate::tokens::stream(f.ty.iter().cloned()).to_string() == ty.to_string());
+    // A route that owns its fields is its own `Params`, with its derives and its links. `struct Item<>`
+    // has no generics either.
+    let generic = item.impl_generics.clone().into_iter().any(|t| !is_punct(Some(&t), '<') && !is_punct(Some(&t), '>'));
+    let owns = !generic && !fields.iter().any(|f| borrows(f.ty.iter().cloned().collect()));
     let twin = if owns { Ident::new("Self", Span::call_site()) } else { twin };
     let mut out = TokenStream::new();
     if !owns {
@@ -687,6 +689,15 @@ fn only_lifetimes(generics: &TokenStream) -> bool {
     }
     let inner = &inner[..inner.len().saturating_sub(1)];
     inner.split(|t| is_punct(Some(t), ',')).all(|param| param.is_empty() || is_punct(param.first(), '\''))
+}
+
+/// Whether a type names a reference or a lifetime, at any depth: in a tuple, and in the group a
+/// macro's `$t:ty` makes. Asked of the tokens, since a type `owned` leaves as it is may print otherwise.
+fn borrows(ty: TokenStream) -> bool {
+    ty.into_iter().any(|token| match token {
+        TokenTree::Group(group) => borrows(group.stream()),
+        token => is_punct(Some(&token), '&') || is_punct(Some(&token), '\''),
+    })
 }
 
 /// A field's type with each borrow owned: `&'a str` and `Cow<'a, str>` are `String`, `&'a [T]`

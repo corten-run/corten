@@ -1898,8 +1898,8 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     sku: String,
 /// }
 ///
-/// async fn pricing(req: Req, Params(p): Params<url::Pricing>) -> HtmlResult {
-///     let (at, f) = (url::Pricing { view: p.view }, Sku::FIELDS);
+/// async fn pricing(req: Req, Params(at): Params<url::Pricing>) -> HtmlResult {
+///     let f = Sku::FIELDS;
 ///     req.page(html! {
 ///         <html><head><title>"Pricing"</title><Corten /></head><body><main>
 ///             <form method="post" action={at.reprice()}>
@@ -1911,12 +1911,12 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     })
 /// }
 ///
-/// async fn reprice(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn reprice(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
-/// async fn hold(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn hold(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -3600,8 +3600,9 @@ impl fmt::Write for Encode<'_> {
 /// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
 ///
 /// A route that owns its fields comes as itself, with what it derives and its links:
-/// `req.redirect(&url::Items { page: None, ..at.clone() })`. One that borrows any comes as a struct
-/// of the same fields.
+/// `req.redirect(&url::Items { page: None, ..at.clone() })`. One that borrows any (`&'static str`
+/// too) comes as a struct of the same fields. A request makes the route, its private fields included,
+/// so holding one proves nothing about who built it.
 ///
 /// So the link and the handler cannot disagree about a parameter's name or type, and a handler
 /// of a route with a parameter in its path must take the route's `Params`: in a

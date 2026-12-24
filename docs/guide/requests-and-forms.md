@@ -643,9 +643,9 @@ a `data-patch` form. Each handler takes the page's `Params`, so the view the wri
 is its own, and it goes back there:
 
 ```rust,ignore
-async fn set_price(req: Req, Params(p): Params<url::Inventory>, Form(f): Form<Price>) -> HtmlResult {
+async fn set_price(req: Req, Params(at): Params<url::Inventory>, Form(f): Form<Price>) -> HtmlResult {
     // .. save f
-    req.patch_or(PriceCell { .. }, || async { req.redirect(&url::Inventory { view: p.view }) }).await
+    req.patch_or(PriceCell { .. }, || async { req.redirect(&at) }).await
 }
 ```
 
@@ -1036,7 +1036,8 @@ async fn search(req: Req, Params(search): Params<url::Search<'_>>) -> HtmlResult
 
 A route that owns its fields (`pub q: Option<String>`) comes as itself, so the handler can clone it if
 it derives `Clone`, link to it and go back to it: `req.redirect(&url::Items { page: None, ..at.clone() })`.
-One that borrows a field comes as a struct of the same fields, from which a link is written again.
+One that borrows a field, a `&'static str` or a `Cow<'static, str>` included, comes as a struct of the
+same fields, from which a link is written again.
 
 A missing parameter is `None` for an `Option`, empty for a list, and a field's
 `#[serde(default)]` for anything else, as a link leaves those out. A word an enum parameter
