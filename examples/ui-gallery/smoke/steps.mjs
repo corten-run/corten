@@ -139,27 +139,73 @@ export async function steps(orders) {
       }
       return grouped;
     };
-    const rowItems = rows(seven);
-    const direction = getComputedStyle(list).direction;
-    const extraBounds = extraList.getBoundingClientRect();
-    const noLooseEnds = rowItems.every((row) => {
+    const noLoose = (items, bounds) => rows(items).every((row) => {
       const first = row[0];
       const last = row[row.length - 1];
       const firstHasNoLine = first.line === null;
       const lastHasNoTail = last.line === null || (direction === "rtl" ? last.line.start >= last.mark.right - 1 : last.line.end <= last.mark.left + 1);
-      return firstHasNoLine && lastHasNoTail && row.every((item) => !item.line || (item.line.start >= extraBounds.left - 1 && item.line.end <= extraBounds.right + 1));
+      return firstHasNoLine && lastHasNoTail && row.every((item) => !item.line || (item.line.start >= bounds.left - 1 && item.line.end <= bounds.right + 1));
     });
+    const rowItems = rows(seven);
+    const direction = getComputedStyle(list).direction;
+    const extraBounds = extraList.getBoundingClientRect();
+    const noLooseEnds = noLoose(seven, extraBounds);
+    const source = [...list.children];
+    const variants = [1, 2, 3, 5].map((count) => {
+      const sample = /** @type {HTMLElement} */ (flow.cloneNode(true));
+      const sampleList = /** @type {HTMLElement} */ (sample.querySelector("ol"));
+      while (sampleList.children.length > count) sampleList.lastElementChild.remove();
+      for (let i = sampleList.children.length; i < count; i++) sampleList.append(source[i % source.length].cloneNode(true));
+      sample.style.position = "absolute";
+      sample.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+      sample.style.visibility = "hidden";
+      document.body.append(sample);
+      const items = read(sampleList);
+      const bounds = sampleList.getBoundingClientRect();
+      const result = {
+        count,
+        rowLengths: rows(items).map((row) => row.length),
+        noLooseEnds: noLoose(items, bounds),
+        pageWidth: document.documentElement.scrollWidth <= innerWidth,
+        secondRowFirstLine: rows(items)[1]?.[0]?.line ?? null,
+      };
+      sample.remove();
+      return result;
+    });
+    const longWord = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const longWordList = /** @type {HTMLElement} */ (longWord.querySelector("ol"));
+    const longWordText = [...longWordList.firstElementChild.firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+    longWordText.textContent = "ANameWithNoSpacesThatMustBreakInsideItsColumn";
+    longWord.style.position = "absolute";
+    longWord.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+    longWord.style.visibility = "hidden";
+    document.body.append(longWord);
+    const longWordFits = document.documentElement.scrollWidth <= innerWidth && longWordList.getBoundingClientRect().width <= innerWidth;
+    longWord.remove();
     extra.remove();
     const centers = four.map((item) => (item.mark.left + item.mark.right) / 2);
     const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 2);
     const first = rowItems[0] ?? [];
     const second = rowItems[1] ?? [];
     const aligned = second.length === 3 && second.every((item, i) => Math.abs((item.mark.left + item.mark.right) / 2 - (first[i].mark.left + first[i].mark.right) / 2) <= 1);
-    return { fourRows: new Set(four.map((item) => Math.round(item.box.top))).size, even, aligned, noLooseEnds, rowLengths: rowItems.map((row) => row.length), pageWidth: document.documentElement.scrollWidth <= innerWidth };
+    return {
+      fourRows: new Set(four.map((item) => Math.round(item.box.top))).size,
+      even,
+      aligned,
+      noLooseEnds,
+      rowLengths: rowItems.map((row) => row.length),
+      pageWidth: document.documentElement.scrollWidth <= innerWidth,
+      variants,
+      longWordFits,
+      doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
+    };
   });
   check(
     "Steps: on a 320px phone four marks share an even line, seven marks align their second row, connectors have no loose ends, and the page does not scroll sideways",
-    mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth,
+    mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth &&
+      JSON.stringify(mobileRows.variants.map((variant) => variant.rowLengths)) === JSON.stringify([[1], [2], [3], [4, 1]]) &&
+      mobileRows.variants.every((variant) => variant.noLooseEnds && variant.pageWidth) && mobileRows.longWordFits &&
+      mobileRows.doneAtWrappedRowStartHasNoLine,
     JSON.stringify(mobileRows),
   );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
