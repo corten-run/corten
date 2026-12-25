@@ -495,8 +495,8 @@ limits and [host checks](#host-names) apply. The details are:
    client leaves. It need not wait for the next event or keep-alive. A client that still
    wants events must leave its sending side open. Other responses, including live fragments,
    ordinary relayed event streams and a feed's finite resync reply, keep the ordinary half-close
-   rule unless their body is marked. An answer with a declared length is not cut, marked or
-   not, and compressing it does not change that.
+   rule unless their body is marked. The mark does not change an answer with a declared
+   length, compressed or not.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
@@ -4381,8 +4381,8 @@ and `zstd` features off). When the connection drops the body, it also drops the 
 A client's clean close looks the same as one that only finished sending and still reads its answer,
 so an ordinary relay is kept for a while after it. A relayed stream that ends only when its client leaves, such as
 an event stream, is passed as `Body::from_stream(upstream.bytes_stream()).ends_with_client()`: the
-connection drops it, and the upstream request, as soon as the client closes and what was produced
-is written. Do not mark a file or another answer that ends by itself. Without the mark, `send_timeout`
+connection drops it, and the upstream request, once it has read the client's close and written what
+was produced. Do not mark a file or another answer that ends by itself. `send_timeout`
 (60 seconds when it is `None`) bounds a quiet relay after a known FIN or when an abandoned upload
 reaches its discard limit. Otherwise a hidden EOF can leave it waiting
 ([connection behavior](#cortens-own-connection)). The route decides what else to drop (such as

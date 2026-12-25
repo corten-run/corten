@@ -543,7 +543,7 @@ impl Body {
     ///
     /// Do not mark a body that ends by itself: a client still reading it would get a cut answer,
     /// which over HTTP/1.1 breaks off without its last chunk and over HTTP/1.0 looks whole. A body
-    /// whose length is known is not cut, marked or not. Mark the body last: one wrapped in another
+    /// whose length is known keeps the ordinary rule, marked or not. Mark the body last: one wrapped in another
     /// type afterwards (a middleware's, or an `http_body::Body` given to [`Body::new`]) has no mark.
     ///
     /// ```
