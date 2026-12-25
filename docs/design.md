@@ -8306,8 +8306,8 @@ rules something out.
     without whitespace, control characters, `*` or `>`. This is stricter than the broker: it may
     accept an embedded `*` or a non-breaking space, but the documented naming rules reserve
     wildcards and exclude whitespace. Control characters are not useful in names, and Postgres
-    cannot store NUL. UTF-8 and multiple tokens are allowed. The existing subjects and message
-    IDs for valid keys do not change.
+    cannot store NUL. UTF-8 and multiple tokens are allowed. The existing subjects for valid keys
+    do not change.
 
     Keys are limited to 1,024 bytes and the subject prefix to 255. These bounds leave room
     for a 2,729-byte custom reply inbox prefix, a dot and a 22-byte token, and 64 bytes of
@@ -8351,8 +8351,9 @@ rules something out.
     deadline of half the lease from its last renewal, leaving time to retire acknowledged rows.
     The failed row stays pending and takes one slot on a retry; a full batch with nothing to
     retire can stall the queue. The broker and stream limits must fit the longest key plus up
-    to 135 bytes of marker headers. Within JetStream's configured deduplication window from
-    first acceptance, the shared ID deduplicates retries of either the original patch or its
+    to 183 bytes of marker headers, the relay's term
+    ([Choice 97](#choice-cluster-relay-terms)) among them. Within JetStream's configured
+    deduplication window from first acceptance, the shared ID deduplicates retries of either the original patch or its
     marker. A duplicate acknowledgement retires the row but does not identify which
     representation was first accepted; outside the window both can be stored. The
     application write remains committed and the outbox body stays available for replay
@@ -16830,6 +16831,62 @@ rules something out.
     in Chromium 161.0.8219.4, Firefox 162.0.1 and WebKit 27.2 (Playwright 1.66.1); 2026-12-17, the
     state races in Chromium 160.0.8195.19, Firefox 162.0 and WebKit 27.2, as recorded on
     [#1406 A GET data-patch form redraws the page's part for a new address but leaves the old address, so a filter is lost on reload and the page's other links keep the old one](https://github.com/corten-run/corten/issues/1406).
+
+97. <a id="choice-cluster-relay-terms"></a>**A cluster follower takes a message only under a relay term its own database holds.**
+    Two deployments can meet on one JetStream stream, since every app starts with the same stream
+    and prefix, and one's database can be a restored copy of the other's, with the same feed keys,
+    generations and sequences. Each time a relay takes the lease, Postgres makes a random term and
+    puts it at the front of `corten_relay_terms`. The relay ends its message IDs with it, so two
+    databases' patches are never duplicates of each other to JetStream. A follower that meets a new
+    term reads the lease: it takes the term if the relay holding the lease has it and the database
+    made or renewed it since the follower first looked. A copy has the old terms, but a lapsed term
+    is never renewed, so it is refused there within `Options::lease`. A term the database once had
+    but no longer holds may be its own relay's last messages: for one more lease the follower asks
+    Postgres whether it has each message's sequence. A row is committed before it is sent, so if
+    Postgres lacks it the term is another database's; if it has it, a feed that lacks it reloads
+    from Postgres. After that the term is refused. A term is asked about once or twice, so an
+    ordinary patch costs 17 bytes and a string comparison. An instance that starts while a relay
+    leads waits for its next renewal before it applies its first patch, up to a quarter of the
+    lease.
+
+    A relay that fails an attempt gives the lease up and may take it again. If no other held it in
+    between, its message IDs keep the earlier term, so JetStream still drops the retry's copies, and
+    the `Corten-Term` header carries the new one. NATS has no header for a publisher's lease. A
+    relay retires a row only while its term holds the lease, so a row it sent too late is sent again
+    by the next one.
+
+    A relay from before terms sends none and renews `corten_relay_lease` alone. The two tables'
+    expiries then differ, which tells a follower that the lease is such a relay's. Once it sees that
+    lease renewed, which a copy's is not, it takes unmarked messages while the relay leads. This is
+    why the terms have a table of their own, which also needs no lock on the lease table when the
+    first new instance starts.
+
+    Not chosen: an owner written in the stream's metadata and checked at startup, or a stored
+    database ID on each message. Whatever a database stores is in its copy, and what it does not
+    store (system identifier, OID, timeline, address) is either equal in a snapshot or changed by an
+    upgrade, a restore or a failover. So a start check either admits the copy or locks out a
+    database that moved. Nor new default names: in a rolling deploy one relay would publish to one
+    of the two streams, and the followers on the other would miss every patch. Refusing to start
+    when another database's patches arrive would let one deployment stop another; a warning names
+    the stream instead.
+
+    Stands on: reasoned (a running database renews its lease and a copy's lapses, however the copy
+    was made; a row is committed before it is sent, so a reload covers a refused term); measured
+    (the crate's tests; a rolling deploy from 0.7.0 and back, with writes throughout;
+    `relay_throughput` takes about 3% more user instructions in the relay's process, medians of four
+    runs before and three after, with no difference in its time above the host's noise); platform
+    (JetStream deduplicates by message ID across a whole stream; `gen_random_uuid()` is in every
+    supported Postgres); bet (a copy is started later than one lease after it was taken, or its
+    lease lapses unrenewed); value (correctness first and nothing to configure: README Values 4 and
+    6).
+
+    Revisit when: relays from 0.7.0 or older no longer need to work beside new ones (unmarked
+    messages can then be refused outright), the cluster's defaults change in a release that already
+    breaks rolling deploys, or JetStream offers a publisher identity that followers can check.
+
+    Last checked: 2026-12-24, the `corten-cluster` integration tests on PostgreSQL 19 and NATS
+    2.15.3.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

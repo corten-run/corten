@@ -19,6 +19,10 @@
 //! A marker, gap or consumer restart reloads the feed from Postgres. Measured with two instances, kills
 //! on a schedule and 200 clients: see `examples/listings-feed` and its `results/`.
 //!
+//! Each relay marks its messages with the term it holds the lease under, and a follower takes only
+//! terms it sees held in its own database, so deployments that share a stream by mistake do not
+//! apply each other's patches. Give each its own all the same ([`Options`]).
+//!
 //! The app provides its rows through [`Source`] and writes through [`begin`] / [`Write::commit`],
 //! with an optional idempotency key so a retried request commits once.
 //!
@@ -31,6 +35,7 @@
 mod hub;
 mod relay;
 mod store;
+mod term;
 
 use std::{
     future::Future,
@@ -54,6 +59,9 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// An empty JetStream message carrying the refused patch's feed sequence in this header.
 const RELOAD_HEADER: &str = "Corten-Reload";
+
+/// The sending relay's term, when its message ids end with an earlier one ([`term::Mark`]).
+const TERM_HEADER: &str = "Corten-Term";
 
 /// The longest feed key, in bytes. Leaves room for the prefix, reply inbox and publish framing
 /// in NATS's default 4 KB control line, and fits Postgres's B-tree indexes without compression
@@ -171,14 +179,29 @@ pub trait Source: Send + Sync + 'static {
 }
 
 /// Settings shared by every instance of an app (except `instance`).
+///
+/// Give each deployment (staging and production, or two apps) its own NATS account, or its own
+/// [`stream`](Self::stream) and [`subject_prefix`](Self::subject_prefix): the defaults are the same
+/// for every app. Followers ignore the patches of another database that share their stream, and
+/// say so in the log, but they still receive them.
+///
+/// ```
+/// let options = corten_cluster::Options {
+///     stream: "SHOP_STAGING_FEEDS".into(),
+///     subject_prefix: "shop-staging.feeds".into(),
+///     ..Default::default()
+/// };
+/// # let _ = options;
+/// ```
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Names this instance in logs and in the relay lease.
     pub instance: String,
-    /// JetStream stream that carries the patches.
+    /// JetStream stream that carries the patches, for this deployment alone.
     pub stream: String,
     /// Feed `k` is published on `{subject_prefix}.k`. A literal NATS subject, as a feed key is
-    /// ([`InvalidFeedKey`]), of at most 255 bytes; [`Cluster::start`] refuses any other.
+    /// ([`InvalidFeedKey`]), of at most 255 bytes; [`Cluster::start`] refuses any other. For this
+    /// deployment alone, as `stream` is: JetStream refuses two streams on the same subjects.
     pub subject_prefix: String,
     /// The NATS servers' `max_control_line`, in bytes. Defaults to 4,096 because the server
     /// does not advertise this limit. With the default, a custom inbox prefix may use at most

@@ -31,7 +31,11 @@ use futures_util::StreamExt;
 use sqlx::PgPool;
 use tokio::sync::watch;
 
-use crate::{store, valid_key, Error, Options, Source, RELOAD_HEADER};
+use crate::{
+    store,
+    term::{self, Sender, Terms},
+    valid_key, Error, Options, Source, RELOAD_HEADER,
+};
 
 struct Message {
     generation: String,
@@ -443,6 +447,7 @@ impl<S: Source> Drop for Unfinished<S> {
 /// exists, so feeds loaded afterwards cannot miss a patch.
 pub(crate) async fn start<S: Source>(hub: Arc<Hub<S>>, js: jetstream::Context) -> Result<(), Error> {
     let mut messages = subscribe(&js, &hub.options).await?;
+    let mut terms = Terms::new(hub.pool.clone(), hub.options.clone()).await?;
     let prefix = format!("{}.", hub.options.subject_prefix);
     tokio::spawn(async move {
         loop {
@@ -456,7 +461,8 @@ pub(crate) async fn start<S: Source>(hub: Arc<Hub<S>>, js: jetstream::Context) -
                             .and_then(|h| h.get("Feed-Generation"))
                             .map(|v| v.as_str().to_string())
                             .unwrap_or_default();
-                        let update =
+                        let (seq, term) = term::of(msg.headers.as_ref(), key, &generation);
+                        let mut update =
                             match msg.headers.as_ref().filter(|_| msg.payload.is_empty()).and_then(|h| h.get(RELOAD_HEADER)) {
                                 Some(header) => {
                                     let Ok(seq) = header.as_str().parse() else { continue };
@@ -467,6 +473,23 @@ pub(crate) async fn start<S: Source>(hub: Arc<Hub<S>>, js: jetstream::Context) -
                                     Update::Patch(json)
                                 }
                             };
+                        if !terms.known(term) {
+                            // Not loaded here: a later load reads it from Postgres.
+                            if term.is_none() && !hub.slots().contains_key(key) {
+                                continue;
+                            }
+                            match terms.ask(term).await {
+                                Sender::Ours => {}
+                                Sender::Other => continue,
+                                Sender::Unsure => {
+                                    let Some(seq) = seq else { continue };
+                                    if !terms.committed_here(term, key, &generation, seq).await {
+                                        continue;
+                                    }
+                                    update = Update::Reload(seq);
+                                }
+                            }
+                        }
                         hub.on_message(key, Message { generation, update });
                     }
                     Err(e) => {
