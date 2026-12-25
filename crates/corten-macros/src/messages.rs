@@ -75,11 +75,14 @@ const RESERVED: &[&str] = &[
     "negotiate",
     "for_locale",
     "clone",
+    "clone_from",
     "default",
     "eq",
     "ne",
     "hash",
+    "hash_slice",
     "fmt",
+    "__corten_locale",
     "js",
     "by_key",
     "number",
@@ -1237,28 +1240,29 @@ mod tests {
         assert!(method_name("1st").is_err());
     }
 
-    /// Every method the messages type has: a public one this file writes (`__A1 const fn js(`, after
-    /// its visibility), one of the `Messages` trait and one of the traits it derives.
+    /// Every method the messages type has: one `expand` or `TYPE` writes, one of the `Messages`
+    /// trait, and one of the traits it derives.
     #[test]
     fn a_key_is_not_a_method_the_messages_type_has() {
-        let named = |line: &str, before: &str| {
-            let (_, after) = line.split_once(before)?;
-            let name: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            (!name.starts_with("__")).then_some(name)
+        let named = |text: &str| -> BTreeSet<String> {
+            let code = text.lines().filter(|line| !line.trim_start().starts_with("//"));
+            let after_fn = code.flat_map(|line| line.split(" fn ").skip(1));
+            let names = after_fn.map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect());
+            // A message's own method is a placeholder (`fn __A2(`).
+            names.filter(|name: &String| !name.starts_with("__A")).collect()
         };
-        let written = include_str!("messages.rs").lines().filter_map(|line| {
-            let line = line.replace("const fn ", "fn ");
-            (0..10).find_map(|n| named(&line, &format!("__A{n} fn ")))
-        });
-        let written: BTreeSet<String> = written.collect();
-        assert!(written.contains("signed_money") && written.contains("by_key") && written.contains("js"), "{written:?}");
+        let between = |text: &str, from: &str, to: &str| {
+            let (_, rest) = text.split_once(from).expect(from);
+            rest.split_once(to).expect(to).0.to_string()
+        };
+        let written = named(&between(include_str!("messages.rs"), "\npub fn expand(", "\nfn brace("));
+        for name in ["signed_money", "date_time", "by_key", "js", "index", "__corten_locale"] {
+            assert!(written.contains(name), "{name} is read from the templates: {written:?}");
+        }
         let i18n = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../corten/src/i18n.rs");
-        let i18n = std::fs::read_to_string(i18n).unwrap();
-        let (_, body) = i18n.split_once("pub trait Messages: Copy + 'static {").unwrap();
-        let (body, _) = body.split_once("\n}").unwrap();
-        let of_the_trait: BTreeSet<String> = body.lines().filter_map(|line| named(line, "    fn ")).collect();
+        let of_the_trait = named(&between(&std::fs::read_to_string(i18n).unwrap(), "\npub trait Messages:", "\n}"));
         assert!(of_the_trait.contains("negotiate"), "{of_the_trait:?}");
-        let derived = ["clone", "default", "eq", "ne", "hash", "fmt"].map(String::from);
+        let derived = ["clone", "clone_from", "default", "eq", "ne", "hash", "hash_slice", "fmt"].map(String::from);
         for name in written.into_iter().chain(of_the_trait).chain(derived) {
             let refused = method_name(&name).expect_err(&name);
             assert!(refused.contains("is a word Rust or messages! uses"), "{refused}");
