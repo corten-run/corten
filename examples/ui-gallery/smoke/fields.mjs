@@ -1,4 +1,4 @@
-import { base, check, skip } from "./helpers.mjs";
+import { base, check, engine, skip } from "./helpers.mjs";
 
 export async function fields(orders) {
   // One width rule: in a Field the control fills the field's row, a select as an input does; a
@@ -7,7 +7,7 @@ export async function fields(orders) {
   check("Select: in a Field, fills the field's row", fills[0] === fills[1] && fills[0] > 200, JSON.stringify(fills));
   // Where the page draws the select, the arrow is the kit's chevron, not the browser's glyph, and a
   // choice wider than the column stays inside the control: Chromium wraps it, so the control grows,
-  // and WebKit cuts it short. The copy leaves the page as it was.
+  // and WebKit cuts it short. An app's own height holds. The copy leaves the page as it was.
   const drawn = await orders.getByLabel("Ship from", { exact: true }).evaluate((select) => {
     if (!CSS.supports("appearance", "base-select")) return null;
     const column = document.createElement("div");
@@ -19,15 +19,18 @@ export async function fields(orders) {
     document.body.append(column);
     const { content, width, height, borderBottomWidth, transform } = getComputedStyle(copy, "::picker-icon");
     const { clientHeight, scrollHeight } = copy;
+    const grows = copy.offsetHeight > /** @type {HTMLSelectElement} */ (select).offsetHeight;
+    copy.style.height = "24px";
+    const own = copy.offsetHeight;
     column.remove();
-    return { content, width, height, borderBottomWidth, transform, clientHeight, scrollHeight };
+    return { content, width, height, borderBottomWidth, transform, clientHeight, scrollHeight, grows, own };
   });
   const arrow = "Select: its arrow is the kit's chevron, and a choice wider than the control stays inside it";
   if (drawn) {
     check(
       arrow,
       drawn.content === '""' && drawn.width === drawn.height && parseFloat(drawn.width) > 5 && drawn.borderBottomWidth !== "0px" && drawn.transform !== "none" &&
-        drawn.scrollHeight <= drawn.clientHeight,
+        drawn.scrollHeight <= drawn.clientHeight && drawn.grows === (engine === "chromium") && drawn.own === 24,
       JSON.stringify(drawn),
     );
   } else skip(arrow, "the browser draws its own select");
