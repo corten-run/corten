@@ -14232,8 +14232,7 @@ rules something out.
     suggests that what `per_core` adds there is the runtime's shape rather than less work in
     Corten's connection; the runs do not isolate that work. It is not all of the gap: on `limited-conn` the default served 9 to 11% less than the shared hyper
     server, and on 24 CPUs with 512 connections 22% less at the same CPU a request (12.02 and
-    12.03 microseconds), with 17.4 CPUs busy against 22.2. The cause is not established
-    ([#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689)).
+    12.03 microseconds), with 17.4 CPUs busy against 22.2. The next entry finds the cause.
     A fixed million requests a second over 1,024 connections had a p50 of 169 to 199
     microseconds on the default and 39 to 42 with `per_core`, on 16 and 24 CPUs; the p99s moved
     too much between rounds to compare.
@@ -14245,8 +14244,54 @@ rules something out.
     app from several multi-thread runtimes of 8 workers each, where a handler may still block,
     served 1,970 on 24 CPUs at 512 connections and 1,407 on `limited-conn`, against the
     default's 1,471 and 858. It is not adopted: app tasks, pools opened in `main` and shutdown on
-    runtimes the app did not call `serve` on have no design yet. The same issue asks for that
-    decision.
+    runtimes the app did not call `serve` on have no design yet.
+
+    Revisited 2026-12-24
+    ([#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689)):
+    why does the default leave CPUs idle on 24 of them, and is it Corten's to fix? It is Tokio's
+    shared I/O driver, and hyper escapes part of it by accident. A busy worker polls the driver
+    once every 61 tasks (`event_interval`), and otherwise the driver waits for a worker with
+    nothing to run. With 512 connections over 24 workers, ready requests sit in the kernel while
+    other workers sleep. hyper gives a request's body to its handler through a channel, so on a
+    POST its connection wakes itself and is polled again: Tokio counted 1.89 polls a request
+    against Corten's 0.98, and those extra tasks bring the next look sooner and keep workers
+    awake. `baseline` is two thirds POSTs. On GETs alone hyper is polled 0.98 times and
+    leaves the same CPUs idle. Same VM type, requests and rounds as above, at `220f962366`, both
+    built with Tokio's counters on; medians in thousands of requests a second, busy CPUs in
+    brackets, on 24 CPUs at 512 connections:
+
+    | Load | Default | hyper, one shared runtime | Default, `event_interval(7)` | hyper, `event_interval(7)` |
+    |---|---:|---:|---:|---:|
+    | GET (four rounds) | 1,483 (16.9) | 1,531 (18.3) | 2,095 (22.8) | 2,148 (23.3) |
+    | POST with a length (three) | 1,488 (17.6) | 1,836 (22.5) | not run | not run |
+    | `baseline`, a third each of GET, POST and chunked POST (four) | 1,476 (17.9) | 1,841 (22.6) | 2,078 (23.7) | 2,066 (23.8) |
+
+    Making a Corten connection yield after every answer (`TURN` of 1 in place of 16), which adds
+    a poll as hyper's self-wake does, served 1,655 against 1,461 for the default on the same load,
+    in four rounds on another VM of the same type. It is not adopted: it buys part of the gain with
+    a poll for every answer, and would cut a pipelined batch into one poll and one write for each
+    answer. On that VM Tokio's `enable_eager_driver_handoff` changed nothing (1,464).
+
+    The interval is the runtime's, and the runtime is the caller's, so Corten does not set it; the
+    guide says when to. It is not a better default. Default, then `event_interval(7)`:
+
+    | Load (connections) | Server CPUs | Requests a second, thousands | p99, ms |
+    |---|---:|---:|---:|
+    | `baseline` (512) | 16 | 1,525, 1,664 | 0.73, 0.84 |
+    | `baseline` (512) | 24 | 1,476, 2,078 | 0.84, 0.51 |
+    | `baseline` (512) | 32 | 1,391, 1,777 | 0.89, 0.84 |
+    | `baseline` (4,096) | 8 | 742, 742 | 19.3, 58.1 |
+    | `baseline` (4,096) | 24 | 2,091, 2,065 | 3.69, 3.76 |
+    | `limited-conn` (4,096) | 16 | 873, 900 | 49.0, 48.5 |
+    | `limited-conn` (4,096) | 24 | 826, 865 | 49.6, 49.1 |
+    | handlers that wait 10 ms (12,000) | 24 | 886, 861 | 16.0, 17.2 |
+
+    Several multi-thread runtimes inside `serve` are not adopted either. At 512 connections on 24
+    CPUs that prototype's gain is no more than this one builder call's, and where it gains more, on
+    connections that turn over, so does `per_core`. An app that wants them can build them, as the
+    prototype did, with a listener and a `serve_on` for each. hyper's lead on `limited-conn` is
+    not explained by this and has its own issue
+    ([#3698 On the default runtime, connections of ten requests are served 9 to 13% slower than by hyper; on 8 CPUs each costs about 14 µs more CPU](https://github.com/corten-run/corten/issues/3698)).
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
@@ -14261,8 +14306,8 @@ rules something out.
     idle slots, and many requests behind a few connections do not use all workers); value
     (leave the default safe for apps that do not choose those costs).
 
-    Revisit when: the cause of the default's idle CPUs on 24 of them is found (the issue linked
-    under 2026-12-24), several smaller runtimes get a design, a standalone service needs
+    Revisit when: Tokio gives its multi-thread runtime more than one I/O driver or changes when a
+    busy worker looks at it, a standalone service needs
     per-worker construction instead of clones, a stable shared Tokio runtime removes the
     contended timer cost, or a real deployment measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
@@ -14282,8 +14327,9 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-24, the default, `per_core` and hyper on 2 to 32 CPUs at `f9f8c157df`
-    (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
+    Last checked: 2026-12-24, the default and hyper with Tokio's event interval at 61 and less, on
+    8 to 32 CPUs at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on 2 to 32
+    CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
     another thread writes to the driver only when the worker is parked, for two atomic swaps on the
     worker's own runtime at each park that may block. It adds no worker, changes no socket
     registration and leaves the shared runtime's timer lock in place;
