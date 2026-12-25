@@ -393,11 +393,8 @@ jobs:
     runs-on: ubuntu-26.04
     env:
       # With four jobs and cached dependencies, one codegen unit for the corten test harness passed
-      # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. The opt-level stays.
+      # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. Opt-level and LTO stay.
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
-      # Thin LTO runs again for every test program and doc test. A pull request goes without it, to
-      # answer sooner; a push to main, a dispatch and a release's tag keep the workspace's.
-      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - uses: actions/checkout@v7
       # The CLI integration tests run `corten check` (Clippy and rustfmt) and a profile build
@@ -406,10 +403,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked --release --workspace --all-features
+      # Every test program. The doc tests run in rust-checks alone: thin LTO links each of them on
+      # its own, which took eight minutes here.
+      - run: cargo test --locked --release --workspace --all-features --all-targets
         env:
-          # Keep the build overrides out of nested Cargo fixtures such as link_clash.
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS -u CARGO_PROFILE_RELEASE_LTO
+          # Keep the build override out of nested Cargo fixtures such as link_clash.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS
       # The gate's totals are pinned for each feature set. The first run keeps the workspace
       # feature selection so Cargo reuses the release suite's library harness; the second builds
       # only corten-run's library tests, with its default features.
@@ -478,8 +477,8 @@ jobs:
             if [ -n "$PR_HEAD" ]; then
               printf 'PR head: `%s` (the sizes are from the checked tree above)\n\n' "$PR_HEAD"
             fi
-            printf 'Build: `CARGO_PROFILE_RELEASE_LTO=%s CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%s cargo test --locked --release --workspace --all-features --lib`\n\n' \
-              "${CARGO_PROFILE_RELEASE_LTO:?}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:?}"
+            printf 'Build: `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%s cargo test --locked --release --workspace --all-features --lib`\n\n' \
+              "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:?}"
             printf '```text\n%s\n```\n' "$compiler"
           } >> "$GITHUB_STEP_SUMMARY"
 

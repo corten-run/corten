@@ -397,8 +397,9 @@ builds on the oldest supported Rust, `rust-version` in the root `Cargo.toml`. Th
 (`.github/workflows/ci.yml`) runs the checks on pull requests and on pushes to `main` that
 pass the tip check described above. Later runs cover outstanding changes, not the skipped
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
-their own runners: the release tests apart from the other Rust checks, and the
-browser smokes in three groups, one engine of the watchlist's smoke in each. The Rust jobs
+their own runners: the release tests apart from the other Rust checks, which alone run the doc
+tests (in debug), and the browser smokes in three groups, one engine of the watchlist's smoke
+in each. The Rust jobs
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
 the repository's cache. The required checks `rust` and `browser` normally pass only when every
@@ -446,9 +447,6 @@ benchmark checks do not inherit this decision. `msrv` checks the supported Rust 
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-`rust-release` builds the workspace's tests with 32 codegen units, to fit the runner's memory, and
-in a pull request's run with LTO off, to answer sooner; a push to `main` and a release's tag run
-the same tests with the workspace's thin LTO. A test that runs cargo itself gets neither override.
 When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
 after the release suite, with no separate path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
@@ -911,7 +909,7 @@ establish a general ranking.
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
          is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
-         (its summary names them; LTO, off in a pull request's run, does not change a size):
+         (its summary names them):
          `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.

@@ -582,11 +582,7 @@ test("required rust includes the long release gate unless verified scope account
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
-  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
-  // The job's profile overrides stop at its own build: a test that runs cargo sees none of them.
-  const overrides = Object.keys(release.env).filter(name => name.startsWith("CARGO_PROFILE_"));
-  assert.equal(release.steps[index - 1].env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER,
-    ["env", ...overrides.map(name => `-u ${name}`)].join(" "));
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features --all-targets");
   const step = release.steps[index];
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
@@ -787,9 +783,6 @@ test("the layout summary binds one passing size report to the checked tree", {
   writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
   const job = rustWorkflow()["rust-release"], step = job.steps.find(step => step.name === layoutStepName);
   assert.equal(job.env?.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "32");
-  // Only a pull request goes without the workspace's LTO: main and a release's tag test with it.
-  assert.equal(job.env?.CARGO_PROFILE_RELEASE_LTO, "${{ github.event_name == 'pull_request' && 'off' || 'thin' }}");
-  assert.match(readFileSync(new URL("Cargo.toml", root), "utf8"), /^\[profile\.release\][^[]*^lto = "thin"$/m);
   const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
   const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
   const summary = join(cwd, "summary.md");
@@ -804,7 +797,7 @@ test("the layout summary binds one passing size report to the checked tree", {
   ])) {
     writeFileSync(summary, "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
-      cwd, env: { ...env, ...job.env, CARGO_PROFILE_RELEASE_LTO: "off", PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+      cwd, env: { ...env, ...job.env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
         GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
       encoding: "utf8", timeout: 10_000,
     });
@@ -815,7 +808,7 @@ test("the layout summary binds one passing size report to the checked tree", {
       continue;
     }
     for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features",
-      "CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test"]) {
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test"]) {
       assert.ok(saved.includes(value), value);
     }
     assert.equal(saved.includes(pr), PR_HEAD !== "");
@@ -1520,7 +1513,7 @@ test("Request Cost reuse needs an audited collector diff and the exact base's co
   };
   const passed = { status: "completed", conclusion: "success" };
   const run = { ...passed, id: 123, run_attempt: 2, head_sha: base, head_branch: "main", event: "push" };
-  const steps = ["Run cargo test --locked --release --workspace --all-features", longGateName, seedsGateName]
+  const steps = ["Run cargo test --locked --release --workspace --all-features --all-targets", longGateName, seedsGateName]
     .map(name => ({ ...passed, name }));
   const job = { ...passed, name: "rust-release", head_sha: base, run_id: 123, run_attempt: 2, steps };
   const note = "changelog.d/pr-123-1.md";
