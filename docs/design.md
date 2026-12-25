@@ -16271,27 +16271,38 @@ rules something out.
     from its own `fetch` or a stream is not counted, as the browser does not count it either.
 
     A write that changed a cookie, or may have ([Choice 15](#choice-corten-answer-headers)), makes
-    every page the tab drew before it one the server is asked for again, for the visitor may be
-    another. The browser would show those in two ways: the document it kept, or, where it kept none, a
-    new one made from the answer it still has (its HTTP cache), which Back takes without asking
-    whatever the answer's `no-cache` says. So the tab's session storage holds how
-    many such writes there were and the addresses of the pages drawn since the last, layout included.
-    A document knows the count its layout was drawn under and compares it as it is shown again; one
-    made again looks for its address, since that is what the browser keeps an answer by.
-    Where they differ the page is taken off the document and opened anew in its entry's place
-    ([Choice 20](#choice-layout-reads)), as a reload would put back in Firefox what was typed. The
-    page opened is a navigation of its own, not one made again, so it asks once. What is not known
-    counts as drawn before: an address past the last 100, a tab whose storage a script cleared, and
-    any page where the browser refuses the storage. A page with the handlers runtime does the same. A
-    tab with no such write stores nothing, and its pages come back as they were left. Its two limits:
-    a document that did not send the write learns of it only as it is shown again, so a kept one can
-    be on the screen for a frame in Firefox, and one made again is drawn before a module script runs:
-    a small page was there for one or two frames in Firefox (5 to 19 ms) and one in WebKit (3 and 4
-    ms), and none in Chromium, with the runtime in the browser's cache; without it, for as long as
-    the runtime takes to come. It costs the whole runtime 867 bytes and the handlers runtime 1,098
-    before compression.
+    every page drawn before it one the server is asked for again, for the visitor may be another. The
+    browser would show those in two ways: the document it kept, or, where it kept none, a new one
+    made from the answer it still has (its HTTP cache), which Back takes without asking whatever the
+    answer's `no-cache` says. So such a write leaves a mark in local storage, its time with a random
+    part, new each time. A document knows the mark its layout was drawn under and compares it as it is
+    shown again. One made again looks for its address, since that is what the browser keeps an answer
+    by, among those of the pages drawn under the mark, layout included, which the tab's session
+    storage holds. Where that says the page is from before, it is taken off the document and opened
+    anew in its entry's place ([Choice 20](#choice-layout-reads)), as a reload would put back in
+    Firefox what was typed. The page opened is a navigation of its own, not one made again, so it asks
+    once, whatever other tabs write meanwhile.
+
+    The mark is the origin's, not the tab's, as cookies are: a write in one tab makes the pages the
+    other tabs drew before it ask too, one conditional request each on the way back, and what was typed
+    there is gone. A document Firefox kept goes on reading the session storage as it was when it was
+    left (measured), and local storage as it is, so the mark could not be in the first alone. What is
+    not known counts as drawn before: an address past the last 100, a page asked for before the mark
+    was left and drawn after it (a link clicked while the write is on its way), and any page where the
+    browser refuses the storage or has no room for the mark. Where a script cleared the mark, a
+    document that saw it leaves a new one as it is left itself. A page with the handlers runtime does
+    the same. Before the first such write nothing is stored, and pages come back as they were left.
+
+    Its limits: a document that did not send the write learns of it only as it is shown again, so a
+    kept one can be on the screen for a frame in Firefox, and one made again is drawn before a module
+    script runs: a small page was there for one or two frames in Firefox (5 to 19 ms) and one in
+    WebKit (3 and 4 ms), and none in Chromium, with the runtime in the browser's cache; without it,
+    for as long as the runtime takes to come. A write by a form the browser sends itself, or by a
+    script's own `fetch`, leaves no mark. It costs the whole runtime 1,092 bytes and the handlers
+    runtime 1,334 before compression.
     Not built: a mark in the document alone, which a document made again does not have, and which
-    leaves out a page left before the document that sent the write; `Vary: cookie` on each page
+    leaves out a page left before the document that sent the write; a count for each tab, which needs
+    a name for the tab and leaves out a write in another; `Vary: cookie` on each page
     (Chromium and Firefox then ask on every Back to a document they did not keep, with no cookie
     changed, and WebKit on none, measured); `no-store` on each page, or `Clear-Site-Data`, which cost
     every Back or every asset; and an inline script in each page's head that hides one made again
@@ -16322,7 +16333,7 @@ rules something out.
     what they wrote missing).
 
     Revisit when: a browser lets a page say that what it keeps of the pages before a write is not to
-    be shown (the count in session storage goes); the frame a page made again is on the screen is
+    be shown (the mark goes); the frame a page made again is on the screen is
     shown to matter to an app (the script in its head is weighed again); an engine the repository's
     Playwright runs sends the runtime's `fetch` to the
     server within a `Public` page's `max-age` in a profile on disk with no service worker, or

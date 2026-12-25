@@ -45,9 +45,10 @@ export async function notKept(browser, signsIn) {
 const askedFor = async (context, path) => Number(await (await context.request.get(`${base}/smoke/asked?of=${encodeURIComponent(path)}`)).text());
 
 /**
- * Once a write in the tab changed a cookie, or may have, Back asks the server for a page drawn before
+ * Once a write changed a cookie, or may have, Back asks the server for a page drawn before
  * it, whether the browser kept its document or makes it again from its HTTP cache, and in whichever
- * document the write was sent. A page with no such write since it was drawn is shown as it was left.
+ * document or tab the write was sent. Before such a write nothing is stored for it. A page with no
+ * such write since it was drawn is shown as it was left.
  * Each case reads what the page shows and whether the server was asked. The HTTP cache is on, as no
  * request is routed; that a link alone has Back ask for nothing is the check that it is.
  * @param {import("@playwright/test").Browser} browser the smoke's own, which keeps no document, or one that does
@@ -139,6 +140,22 @@ async function drawnBefore(browser, how) {
     }, { asks: false, from: other, itself: browser.browserType().name() === "webkit" });
   }
   const path = "/smoke/guest/in/who-still";
+  await withContext(browser, `drawn before a write (${how}): what is stored`, async (context) => {
+    await driverStep("what is stored: set the guest", context.addCookies([{ name: "guest", value: "ann", url: base }]));
+    const page = await openPage(context, "what is stored");
+    const stored = () => page.evaluate(() => [Object.keys(localStorage), Object.keys(sessionStorage)]);
+    await page.goto(`${base}${path}`);
+    const first = await stored();
+    // The runtime's own navigation (it keeps the link followed for the focus), a write that changes no
+    // cookie, and pages in documents of their own.
+    await page.click(`main a[href="${path}"]`);
+    await page.goto(`${base}${other}`);
+    await page.click('main button:text-is("in-main")');
+    await page.waitForFunction((SAID) => document.documentElement.textContent?.includes(SAID), SAID, { timeout: 8000 });
+    await page.goto(`${base}/smoke/guest`);
+    const then = await stored();
+    check(`nothing is stored before a write changed a cookie, on a page ${how}`, !first.flat().length && !then[0]?.length && !then[1]?.includes("corten-asker"), JSON.stringify([first, then]));
+  });
   await back("a write the user left before its answer came", path, async ({ page, link }) => {
     const sent = page.waitForRequest((r) => r.url().endsWith("/write/slowly"));
     await page.evaluate(() => {
@@ -150,10 +167,20 @@ async function drawnBefore(browser, how) {
     await link(other, true);
   }, { asks: true, signedOut: false });
   await back("a page at a place on it, a link, then a sign-out there", path, async ({ press, link }) => (await link(other), press(out)), { asks: true, place: "#guest-foot" });
-  await back("a link, then a sign-out there and a script that clears the tab's storage", path, async ({ page, press, link }) => {
+  await back("a link, then a sign-out there and a script that clears the storage", path, async ({ page, press, link }) => {
     await link(other);
     await press(out);
-    await page.evaluate(() => sessionStorage.clear());
+    await page.evaluate(() => (sessionStorage.clear(), localStorage.clear()));
+  }, { asks: true });
+  await back("a link, then a sign-out in another tab", path, async ({ page, link }) => {
+    await link(other, true);
+    const second = await openPage(page.context(), "the other tab");
+    await second.goto(`${base}/smoke/guest/everyone`);
+    const answered = second.waitForResponse("**" + out);
+    await second.click('main button:text-is("out-in-place")');
+    await answered;
+    await second.waitForTimeout(300);
+    await second.close();
   }, { asks: true });
   await back("a page with the handlers runtime, a link, then a sign-out there", "/smoke/handlers", async ({ press, link }) => (await link(other), press(out)), { asks: true });
   await back("a tab without session storage, a link alone", path, ({ link }) => link(other), { asks: true, signedOut: false, stores: false });
@@ -389,25 +416,31 @@ async function cases(browser, chromium) {
   });
 
   // To a page of another layout, which the browser opens in a document of its own.
-  for (const [what, path, signsOut, there] of /** @type {const} */ ([
-    ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true, false],
-    ["a sign-out where the layout streams nothing", "/smoke/kept", true, false],
-    ["a link", "/smoke/kept", false, false],
-    ["a link, with a sign-out there,", "/smoke/kept", true, true],
+  for (const [what, path, signsOut, where] of /** @type {const} */ ([
+    ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true, ""],
+    ["a sign-out where the layout streams nothing", "/smoke/kept", true, ""],
+    ["a link", "/smoke/kept", false, ""],
+    ["a link, with a sign-out there,", "/smoke/kept", true, "there"],
+    ["a link, with a sign-out in another tab,", "/smoke/kept", true, "in another tab"],
   ])) {
     await tab(`not kept: ${what} to a page in another layout`, path, async (tab) => {
-      await tab.page.evaluate(() => {
+      await tab.page.evaluate((itself) => {
         /** @type {HTMLFormElement} */ (document.querySelector('form[action$="/in-main"]')).action = "/smoke/guest/write/out-to-everyone";
-        /** @type {HTMLAnchorElement} */ (document.querySelector("#to-kept")).href = "/smoke/guest/everyone";
-      });
+        const link = /** @type {HTMLAnchorElement} */ (document.querySelector("#to-kept"));
+        link.href = "/smoke/guest/everyone";
+        // By a link the browser follows itself Firefox keeps the page left, and by the runtime's it does not.
+        link.toggleAttribute("data-reload", itself);
+      }, where !== "");
       await tab.page.fill("textarea", "a draft");
       let before = 0;
-      const from = await tab.leaveAndBack(signsOut && !there ? 'main button:text-is("in-main")' : "#to-kept", async () => {
-        if (there) {
-          const answered = tab.page.waitForResponse("**/smoke/guest/write/out-in-place");
-          await tab.press("out-in-place");
+      const from = await tab.leaveAndBack(signsOut && !where ? 'main button:text-is("in-main")' : "#to-kept", async () => {
+        if (where) {
+          const page = where === "there" ? tab.page : await openPage(tab.context, "the other tab");
+          if (page !== tab.page) await page.goto(`${base}/smoke/guest/everyone`);
+          const answered = page.waitForResponse("**/smoke/guest/write/out-in-place");
+          await page.click('main button:text-is("out-in-place")');
           await answered;
-          await tab.page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Signed out in place", null, { timeout: 8000 });
+          await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Signed out in place", null, { timeout: 8000 });
         }
         before = await askedFor(tab.context, "/smoke/kept");
       });
@@ -418,7 +451,7 @@ async function cases(browser, chromium) {
       const last = since.at(-1);
       // A page that sent the write was emptied as it was left. One that did not learns of the write as
       // it is shown again, so of that one what counts is what stays.
-      const left = !there && since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
+      const left = !where && since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
       check(`Back after ${what} to a page in another layout ${signsOut ? "asks the server for the page left" : "shows the page as it was left"}`,
         last?.path === "/smoke/kept" && (signsOut ? asked === 1 && !left && !last.draft : asked === 0 && (kept(since) || !chromium) && last.draft === "a draft"), `asked ${asked}; ${events(since)}`);
     });

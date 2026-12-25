@@ -24,7 +24,7 @@
 //    shell links with `data-nav`, and the service worker when the shell names one (corten::pwa).
 // 7. A page response whose shell key differs from this page's (the user signed in or out, or a
 //    deploy changed the runtime or assets) is loaded in full instead of swapped. Back and forward ask
-//    the server for a page drawn before a write in the tab that changed a cookie, or may have.
+//    the server for a page drawn before a write that changed a cookie, or may have.
 // 8. A page that asks to be read again (`ReadAgain`) is fetched again after its delay and
 //    swapped in place, however it was reached (a write's page whole, with its layout, as the
 //    write read it); a patch or a page that asks for a part
@@ -3054,43 +3054,60 @@ const cookied = new Set();
 /** The number the last write that may have changed who is asking has or would get next ({@link changedCookie}). */
 let asker = 0;
 /**
- * The session storage key of what the tab's documents share of those writes, so that Back and
- * forward ask the server for a page drawn before one, in whichever document it was sent: how many
- * there were, then the addresses ({@link pageKey}) of the pages drawn since the last, layout
- * included. A document the browser kept knows the count it was drawn under ({@link drawnUnder}); one
- * it makes again from the HTTP cache knows only its address, which is what that cache keeps an
- * answer by.
+ * The storage key of the mark the last of those writes left, in any tab, so that Back and forward
+ * ask the server for a page drawn before it. Local storage holds the mark: its time, with a random
+ * part, never one that was there before. The tab's session storage holds the mark, then the addresses
+ * ({@link pageKey}) of the pages drawn under it, layout included. A document the browser kept knows
+ * the mark it was drawn under ({@link drawnUnder}); one it makes again from the HTTP cache knows only
+ * its address, which is what that cache keeps an answer by. The mark is read from local storage since
+ * a document Firefox kept goes on reading the session storage as it was when it was left. Nothing is
+ * stored before the first such write.
  */
 const ASKER = "corten-asker";
-/** @returns {[count: number, ...pages: string[]]} */
-const askers = () => JSON.parse(sessionStorage.getItem(ASKER) ?? "[0]");
-/** The highest count seen here. */
-let counted = 0;
-/** Puts it back where a script of the app's cleared the storage, for the page the visitor goes to. */
-function keepCount() {
+/** The last mark seen here. @type {string | null} */
+let seen = null;
+/** Leaves a new mark, in both: where one is full, the other says there is one. */
+function leaveMark() {
+  seen = (Date.now() + Math.random()).toFixed(4);
   try {
-    if (askers()[0] < counted) sessionStorage.setItem(ASKER, JSON.stringify([counted]));
-  } catch {}
+    sessionStorage.setItem(ASKER, JSON.stringify([seen]));
+  } finally {
+    localStorage.setItem(ASKER, seen);
+  }
 }
-/** The count now; where storage is refused `NaN`, which is no other count, so Back asks. */
-function askerCount() {
+/**
+ * The mark now and the pages drawn under it. Where a script of the app's cleared the mark a new one
+ * takes its place: another tab may have left one since. Throws where storage is refused.
+ * @returns {[mark: string | null, ...pages: string[]]}
+ */
+function askers() {
+  const [was, ...pages] = JSON.parse(sessionStorage.getItem(ASKER) ?? "[null]");
+  const now = localStorage.getItem(ASKER);
+  if (now === null && (seen ?? was) !== null) return leaveMark(), [seen];
+  seen = now;
+  return was === now ? [now, ...pages] : [now];
+}
+/** The mark now; where storage is refused `NaN`, which is no other mark, so Back asks. */
+function markNow() {
   try {
-    return (counted = Math.max(counted, askers()[0]));
+    return askers()[0];
   } catch {
     return NaN;
   }
 }
-/** The count the layout on screen was drawn under. */
-let drawnUnder = EMBED ? 0 : askerCount();
+/** The mark the layout on screen was drawn under. */
+let drawnUnder = EMBED ? null : markNow();
+/** The mark when the page on its way was asked for. */
+let askedUnder = drawnUnder;
 /**
- * Notes that the page at `page` was drawn after the last such write, if the layout around it was.
- * The addresses are as many as a tab's history holds. With no such write nothing is stored.
+ * Notes that the page at `page` was drawn under the mark, if the layout around it was. The
+ * addresses are as many as a tab's history holds.
  * @param {string} page
  */
 function drawnAfter(page) {
   try {
-    const [count, ...pages] = askers();
-    if (count && count === drawnUnder && !pages.includes(page)) sessionStorage.setItem(ASKER, JSON.stringify([count, ...pages.slice(-99), page]));
+    const [mark, ...pages] = askers();
+    if (mark !== null && mark === drawnUnder && !pages.includes(page)) sessionStorage.setItem(ASKER, JSON.stringify([mark, ...pages.slice(-99), page]));
   } catch {}
 }
 /**
@@ -3102,7 +3119,7 @@ function drawnAfter(page) {
 function changedCookie() {
   asker = writesIn + 1;
   try {
-    sessionStorage.setItem(ASKER, JSON.stringify([(counted = askerCount() + 1)]));
+    leaveMark();
   } catch {}
   if (!streams()) return;
   undrawn.add(++writesIn);
@@ -3149,7 +3166,7 @@ function failedWrite(n = ++writesIn) {
  * @param {Covers} covers
  */
 function drew({ through, write }) {
-  if (asker <= through) drawnUnder = askerCount();
+  if (asker <= through) drawnUnder = askedUnder;
   for (const n of undrawn) if (n <= through || n === write) undrawn.delete(n);
   for (let n = through + 1; n <= writesIn; n++) if (n !== write) undrawn.add(n);
 }
@@ -3308,8 +3325,9 @@ const places = new WeakMap();
 // Only this module has these symbol keys; another script's info has none of them.
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
   navigates += 1;
-  // Chromium shows a document it kept before this one hears that it is left (`pagehide`).
-  keepCount();
+  // Before this document is left, where a script cleared the mark: Chromium shows a document it kept
+  // before this one hears that it is left (`pagehide`).
+  const mark = markNow();
   if (event.info?.[LEAVE_TO_BROWSER]) event.signal.addEventListener("abort", event.info[LEAVE_TO_BROWSER]);
   // Another navigation takes the place of a full load on its way; an address a script changed, or a
   // link to a place on the page, does not, though the browser aborts the load's signal for it.
@@ -3359,6 +3377,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // record already (a patch not in yet is undrawn), numbered before the page is asked for.
   // The writes answered before the page is asked for, which its layout draws.
   const through = redirected ? (askedAfter.get(redirected) ?? 0) : writesIn;
+  if (!redirected) askedUnder = mark;
   let cut = false;
   if (!again && submits.size) {
     for (const pending of submits.values()) {
@@ -3931,9 +3950,9 @@ let unstored = 0;
 const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control") ?? "") && (() => left !== at);
 /**
  * Whether this document, shown again, has the server asked for its page: it holds an answer nothing
- * may keep, or its layout was drawn before a write in this tab that may have changed who is asking.
+ * may keep, or its layout was drawn before a write that may have changed who is asking.
  */
-const asksAgain = () => !!unstored || drawnUnder !== askerCount();
+const asksAgain = () => !!unstored || drawnUnder !== markNow();
 /** Takes the page off the document, which loads again if it is shown again. */
 function empty() {
   for (const el of document.querySelectorAll("title, [data-corten-head]")) elementOwn.remove.call(el);
@@ -3946,7 +3965,7 @@ function askAgain() {
   addEventListener("beforeunload", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
   // The link this page was left by is for the document that comes.
   leave = null;
-  reload(null, drawnUnder !== askerCount());
+  reload(null, drawnUnder !== markNow());
 }
 if (!EMBED && ALONE) {
   addEventListener("pagehide", ({ persisted }) => {
@@ -3955,10 +3974,11 @@ if (!EMBED && ALONE) {
       if (leave) leave();
       // Fetched for who was here: a link followed in the document shown again asks the server.
       discardAll();
-      // The browser cuts off a write that is out, which the server may have applied.
-      for (const one of submits.values()) if (one.write && one.went && !one.answered) changedCookie();
+      // The browser cuts off a write that is out, which the server may have applied: counted once,
+      // here, before the next page is drawn, and not again as its request fails.
+      for (const one of submits.values()) if (one.write && one.went && !one.answered) (one.went = false), changedCookie();
     }
-    keepCount();
+    markNow();
     if (!persisted || !asksAgain()) return;
     // As the document goes, not once it is back: Firefox shows it for a frame before `pageshow`. After
     // the app's own listeners, which may read the page a last time: the browser hides it next.
@@ -3973,13 +3993,19 @@ if (!EMBED && ALONE) {
   // place is a reload, or a navigation, so this one asks once.
   const how = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
   const here = pageKey(new URL(location.href));
-  let known = how?.type !== "back_forward";
-  if (known) drawnAfter(here);
-  else try {
-    const [count, ...pages] = askers();
-    known = !count || pages.includes(here);
-  } catch {}
-  if (!known) (drawnUnder = NaN), askAgain();
+  if (how?.type !== "back_forward") {
+    // Asked for before the mark was left (a write answered, or cut off, as this page was on its way):
+    // it may be from before the write.
+    if (Number(drawnUnder) > performance.timeOrigin + (how?.requestStart ?? 0)) drawnUnder = NaN;
+    else drawnAfter(here);
+  } else {
+    /** @type {string[]} */
+    let pages = [];
+    try {
+      [, ...pages] = askers();
+    } catch {}
+    if (drawnUnder !== null && !pages.includes(here)) (drawnUnder = NaN), askAgain();
+  }
 }
 
 /**
