@@ -3791,7 +3791,7 @@ function reload(notice = null) {
     // Not under another navigation, which this would stop: what gave this one up may be that.
     if (at !== to) setTimeout(() => since === navigates && location.href === at && history.replaceState(history.state, "", to));
   };
-  go(to, { history: "replace", info: { [ANEW]: stay } }).catch(() => {});
+  go(to, { history: "replace", info: { [ANEW]: stay } });
 }
 /**
  * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
