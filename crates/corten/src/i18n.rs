@@ -1009,6 +1009,14 @@ impl<F: Fn(&mut Sink<'_>)> Display for Text<F> {
     }
 }
 
+/// The plain text, as `to_string()` gives it, so a message with arguments goes where one without
+/// does: `errors.add(f.copies, t.copies_from_to(1, 3))` ([`Errors::add`](crate::Errors::add)).
+impl<F: Fn(&mut Sink<'_>)> From<Text<F>> for String {
+    fn from(text: Text<F>) -> String {
+        text.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
