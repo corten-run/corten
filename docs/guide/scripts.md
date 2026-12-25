@@ -952,7 +952,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,858 bytes, 4,930 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (13,654 bytes, 5,644 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -984,7 +984,8 @@ Links and forms on such a page work as plain HTML: a link loads a whole page and
 as a document, which the server answers as it answers a page without JavaScript, whether the
 page's markup wrote them or a script made them. A navigation from a page that loaded the whole
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
-has.
+has. Once a write in the tab changed a cookie, or may have, Back asks the server for such a page
+drawn before it, as for any other ([The document](views.md#the-document)).
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 
