@@ -839,7 +839,8 @@ rules something out.
    the page loaded are two documents and Back between them is the browser's own
    ([#3711 Back pressed before a page's load event changes the address but leaves the old page on screen, because the runtime skips a same-document traversal until load](https://github.com/corten-run/corten/issues/3711)).
    An address that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
-   document.
+   document. So is one whose fetch failed after a write: a reload asks the server, where a
+   navigation could be answered with the HTTP cache's copy from before the write.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
    requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a
