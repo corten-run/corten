@@ -6280,11 +6280,15 @@ rules something out.
     corten-cluster's paths (Stands on, reasoned), but 0.9.1 fixes a pool race that applies
     to listings-feed. Returning a connection makes it available before incrementing the idle
     count. A concurrent checkout can decrement a zero count, and if maintenance reads the
-    wrapped count, it can spin on a runtime worker. This is a risk confirmed from the source,
-    not a reproduced Corten hang. Keep Rust 1.89 for now rather than raise the floor for all
-    apps or carry a private SQLx fork without a demonstrated Corten incident. A maintained
-    backport that builds on the floor, or SQLx 0.9.1 or later once the floor can move to Rust
-    1.94, can close [#1673 SQLx 0.8.6 can spin a listings-feed worker in pool maintenance](https://github.com/corten-run/corten/issues/1673).
+    wrapped count, it spins on a runtime worker
+    ([#1673 SQLx 0.8.6 can spin a listings-feed worker in pool maintenance](https://github.com/corten-run/corten/issues/1673)).
+    Only that maintenance loops on the count, and a pool with neither an idle nor a lifetime
+    limit never starts it. So listings-feed, auction-room and the start pages open their pools
+    with both limits off, and [the guide](guide/app.md#sqlx-pool-sweep) tells an app to, with a
+    check as a connection is taken for one that needs the limits. That costs an app two lines,
+    where the fixed release would cost every app a newer compiler and a private fork would be
+    Corten's to maintain. SQLx 0.9.1 or later, once the floor can move to Rust 1.94, or a
+    backport that builds on the floor, takes those lines out again.
 
     auction-room keeps SQLx's bundled SQLite, which RUSTSEC-2026-0459 reports: SQLite before
     3.54.0 can return stale process memory when a process opens a database file together with
@@ -6330,18 +6334,21 @@ rules something out.
     geometric types, `.pgpass` handling and query macros, which it does not use);
     platform (SQLx 0.8.6's [return and checkout](https://github.com/transact-rs/sqlx/blob/v0.8.6/sqlx-core/src/pool/inner.rs#L192-L213)
     can underflow `num_idle`, and its [maintenance sweep](https://github.com/transact-rs/sqlx/blob/v0.8.6/sqlx-core/src/pool/inner.rs#L539-L555)
-    uses the count as its loop bound;
+    uses the count as its loop bound and [is not started without a limit](https://github.com/transact-rs/sqlx/blob/v0.8.6/sqlx-core/src/pool/inner.rs#L503-L523);
     [transact-rs/sqlx #4289 fix(pool): prevent num_idle underflow that wedges maintenance in a CPU spin](https://github.com/transact-rs/sqlx/pull/4289)
-    shipped in 0.9.1); reasoned (listings-feed runs on multithreaded Tokio and leaves the
-    pool's default idle and maximum-lifetime maintenance on, so taking the app's `PgPool`
-    does not keep this race off the feed path);
+    shipped in 0.9.1); measured (a program apart from Corten: SQLx 0.8.6, two connections, 64 tasks
+    taking and returning them on 24 worker threads and 3 CPUs for 5 s, then 2 s idle. With a sweep
+    asked for every 50 µs, in place of the default 10 minutes, one core stayed busy after the load in
+    9 of 9 runs on SQLite in memory and 1 of 6 on PostgreSQL 19. With both limits off, none did in 14
+    and 6 runs; with them off and the guide's check, none did in 8 and 6. The count still wrapped in
+    those SQLite runs, and nothing looped on it);
     value (small surface and deliberate dependencies, verified rather than assumed: Values 6
     and 9).
 
     Revisit when: a SQLx release that builds on the Rust floor allows libsqlite3-sys 0.39 or
     later, any Corten crate or example opens a database another party could write, another
     advisory is published against the bundled SQLite auction-room builds, SQLx's TLS hang
-    (#4251) is reported on Postgres, a Corten app reproduces or reports the pool hang,
+    (#4251) is reported on Postgres, a pool without the two limits spins,
     a maintained backport of the pool fix builds on the floor, the floor reaches 1.94,
     an app on corten-cluster needs another SQLx 0.9 fix, or a held dependency line needs a
     correctness or security fix or loses maintenance, the Rust floor moves for another needed
@@ -6351,8 +6358,8 @@ rules something out.
 
     Last checked: 2026-11-18, crates.io metadata for async-nats 0.53.0 and SQLx 0.9.1,
     sqlx-sqlite 0.9.1's manifest, RUSTSEC-2026-0459 and async-nats 0.53.0's release notes;
-    2026-11-18, the SQLx 0.8.6 pool and defaults against listings-feed's pool setup on
-    `51675cc48`, and the SQLx 0.9.1 changelog and Rust requirement for the fix;
+    2026-12-25, crates.io's SQLx releases (no 0.8 after 0.8.6; 0.9.1 the newest, on Rust 1.94),
+    the 0.8.6 pool's source and the runs above, on `5f7fe21d3`;
     2026-11-14, crates.io metadata for SQLx 0.8.6 and 0.9.0, sqlx-sqlite 0.8.6
     and 0.9.0 and async-nats 0.51.0 and 0.52.0, their release notes, Rust 1.89.0's release
     date and RUSTSEC-2026-0459, against `7d232f93d`; 2026-11-14, the SQLx 0.9.0 changelog's

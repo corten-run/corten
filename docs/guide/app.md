@@ -1257,6 +1257,39 @@ app.ready(move || {
 })
 ```
 
+<a id="sqlx-pool-sweep"></a>
+**On SQLx 0.8, turn off the pool's two limits.** A task of the pool wakes every 10 minutes by
+default to close connections past `idle_timeout` or `max_lifetime`. In SQLx 0.8 a connection given
+back at that moment can make it read a wrapped count and loop without end, which holds one of the
+server's threads at 100% CPU until a restart. With both limits off the task never starts:
+
+```rust,ignore
+let db = PgPoolOptions::new()
+    .acquire_timeout(Duration::from_secs(5))
+    .idle_timeout(None)
+    .max_lifetime(None)
+    .connect(&url)
+    .await?;
+```
+
+The pool then keeps the connections it opened, up to `max_connections`, and replaces one the
+database closed when it is next taken. That is not enough where the database's address can move, or
+where a proxy between them drops a quiet connection without a word. There, check the same limits as
+a connection is taken, before the ping that would wait on a dead one:
+
+```rust,ignore
+    .test_before_acquire(false) // the ping below, after the limits
+    .before_acquire(|conn, was| Box::pin(async move {
+        if was.idle_for > Duration::from_secs(600) || was.age > Duration::from_secs(1800) {
+            return Ok(false); // closed, and a new one opened in its place
+        }
+        conn.ping().await.map(|()| true) // sqlx::Connection
+    }))
+```
+
+SQLx 0.9.1 fixes the loop and needs Rust 1.94; an app on `corten-cluster` shares its SQLx 0.8
+([Choice 51](../design.md#choice-msrv)).
+
 ## Data
 
 Persistence belongs to the app. Put its pool or other database handle in the app state and give

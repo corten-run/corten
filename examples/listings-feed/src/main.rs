@@ -38,7 +38,9 @@ async fn main() -> Result<(), Error> {
     let lease = Duration::from_millis(env("LEASE_MS", "2000").parse()?);
 
     let pool = retry("postgres", || async {
-        Ok(PgPoolOptions::new().max_connections(16).acquire_timeout(Duration::from_secs(5)).connect(&db).await?)
+        // Both limits off, so the pool starts no sweep: SQLx 0.8's can spin (docs/guide/app.md#sqlx-pool-sweep).
+        let options = PgPoolOptions::new().max_connections(16).idle_timeout(None).max_lifetime(None);
+        Ok(options.acquire_timeout(Duration::from_secs(5)).connect(&db).await?)
     })
     .await;
     corten_cluster::migrate(&pool).await?;

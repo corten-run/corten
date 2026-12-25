@@ -178,14 +178,12 @@ impl Store {
             .busy_timeout(Duration::from_secs(5))
             // Readers do not wait for a writer, and a bid's write waits for the one before it.
             .journal_mode(if memory { SqliteJournalMode::Memory } else { SqliteJournalMode::Wal });
+        // Both limits off, so the pool starts no sweep: SQLx 0.8's can spin (docs/guide/app.md#sqlx-pool-sweep).
+        let pool = SqlitePoolOptions::new().idle_timeout(None).max_lifetime(None);
         // An in-memory database is one connection's: keep that one, always.
-        let pool = if memory {
-            SqlitePoolOptions::new().max_connections(1).min_connections(1).idle_timeout(None).max_lifetime(None)
-        } else {
-            SqlitePoolOptions::new().max_connections(8)
-        }
-        .connect_with(options)
-        .await?;
+        let pool = if memory { pool.max_connections(1).min_connections(1) } else { pool.max_connections(8) }
+            .connect_with(options)
+            .await?;
         for statement in SCHEMA {
             sqlx::query(statement).execute(&pool).await?;
         }
@@ -468,6 +466,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("auction-{}.db", std::process::id()));
         let url = format!("sqlite:{}?mode=rwc", path.display());
         let store = Store::open(&url).await.unwrap();
+        let limits = store.pool.options();
+        assert_eq!((limits.get_idle_timeout(), limits.get_max_lifetime()), (None, None), "no sweep (Store::open)");
         let now = SystemTime::now();
         store.add_lots(&[card("drake", now + Duration::from_secs(600))]).await.unwrap();
         // Twenty bidders bid the opening price together: one is taken, the rest are too low.
