@@ -403,7 +403,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked --release --workspace --all-features
+      # Every test program. The doc tests run in rust-checks alone: thin LTO links each of them on
+      # its own, which took eight minutes here.
+      - run: cargo test --locked --release --workspace --all-features --all-targets
         env:
           # Keep the build override out of nested Cargo fixtures such as link_clash.
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS

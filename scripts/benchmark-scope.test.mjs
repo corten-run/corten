@@ -582,7 +582,7 @@ test("required rust includes the long release gate unless verified scope account
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
-  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features --all-targets");
   const step = release.steps[index];
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
@@ -1513,7 +1513,7 @@ test("Request Cost reuse needs an audited collector diff and the exact base's co
   };
   const passed = { status: "completed", conclusion: "success" };
   const run = { ...passed, id: 123, run_attempt: 2, head_sha: base, head_branch: "main", event: "push" };
-  const steps = ["Run cargo test --locked --release --workspace --all-features", longGateName, seedsGateName]
+  const steps = ["Run cargo test --locked --release --workspace --all-features --all-targets", longGateName, seedsGateName]
     .map(name => ({ ...passed, name }));
   const job = { ...passed, name: "rust-release", head_sha: base, run_id: 123, run_attempt: 2, steps };
   const note = "changelog.d/pr-123-1.md";
