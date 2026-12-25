@@ -14204,7 +14204,7 @@ rules something out.
     loopback from gcannon with 16 threads on CPUs the server did not use, in three interleaved
     8-second rounds with no errors. Medians, in thousands of requests a second:
 
-    | Load (connections) | Server CPUs | Default | hyper, one runtime | `per_core` | hyper, one a CPU |
+    | Load (connections) | Server CPUs | Default | hyper, one shared runtime | `per_core` | hyper, one runtime per CPU |
     |---|---:|---:|---:|---:|---:|
     | `baseline` (512) | 8 | 778 | 774 | 898 | 916 |
     | `baseline` (512) | 16 | 1,569 | 1,584 | 2,038 | 1,953 |
@@ -14216,8 +14216,9 @@ rules something out.
     | `limited-conn` (4,096) | 16 | 888 | 1,000 | 1,450 | 1,339 |
     | `limited-conn` (4,096) | 24 | 858 | 943 | 1,299 | 1,436 |
 
-    On 24 CPUs the client used 15.4 or more of its 16 CPUs in every `per_core` and per-CPU hyper
-    cell and in all four of `baseline` at 4,096 connections, so those are lower bounds. An
+    On 24 CPUs the client used 15.3 or more of its 16 CPUs in every `per_core` and per-CPU hyper
+    cell of this table and in all four of `baseline` at 4,096 connections, so those are lower
+    bounds. An
     earlier set on the same VM, without a usable shared hyper arm, gives the other sizes. At 512
     connections the default and `per_core` served 183 and 211 on 2 CPUs, 369 and 402 on 4, and
     1,298 and 2,119 on 32. On `limited-conn` they served 138 and 155, 271 and 324, and 782 and
@@ -14227,9 +14228,9 @@ rules something out.
     `per_core` used 18 to 23% less server CPU a request; then the default served 826 against 951
     on 24 and 773 against 1,273 on 32 (p99 25.8 against 14.2 ms).
 
-    So on `baseline` through 16 CPUs the default matches hyper on the same kind of runtime, and
-    what `per_core` adds there is the runtime's shape, not less work in Corten's connection. That
-    is not all of it: on `limited-conn` the default served 9 to 11% less than the shared hyper
+    So on `baseline` through 16 CPUs the default matches hyper on the same kind of runtime, which
+    suggests that what `per_core` adds there is the runtime's shape rather than less work in
+    Corten's connection; the runs do not isolate that work. It is not all of the gap: on `limited-conn` the default served 9 to 11% less than the shared hyper
     server, and on 24 CPUs with 512 connections 22% less at the same CPU a request (12.02 and
     12.03 microseconds), with 17.4 CPUs busy against 22.2. The cause is not established
     ([#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689)).
