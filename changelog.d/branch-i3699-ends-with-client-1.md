@@ -1,1 +1,1 @@
-- An app can call `Body::ends_with_client()` on a relayed or app-created open stream so its producer ends with a clean client FIN ([Relays](../docs/guide/app.md#relays)).
+- An app can call `Body::ends_with_client()` on a relayed or app-created open stream so its producer ends with a clean client FIN ([Relays](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#relays)).
