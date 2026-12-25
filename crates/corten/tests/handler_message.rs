@@ -24,6 +24,8 @@
 //!     `tool(..)` does not take, are each refused at the word with a message that says why (#3632).
 //! 11. Every class that is not in a component's stylesheet is refused at its place, and the rest of
 //!     the markup is checked in the same build.
+//! 12. A list the server draws empty, for a script that takes its rows, is told to keep its loop, at
+//!     the ref or at the handler call.
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -571,4 +573,50 @@ fn main() {{
     }
     let (ok, stderr) = build_main("class-message", &app(["Top", "Search", "Search", "name", "2"]));
     assert!(ok, "the same markup with the stylesheet's classes: {stderr}");
+}
+
+/// A list the server draws empty, without the loop that says whose rows it holds, is refused at its
+/// `ref={..}`, or at the handler call when that comes after it, never at the whole `html!`, and the
+/// error says what to write; with the loop it builds.
+#[test]
+fn an_empty_list_a_script_fills_is_told_to_keep_its_loop() {
+    let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/order_list.js")).unwrap();
+    write(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("rows-message/src/order_list.js"), &script);
+    let app = |head: &str, rows: &str, foot: &str| {
+        format!(
+            r#"use corten::prelude::*;
+
+#[component(view)]
+fn OrderRow(id: u32) -> impl Render {{
+    html! {{ <tr key={{id}}><td>{{id}}</td></tr> }}
+}}
+
+#[component(js)]
+fn OrderList() -> impl Render {{
+    let body = refs();
+    html! {{
+        <table>
+            <thead{head}></thead>
+            <tbody ref={{body}}>{rows}</tbody>
+            <tfoot{foot}></tfoot>
+        </table>
+    }}
+}}
+
+fn main() {{
+    let _ = (OrderList {{}}.to_html(), OrderRow {{ id: 1 }}.to_html());
+}}
+"#
+        )
+    };
+    let (call, row) = (" on:click={js::clear(body)}", "for id in [0; 0] { <OrderRow id={id} /> }");
+    for (head, foot, at) in [(call, "", "main.rs:14:25"), ("", call, "main.rs:15:40")] {
+        let (ok, stderr) = build_main("rows-message", &app(head, "", foot));
+        assert!(!ok, "a list with no rows compiled as an element that holds them");
+        assert!(stderr.contains(at), "the error is not at {at}: {stderr}");
+        assert!(!stderr.contains("main.rs:11:5"), "an error points at the whole markup: {stderr}");
+        assert!(stderr.contains("for id in [0; 0] { <Row id={id} /> }"), "what to write: {stderr}");
+        let (ok, stderr) = build_main("rows-message", &app(head, row, foot));
+        assert!(ok, "the same list with its loop: {stderr}");
+    }
 }

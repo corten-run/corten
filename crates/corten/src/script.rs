@@ -2918,7 +2918,51 @@ pub enum Keyed {}
 /// # }
 /// ```
 ///
-/// Rows of another view, or anything else beside the rows, do not compile:
+/// A list the server draws empty, for the script to fill, keeps its loop, which says whose rows it
+/// holds:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn OrderRow(id: u32) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td></tr> }
+/// }
+///
+/// #[component(js)]
+/// fn OrderList() -> impl Render {
+///     let body = refs();
+///     html! {
+///         <table on:dblclick={js::clear(body)}>
+///             <tbody ref={body}>for id in [0; 0] { <OrderRow id={id} /> }</tbody>
+///         </table>
+///     }
+/// }
+///
+/// # fn main() {
+/// assert!(OrderList {}.to_html().contains(r#"<tbody data-ref="body"></tbody>"#));
+/// # }
+/// ```
+///
+/// and does not compile without it:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn OrderRow(id: u32) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td></tr> }
+/// }
+///
+/// #[component(js)]
+/// fn OrderList() -> impl Render {
+///     let body = refs();
+///     html! { <table on:dblclick={js::clear(body)}><tbody ref={body}></tbody></table> }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Rows of another view, or anything else beside the rows, do not compile either:
 ///
 /// ```compile_fail
 /// use corten::prelude::*;
@@ -4357,6 +4401,18 @@ pub mod __private {
     pub trait RefAttr<E, V, K> {
         fn write_ref(&self, out: &mut String);
     }
+    /// An element that holds `Self` ([`NoRows`] or [`RowsOf`]) takes a ref that says it holds `V`: the
+    /// same. A bound of its own, so a list whose loop is missing is told what to write; its one
+    /// impl fixes a `V` nothing else has.
+    #[diagnostic::on_unimplemented(
+        message = "the children of the element with this ref are not what the ref's handlers, or the prop it came in, say they are",
+        label = "this element's children are not the loop of <Row .. /> that a Holds<Row, El> takes, or its prop does not say that they are",
+        note = "a handler parameter typed Holds<Row, El> takes a ref whose element holds a loop of <Row .. /> and nothing else \
+                (a <template> holds one <Row .. />). A list the server draws empty keeps its loop: for id in [0; 0] {{ <Row id={{id}} /> }}",
+        note = "a component's prop for such a ref names it Ref<El, RowsOf<{{ view_id(\"Row\") }}>>, and Ref<El> for any other element"
+    )]
+    pub trait HoldsWhat<V> {}
+    impl<V> HoldsWhat<V> for V {}
     /// ` data-ref="rows"`.
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
@@ -4366,7 +4422,7 @@ pub mod __private {
         out.push('"');
         K::written(r.scope, r.name);
     }
-    impl<E, V, K: KeyKind, const EXPORTED: bool> RefAttr<E, V, K> for Ref<E, V, NoValue, K, EXPORTED> {
+    impl<E, H: HoldsWhat<V>, V, K: KeyKind, const EXPORTED: bool> RefAttr<E, H, K> for Ref<E, V, NoValue, K, EXPORTED> {
         #[inline]
         fn write_ref(&self, out: &mut String) {
             data_ref(self, out)
@@ -4374,7 +4430,7 @@ pub mod __private {
     }
     /// ` data-ref-value='1250'`: the value as JSON, single-quoted as `data-on` is, so a string
     /// keeps its quotes (`docs/design.md#choice-ref-values`).
-    impl<E, V, K: KeyKind, X: RefValue, const EXPORTED: bool> RefAttr<E, V, K> for Valued<E, V, X, K, EXPORTED> {
+    impl<E, H: HoldsWhat<V>, V, K: KeyKind, X: RefValue, const EXPORTED: bool> RefAttr<E, H, K> for Valued<E, V, X, K, EXPORTED> {
         #[inline]
         fn write_ref(&self, out: &mut String) {
             data_ref(&self.at, out);
@@ -4575,7 +4631,8 @@ pub mod __private {
         message = "the handler's JSDoc type {Self} does not fit this ref, an {T} that holds {V} and gives {W}",
         label = "a ref of an {T} that holds {V} and gives {W}",
         note = "Holds<Row, ..> takes a ref whose element the markup fills with Row views only (a for loop of <Row .. />, \
-                or one <Row .. /> in a <template>); RowsOf and Holds name the view by view_id(\"Row\"); \
+                also when the server draws none: for id in [0; 0] {{ <Row id={{id}} /> }}; or one <Row .. /> in a \
+                <template>); RowsOf and Holds name the view by view_id(\"Row\"); \
                 Map<El, number> takes a ref whose every element gives a number, ref={{row.with(cents)}}"
     )]
     pub trait RefParam<T, V, W, K> {
