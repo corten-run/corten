@@ -15,7 +15,7 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
   const kept = (page) => page.evaluate(() => /** @type {any} */ (window).__marker === 1);
   /**
    * Does `act`, which leads to a page, and waits until its `<main>` is in: swapped into this document,
-   * or in one that loaded.
+   * or in one that loaded. Says so when none was in 10 s: what follows is then the page before it.
    * @param {import("@playwright/test").Page} page @param {() => Promise<unknown>} act
    */
   const drawn = async (page, act) => {
@@ -24,7 +24,7 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
     await page.waitForFunction(() => {
       const first = /** @type {any} */ (document.querySelector("main > *"));
       return first && !first.__left && document.readyState === "complete";
-    }, null, { timeout: 10_000 }).catch(() => {});
+    }, null, { timeout: 10_000 }).catch(() => console.log("late: no page was drawn within 10 s of the act, so the next check reads the one before it"));
   };
   /**
    * A tab at `path` as `guest`, with its stream open where the layout has one.
@@ -290,12 +290,15 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
 
   // A page that reads itself again navigates, for which WebKit drops a full load on its way.
   const pending = "a page that reads itself again waits for the full load a sign-out asked for";
+  const crossed = `${pending}, while a script changes the address too`;
   const refused = "a page that stays, as the user kept that load from happening, reads itself again, in Firefox 30 s later";
-  if (!swaps) skip(pending, noSwaps), skip(refused, noSwaps);
+  const unsaid = "a page that stays, as the user kept that load from happening, asks for it again 30 s later without the Navigation API";
+  const ended = ["stopped", "dropped for a download"].map((how) => `a page that reads itself again does so soon after the full load on its way was ${how}`);
+  if (!swaps) for (const name of [pending, crossed, refused, ...ended]) skip(name, noSwaps);
   else {
     const path = "/smoke/guest/in/none-again";
     const guest = signsIn ? "ann" : null;
-    await tab(pending, path, guest, async ({ page, line }) => {
+    for (const name of [pending, crossed]) await tab(name, path, guest, async ({ page, line }) => {
       let loads = 0;
       /** @type {(value?: unknown) => void} */
       let send = () => {};
@@ -307,10 +310,12 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
         await route.continue().catch(() => {});
       });
       // Once the load is asked for, a minute passes by the page's clock.
-      await page.evaluate(() => addEventListener("beforeunload", () => {
+      await page.evaluate((crosses) => addEventListener("beforeunload", () => {
         const later = performance.now() + 60_000;
         performance.now = () => later;
-      }));
+        // As a sort or a tab that puts itself in the address does.
+        if (crosses) setTimeout(() => history.replaceState(history.state, "", location.href), 300);
+      }), name === crossed);
       await page.click('main button:text-is("none-again")', { noWaitAfter: true });
       for (let n = 0; n < 80 && !loads; n++) await page.waitForTimeout(100);
       // Longer than the second after which the page reads itself again.
@@ -318,7 +323,30 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
       send();
       const loaded = await page.waitForFunction(() => /** @type {any} */ (window).__marker !== 1 && document.readyState === "complete", null, { timeout: 10_000 }).then(() => true, () => false);
       const after = await line("no one");
-      check(pending, loaded && loads === 1 && after.endsWith("for no one"), JSON.stringify({ loaded, loads, after }));
+      check(name, loaded && loads === 1 && after.endsWith("for no one"), JSON.stringify({ loaded, loads, after }));
+    });
+    for (const name of ended) await tab(name, path, guest, async ({ page }) => {
+      let loads = 0;
+      let reads = 0;
+      /** @type {(value?: unknown) => void} */
+      let send = () => {};
+      const held = new Promise((resolve) => (send = resolve));
+      await page.route(`**${path}`, async (route) => {
+        if (route.request().headers().corten) return (reads += loads), route.continue();
+        loads += 1;
+        await held;
+        await route.abort().catch(() => {});
+      });
+      await page.evaluate((stops) => addEventListener("beforeunload", () => setTimeout(() => {
+        if (stops) return stop();
+        const link = Object.assign(document.createElement("a"), { href: "/robots.txt", download: "robots.txt" });
+        document.body.append(link);
+        link.click();
+      }, 500), { once: true }), name === ended[0]);
+      await page.click('main button:text-is("none-again")', { noWaitAfter: true });
+      for (let n = 0; n < 100 && !reads; n++) await page.waitForTimeout(100);
+      check(name, loads > 0 && reads > 0, JSON.stringify({ loads, reads }));
+      send();
     });
     await tab(refused, "/smoke/guest/in/none-live", guest, async ({ page }) => {
       await page.clock.install();
@@ -345,6 +373,21 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
       check(refused, asked === 1 && soon !== silent && reads > 0 && !thrown.length && now.at === path, JSON.stringify(now));
     });
   }
+  await tab(unsaid, "/smoke/guest/in/none-live", signsIn ? "ann" : null, async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
+    await page.clock.install();
+    await page.goto(`${base}/smoke/guest/in/none-again`);
+    let asked = 0;
+    page.on("dialog", (dialog) => ((asked += 1), dialog.dismiss()));
+    await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
+    await page.click('main button:text-is("none-again")', { noWaitAfter: true });
+    for (let n = 0; n < 50 && !asked; n++) await page.waitForTimeout(100);
+    await page.waitForTimeout(2500);
+    const soon = asked;
+    await page.clock.fastForward(30_000);
+    for (let n = 0; n < 50 && asked === soon; n++) await page.waitForTimeout(100);
+    check(unsaid, soon === 1 && asked > soon, JSON.stringify({ soon, asked }));
+  });
 
   const error = "a form sent on to a write that refuses it draws the error page in place, at the address of the page it was sent from";
   if (!swaps) skip(error, noSwaps);

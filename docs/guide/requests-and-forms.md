@@ -2847,7 +2847,7 @@ only, so `req.notice()` answers it there too: the read draws the page as it was,
 until the user moves on or the page loads in full, and what they typed stays (a page that loaded in full draws its first
 read again without the notice). Each answer asks again or not, so the reads stop once the write is in; give up after a
 while (the receipt's age) so a page never polls without end. A navigation to another history entry stops them, one on its way puts the next read off until it
-lands, and a read a script's `replaceState` cancels on its way is made again after the delay.
+lands or, if the user stops it, for up to 30 seconds, and a read a script's `replaceState` cancels on its way is made again after the delay.
 Without JavaScript the browser reloads the page (`<meta http-equiv="refresh">` in `<noscript>`).
 
 A `data-patch` form's answer can be in the same state: the write is in, but the read that
