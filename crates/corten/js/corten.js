@@ -3453,7 +3453,8 @@ function go(url, options) {
  * @param {string} url @param {"push" | "replace"} history @param {Notice} notice @param {Element | null | undefined} source
  */
 function fullNavigation(url, history, notice, source) {
-  saveReload(notice, new URL(url, location.href).pathname);
+  // A page that may be the last visitor's is asked for again by Back, as in the document it was in.
+  if (saveReload(notice, new URL(url, location.href).pathname)) unstored = 2;
   leaveTo(url, history, source);
 }
 
@@ -3866,8 +3867,9 @@ function reload(notice = null) {
 /**
  * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
  * drew: 1 in `<main>` or a layout's element that is the page's (`page` in `html!`), until the next
- * page takes its place, 2 elsewhere beside it, for good. The browser asks only the answer it loaded
- * the document from whether its back/forward cache may keep it.
+ * page takes its place, 2 elsewhere beside it, for good, or it is left as what may be the last
+ * visitor's page ({@link fullNavigation}). The browser asks only the answer it loaded the document
+ * from whether its back/forward cache may keep it.
  */
 let unstored = 0;
 /**

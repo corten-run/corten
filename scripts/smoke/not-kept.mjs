@@ -235,6 +235,28 @@ async function cases(browser, chromium) {
     check("the app's own listeners read a page nothing may keep a last time as it is left", saved.every((one) => one === "a draft"), JSON.stringify(saved));
   });
 
+  // To a page of another layout, which the browser opens in a document of its own.
+  for (const [what, path, signsOut] of /** @type {const} */ ([
+    ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true],
+    ["a link", "/smoke/kept", false],
+  ])) {
+    await tab(`not kept: ${what} to a page in another layout`, path, async (tab) => {
+      await tab.page.evaluate(() => {
+        /** @type {HTMLFormElement} */ (document.querySelector('form[action$="/in-main"]')).action = "/smoke/guest/write/out-to-everyone";
+        /** @type {HTMLAnchorElement} */ (document.querySelector("#to-kept")).href = "/smoke/guest/everyone";
+      });
+      await tab.page.fill("textarea", "a draft");
+      const from = await tab.leaveAndBack(signsOut ? 'main button:text-is("in-main")' : "#to-kept");
+      const since = await tab.shown(from, signsOut || !chromium ? "loaded" : "kept");
+      const last = since.at(-1);
+      const loaded = since.some((one) => one.event === "new" && one.path === "/smoke/kept");
+      // Firefox loads both again, and puts what was typed back itself.
+      const left = since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
+      check(`Back after ${what} to a page in another layout ${signsOut ? "asks the server for the page left" : "shows the page as it was left"}`,
+        last?.path === "/smoke/kept" && (signsOut ? loaded && !left : (kept(since) || !chromium) && last.draft === "a draft"), events(since));
+    });
+  }
+
   await tab("not kept: Back within the document", "/smoke/kept", async (tab) => {
     await tab.page.click("#to-statement");
     await tab.says();
