@@ -14291,9 +14291,40 @@ rules something out.
     Several multi-thread runtimes inside `serve` are not adopted either. At 512 connections on 24
     CPUs that prototype's gain is no more than this one builder call's, and where it gains more, on
     connections that turn over, so does `per_core`. An app that wants them can build them, as the
-    prototype did, with a listener and a `serve_on` for each. hyper's lead on `limited-conn` is
-    not explained by this and has its own issue
-    ([#3698 On the default runtime, connections of ten requests are served 9 to 13% slower than by hyper; on 8 CPUs each costs about 14 µs more CPU](https://github.com/corten-run/corten/issues/3698)).
+    prototype did, with a listener and a `serve_on` for each. hyper's lead on `limited-conn` is the
+    next entry.
+
+    Revisited 2026-12-25 ([#3698 On the default runtime, connections of ten requests are served 9 to 13% slower than by hyper; on 8 CPUs each costs about 14 µs more CPU](https://github.com/corten-run/corten/issues/3698)):
+    is hyper's lead on connections of ten requests work that Corten's default does for each
+    connection and could drop? No such work was found. One 32-vCPU VM of the same CPU model, 8
+    server CPUs, `2078eed560`, 4,096 connections of ten requests unless said, interleaved rounds of
+    5 to 8 seconds; medians in thousands of requests a second. Rounds of one server spread by up to
+    20%, so a few percent decides nothing here.
+
+    | Load | Default | hyper, one shared runtime | What was tried | Its rate |
+    |---|---:|---:|---|---:|
+    | `limited-conn` (eight rounds) | 470 | 522 | no `setsockopt`, and the shutdown and drain channels split 256 ways | 463 |
+    | `limited-conn` (eight) | 470 | 522 | the same, with the connection clocks off | 466 |
+    | GET alone (five) | 491 | 501 | a yield after every answer (`TURN` of 1) | 503 |
+    | POST with a length alone (five) | 458 | 556 | a yield after every answer | 493 |
+    | `limited-conn` at 128 connections (four) | 418 | 453 | `event_interval(31)` | 475 |
+
+    Both make the same system calls for a connection (11 reads, 10 writes, 2 `epoll_ctl`, one
+    accept, shutdown and close), but for Corten's one `setsockopt` for `TCP_NODELAY`. The lead is on
+    POSTs: another five rounds of each gave 477 against 492 on GETs and 487 against 536 on POSTs. As
+    in the last entry, hyper's connection is polled twice for a POST, and a poll added to Corten's
+    wins part of it back; at 128 connections the lead is idle CPUs, and a shorter event interval
+    takes it. With 1,000 requests a connection instead of ten, Corten led in both rounds (673 and
+    681 against 632 and 621).
+
+    The lead at 4,096 connections comes with a longer tail. In the three sets of POST rounds, hyper's
+    median p90 was 46 to 49 ms and its p99 56 to 58 ms, against 25 to 27 ms and 35 to 36 ms here; on
+    GETs, where the rates are close, the p90s are too (24 and 25 ms against 25 and 25). Why hyper's
+    order of work costs less CPU, with all 8 CPUs busy in both, is not known. Part may be glibc's
+    allocator: Corten made 1.4 `futex` calls a connection on POSTs against hyper's 0.6, many of them
+    under a `free`. But a larger thread cache in glibc changed neither server, and with jemalloc the
+    two were 502 and 532 (four rounds).
+    Nothing is changed for it.
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
@@ -14329,7 +14360,8 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-24, Tokio's event interval at 61 and less, for the default on 8 to 32 CPUs
+    Last checked: 2026-12-25, connections of ten requests on 8 CPUs against hyper at `2078eed560`
+    (above); 2026-12-24, Tokio's event interval at 61 and less, for the default on 8 to 32 CPUs
     and for hyper on 24, at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on
     2 to 32 CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
     another thread writes to the driver only when the worker is parked, for two atomic swaps on the
