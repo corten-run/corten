@@ -200,7 +200,7 @@ export async function steps(orders) {
       variants,
       longWordFits,
       doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
-      mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - centers[0]) <= 1,
+      mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - variants.at(-1).centers[0]) <= 1,
     };
   });
   check(
