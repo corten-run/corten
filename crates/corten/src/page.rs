@@ -1658,16 +1658,20 @@ where
 }
 
 /// The app's error page for `failure`, sent with its status.
-pub(crate) async fn error_page(shared: &Shared, mut asked: Asked<'_>, failure: Failure) -> Response {
+pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
     let target = asked.target;
     let for_no_one = matches!(failure, Failure::Offline);
     if for_no_one {
         asked.signal.draw_for_no_one();
-        // Nor does an extractor that reads the headers itself, or parts without the signal, find one.
-        asked.credentials = Credentials::default();
     }
     let mut parts = asked.parts();
+    if for_no_one {
+        // Nor does an extractor that reads the headers itself, or parts without the signal, find
+        // one. Taken from the parts, since a `mut asked` is held twice in every page's stages.
+        parts.headers.remove(header::COOKIE);
+        parts.headers.remove(header::AUTHORIZATION);
+    }
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
