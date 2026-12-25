@@ -543,7 +543,7 @@ impl Body {
     /// use corten::http::Body;
     /// use futures_util::stream;
     ///
-    /// let body = Body::from_stream(stream::pending::<Result<_, std::io::Error>>())
+    /// let body = Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>())
     ///     .ends_with_client();
     /// # let _ = body;
     /// ```
