@@ -167,7 +167,10 @@ room to spare and measures peak memory under its own traffic, not just the first
 Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
 keeps open within the same cap, each holding what its route keeps for it (a WebSocket
 library's read and write buffers, which these floods did not measure), so it sizes the cap
-from that too, with room left
+from that too. A feed's live stream that resumes from an old cursor holds its own copy of the
+patches it missed, up to 8 MiB, until its client reads them or `send_timeout` ends it: count that
+for each stream of a feed whose replay log can fill, or cap a user's streams with a `Limiter`
+([Live data](live-data.md)). Leave room
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
@@ -3765,6 +3768,8 @@ Under the prefix:
    its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
+   Make it a bearer token, not HTTP Basic: a browser can send a Basic sign-in it remembers by
+   itself, and that is not a cookie, so the refusal does not cover it.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
    cookies) does: a scheme, a host (a name, an IPv4 address or a bracketed IPv6 one) and a
    port. Both keep it as a browser writes it in `Origin` (RFC 6454) and compare a request's
@@ -4995,8 +5000,11 @@ the least any of them allows, and like a CSP source a changed policy gives the a
 own shell key. An `App::api` under the area sends its stricter policy too. An answer that brings a
 policy of its own (a relayed service's redirect, a handler's response) sends the least of its and
 the area's, read as the browser reads it (every line, the last token it knows): `no-referrer` is
-kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A `<meta name="referrer">`
-in the page applies only from where the parser reaches it, after the layout's own requests, so use
+kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A handler's own policy
+counts only when the browser loads its page in full: a page reached by a link the runtime follows
+is drawn into the document already open, which keeps the policy it was loaded with. A link into an
+area with another policy loads in full, for its other shell key. A `<meta name="referrer">`
+in the page applies only from where the parser reaches it, after the layout's own requests. So use
 the area:
 
 ```rust,ignore
@@ -5038,7 +5046,9 @@ its upstream sent, as it keeps its CSP; one that brought none gets Corten's. A l
 middleware or a handler sets goes after Corten's, and the browser reads the lines as one list in which a
 feature's last entry counts, so the middleware denies more than `Feature` names
 (`fullscreen=()`); one that names a feature Corten denies (`camera=(self)`) allows it there, so
-allow a feature with `allow_feature` instead. A line must be valid structured-field syntax
+allow a feature with `allow_feature` instead. A line that only some pages send counts when one of
+them is loaded in full, not when the runtime follows a link to it, so mark links to those pages
+`data-reload`. A line must be valid structured-field syntax
 (`feature=()` or `feature=(self "https://a.example")`): Chromium drops the whole header when one
 line does not parse (the old `Feature-Policy` form `fullscreen 'none'`, say), every denial with
 it, and logs "Parse of permissions policy failed".
