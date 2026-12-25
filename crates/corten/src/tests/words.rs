@@ -1177,7 +1177,18 @@ async fn words_return_draws(req: Req) -> HtmlResult {
     let mut errors = crate::Errors::new();
     errors.add_form("a signature that does not match");
     let page = || async {
-        req.page(Shell { req: &req, title: "Refused", head: "", children: html! { <p>{crate::later::<WordsAsking>()}</p> } })
+        req.page(html! {
+            <html>
+                <head>
+                    <title>"Refused"</title>
+                    <Corten />
+                </head>
+                <body>
+                    <header>{crate::later::<WordsAsking>()}</header>
+                    <main>"Refused"</main>
+                </body>
+            </html>
+        })
     };
     req.invalid(&errors, html! { <p id={MsgId}>"refused"</p> }, page).await
 }
