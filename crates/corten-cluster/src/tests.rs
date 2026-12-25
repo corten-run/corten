@@ -2457,8 +2457,17 @@ async fn live(feed: &Feed<Item>) -> Events {
     events
 }
 
+/// The next event within `wait`. The comment that keeps a quiet stream open is none.
 async fn event(events: &mut Events, wait: Duration) -> Option<String> {
-    tokio::time::timeout(wait, events.next()).await.ok().flatten()
+    let next = async {
+        loop {
+            let event = events.next().await?;
+            if event != ":\n\n" {
+                return Some(event);
+            }
+        }
+    };
+    tokio::time::timeout(wait, next).await.ok().flatten()
 }
 
 async fn end(db: &str, nats: &str, stream: &str, deployments: &[&Deployment]) {
