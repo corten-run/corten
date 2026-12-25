@@ -836,8 +836,9 @@ rules something out.
    media type parameter of Corten's own would mix into content negotiation; a document a cache
    handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full. It
    does that by a navigation of the browser's own, before the address changes, so the page left and
-   the page loaded are two documents and Back between them is the browser's own (#3711). An address
-   that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
+   the page loaded are two documents and Back between them is the browser's own
+   ([#3711 Back pressed before a page's load event changes the address but leaves the old page on screen, because the runtime skips a same-document traversal until load](https://github.com/corten-run/corten/issues/3711)).
+   An address that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
    document.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
