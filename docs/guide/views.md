@@ -1161,8 +1161,7 @@ whichever way it was chosen.
 A page in a right-to-left language needs `dir` on `<html>`: a browser does not take the direction
 from `lang`, and Corten writes none. Make it a message, `"page": { "dir": "rtl" }` in `ar.json` and
 `"ltr"` in `en.json`, and draw it in the layout, `<html lang={req.lang()} dir={t.page_dir()}>`, so a
-language added later does not compile until its catalog says which it is. Of the languages Corten
-has data for, `ar`, `fa`, `he`, `ps` and `ur` are written from right to left.
+language added later does not compile until its catalog says which it is.
 
 The layout links each page to itself in the other languages, from routes the handler passes it. A
 navigation between two pages of one language keeps the layout, so the `hreflang` tags are a component
