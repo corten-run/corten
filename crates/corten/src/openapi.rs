@@ -33,9 +33,10 @@
 //!    it is read; as the answer (`JsonResult<T>`) the 200 response, with `T`'s schema as it is
 //!    written.
 //! 3. Every operation's `default` response is the API's failure: a Problem Details document
-//!    (RFC 9457, `application/problem+json`), or the API's own JSON when it sets
-//!    [`crate::Api::errors`]. An answer that may carry a failure of its own adds it: JSON for a
-//!    `JsonResponse` or a `JsonResult` (its `JsonError::Own`), any content for a `Relay`.
+//!    (RFC 9457, `application/problem+json`; its `fields` name the inputs and parameters
+//!    refused), or the API's own JSON when it sets [`crate::Api::errors`]. An answer that may
+//!    carry a failure of its own adds it: JSON for a `JsonResponse` or a `JsonResult` (its
+//!    `JsonError::Own`), any content for a `Relay`.
 //! 4. A credential is a security scheme ([`Operation::api_key`], [`Operation::bearer`]), which
 //!    an `Option<..>` of the argument makes optional, as it does a body, a parameter or a header.
 //! 5. What the types cannot say is described as what it is and no more: a `JsonResponse` or a
@@ -1129,7 +1130,8 @@ fn place_refs(schema: &mut Value, at: &str) {
 }
 
 /// The schema of a Problem Details document as Corten writes one, with the members a refusal
-/// of a form's input or a well-formed JSON body that does not fit its type adds (`fields`, `form`).
+/// of a form's input, a well-formed JSON body that does not fit its type or a path or query
+/// parameter that does not fit its own adds (`fields`, `form`).
 fn problem() -> Value {
     json!({
         "description": "A failure, as Problem Details (RFC 9457)",

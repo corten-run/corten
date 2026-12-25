@@ -1615,8 +1615,12 @@ rules something out.
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
    its 3.1 schemas are JSON Schema, which Corten already generates for JSON types; a failure is
-   RFC 9457 Problem Details, and a credential a security scheme. A `#[route(prefix = ..)]` family
-   (`dim.<key>=<value>`) has no OpenAPI form: a query parameter has one fixed name, and
+   RFC 9457 Problem Details, and a credential a security scheme. A path or query parameter that does
+   not fit is a 400, as the address is no request the route can read, where a well-formed body that
+   does not fit is a 422; both name what was refused in the document's `fields`. Of a parameter
+   Corten's own words there say what was expected and leave out the value, which the client has in the
+   address it sent; what an app's own type says it expects is the app's. An answer a middleware writes
+   over the refusal has no `fields`. A `#[route(prefix = ..)]` family (`dim.<key>=<value>`) has no OpenAPI form: a query parameter has one fixed name, and
    `style: deepObject` writes `dim[key]=`, which the route does not read. So the operation names
    the prefixes in `x-corten-query-prefixes`, an extension field OpenAPI reserves `x-` names for
    and tools ignore, rather than describing them as something else or leaving them out
@@ -13660,13 +13664,17 @@ rules something out.
     multiple connections, the committed CONNECT boundary, head-limit timing and the boundaries
     the generator cannot reach. Generated streams do not cover every framing composition, split,
     long body, malformed app response, arbitrary switched traffic, real scheduling, IO read
-    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS. The
-    hosted long gate uses seed 20261124 and nine additional 30,000-stream seeds for both feature
-    sets, with the release suite and Request Cost checks on the exact base and candidate trees.
+    errors on hyper or a real TLS handshake and shutdown. The wrapped IO test is not TLS;
+    `h1_tls.rs` runs rustls. The hosted long gate uses seed 20261124 and nine additional
+    30,000-stream seeds for both feature sets, with the release suite and Request Cost checks on
+    the exact base and candidate trees.
     A green constituent is not a green merge. There is no fallback now: a native failure is fixed
     or the change causing it is reverted, and a release requires a passing long run on that
-    `main` tip. [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
-    tracks the remaining TLS and scheduling coverage.
+    `main` tip. [#2365 The own HTTP/1.1 connection has no test over a real TLS handshake and shutdown](https://github.com/corten-run/corten/issues/2365)
+    tracked the boundaries the gate does not reach. Its last two are fixed tests: real TLS
+    (`h1_tls.rs`: the handshake, a request, a pipelined pair, a client's end with and without
+    `close_notify`, and the server's shutdown), and a binary body across reads (`h1_body.rs`).
+    Real scheduling stays outside the gate.
 
     **Default conditions and accepted evidence.** Keep bounded handler run-ahead, body reads on
     Corten's connection, independent security review with no open finding, the differential gate,
@@ -13680,7 +13688,8 @@ rules something out.
     each. The slowest new client in two liveness runs took 2.8 seconds with Corten against 1.6
     and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
     [#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)
-    remains the tracker. The current fairness bound is two body pieces per poll (`PIECES`), with the
+    tracked that wait and closed on 2026-12-12, once [#3104 Give the app at most two body pieces a poll on Corten's own connection](https://github.com/corten-run/corten/pull/3104)
+    had brought it below hyper's. The current fairness bound is two body pieces per poll (`PIECES`), with the
     body end not counted as a piece. A piece also takes in the small chunks already read behind it,
     up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
@@ -14185,6 +14194,60 @@ rules something out.
     of their own were. Until that point is measured again, sharing below 32 stands on throughput
     within about 3% and on the 512-connection p99 (0.9 against 3.2 ms), where nothing overflowed.
 
+    Revisited 2026-12-24
+    ([#3671 Corten's default runtime served HttpArena's baseline at 43% of hyper's rate when last measured; the results that beat hyper need per_core()](https://github.com/corten-run/corten/issues/3671)):
+    does the default lose to hyper through Corten's code or through the runtime it shares? The
+    control is hyper's HttpArena entry served two ways: as published, a listener and a
+    single-threaded runtime for each CPU, and from one listener on one multi-thread Tokio
+    runtime, the shape of Corten's default. Everything ran on one cloud VM of 60 vCPUs (Xeon
+    Platinum 8358, Linux 7.0, Tokio 1.55.0, Corten `f9f8c157df`), HttpArena's requests over
+    loopback from gcannon with 16 threads on CPUs the server did not use, in three interleaved
+    8-second rounds with no errors. Medians, in thousands of requests a second:
+
+    | Load (connections) | Server CPUs | Default | hyper, one shared runtime | `per_core` | hyper, one runtime per CPU |
+    |---|---:|---:|---:|---:|---:|
+    | `baseline` (512) | 8 | 778 | 774 | 898 | 916 |
+    | `baseline` (512) | 16 | 1,569 | 1,584 | 2,038 | 1,953 |
+    | `baseline` (512) | 24 | 1,471 | 1,886 | 2,572 | 2,578 |
+    | `baseline` (4,096) | 8 | 746 | 766 | 805 | 818 |
+    | `baseline` (4,096) | 16 | 1,615 | 1,577 | 1,808 | 1,791 |
+    | `baseline` (4,096) | 24 | 2,156 | 2,009 | 2,355 | 2,386 |
+    | `limited-conn` (4,096) | 8 | 542 | 604 | 708 | 642 |
+    | `limited-conn` (4,096) | 16 | 888 | 1,000 | 1,450 | 1,339 |
+    | `limited-conn` (4,096) | 24 | 858 | 943 | 1,299 | 1,436 |
+
+    On 24 CPUs the client used 15.3 or more of its 16 CPUs in every `per_core` and per-CPU hyper
+    cell of this table and in all four of `baseline` at 4,096 connections, so those are lower
+    bounds. An
+    earlier set on the same VM, without a usable shared hyper arm, gives the other sizes. At 512
+    connections the default and `per_core` served 183 and 211 on 2 CPUs, 369 and 402 on 4, and
+    1,298 and 2,119 on 32. On `limited-conn` they served 138 and 155, 271 and 324, and 782 and
+    1,083 (both overflowed the listen queue on 2 CPUs). With 4,096 open connections on 32 CPUs
+    `per_core` served less, 1,867 against 1,992. Handlers waiting 10 ms, with 500 connections a
+    CPU in 10-second rounds, were served within 4% of each other through 16 CPUs, where
+    `per_core` used 18 to 23% less server CPU a request; then the default served 826 against 951
+    on 24 and 773 against 1,273 on 32 (p99 25.8 against 14.2 ms).
+
+    So on `baseline` through 16 CPUs the default matches hyper on the same kind of runtime, which
+    suggests that what `per_core` adds there is the runtime's shape rather than less work in
+    Corten's connection; the runs do not isolate that work. It is not all of the gap: on `limited-conn` the default served 9 to 11% less than the shared hyper
+    server, and on 24 CPUs with 512 connections 22% less at the same CPU a request (12.02 and
+    12.03 microseconds), with 17.4 CPUs busy against 22.2. The cause is not established
+    ([#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689)).
+    A fixed million requests a second over 1,024 connections had a p50 of 169 to 199
+    microseconds on the default and 39 to 42 with `per_core`, on 16 and 24 CPUs; the p99s moved
+    too much between rounds to compare.
+
+    The default stays the caller's runtime. The gain is 9 to 15% at 512 connections on 2 to 8
+    CPUs, where an app that blocks a worker loses the most, and `limited-conn`'s p99 with
+    `per_core` was almost twice the default's on 4 and 8 CPUs (122.5 against 63.3 ms, 52.9
+    against 28.3). The guide now names 16 CPUs as the point to try it. A prototype that served the
+    app from several multi-thread runtimes of 8 workers each, where a handler may still block,
+    served 1,970 on 24 CPUs at 512 connections and 1,407 on `limited-conn`, against the
+    default's 1,471 and 858. It is not adopted: app tasks, pools opened in `main` and shutdown on
+    runtimes the app did not call `serve` on have no design yet. The same issue asks for that
+    decision.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
     CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
@@ -14198,9 +14261,10 @@ rules something out.
     idle slots, and many requests behind a few connections do not use all workers); value
     (leave the default safe for apps that do not choose those costs).
 
-    Revisit when: a standalone service needs per-worker construction instead of clones, a
-    stable shared Tokio runtime removes the contended timer cost, or a real deployment
-    measures a better default including a small proxy connection pool, blocking
+    Revisit when: the cause of the default's idle CPUs on 24 of them is found (the issue linked
+    under 2026-12-24), several smaller runtimes get a design, a standalone service needs
+    per-worker construction instead of clones, a stable shared Tokio runtime removes the
+    contended timer cost, or a real deployment measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
     requests, limits throughput with this setting. Revisit the crossover at 32 workers when it is
     measured on another CPU, kernel or load, when the 4,096-connection points at 8 and 16
@@ -14218,7 +14282,8 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
+    Last checked: 2026-12-24, the default, `per_core` and hyper on 2 to 32 CPUs at `f9f8c157df`
+    (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
     another thread writes to the driver only when the worker is parked, for two atomic swaps on the
     worker's own runtime at each park that may block. It adds no worker, changes no socket
     registration and leaves the shared runtime's timer lock in place;
@@ -16943,6 +17008,54 @@ rules something out.
     in Chromium 161.0.8219.4, Firefox 162.0.1 and WebKit 27.2 (Playwright 1.66.1); 2026-12-17, the
     state races in Chromium 160.0.8195.19, Firefox 162.0 and WebKit 27.2, as recorded on
     [#1406 A GET data-patch form redraws the page's part for a new address but leaves the old address, so a filter is lost on reload and the page's other links keep the old one](https://github.com/corten-run/corten/issues/1406).
+97. <a id="choice-command-fallback"></a>**Where a browser has no Invoker Commands, a module does a button's dialog and popover commands, and only that browser loads it.**
+    The guides open a dialog with `command="show-modal"` and `commandfor`, with no script. A
+    browser from before the feature (Chrome and Edge 135, Firefox 144, Safari 26.2) does nothing at
+    such a press and says nothing, so a confirm step behind one could not be reached
+    ([#3677 A dialog button with command="show-modal" does nothing in a browser without Invoker Commands, and the runtime has no fallback](https://github.com/corten-run/corten/issues/3677)).
+    Both builds of the runtime test for `commandForElement` as they start and, without it, import
+    `js/commands.js`, served beside them (`/corten/{version}/commands.js`). It listens on the
+    window, so a button a patch adds needs nothing, and acts once every listener has had the click,
+    as the browser does, unless one prevented it. Its target first gets the `command` event, an app's
+    own command included, and may refuse it.
+
+    A popover's button is given the platform's own `popovertarget`, which every browser with
+    popovers has, when a pointer comes over it or it is clicked. Toggling the popover from the
+    click instead would open again the popover that the same press had just dismissed. The popover
+    gets the `command` event too, and refusing it prevents the click. A button that stops naming
+    that command or that popover loses the `popovertarget` again. A `popovertarget` in the
+    page's markup is the page's own fallback, and stays.
+
+    Not chosen: the code in the runtime itself, which every page would load for browsers that are
+    leaving; and saying in the guide which browsers the pattern needs, which leaves each app to
+    write this listener and later remove it.
+
+    Limits: a press before the module has arrived does nothing, as before. The command runs in a
+    task just after the click, not at its end, since a script has no later moment in it that a
+    stopped click also reaches. A popover's `command` event comes before the page's click listeners,
+    not after them, since `popovertarget` runs as the click ends; so a click listener that changes
+    which popover the button names, or whether it names one, changes the next press and not this
+    one. A script that puts its own `popovertarget` on a button that has the module's must set the
+    attribute, not the property, and `popovertargetaction` with it; and a copy it makes of such a
+    button (`cloneNode`) opens nothing until it drops the empty `popovertarget`, so copy it from a
+    `<template>`. A button in a closed shadow root is not seen. The service worker does not fetch the
+    module at install, since most browsers never need it. An MCP App's view can fetch no module, so
+    it has the browser's own commands or none.
+
+    Stands on: platform (the browser versions above; `popovertarget` runs after the click, and a
+    press on such a button does not dismiss its popover first); measured (the check adds 81 bytes to
+    each build, about 31 with brotli to the whole runtime and 37 to `handlers.js`); bet (enough
+    visitors have such a browser: caniuse put support at 87.04% of use in November 2026); value
+    (HTML that works on its own, Values 3, and removed once the platform catches up, Values 2).
+
+    Revisit when: a page Corten serves can no longer be opened by a browser without
+    `commandForElement`, or caniuse puts Invoker Commands above 97% of use: then the module, its
+    route and the check go.
+
+    Last checked: 2026-12-24, with `scripts/smoke/commands.mjs` in Chromium 161.0.8219.4, Firefox
+    162.0.1 and WebKit 27.2 with the commands taken away, and by hand in engines that never had them:
+    Chromium 133.0.6943.16, Firefox 134.0 and WebKit 18.2 (Playwright 1.50.1).
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

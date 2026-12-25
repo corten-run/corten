@@ -38,9 +38,12 @@ streams, and leave capacity for ordinary requests and health probes. See
 An app that ends TLS itself can pass a verified client certificate from the handshake to
 every request on that connection. Use `serve_wrapped_with` instead of `serve_wrapped`:
 the step returns `(io, value)`, with `value: Clone + Send + Sync + 'static`. This example
-uses `tokio-rustls` 0.26 and rustls 0.23. `client_roots` is the app's trust store of client
-certificate authorities, not a store populated from what a client sends; `server_chain`
-and `server_key` are the app's own certificate chain and private key.
+uses `tokio-rustls` 0.26 and rustls 0.23, with aws-lc-rs for the cryptography: their
+`aws_lc_rs` feature, on by default, whose build needs a C compiler
+([requirements](https://aws.github.io/aws-lc-rs/requirements/index.html)). `client_roots` is
+the app's trust store of client certificate authorities, not a store populated from what a
+client sends; `server_chain` and `server_key` are the app's own certificate chain and private
+key.
 
 ```rust,ignore
 use std::sync::Arc;
@@ -50,8 +53,11 @@ use tokio_rustls::{rustls, TlsAcceptor};
 #[derive(Clone)]
 struct ClientCertificate(Arc<[u8]>); // leaf certificate, DER; cheap to clone
 
-let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots)).build()?;
-let mut config = rustls::ServerConfig::builder()
+let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(client_roots), provider.clone())
+    .build()?;
+let mut config = rustls::ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
     .with_client_cert_verifier(verifier) // requires and verifies a client certificate
     .with_single_cert(server_chain, server_key)?;
 config.alpn_protocols = vec![b"http/1.1".to_vec()]; // Corten speaks HTTP/1.1
@@ -69,6 +75,9 @@ corten::serve_wrapped_with(corten::listeners(3000).await?, move |tcp| {
     }
 }, app).await?;
 ```
+
+An app that also connects `corten-cluster` to NATS over TLS must first choose the cryptography
+for that connection, or it panics ([Live data](live-data.md#nats-crypto-provider)).
 
 A handler takes `ConnectionInfo<ClientCertificate>`. An `Identify` implementation borrows
 the same value with `ConnectionInfo::<ClientCertificate>::of(parts)` and maps the certificate
@@ -210,7 +219,7 @@ so a private page answers a reload with its whole body and a download cannot res
 prefixes reserved for public content, such as the app's versioned files under `/assets/`.
 
 The cost is that other public answers outside `/assets/` are not stored by nginx: Corten's runtime
-and part modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
+and its modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
 files (such as a `robots.txt`). Each still carries its `Cache-Control`, so a browser keeps it as
 before. A prefix that serves only public answers can get a `location` of its own with
 `proxy_cache app;`, as `/assets/` has.

@@ -1905,8 +1905,10 @@ impl<M: Middleware> App<M> {
 
     /// On Linux, serves a connection on the single-threaded Tokio runtime that accepted it.
     /// There is one worker per available CPU (not pinned), shared by serves in the process.
-    /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
-    /// this setting, and off Linux, connections run on the runtime that called [`serve`].
+    /// For servers with 16 or more CPUs whose handlers never block a thread; the
+    /// [guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core)
+    /// says what it gains and costs. Without this setting, and off Linux, connections run on the
+    /// runtime that called [`serve`].
     ///
     /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
     /// With fewer than 32 workers they accept from the same sockets; with 32 or more, on Linux,

@@ -1,12 +1,14 @@
 /* corten ui {{version}}: select */
 .select {
   box-sizing: border-box; height: var(--control-height); padding: 0 var(--control-padding); font: inherit; font-size: var(--control-font-size);
-  color: var(--foreground); background: var(--background);
+  color: var(--foreground); background: transparent;
   border: 1px solid var(--input); border-radius: calc(var(--radius) - 2px); box-shadow: 0 1px 2px rgb(0 0 0 / .05);
 }
 .select:focus-visible { outline: 2px solid transparent; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 35%, transparent); }
 .select:disabled { opacity: .5; cursor: not-allowed; }
 .select:user-invalid, .select[aria-invalid="true"] { border-color: var(--destructive); }
+/* The browser's own list takes its options' color from here, since the select has none. */
+@supports not (appearance: base-select) { .select option { background: var(--background); } }
 @supports (appearance: base-select) {
   .select, .select::picker(select) { appearance: base-select; }
   .select { display: inline-flex; align-items: center; gap: .5rem; }
@@ -15,6 +17,7 @@
     border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); box-shadow: 0 4px 12px rgb(0 0 0 / .1);
   }
   .select option { padding: .375rem .5rem; border-radius: calc(var(--radius) - 4px); }
-  .select option:hover, .select option:focus-visible { background: var(--accent); color: var(--accent-foreground); }
+  @media (hover: hover) { .select option:hover { background: var(--accent); color: var(--accent-foreground); } }
+  .select option:focus-visible { background: var(--accent); color: var(--accent-foreground); }
   .select option::checkmark { order: 1; margin-left: auto; }
 }

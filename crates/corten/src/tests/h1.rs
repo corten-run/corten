@@ -15,20 +15,20 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
-const SOON: Duration = Duration::from_secs(5);
+pub(super) const SOON: Duration = Duration::from_secs(5);
 
 const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD, closes: false };
 
 /// hyper's connection, then Corten's own.
-const BOTH: [bool; 2] = [false, true];
+pub(super) const BOTH: [bool; 2] = [false, true];
 /// `(own, strict)`: hyper, native batching, and native strict order.
 const CONNECTION_MODES: [(bool, bool); 3] = [(false, false), (true, false), (true, true)];
 
 /// A server for `app` on a free port, with hyper's connection or Corten's own (`own`).
-struct Served {
-    addr: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    server: tokio::task::JoinHandle<std::io::Result<()>>,
+pub(super) struct Served {
+    pub(super) addr: std::net::SocketAddr,
+    pub(super) stop: tokio::sync::oneshot::Sender<()>,
+    pub(super) server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl Served {
@@ -42,7 +42,7 @@ impl Served {
         Served { addr, stop, server }
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         let _ = self.stop.send(());
         tokio::time::timeout(Duration::from_secs(10), self.server).await.expect("shutdown ends").unwrap().unwrap();
     }
@@ -1514,7 +1514,7 @@ async fn planned_text_write_wire_matches_the_layered_service() {
         let refused = |status: u16| {
             match status {
                 413 => r#"{"title":"Payload Too Large","status":413,"detail":"Failed to buffer the request body: length limit exceeded"}"#,
-                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`"}"#,
+                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`","fields":{"id":"invalid value, expected u32"}}"#,
                 503 => r#"{"title":"Service Unavailable","status":503}"#,
                 500 => r#"{"title":"Internal Server Error","status":500}"#,
                 403 => r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#,
@@ -2593,7 +2593,7 @@ fn routes() -> Routes {
 
 const HOST: &str = "host: localhost\r\n";
 
-const GET: &str = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+pub(super) const GET: &str = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
 
 /// A request that ends its connection: the last of a case, so the case ends when the server has
 /// sent all it will.
@@ -10256,7 +10256,8 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
 }
 
 /// An IO that buffers writes until flush preserves answer bytes and order, even across request
-/// versions and fixed-length bodies. This is a stand-in for TLS, not a TLS implementation.
+/// versions and fixed-length bodies. This is a stand-in for TLS, not a TLS implementation; `h1_tls`
+/// runs a real one.
 #[tokio::test]
 async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
     let post = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");

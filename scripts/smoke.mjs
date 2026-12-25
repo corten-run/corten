@@ -30,6 +30,7 @@ import { dataClients } from "./smoke/data-clients.mjs";
 import { svgNavigation } from "./smoke/svg-nav.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 import { runtimeBuilds } from "./smoke/runtime-builds.mjs";
+import { commandFallback } from "./smoke/commands.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
 await runSmoke(async (browser) => {
@@ -47,6 +48,7 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   await opaqueHandlerScope(browser);
   await screenRead(browser);
   await runtimeBuilds(browser);
+  await commandFallback(browser);
   await styles(browser, errors, swaps, noSwaps);
   await viewHelpers(page, browser);
   const { prices } = await modules(browser, live, page);

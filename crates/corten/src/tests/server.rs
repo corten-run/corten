@@ -1850,9 +1850,12 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     };
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
+    // A loopback address of each case's own: another test's `127.0.0.1:0` may be given a port the
+    // moment it is free, and the ports freed below are bound again (#3529).
+    let host = format!("127.0.{}.{}", 1 + u8::from(fallback), 1 + u8::from(abort));
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
-    let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
-    listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
+    let mut listeners = bind(Some(&host), 0).await.unwrap();
+    listeners.extend(bind(Some(&host), 0).await.unwrap());
     let mut probes = Vec::with_capacity(listeners.len());
     let listeners = listeners
         .into_iter()
@@ -1917,7 +1920,7 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     for (address, probe) in probes {
         timeout(PER_CORE_WAIT, async {
             assert!(!listener_is_listening(&probe), "the owned socket still listens");
-            bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
+            bind(Some(&host), address.port()).await.expect("can rebind while the worker is blocked");
         })
         .await
         .expect("the owned socket stopped listening before the worker was released");

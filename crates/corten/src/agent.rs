@@ -3805,6 +3805,43 @@ mod tests {
         assert_eq!(order["result"]["structuredContent"]["value"], format!("a {key}"), "{order}");
     }
 
+    async fn derived_page(crate::Params(at): crate::Params<numbered_api::Numbered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?}", at.shelf, at.limit) }))
+    }
+
+    /// A route tool whose parameters are not text.
+    #[crate::routes(api = NumberedApi)]
+    mod numbered_api {
+        #[route("/numbered")]
+        pub struct NumberedApi;
+
+        /// Reads a shelf.
+        #[route("/numbered/{shelf}", get = derived_page, tool = "numbered.get", tool_output = DerivedValue)]
+        pub struct Numbered {
+            pub shelf: u32,
+            pub limit: Option<u8>,
+        }
+    }
+
+    /// A route tool's failure is one text, the `detail` of its route's 400: the `fields` a client of
+    /// the route gets beside it say the same, and a tool's failure has no place for them.
+    #[tokio::test]
+    async fn a_route_tool_s_wrong_argument_is_the_detail_of_its_route_s_failure() {
+        let tools = Tools::<()>::new("numbered", "1.0").from_route::<numbered_api::Numbered>();
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)));
+        let router = app.api(numbered_api::api).router();
+        let fits = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 5 })), &[]).await;
+        assert_eq!(fits["result"]["structuredContent"]["value"], "7 Some(5)", "{fits}");
+        let wrong = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 300 })), &[]).await;
+        assert_eq!(wrong["result"]["isError"], true, "{wrong}");
+        assert_eq!(
+            wrong["result"]["content"][0]["text"],
+            "invalid arguments: Failed to deserialize query string: limit: invalid value: string \"300\", expected u8",
+            "{wrong}"
+        );
+        assert!(!wrong.to_string().contains("fields"), "{wrong}");
+    }
+
     /// The endpoint's route in an API inside the routes' area, for
     /// [`every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`].
     #[derive(crate::Route)]

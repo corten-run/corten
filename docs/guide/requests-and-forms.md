@@ -1017,8 +1017,9 @@ gets. A box outside the `<form>`, in a table row, joins it with `form={ArchiveFo
 A route's handler reads its parameters back as the route's `Params`: the struct's fields, owned
 (a `&'a str` is a `String`, a `&'a [T]` a `Vec<T>`), read from the path and the query the way
 the struct writes them. So a link and the handler that reads it cannot disagree about a
-parameter's name or type, and a request whose parameters do not fit is a 400. A typed route's
-list field writes the parameter once per item, and reads every value back:
+parameter's name or type, and a request whose parameters do not fit is a 400 (a JSON client's names
+the parameter in [`fields`](app.md#json-only-routes)). A typed route's list field writes the
+parameter once per item, and reads every value back:
 
 ```rust,ignore
 #[corten::routes]
@@ -3143,8 +3144,9 @@ the standard one: an RFC 9457 Problem Details document, sent as `application/pro
 4xx's `detail` is the error's message or the rejection's text; a 5xx has no `detail`, only the
 status (the message is logged, and shown under `corten dev`). If a JSON body has a value that
 does not fit a field, `Json<T>` uses the same serde reader to report that field's path in its
-422 whether `T` has a derived `FromJson` fast path or delegates to serde. Validation errors add
-the fields as an extension member:
+422 whether `T` has a derived `FromJson` fast path or delegates to serde. A path or query
+parameter that does not fit is named the same way in its 400, with what was expected of it.
+Validation errors add the fields as an extension member:
 `{"title":"Unprocessable Entity","status":422,"detail":"email: ...","fields":{"email":"..."}}`,
 and a message about the whole form (`Errors::add_form`) is `form` too.
 
