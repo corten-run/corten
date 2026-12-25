@@ -483,6 +483,27 @@ async fn a_body_is_read_no_further_than_64_mib_past_its_limit_whatever_is_read_p
     assert!((64 << 20..=(66 << 20)).contains(&sent), "{sent} bytes read after a refusal");
 }
 
+/// A handler that takes a file piece by piece is never given more than the body's limit, however
+/// large the piece that crosses it.
+#[tokio::test]
+async fn a_file_read_by_the_piece_hands_out_no_more_than_the_limit() {
+    let bytes = body(&[("photos", Some("big.png"), None, &[0u8; 6000]), ("title", None, None, b"Mew")]);
+    for size in [1, 700, 1500, 4000, bytes.len()] {
+        let mut upload = Upload::<Listing>::from_request(request(&bytes, size), &()).await.unwrap();
+        upload.limit(1024);
+        let mut file = upload.next_file().await.unwrap().unwrap();
+        let mut handed = 0;
+        let end = loop {
+            match file.chunk().await {
+                Ok(Some(piece)) => handed += piece.len(),
+                other => break other,
+            }
+        };
+        assert!(handed <= 1024, "pieces of {size}: {handed} bytes handed out");
+        assert!(matches!(end, Err(UploadError::TooLarge { limit: 1024 })), "pieces of {size}: {end:?}");
+    }
+}
+
 #[tokio::test]
 async fn parts_headers_count_toward_the_limit() {
     // Many empty files: no file has a byte, so only their headers and delimiters fill the body.
@@ -618,6 +639,46 @@ async fn a_body_that_is_not_multipart_is_a_415_and_a_broken_one_a_400() {
     }
 }
 
+/// An upload cut short is malformed at every read of it, and its stream, which may panic once it
+/// has ended, is not asked again.
+#[tokio::test]
+async fn an_upload_s_stream_is_not_polled_past_its_end() {
+    let mut bytes = body(&[("photos", Some("a.png"), None, b"abc")]);
+    bytes.truncate(bytes.len() - 10);
+    let mut first = Some(Bytes::from(bytes));
+    let mut ended = false;
+    let once = futures_util::stream::poll_fn(move |_| {
+        assert!(!ended, "polled past its end");
+        ended = first.is_none();
+        std::task::Poll::Ready(first.take().map(Ok::<_, std::io::Error>))
+    });
+    let req = multipart_request().body(Body::from_stream(once)).unwrap();
+    let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
+    let mut file = upload.next_file().await.unwrap().unwrap();
+    while let Ok(Some(_)) = file.chunk().await {}
+    assert!(matches!(file.chunk().await, Err(UploadError::Malformed(_))));
+}
+
+/// A boundary has its line to itself, spaces and tabs aside, and what follows it is a `form-data`
+/// part: a body that says otherwise was not written by a form, and is refused rather than read as
+/// some other body.
+#[tokio::test]
+async fn a_part_follows_its_boundary_s_line_and_is_form_data() {
+    let part = |after: &str, kind: &str| {
+        let bytes =
+            format!("--{BOUNDARY}{after}\r\nContent-Disposition: {kind}; name=\"title\"\r\n\r\nMew\r\n--{BOUNDARY}--\r\n");
+        read(request(bytes.as_bytes(), 7), None)
+    };
+    for (after, kind) in [("", "form-data"), (" \t ", "form-data"), ("", "Form-Data")] {
+        let (_, listing) = part(after, kind).await.unwrap_or_else(|e| panic!("{after:?} {kind}: {e:?}"));
+        assert_eq!(listing.title, "Mew", "{after:?} {kind}");
+    }
+    for (after, kind) in [("x", "form-data"), (" x", "form-data"), ("-", "form-data"), ("", "attachment"), ("", "form-data2")] {
+        let error = part(after, kind).await.err().unwrap_or_else(|| panic!("{after:?} {kind} is read"));
+        assert_eq!(status(error), StatusCode::BAD_REQUEST, "{after:?} {kind}");
+    }
+}
+
 #[test]
 fn boundaries_and_parameters_read_as_written() {
     assert_eq!(boundary("multipart/form-data; boundary=abc"), Some("abc"));
@@ -634,6 +695,11 @@ fn boundaries_and_parameters_read_as_written() {
         (head.name.as_str(), head.filename.as_deref(), head.content_type.as_deref()),
         ("a\"b", Some("say \"hi\".txt"), Some("text/plain"))
     );
+    // A backslash before the quote that ends the value is the value's, as an old browser's path has it.
+    let head = parse_head(b"Content-Disposition: form-data; filename=\"C:\\dir\\\"; name=scan").ok().unwrap();
+    assert_eq!((head.name.as_str(), head.filename.as_deref()), ("scan", Some("")), "a path that names no file");
+    let head = parse_head(b"Content-Disposition: form-data; name=\"a\\\"").ok().unwrap();
+    assert_eq!(head.name, "a\\");
     let head = parse_head(b"content-disposition: form-data; name=title").ok().unwrap();
     assert_eq!((head.name.as_str(), head.filename), ("title", None));
 }
