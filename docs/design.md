@@ -17061,7 +17061,8 @@ rules something out.
     and 51, 83.5 (0.34%) more, one whose tool takes the caller 27,594.8 and 57 against 27,456.5
     and 57, 138.3 (0.504%) more, a refused call 27,057.2 and 56 against 26,994.1 and 56, a call to a
     tool the endpoint does not have 24,695.0 and 49 against 24,640.8 and 49, and `tools/list`
-    60,865.6 and 159 (main's test has no such case); a route alone is 10,460.8 and 20 against
+    20,995.4 and 28 (counted later and in another build, below; main's test had no such case); a
+    route alone is 10,460.8 and 20 against
     10,463.9 and 20, and one that takes its caller 13,301.8 and 26 against 13,302.3 and 26; in an
     app with middleware of its own (one that writes six caching headers) a route is 18,704.6 and 27
     against 18,712.1 and 27, and a closure tool's call 32,566.2 and 58 against 32,497.2 and 58. An
@@ -17074,10 +17075,20 @@ rules something out.
     and 79 for a JSON `POST` and 40,449.5 and 79 for a form's. With one header it forwards
     (`MCP_FORWARD`, as a client's `Host`, which every HTTP/1.1 request carries, or its
     `Authorization` would be) a `GET`'s call is 35,625.3 and 66 and a JSON `POST`'s 40,947.0 and
-    81. `tools/list` on an endpoint with route tools is 53,503.6 and 130 with no header to forward
-    and 54,920.3 and 134 with one: a message that is no call pays the copy of the client's headers,
-    1,416.7 instructions and four allocations here, so that no middleware can add to what reaches
-    the route. In an app with
+    81. `tools/list` on an endpoint with route tools is 21,556.0 and 29 with no header to forward;
+    with one, a message that is no call pays the copy of the client's headers, 1,416.7
+    instructions and four allocations when the list was still built for each request, so that no
+    middleware can add to what reaches the route. The two `tools/list` figures are of the list
+    written once, when the endpoint's route is made: counted on 2026-12-24 at `3edc4e8115` (its
+    production code is `5fa9cae9b6`'s) by the same test (rustc 1.100.1, Callgrind with jemalloc
+    preloaded, (1,200 requests minus 200) / 1,000, medians of three runs of each build in
+    alternating order, each within 0.1 instructions; allocations from one run of each), in a
+    release build with LTO off and 32 codegen units, so they do not compare with the figures
+    around them. Its base `f9f8c157df`, whose test binary also held one test module more, built
+    the list for each request: 85,275.7 and 159, and 74,712.7 and 130 with route tools. Each
+    endpoint in the test has one tool, so what an app saves depends on how many tools it has and
+    how large their schemas are; the requests run in process, with no socket, no header to forward
+    and no access log. In an app with
     middleware, a route tool's call runs that middleware for the route's request as well as for
     the MCP request: a `GET`'s call is 50,381.2 instructions and 78 allocations against 45,302.5
     and 71 at `326691ad30` (5,078.7, 11.2%, and 7 more) and a JSON `POST`'s 55,581.0 and 93
@@ -17152,7 +17163,8 @@ rules something out.
     or a route
     tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-22, at `446be34a89`, which types' answers a release build parses, flattened
+    Last checked: 2026-12-24, at `3edc4e8115`, the counts of `tools/list` above;
+    2026-12-22, at `446be34a89`, which types' answers a release build parses, flattened
     fields included ([Choice 38](#choice-json-derives)); 2026-12-22, at `717941ed2a`, the counts of
     `items.get` and of a `Json<T>` route above, `Body::json` in `crates/corten/src/body.rs` with
     `only_json_corten_wrote_whole_is_known_well_formed`, and the route-tool tests in
