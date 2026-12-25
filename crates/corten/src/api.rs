@@ -1107,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "corten: Api::allow_origin takes one origin")]
+    #[should_panic(expected = "corten: Api::allow_origin takes one origin, not \"*\": Api::allow_any_origin allows every one")]
     fn an_allowed_origin_is_one_origin() {
         let _ = Api::<ApiRoot>::new().allow_origin("*");
     }

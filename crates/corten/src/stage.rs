@@ -26,9 +26,11 @@
 //! 5. `same_origin`: any site can have a visitor's browser post a form to this route, as a sign-in
 //!    provider returns the visitor (OAuth 2.0's `form_post`, SAML's POST binding) from an address
 //!    that is not known in advance. On a route whose one handler is `post = ..`, and the handler
-//!    never learns whose browser it was ([`WithoutSameOrigin`]). It saves nothing and is no
-//!    shortcut: the handler has to check what it was sent, the provider's signature and the
-//!    `state` ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-form-post-from-a-site-not-known-in-advance)).
+//!    never learns whose browser it was ([`WithoutSameOrigin`]). Outside an API only, which says
+//!    which sites may write to it ([`crate::Api::allow_origin`], [`crate::Api::allow_any_origin`]).
+//!    It saves nothing and is no shortcut: the app has to check what it was sent, the provider's
+//!    signature, that it answers a sign-in the app began, once, and that this browser began it
+//!    ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-form-post-from-a-site-not-known-in-advance)).
 //!
 //! The rest of the stages (the middleware, the security headers, the cache rule) have no word:
 //! a route that went without them measured no saving, so every route that names words keeps
@@ -356,7 +358,7 @@
 //! # fn main() { let _ = App::new(url::router()).router(); }
 //! ```
 //!
-//! `same_origin` goes with one `post` and nothing else, in an API's module or outside one:
+//! `same_origin` goes with one `post` and nothing else, outside an API:
 //!
 //! ```
 //! use corten::prelude::*;
@@ -420,6 +422,25 @@
 //! #[corten::routes]
 //! mod url {
 //!     #[route("/sign-in/return", any = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! Nor in an API's module, which allows other sites by name or every one
+//! ([`crate::Api::allow_any_origin`]):
+//!
+//! ```compile_fail
+//! #[corten::routes(api = ApiRoot)]
+//! mod api {
+//!     #[route("/api")]
+//!     pub struct ApiRoot;
+//!
+//!     #[route("/api/sign-in/return", post = returned, without(same_origin))]
 //!     pub struct Return;
 //! }
 //!
@@ -749,10 +770,11 @@ pub trait WithoutErrorPages {}
 /// [`crate::ClientZone`], a protocol switch, or a live stream's or a feed's place.
 ///
 /// An app implements it for an extractor of its own that never reads who is asking, from the
-/// request, the connection or a value a middleware provided; one it implements it for nothing
-/// keeps the check. As a second hold, a request to such a route has lost its `Cookie` and
-/// `Authorization` before any of the app's code runs, so an extractor that reads them by mistake
-/// finds none; what a proxy in front of the app adds stays, since Corten cannot tell it apart.
+/// request, the connection or a value a middleware provided. A handler that takes one it is not
+/// implemented for does not compile on such a route. As a second hold, a request to such a route
+/// has lost its `Cookie` and `Authorization` before any of the app's code runs, so an extractor
+/// that reads them by mistake finds none; what a proxy in front of the app adds stays, since
+/// Corten cannot tell it apart.
 ///
 /// ```compile_fail,E0277
 /// use corten::{http::request::Parts, prelude::*};

@@ -375,6 +375,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     for route in &routed {
         let Some(without) = &route.without else { continue };
         let name = &route.name;
+        // An API says which other sites may write to it, and no sign-in provider's form needs more.
+        if in_api && without.has("same_origin") {
+            return err(
+                without.word("same_origin"),
+                format!("{name} is in an API, which says itself which sites may write to it (Api::allow_origin, or Api::allow_any_origin for every one): leave same_origin out, or declare the route a sign-in provider's form posts to in a routes module outside the API"),
+            );
+        }
         // Any site can post to it, so nothing on it may act on who the browser says is asking
         // (guarantee 1), which a module's `caller = ..` has each handler take.
         if without.has("same_origin") && caller.is_some() {

@@ -201,10 +201,10 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// The stack that keeps every layer but those `without` names, each with what `scope` sets:
     /// the one place a layer's startup half is resolved for the routes of a scope. A named word
     /// empties its slot; the words a route may name in its scope are the macro's to hold
-    /// (`error_pages` outside an API, `allowed_origins` in one). Where Corten's own connection
-    /// writes the answers ([`Base::direct`]), a line resolved here may be written from its
-    /// scope's block, which is added to `policies`. The security headers layer finishes every
-    /// answer of this stack, so its floor has no block of its own.
+    /// (`error_pages` and `same_origin` outside an API, `allowed_origins` in one). Where Corten's
+    /// own connection writes the answers ([`Base::direct`]), a line resolved here may be written
+    /// from its scope's block, which is added to `policies`. The security headers layer finishes
+    /// every answer of this stack, so its floor has no block of its own.
     pub(super) fn of(
         base: &Base,
         layer: &'a Arc<Layer<S>>,
@@ -217,8 +217,8 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         // `Methods::__without` is public for the macro, which names each word only in its scope:
         // held here too, so a stack never empties a slot its scope does not have.
         assert!(
-            !without.has(if mount.is_some() { Words::ERROR_PAGES } else { Words::ALLOWED_ORIGINS }),
-            "corten: a route names a word its scope does not have: error_pages in an API, or allowed_origins outside one"
+            !without.has(if mount.is_some() { Words::ERROR_PAGES | Words::SAME_ORIGIN } else { Words::ALLOWED_ORIGINS }),
+            "corten: a route names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
         );
         let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
             .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_none()) });
@@ -286,7 +286,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows, or a route that goes without them. A write is planned only where the app
     /// counts none, and it makes the floor's host and same-origin checks both: a route that goes
-    /// without the second has no plan ([`Stack::staged`]), so no plan knows of one that skips it.
+    /// without the second is no API's ([`Stack::of`]), so it has no plan ([`Stack::staged`]).
     /// The deadline and compression slots say what the plan does of each: a route without
     /// them has no deadline and no coding. `wire` is the stage future's block: a request the plan
     /// declines takes that future with the same scope and words.

@@ -260,10 +260,22 @@ fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
 /// `Methods::__without` is public for the macro, which never names a word outside its scope; one
 /// built by hand that does is refused when the app starts, not served with an empty slot.
 #[test]
-#[should_panic(expected = "names a word its scope does not have: error_pages in an API, or allowed_origins outside one")]
+#[should_panic(
+    expected = "names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
+)]
 fn a_word_named_by_hand_outside_its_scope_does_not_start() {
     let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
     let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
+}
+
+/// So no API's write, planned or not, goes without the check.
+#[test]
+#[should_panic(
+    expected = "names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
+)]
+fn the_same_origin_word_named_by_hand_in_an_api_does_not_start() {
+    let posts = crate::Methods::writes(crate::router::post(|| async { "ok" })).__without(16);
+    let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api.route::<ApiPost>(posts)).router();
 }
 
 #[crate::routes(area = WordsShop)]
@@ -1092,23 +1104,29 @@ mod words_returns_least {
     pub struct ReturnLeast;
 }
 
-/// The same in an API that allows an origin.
-#[crate::routes(api = ReturnsApi)]
-mod words_returns_api {
-    #[route("/api")]
-    pub struct ReturnsApi;
+/// A route for each tenant's provider, with text of its own before the parameter and without.
+#[crate::routes]
+mod words_returns_tenant {
+    #[route("/sso/{tenant}/acs", post = words_acs, without(same_origin))]
+    pub struct Acs {
+        pub tenant: String,
+    }
+}
 
-    #[route("/api/return", post = words_echo, without(same_origin))]
-    pub struct ApiReturn;
+#[crate::routes]
+mod words_returns_bare_tenant {
+    #[route("/{tenant}/saml/acs", post = words_bare_acs, without(same_origin))]
+    pub struct Acs {
+        pub tenant: String,
+    }
+}
 
-    #[route("/api/return-own", post = words_echo, without(same_origin, allowed_origins))]
-    pub struct ApiReturnOwn;
+async fn words_acs(crate::Params(at): crate::Params<words_returns_tenant::Acs>) -> String {
+    at.tenant
+}
 
-    #[route("/api/return-kept", post = words_echo)]
-    pub struct ApiReturnKept;
-
-    #[route("/api/return-own-kept", post = words_echo, without(allowed_origins))]
-    pub struct ApiReturnOwnKept;
+async fn words_bare_acs(crate::Params(at): crate::Params<words_returns_bare_tenant::Acs>) -> String {
+    at.tenant
 }
 
 /// The `viewer` cookie and `Authorization` as an extractor of the app's own reads them, though the
@@ -1215,19 +1233,9 @@ const WORDS_SITES: &[&[(&str, &str)]] = &[
 /// `without(same_origin)` lets a form on any site post to its route, and no other route's.
 #[tokio::test]
 async fn a_post_from_any_site_reaches_the_route_that_says_so_and_no_other() {
-    let router = App::new(words_returns::router())
-        .dev(false)
-        .middleware(Providing)
-        .api(|api| words_returns_api::api(api.allow_origin("https://near.example")))
-        .router();
+    let router = App::new(words_returns::router()).dev(false).middleware(Providing).router();
     for site in WORDS_SITES {
-        for (path, status) in [
-            ("/return", StatusCode::OK),
-            ("/return-kept", StatusCode::FORBIDDEN),
-            ("/api/return", StatusCode::OK),
-            ("/api/return-own", StatusCode::OK),
-            ("/api/return-kept", StatusCode::FORBIDDEN),
-        ] {
+        for (path, status) in [("/return", StatusCode::OK), ("/return-kept", StatusCode::FORBIDDEN)] {
             let ran = WORDS_WRITTEN.get();
             let (got, headers, body) = words_send(&router, "POST", path, site, "note").await;
             assert_eq!(got, status, "{path} from {site:?}: {body}");
@@ -1298,20 +1306,20 @@ async fn a_post_any_site_may_send_keeps_every_other_check() {
     assert_eq!(but_length(crossed), but_length(kept), "the lines a route naming no word sends");
 }
 
-/// The write plan always makes the check, so a route that goes without it has none: the route
-/// beside it, whose handler and other word are the same, does.
-#[tokio::test(flavor = "current_thread")]
-async fn a_route_without_the_same_origin_check_takes_no_planned_write() {
-    let native = App::new(Routes::new())
-        .dev(false)
-        .api(|api| words_returns_api::api(api.allow_origin("https://near.example")))
-        .build_router(true);
-    for (path, planned) in [("/api/return-own", 0), ("/api/return-own-kept", 1)] {
-        let plans = crate::app::PLANNED_WRITE_RUNS.get();
-        let (status, _, body) = words_send(&native, "POST", path, &[], "note").await;
-        assert_eq!((status, body.as_str()), (StatusCode::OK, "note"), "{path}");
-        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, planned, "{path}: planned");
-    }
+/// A provider's route for each tenant starts beside an area when its first segment is text.
+#[tokio::test]
+async fn a_post_any_site_may_send_can_name_its_tenant_after_a_segment_of_text() {
+    let router = App::new(words_returns_tenant::router()).dev(false).area(words_shop::area).router();
+    let (status, _, body) = words_send(&router, "POST", "/sso/acme/acs", WORDS_SITES[0], "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "acme"));
+}
+
+/// With the tenant first it starts in no app, one with neither an area nor an API among them: it
+/// could answer under Corten's own `/corten/`.
+#[test]
+#[should_panic(expected = "says without(same_origin) and can answer at \"/corten\"")]
+fn a_post_any_site_may_send_does_not_start_with_its_tenant_first() {
+    let _ = App::new(words_returns_bare_tenant::router()).router();
 }
 
 /// The macro gives the word to one `post` alone, and so does the method it writes, called by hand.
