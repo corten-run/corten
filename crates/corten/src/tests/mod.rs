@@ -672,6 +672,7 @@ mod pages;
 mod patches;
 mod security;
 mod server;
+mod shared_copies;
 mod time;
 mod unstaged;
 mod url;

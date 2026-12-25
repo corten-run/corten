@@ -19,6 +19,11 @@
 //! A marker, gap or consumer restart reloads the feed from Postgres. Measured with two instances, kills
 //! on a schedule and 200 clients: see `examples/listings-feed` and its `results/`.
 //!
+//! Each relay marks its messages with a term that it holds a Postgres lock on, and a follower applies
+//! only patches whose term was locked in its own database. Any other message makes it compare the
+//! feed with Postgres. So deployments that share a stream by mistake do not apply each other's
+//! patches. Give each its own all the same ([`Options`]).
+//!
 //! The app provides its rows through [`Source`] and writes through [`begin`] / [`Write::commit`],
 //! with an optional idempotency key so a retried request commits once.
 //!
@@ -31,6 +36,7 @@
 mod hub;
 mod relay;
 mod store;
+mod term;
 
 use std::{
     future::Future,
@@ -171,14 +177,29 @@ pub trait Source: Send + Sync + 'static {
 }
 
 /// Settings shared by every instance of an app (except `instance`).
+///
+/// Give each deployment (staging and production, or two apps) its own NATS account, or its own
+/// [`stream`](Self::stream) and [`subject_prefix`](Self::subject_prefix): the defaults are the same
+/// for every app. Followers ignore the patches of another database that share their stream, but
+/// they still receive them, and log only those for a feed they serve.
+///
+/// ```
+/// let options = corten_cluster::Options {
+///     stream: "SHOP_STAGING_FEEDS".into(),
+///     subject_prefix: "shop-staging.feeds".into(),
+///     ..Default::default()
+/// };
+/// # let _ = options;
+/// ```
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Names this instance in logs and in the relay lease.
     pub instance: String,
-    /// JetStream stream that carries the patches.
+    /// JetStream stream that carries the patches, for this deployment alone.
     pub stream: String,
     /// Feed `k` is published on `{subject_prefix}.k`. A literal NATS subject, as a feed key is
-    /// ([`InvalidFeedKey`]), of at most 255 bytes; [`Cluster::start`] refuses any other.
+    /// ([`InvalidFeedKey`]), of at most 255 bytes; [`Cluster::start`] refuses any other. For this
+    /// deployment alone, as `stream` is: JetStream refuses two streams on the same subjects.
     pub subject_prefix: String,
     /// The NATS servers' `max_control_line`, in bytes. Defaults to 4,096 because the server
     /// does not advertise this limit. With the default, a custom inbox prefix may use at most
@@ -230,6 +251,10 @@ impl<S: Source> Cluster<S> {
     /// loads, so no patch falls between a load and the stream) and its relay candidate.
     /// Refuses an invalid subject prefix or a reply inbox that exceeds [`Options::max_control_line`]'s
     /// budget before touching Postgres.
+    ///
+    /// `pool` connects to Postgres directly or through a pooler in session mode, because the relay
+    /// keeps session state (`LISTEN`, and the lock of its term). In transaction mode it loses its
+    /// lease again and again, and patches arrive late.
     pub async fn start(pool: PgPool, nats: async_nats::Client, source: S, options: Options) -> Result<Self, Error> {
         if !literal(&options.subject_prefix, MAX_PREFIX_BYTES) {
             return Err(format!(

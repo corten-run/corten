@@ -140,7 +140,12 @@ so `cursor` refuses it (a panic in debug builds; in release the fragment goes wi
 [examples/watchlist](../../examples/watchlist) has this running for everyone.
 [examples/auction-room](../../examples/auction-room) also streams each bidder's own notices (you
 were outbid, you won): the route takes the `Caller`, so each stream is that caller's own `watch`
-channel.
+channel. A stream belongs to whoever opened it for as long as it is open. One in the layout is closed,
+and the new visitor's opened, by the page that a sign-in or a sign-out leads to, which loads in full.
+So answer those with a redirect: after a patch, the write's own page or a `204`, the stream of the
+last visitor goes on delivering on the page shown until the next navigation. Every form that changes
+a cookie's value costs that full load under such a layout, a session given a new value on each write
+too. What counts, and what the runtime cannot see, is in [The document](views.md#the-document).
 
 ### Connection
 
@@ -218,7 +223,10 @@ that decodes to more than 16 KiB only when more of the stream arrives, so the la
 quiet spell would show late ([design Choice 32](../design.md#choice-stream-coding)). Each open
 stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MiB for all of them
 (about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. An app in less memory
-sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)). A
+sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)).
+Since later events are compressed against earlier ones, their sizes depend on both: do not send a
+secret on a compressed stream that also carries text from someone else, or leave compression out of
+that stream's route with `without(compression)`. A
 build with `compress-rust` alone has no zstd, so every browser that accepts gzip gets gzip, Chromium
 and Firefox included ([deploy guide](deploy.md#response-compression)).
 
@@ -570,6 +578,10 @@ measurement of the current prompt retry.
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
 async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
+The pool given to `Cluster::start` connects to Postgres directly or through a pooler in session
+mode: the relay keeps session state (`LISTEN`, which 0.7.0 used too, and a lock), so behind one in
+transaction mode, such as PgBouncer's, it loses its lease again and again and patches arrive late.
+A lost lease can also leave a lock on one of the pooler's server connections until that closes.
 An app upgrading `corten-cluster` must set async-nats 0.53 in its own `Cargo.toml` too, since
 `Cluster::start` takes its `async_nats::Client`. Take the features the cluster takes, not
 async-nats's defaults, which Cargo would otherwise turn back on for the whole build:
@@ -582,6 +594,44 @@ An app that authenticates with an NKey, a JWT or credentials (including an auth 
 signs the server's nonce), or uses key-value, object store, the service API or WebSockets, adds
 those features (`nkeys`, `kv`, `object-store`, `service`, `websockets`) to that line itself.
 Without `nkeys`, a signing auth callback still compiles but its connection is refused.
+
+<a id="cluster-deployments"></a>**Give each deployment its own NATS account.** An app that
+keeps the defaults publishes on the stream `CORTEN_FEEDS` under the subject prefix
+`corten.feeds`, so two deployments on one account (staging beside production, or two apps)
+share a stream. Where they must share an account, give each its own stream and its own prefix:
+
+```rust,ignore
+let options = corten_cluster::Options {
+    stream: "SHOP_STAGING_FEEDS".into(),
+    subject_prefix: "shop-staging.feeds".into(),
+    ..Default::default()
+};
+```
+
+Set both: JetStream refuses a second stream on the same subjects, and a stream that already exists
+keeps the subjects it was made with. Every instance on one database must use the same two, since
+one relay publishes for all of them, so stop them all to change these on a running deployment.
+
+A follower applies only the patches that its own database's relay sent, so deployments that share a
+stream by mistake do not show each other's rows, also when one database is a restored copy of the
+other. An instance logs `another database's patches are on this stream` at warn level on
+`corten::feed` only when such a patch is for a feed it serves, so a quiet log does not prove that
+the stream is not shared. Treat the warning as an error in the setup: the patches still pass through
+both apps' servers, and the stream's limits and its outages are shared. Nothing has to be set for this. Each time a relay takes
+the lease, it takes a Postgres lock on a new random term and marks its messages with it. A follower
+applies the patches of a term that is locked in its own database, which a copy's never is, and
+answers any other message for a feed it serves by comparing the feed with Postgres
+([Choice 97](../design.md#choice-cluster-relay-terms)). An instance of `corten-cluster` 0.7.0 or
+older marks nothing and takes every message. While one of them holds a deployment's relay lease, as
+in a rolling deploy, that deployment's newer instances take unmarked messages too. A deployment
+is separate once all its own instances are upgraded: one still on 0.7.0 goes on showing the
+upgraded one's rows until it is upgraded too.
+
+**Restart the instances when the database goes back in time:** after a restore in place, and after a
+failover that lost commits. Until then they serve rows the database no longer has, and skip new
+patches up to the sequence they had reached. A move, a rename, an upgrade or a failover that lost
+nothing needs no step. Stop the old primary in a failover: a relay still connected to it goes on
+publishing, and followers that already knew its term take those patches.
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
@@ -652,8 +702,9 @@ Size the JetStream stream's `MaxMsgSize` and every eligible NATS broker's
 including NATS headers. Leave `MaxMsgSize` unlimited or set it to at least that size; keep
 the same broker limit on all servers the relay can connect to. Both limits must at least
 fit a reload marker for the longest feed key you use: the key's length in bytes plus up to
-135 bytes of header overhead (1,159 bytes for a 1,024-byte key). The overhead is 65 fixed
-bytes plus two copies each of the generation and sequence. Look on `corten::feed` for these cases:
+152 bytes of header overhead (1,176 bytes for a 1,024-byte key). The overhead is 65 fixed
+bytes, 17 for the relay's term, and two copies each of the generation and sequence. Look on
+`corten::feed` for these cases:
 
 - JetStream's per-publish `10054` acknowledgement logs `published reload marker: JetStream
   size refusal (10054); patch kept for inspection` at error level after a new marker is
@@ -682,7 +733,9 @@ a late reply to an abandoned attempt cannot retire a row. At a tiny client
 `subscription_capacity`, a pipelined burst can fill the queue and the client drops
 replies. If some patch replies arrive but others time out, the whole selection is retried,
 including rows JetStream already stored. This adds broker work even when JetStream
-deduplicates by message ID within its configured window. The relay publisher then keeps
+deduplicates by message ID within its configured window. (A relay that takes the lease
+again keeps its message IDs if nothing else happened to the lease; another relay has its own, so
+JetStream can store a batch twice when the lease moves, and followers ignore the copies.) The relay publisher then keeps
 one patch reply outstanding at a time for its remaining lifetime, without opening more
 subscriptions. It bounds each serial pass by the lease, retires acknowledged rows while
 still holding it, and continues pending rows on later passes. No minimum

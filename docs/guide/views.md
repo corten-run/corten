@@ -414,9 +414,59 @@ inside `<main>` draws the value on a full load and nothing on a navigation, and 
 The read looks the caller up with `Caller::find`, which shares the request's one lookup with the
 handler. A page that draws a value a read looked a caller up for is private, but that caller is
 not part of the page's key: a navigation does not start the read, so its key must not depend on
-it. A handler that takes the caller still keys the page by them. Signing in or out is a write
-that redirects, which draws the layout again; a sign-out in another tab shows in this one at its
-next full load.
+it. A handler that takes the caller still keys the page by them.
+
+An element around `<main>` that is the same for everyone stays as it is when a form's answer draws
+the next page, and so does a stream it opened for whoever was asking. So where the layout has a
+`<corten-live>`, or any `on:connect` of the app's or a library's, whether or not it holds a stream
+(corten-ui's do not count, nor does anything inside `<main>` or a frame), the page after a form that
+changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens
+at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
+So does the page Back returns to first after a form answered with a patch that changed a cookie,
+where the browser would otherwise restore the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
+the page and its stream stay under the new address (in Firefox without its `#id`), and the next
+navigation loads in full. With such a prompt, a load that takes over 30 seconds may be given up for
+a read of a page that [reads itself again](requests-and-forms.md#a-read-that-has-not-caught-up-yet).
+A cookie set to the value it has, and a notice, change nothing; an expiry the server cannot read
+counts as a change, and so does a redirect `fetch` follows (`req.resend_to`, or one the handler
+makes itself, not with `req.redirect`), since the browser hides what it said, and a form whose
+answer did not come, a `GET` one too (a search sent offline): a redirect to another site looks the
+same. An app that gives its session a new value on every write loads a page in full after each: keep
+the value while the visitor is the same, or those elements out of the layout. The page that loads
+draws the notice of the write that led to it ([Saying what a write
+did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in a cookie of its own
+and removes as it reads it is not shown, since the page was read once before it.
+
+Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
+`204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So
+it does after a form sent on with `req.resend_to`, whose answer is the next handler's patch or page,
+and after a redirect the handler makes itself to another site, or to an address that answers with a
+patch, a whole page (a handler that sets `req.mode`, a cache that ignores `Vary`) or no page of
+Corten's (a file, plain text). A page that [reads itself
+again](requests-and-forms.md#a-read-that-has-not-caught-up-yet) leaves the full load to that
+navigation too. When a link cuts a sign-out off before its answer came, the page the link leads to
+keeps the stream, and the one after it loads in full. After a write that failed in view, a link to
+the page shown keeps it, and one to another page does not. Sign out with a `POST` form: a link, or a
+script's own `fetch`, is not seen, and a `GET` form a link cuts off is not either. Nor is a redirect
+of the handler's own after an upload that reports its progress (`on:corten:progress`): answer that
+one with `req.redirect`.
+
+A sign-in or a sign-out that changes no cookie here (a session ended on the server, or in another
+tab) can be found at a later write, by who the layout reads looked up. Each page names them beside
+its key, and in the same layouts one a write leads to loads in full when it names others than the
+last page that named anyone. Both must name someone, or the no one a refused lookup finds: a page
+has no name when no read looked (one that looks only when there is a cookie, and there is none), when
+a read failed, and when it is `Public`. So let a layout read look up, on every page, the caller whose
+stream the layout holds: one that finds only another (a tenant) names two of its viewers alike. The
+name changes with all a caller's `Hash` takes (a name, a role, a cart's version), so hash who they
+are, and leave out what changes as they use the app. The names alone tell of a cookie set by a layer
+around the app (`App::layer`), by the error page or by a route of an API.
+
+Open a stream in the layout from `on:connect`: the runtime does not see one a script opened as its
+module loaded or on a click, and keeps it when nothing else there counts.
+
+Back to a page left by such a full load may show in its fields what was typed there, as after any
+full load (Firefox does). `autocomplete="off"` on the field, or on its form, keeps it out.
 
 The view is markup to display: it gets the value alone (no `Req`), so the value carries what it
 shows (formatted text, a count), and it is drawn in the visitor's time zone. The page's head is
@@ -454,9 +504,9 @@ runtime fetches the page it sends the browser to whole, as a full load does (`Mo
 the layout read starts), swaps in `<main>` and replaces each element around it that
 the server now draws otherwise, in the same document. The header shows the count the write made,
 with JavaScript as without, and only a navigation that may follow a change the layout has not
-drawn pays the layout's reads (the one after a write, one that cuts a write off and the one after
-it, the first to another page after a write that failed in view, below); every other navigation
-still keeps the header. When that page reads itself again
+drawn pays the layout's reads (the one after a write, the one after a patch that changed a cookie,
+one that cuts a write off and the one after it, the first to another page after a write that failed
+in view, below); every other navigation still keeps the header. When that page reads itself again
 ([`ReadAgain`](requests-and-forms.md#a-read-that-has-not-caught-up-yet), while the write's read
 catches up), each read is whole too, until one that no longer asks: a count the layout could not
 read yet is drawn when a read finds it, as the reload a browser without JavaScript makes draws it,
