@@ -882,24 +882,28 @@ fn app(sites: Sites) -> App<impl Middleware> {
 1. The check is a middleware and not left to the handlers, so a route added later has it too. What
    goes through no middleware is answered at every name: a route that says `unstaged`
    ([below](#a-route-outside-the-stages)), so use that word only for an answer any site may read,
-   an API's answer to a preflight, and the `403` for a write another site sent. In an app that
-   serves [tunnels](#connect-tunnels) the check has to let `CONNECT` through, whose target is where
-   the tunnel goes and not a name of the app's.
+   an API's answer to a preflight, the `403` for a write another site sent, and what a layer around
+   the app (`App::layer`) answers itself. In an app that serves [tunnels](#connect-tunnels) the
+   check has to let `CONNECT` through, whose target is where the tunnel goes and not a name of the
+   app's.
 2. The name says which customer's page is asked for, never who asks: any client can send any name.
    What is private to a customer takes a `Caller` too, found to belong to that customer.
+   `Policy::allow_origin` holds for the whole app, so an origin it lists may write to every
+   customer's site. Where customers' sites share a parent domain, name session cookies `__Host-..`,
+   or one site can set another's.
 3. The name is the one that reaches the app. Behind a proxy that puts one name of its own in
    `Host`, every customer's request asks for that one, so have the proxy pass on the name it was
    asked for ([deploy](deploy.md#what-the-proxy-must-do)). Corten does not read
    `X-Forwarded-Host`, which any client can write: read it only in an app that no client reaches
    but through a proxy that replaces it.
-4. A shared cache in front must have in its key the same name it sends the app as `Host`, or it
-   gives one customer's page to another's visitors. nginx's default key does not: it has the
-   upstream's name. Where nginx sends `Host $http_host`, a location that caches pages takes
-   `proxy_cache_key $scheme://$http_host$request_uri`; `$host` there can be another name than the one
-   sent, in a request whose target names a host too.
+4. A shared cache in front must have in its key the same name the app reads (what it is sent as
+   `Host`, or the header of item 3), or it gives one customer's page to another's visitors. nginx's
+   default key does not: it has the upstream's name. Where nginx sends `Host $http_host`, a location
+   that caches pages takes `proxy_cache_key $scheme://$http_host$request_uri`; `$host` there can be
+   another name than the one sent, in a request whose target names a host too.
 5. An error page's request has no `Host`, so an error page that takes `Site` fails, and the visitor
    gets plain text. Give it the customer from the middleware, with `signal.provide`
-   ([Error pages](#error-pages)); it is `None` where the name was refused.
+   ([Error pages](#error-pages)); it is `None` where the name was refused, or the write was.
 
 ## The client's address
 
