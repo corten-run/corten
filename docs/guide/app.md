@@ -5097,7 +5097,8 @@ The service worker asks for the offline page without cookies or HTTP credentials
 the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
 the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page and its layout,
 whoever a middleware found before, and no layout read is drawn. One that must have a caller cannot
-be drawn there and goes out with the refusal's status, which the worker does not keep: take
+be drawn there: after a refusal the worker is installed without an offline page, and after a lookup
+that failed (`503`) it is not installed at all, on any load until that is mended. Take
 `Option<Caller<..>>`. The request still passes the app's middleware, and
 what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do not draw a visitor's
 name or address from either on that page. A route of your own at the page's path is drawn as any
