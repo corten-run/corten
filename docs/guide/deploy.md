@@ -166,6 +166,7 @@ check negotiated `h2` and streamed events a second apart. In front of `examples/
 runs each over HTTP/1.1 and HTTPS `h2` gave the same result: nginx passed a private page's tag to the
 app and returned its `304` without a cache lookup. For a versioned stylesheet it returned
 `200 MISS`, then `200 HIT`, then `304 HIT` without asking the app on the hits ([Caching](#caching)).
+Those runs had `$scheme$host$request_uri` as the cache key.
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -180,7 +181,7 @@ upstream app {
 }
 
 proxy_cache_path /var/cache/nginx/app keys_zone=app:10m;
-proxy_cache_key $scheme$host$request_uri;   # the browser's host, not the upstream's name
+proxy_cache_key $scheme://$http_host$request_uri;   # the name the app is sent, not the upstream's
 
 server {
     listen 443 ssl;
@@ -211,6 +212,14 @@ server {
     }
 }
 ```
+
+The key has the name the app is sent. `$host` in it can be another one: for a request whose target
+names one host and whose `Host` names another, nginx would keep one name's page under the other.
+Over HTTP/3 `$http_host` is [empty](https://trac.nginx.org/nginx/ticket/2659) when the client names
+the host in `:authority` alone; from nginx 1.29.3, `$host$is_request_port$request_port` in each
+`Host` line and in the key avoids that, by
+[nginx's documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#var_host) (not run
+here).
 
 Leave `proxy_cache` off `location /` so conditional requests for private pages reach the app:
 where a location caches, nginx does not pass `If-None-Match`, `Range` or `If-Range` to the app
