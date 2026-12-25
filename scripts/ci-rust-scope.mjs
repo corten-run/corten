@@ -38,7 +38,7 @@ const checksSteps = [
   "Verify the matching workspace crates from their package tarballs",
 ];
 const releaseSteps = [
-  "Run cargo test --locked --release --workspace --all-features",
+  "Run cargo test --locked --release --workspace --all-features --all-targets",
   "Run the full HTTP/1.1 differential gate",
   "Run the HTTP/1.1 differential gate at more seeds",
 ];
