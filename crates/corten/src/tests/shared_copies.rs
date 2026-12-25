@@ -30,6 +30,29 @@ impl crate::Middleware for Renews {
     }
 }
 
+/// Narrows the answer to a signed-in visitor by what it adds to its `Cache-Control`, at the end of
+/// the line there is or as a line of its own (`apart`).
+#[derive(Clone, Copy)]
+struct Narrows {
+    adds: &'static str,
+    apart: bool,
+}
+
+impl crate::Middleware for Narrows {
+    async fn call(&self, req: Request, next: impl crate::Next) -> Response {
+        let signed_in = req.headers().contains_key(header::COOKIE);
+        let mut res = next.run(req).await;
+        if signed_in && self.apart {
+            res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(self.adds));
+        } else if signed_in {
+            let says = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
+            let says = HeaderValue::from_str(&format!("{says},{}", self.adds)).unwrap();
+            res.headers_mut().insert(header::CACHE_CONTROL, says);
+        }
+        res
+    }
+}
+
 /// An answer's head.
 struct Got {
     status: StatusCode,
@@ -79,7 +102,8 @@ async fn held_apart(router: &Router, uri: &str, member: (&str, &str), case: &str
         let own_answer = ask(router, method, uri, &[member, ("if-none-match", &theirs)]).await;
         assert_eq!(own_answer.status, StatusCode::OK, "{case}: asked with everyone's tag");
         assert!(own_answer.renews(), "{case}");
-        assert!(own_answer.said("cache-control").is_some_and(|says| says.starts_with("private")), "{case}");
+        let says = own_answer.said("cache-control").unwrap();
+        assert!(crate::cache::says(says.as_bytes()).private, "{case}: {says}");
         assert_eq!(own_answer.said("cdn-cache-control"), None, "{case}");
         let own = own_answer.tag().to_owned();
         assert_ne!(own, theirs, "{case}");
@@ -185,6 +209,44 @@ async fn a_tag_follows_whether_a_shared_cache_may_hold_the_answer() {
     let policy = Policy::new().any_host().without_default_cache_control();
     let unsaid = App::new(Routes::from(routes())).policy(policy).middleware(Renews::default()).router();
     held_apart(&unsaid, "/default", BY_COOKIE, "no default").await;
+
+    // A `private` added after a `public` leaves the answer to one visitor, however it is written.
+    let routes = || {
+        Table::new()
+            .route("/by-hand", get(by_hand))
+            .route("/bare", get(|| async { ([(header::CACHE_CONTROL, "public")], "no lifetime").into_response() }))
+            .route("/typed", get(|| async { Public::new(MINUTE, "a page") }))
+    };
+    for adds in [
+        "private",
+        " private",
+        " Private, no-cache",
+        " no-cache",
+        " private=\"x-a\"",
+        " x=\"private\", private",
+        " must-understand, private",
+    ] {
+        for apart in [false, true] {
+            let narrowed = app(routes()).middleware((Renews::default(), Narrows { adds, apart })).router();
+            for uri in ["/by-hand", "/bare", "/typed"] {
+                held_apart(&narrowed, uri, BY_COOKIE, &format!("adds {adds:?}, apart {apart}")).await;
+            }
+        }
+    }
+    // With a `no-store` it has no tag, and is sent whole to one that names everyone's.
+    for adds in [" no-store", " NO-STORE, private", " no-store, must-understand", " no-store=1"] {
+        for apart in [false, true] {
+            let narrowed = app(routes()).middleware((Renews::default(), Narrows { adds, apart })).router();
+            for uri in ["/by-hand", "/bare", "/typed"] {
+                let everyone = ask(&narrowed, "GET", uri, &[]).await;
+                let own_answer = ask(&narrowed, "GET", uri, &[BY_COOKIE, ("if-none-match", everyone.tag())]).await;
+                let case = format!("{uri} adds {adds:?}, apart {apart}: {:?}", own_answer.said("cache-control"));
+                assert_eq!((own_answer.status, own_answer.said("etag")), (StatusCode::OK, None), "{case}");
+                let says = crate::cache::says(own_answer.said("cache-control").unwrap().as_bytes());
+                assert!(own_answer.renews() && says.private && says.no_store, "{case}");
+            }
+        }
+    }
 }
 
 /// Each caching header a CDN reads first makes the default one a shared cache may hold, and no
@@ -289,13 +351,17 @@ async fn an_answer_with_the_app_s_own_tag_sets_no_cookie_where_a_cache_joins_it(
             .route("/public", get(|headers: http::HeaderMap| own("public, max-age=60", headers)))
             .route("/private", get(|headers: http::HeaderMap| own("private, no-cache", headers)))
             .route("/never", get(|headers: http::HeaderMap| own("no-store", headers)))
+            .route("/narrowed", get(|headers: http::HeaderMap| own("public, max-age=60, private", headers)))
+            .route("/public-never", get(|headers: http::HeaderMap| own("public, no-store", headers)))
     };
     for default in [true, false] {
         let policy = Policy::new().any_host();
         let policy = if default { policy } else { policy.without_default_cache_control() };
         let router = App::new(Routes::from(routes())).policy(policy).middleware(Renews::default()).router();
         let (named, ranged) = (("if-none-match", "\"v7\""), ("range", "bytes=0-1"));
-        for (uri, keeps) in [("/public", false), ("/private", true), ("/never", true)] {
+        for (uri, keeps) in
+            [("/public", false), ("/private", true), ("/never", true), ("/narrowed", true), ("/public-never", true)]
+        {
             let whole = ask(&router, "GET", uri, &[BY_COOKIE]).await;
             assert!(whole.status == StatusCode::OK && whole.renews() && whole.tag() == "\"v7\"", "{uri}");
             for (method, line, status) in [
@@ -306,14 +372,18 @@ async fn an_answer_with_the_app_s_own_tag_sets_no_cookie_where_a_cache_joins_it(
             ] {
                 let got = ask(&router, method, uri, &[BY_COOKIE, line]).await;
                 assert_eq!((got.status, got.renews()), (status, keeps), "{method} {uri} {line:?}, default {default}");
-                assert!(got.said("cache-control").is_some_and(|says| says != "public, max-age=60"), "{method} {uri} {line:?}");
+                // Without the cookie it says what everyone's does, but for a part, which has bytes.
+                let as_everyones = !keeps && status != StatusCode::PARTIAL_CONTENT;
+                let says = got.said("cache-control").unwrap();
+                assert_eq!(says == "public, max-age=60", as_everyones, "{method} {uri} {line:?}: {says}");
+                assert!(as_everyones || crate::cache::says(says.as_bytes()).private, "{method} {uri} {line:?}: {says}");
             }
         }
     }
 }
 
 /// A static file is everyone's and has one tag: its whole answer may set a cookie, and an answer to
-/// a condition, for a range or to a `HEAD` sets none.
+/// a condition, for a range or to a `HEAD` sets none and says what everyone's says of caching.
 #[tokio::test]
 async fn a_static_file_sets_no_cookie_on_an_answer_a_cache_joins() {
     for dev in [false, true] {
@@ -326,6 +396,10 @@ async fn a_static_file_sets_no_cookie_on_an_answer_a_cache_joins() {
             for coding in [("accept-encoding", "gzip"), ("x-none", "1")] {
                 let whole = ask(&router, "GET", uri, &[BY_COOKIE, coding]).await;
                 assert!(whole.status == StatusCode::OK && whole.renews(), "{uri} {coding:?}");
+                assert_eq!(whole.said("cache-control"), Some("private, no-cache"), "{uri} {coding:?}");
+                let says = ask(&router, "GET", uri, &[coding]).await;
+                let says = says.said("cache-control");
+                assert!(says.is_some_and(|says| !says.contains("private")), "{uri} {coding:?}: {says:?}");
                 let tag = whole.tag().to_owned();
                 for (method, lines, status) in [
                     ("GET", vec![("if-none-match", &*tag)], StatusCode::NOT_MODIFIED),
@@ -336,6 +410,7 @@ async fn a_static_file_sets_no_cookie_on_an_answer_a_cache_joins() {
                     let lines: Vec<_> = lines.into_iter().chain([BY_COOKIE, coding]).collect();
                     let got = ask(&router, method, uri, &lines).await;
                     assert_eq!((got.status, got.said("set-cookie")), (status, None), "{method} {uri} {lines:?}, dev {dev}");
+                    assert_eq!(got.said("cache-control"), says, "{method} {uri} {lines:?}, dev {dev}");
                 }
                 let part = ask(&router, "GET", uri, &[BY_COOKIE, ("accept-encoding", "identity"), ("range", "bytes=0-1")]).await;
                 assert_eq!(part.said("set-cookie").is_none(), part.status == StatusCode::PARTIAL_CONTENT, "{uri}");
@@ -393,7 +468,8 @@ async fn joined_answers(router: &Router, uri: &str, keeps: bool, case: &str) {
     {
         let got = ask(router, method, uri, &[]).await;
         assert_eq!((got.status, got.renews()), (status, keeps), "{method} {uri}, {case}");
-        assert!(got.said("cache-control").is_some_and(|says| says.starts_with("private")), "{method} {uri}, {case}");
+        let says = got.said("cache-control");
+        assert_eq!(says.is_some_and(|says| says.starts_with("private")), keeps, "{method} {uri}, {case}: {says:?}");
     }
 }
 

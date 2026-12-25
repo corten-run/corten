@@ -782,8 +782,9 @@ fn shareable(headers: &HeaderMap, unsaid: bool) -> bool {
 #[inline(never)]
 fn bars_shared(line: &HeaderValue) -> bool {
     let line = line.as_bytes();
-    // As [`Cache`] writes a public one: told apart without reading its directives.
-    if line.starts_with(b"public, ") {
+    // As [`Cache`] writes a public one: told apart without reading its directives where no `p` or
+    // `n` follows, so neither does a `private` or a `no-store`, which [`settle`] trusts as written.
+    if line.strip_prefix(b"public, ").is_some_and(|rest| !rest.iter().any(|b| matches!(b | 0x20, b'p' | b'n'))) {
         return false;
     }
     let plain = match line.iter().position(|&b| b == b'"' || !(b == b'\t' || (b' '..=b'~').contains(&b))) {
@@ -807,12 +808,21 @@ pub(crate) fn joins_shared(res: &Response, whole: bool, unsaid: bool) -> bool {
         && shareable(res.headers(), unsaid)
 }
 
-/// Takes the cookies off an answer [`joins_shared`] found. A cache adds the header lines of such
-/// an answer to the one it holds, and that one goes to everyone. An answer with a tag [`tag`] made
-/// keeps them: that tag names no answer a shared cache may hold ([`Form`]).
+/// Takes the cookies off an answer [`joins_shared`] found, and says whether it is still one
+/// visitor's. A cache adds the header lines of such an answer to the one it holds, and that one
+/// goes to everyone: taken off before the answer is settled, a `304` or a `200` keeps the
+/// `Cache-Control` everyone's has. Any other stays the visitor's ([`Personal`]): a part has bytes
+/// the app set a cookie beside, and an app that relays a failure draws its error page in its place.
+/// An answer with a tag [`tag`] made keeps its cookies: that tag names no answer a shared cache may
+/// hold ([`Form`]).
 #[cold]
-pub(crate) fn drop_joined_cookies(res: &mut Response) {
+pub(crate) fn drop_joined_cookies(res: &mut Response) -> bool {
     res.headers_mut().remove(header::SET_COOKIE);
+    let personal = !matches!(res.status(), StatusCode::OK | StatusCode::NOT_MODIFIED);
+    if personal {
+        res.extensions_mut().insert(Personal);
+    }
+    personal
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the

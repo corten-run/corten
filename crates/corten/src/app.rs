@@ -6304,6 +6304,11 @@ impl<S: Steps> Layer<S> {
         if !ready {
             let whole = asset.is_none() && page.target.method != http::Method::HEAD;
             joined = cache::joins_shared(&res, whole, !self.policy.cache_default());
+            // One the tag stage leaves as it is: only a `200` without a tag may get one there.
+            if joined && (has.is_none() || res.status() != http::StatusCode::OK || res.headers().contains_key(header::ETAG)) {
+                cache::drop_joined_cookies(&mut res);
+                joined = false;
+            }
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -6324,10 +6329,9 @@ impl<S: Steps> Layer<S> {
                 {
                     given = None;
                 }
-                let own_tag = joined && res.headers().contains_key(header::ETAG);
                 res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
-                // One of Corten's names no answer everyone is given.
-                joined = joined && (own_tag || !res.headers().contains_key(header::ETAG));
+                // Corten's tag for it names no answer everyone is given.
+                joined = joined && !res.headers().contains_key(header::ETAG);
             }
         }
         if joined {

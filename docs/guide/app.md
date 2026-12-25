@@ -3263,11 +3263,19 @@ everyone has one tag, whoever asks.
 An answer without a tag of Corten's cannot be told apart that way: one with an `ETag` of the app's
 own, a static file, a relayed or `unstaged` answer, an API's. A `304`, a `206` and the answer to a
 `HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie and says,
-apart from that cookie, that a shared cache may hold it, it goes out `private` and without the
-cookie. The cookie goes with the visitor's other answers, a whole one at the same URL included. An
-answer that says `private` or `no-store` itself (or nothing, on a route with stages) keeps it. An
-app that makes its own tag gives an answer for one visitor another tag than everyone's: Corten does
-not change it, and the other headers of its `304` are the app's to choose.
+apart from that cookie, that a shared cache may hold it, it goes out without the cookie. A `304` or
+a `200` then has the `Cache-Control` everyone's has; any other status, an app's own `206` with its
+bytes included, goes out `private`. The cookie goes with the visitor's other answers, a whole one at
+the same URL included. An answer that says `private` or `no-store` itself keeps it, and so does one
+that says nothing where the default is `private, no-cache`: not on an `unstaged` route or under
+`without_default_cache_control`. An app that makes its own tag gives an answer for one visitor
+another tag than everyone's, since Corten does not change it. Its own `304` repeats the `Cache-Control`, `Vary`, `ETag`, `Expires` and
+`Content-Location` its `200` would have had
+([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)): Corten takes
+a `304` that leaves out a `public` for one that says nothing, so it goes out `private` with its cookie.
+
+A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
+or a `Cache-Control` it adds to an answer everyone shares.
 
 The tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
 and the body. A `GET` that does not explicitly accept a non-identity coding and sends no

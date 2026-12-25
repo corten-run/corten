@@ -16845,9 +16845,14 @@ rules something out.
     Corten cannot do that for a tag it did not make: an app's own, a static file's, a relayed
     answer's. There, and where an answer has no tag, the three answers a cache joins to a copy it
     holds (a `304`, a `206`, the answer to a `HEAD`) lose their cookies when the answer, apart from
-    them, is one a shared cache may hold. A whole answer to a `GET` keeps them, and so does one that
-    is private for everyone. For a static file asked for with a condition the final status is not
-    known yet, so the rule holds for each such answer.
+    them, is one a shared cache may hold. A `304` or a `200` then says of caching what everyone's
+    says, so the copy a cache holds stays one it may give to everyone; an app's own `206` goes out
+    `private`, since its bytes may be the visitor's. A whole answer to a `GET` keeps its cookies,
+    and so does one that is private for everyone. For a static file asked for with a condition the
+    final status is not known yet, so the rule holds for each such answer. An app's own `304` that
+    says nothing of caching is taken as private, by the default: most apps say nothing on their
+    `200` either, and one whose `200` is `public` has to repeat it
+    ([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)).
 
     The price is one whole answer where a browser's copy changes sides: the first `Public` page after
     signing in or out. A cache in front that holds a `Public` page gets whole answers for the
@@ -16860,18 +16865,19 @@ rules something out.
     which the app compares itself.
 
     Stands on: platform (RFC 9111 sections 3.4, 4.3.4 and 4.3.5, on what a cache joins to a stored
-    answer); reasoned (every answer with a cookie is settled `private`, so the settled headers tell
-    the two apart); measured (`bench/request-cost`, instructions a request: 8 more of 11,818 for a
-    short API answer, 33 of 205,721 for a compressed page with the default headers, 280 of 70,286
-    for its `304`, and 41 to 90 of 19,232 to 29,728 for a kept page, with a copy of the kit whose
-    `Public` page the app keeps); bet (few apps count on a cookie of a `304` for a public answer
-    they tag themselves).
+    answer; RFC 9110 section 15.4.5, on what a `304` repeats); reasoned (every answer that keeps a
+    cookie is settled `private`, so the settled headers tell the two apart); measured
+    (`bench/request-cost`, instructions a request: 7 more of 11,818 for a short API answer, 67 of 205,721 for a compressed
+    page with the default headers, 280 of 70,286 for its `304`, and 40 to 169 of 19,232 to 29,728
+    for a kept page, with a copy of the kit whose `Public` page the app keeps); bet (few
+    apps count on a cookie of a `304` for a public answer they tag themselves).
 
     Revisit when: Corten tags static files or API answers through the same step; an app needs the
     cookie on a `304` with its own tag; or a cache standard lets a `304` name what a cache may add.
 
-    Last checked: 2026-12-24, on `7b9cb39905` with this change, by
+    Last checked: 2026-12-25, on `7b9cb39905` with this change, by
     `crates/corten/src/tests/shared_copies.rs`.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
