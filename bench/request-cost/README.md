@@ -1300,12 +1300,12 @@ turnover instructions and the remaining turnover allocations use the other.
    A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
    after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
-   past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
+   past `STOP_AT`, 45 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent
    its budget before completing allocation rows ([#2848 Request Cost can spend its 36-minute budget before counting every allocation row](https://github.com/corten-run/corten/issues/2848)).
    Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
-   the sample, and a stopped run can take 10 more seconds to end. The 42-minute job limit
+   the sample, and a stopped run can take 10 more seconds to end. The 51-minute job limit
    leaves time to seal and upload the part, not a guarantee.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
