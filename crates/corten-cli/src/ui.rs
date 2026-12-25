@@ -3291,8 +3291,9 @@ mod tests {
 
     /// The theme's text on its backgrounds meets WCAG AA in both themes, as the guide says: each
     /// `-foreground` on its color (4.5:1), a tone's text on a card (an alert's), the muted text on
-    /// the page and a card, the chosen tab's text on its raised surface, and a field's border on the
-    /// page (3:1, a control's boundary).
+    /// the page and a card, the page's text on a card (a bordered control has no fill of its own),
+    /// the chosen tab's text on its raised surface, and a field's border and a checked control's color
+    /// on the page and a card (3:1, a control's parts).
     #[test]
     fn the_themes_text_meets_wcag_aa() {
         let tokens = |path: &str| INIT.iter().find(|(p, _)| *p == path).unwrap().1;
@@ -3340,7 +3341,12 @@ mod tests {
             }
             pairs.push(("muted-foreground".into(), "background".into(), 4.5));
             pairs.push(("muted-foreground".into(), "card".into(), 4.5));
+            pairs.push(("foreground".into(), "card".into(), 4.5));
             pairs.push(("input".into(), "background".into(), 3.0));
+            pairs.push(("input".into(), "card".into(), 3.0));
+            // A chosen radio's dot and a checked box, on the page and a card.
+            pairs.push(("primary".into(), "background".into(), 3.0));
+            pairs.push(("primary".into(), "card".into(), 3.0));
             // The chosen tab's or segmented choice's text, on its raised surface.
             pairs.push(("tab-selected-color".into(), "background".into(), 4.5));
             assert!(pairs.len() > 12, "{file}: {pairs:?}");

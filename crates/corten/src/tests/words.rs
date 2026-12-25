@@ -171,7 +171,10 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     let (status, headers, body) = words_call(&router, "GET", "/api/own", &from).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
     assert!(!headers.contains_key("access-control-allow-origin"), "{headers:?}");
+    let varies = |headers: &http::HeaderMap| headers.get_all("vary").iter().any(|v| v.to_str().unwrap().contains("origin"));
+    assert!(!varies(&headers), "its answer is the same for every origin: {headers:?}");
     let (_, headers, _) = words_call(&router, "GET", "/api/near", &from).await;
+    assert!(varies(&headers), "{headers:?}");
     assert_eq!(headers["access-control-allow-origin"], "https://near.example", "the route beside it keeps the API's origins");
     let preflight = [("origin", "https://near.example"), ("access-control-request-method", "GET")];
     let (status, headers, _) = words_call(&router, "OPTIONS", "/api/own", &preflight).await;
@@ -196,6 +199,31 @@ async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_
     // A panic is still the floor's 500.
     let (status, _, _) = words_call(&router, "GET", "/boom-plain", &html).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A write the runtime sends has its page filled late where the layout has a read. A route without
+/// the error page answers reads only, and the refusal of such a write goes out as made too (a
+/// `501`: no route of this app takes a `POST`).
+#[tokio::test]
+async fn a_write_to_a_route_without_the_error_page_is_refused_as_made_in_a_layout_with_reads() {
+    struct Three;
+
+    impl crate::LayoutRead for Three {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    let router = App::new(words_pages::router()).error_page(test_error_page, ()).layout_read(Three).router();
+    let whole = [("accept", "text/html"), ("corten", "action"), ("prefer", "corten-draws=whole")];
+    let (status, _, body) = words_call(&router, "POST", "/gone-plain", &whole).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
 }
 
 #[cfg(feature = "json")]
@@ -256,6 +284,29 @@ fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
 fn a_word_named_by_hand_outside_its_scope_does_not_start() {
     let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
     let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
+}
+
+/// A bit that is no word's is refused where the route is made.
+#[test]
+#[should_panic(expected = "names a stage that has no word")]
+fn a_word_that_does_not_exist_is_refused() {
+    let _: crate::Methods = crate::Methods::reads(get(|| async { "ok" })).__without(1 << 7);
+}
+
+/// A startup refusal quotes a route's words as its author wrote them.
+#[test]
+fn a_routes_words_are_written_as_the_route_says_them() {
+    use crate::stage::Words;
+    for (word, name) in [
+        (Words::DEADLINE, "deadline"),
+        (Words::ERROR_PAGES, "error_pages"),
+        (Words::COMPRESSION, "compression"),
+        (Words::ALLOWED_ORIGINS, "allowed_origins"),
+    ] {
+        assert_eq!(Words::of(word).written(), format!("without({name})"));
+    }
+    let all = Words::DEADLINE | Words::ERROR_PAGES | Words::COMPRESSION | Words::ALLOWED_ORIGINS;
+    assert_eq!(Words::of(all).written(), "without(deadline, error_pages, compression, allowed_origins)");
 }
 
 #[crate::routes(area = WordsShop)]

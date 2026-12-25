@@ -1434,4 +1434,17 @@ mod tests {
         }
         assert_eq!(decoded(b"1\r\na\r\n1\r\nb\r\n1;x\r\nc\r\n1\r\nd\r\n1\r\ne\r\n0\r\n\r\n", &[], true).3, [2, 1, 1, 1]);
     }
+
+    /// A body that failed says so once, and is over for a reader that goes on asking.
+    #[test]
+    fn a_body_that_failed_says_so_once() {
+        use http_body::Body as _;
+        let feed = Feed::new(Decoder::Length(5), false, false);
+        let (mut coming, _) = feed.coming();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut coming).poll_frame(&mut cx).is_pending());
+        feed.fail(Broken::Reading, None);
+        assert!(matches!(Pin::new(&mut coming).poll_frame(&mut cx), Poll::Ready(Some(Err(Broken::Reading)))));
+        assert!(matches!(Pin::new(&mut coming).poll_frame(&mut cx), Poll::Ready(None)));
+    }
 }
