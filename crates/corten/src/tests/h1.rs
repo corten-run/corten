@@ -8633,7 +8633,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
 async fn a_marked_stream_delivers_produced_bytes_after_fin() {
     use futures_util::{stream, StreamExt};
 
-    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX).await;
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
     client.write_all(GET.as_bytes()).await.unwrap();
     let event = Bytes::from(vec![b'x'; 32 * 1024]);
     let service = Does({
