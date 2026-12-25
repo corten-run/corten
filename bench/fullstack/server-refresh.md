@@ -5,6 +5,29 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Weekly refresh, 2026-12-29
+
+This batch takes only versions that cleared the repository's 72-hour waiting
+period. Earlier results keep their measured inputs. These are future build inputs
+only and make no performance claim.
+
+- ntex moves from 4.12.4 to 4.13.4 (2026-12-21T18:51:56Z) and its exact Tokio pin
+  from 1.54.1 to 1.55.0 (2026-12-20T19:49:08Z). ntex 4.13 no longer brings in
+  `sonic-rs`, so that crate and the ones only it used leave the lock.
+- The ntex and proa locks take what Cargo 1.101.0's three-day resolver allows,
+  among them ntex-h2 4.10.0, fearless_simd 1.4.0 and Tokio 1.55.0.
+- Astro moves from 7.5.2 to 7.5.3 (2026-12-21T21:27Z) and `@astrojs/node` from
+  11.2.1 to 11.2.2 (2026-12-21T21:26Z).
+- FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
+- ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
+  parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
+
+### Held
+
+- `npm audit` still lists css-what and domutils under Astro. They come with svgo
+  4.1.0, the newest release, whose own ranges keep the fixed versions out. The app
+  has no SVG for it to optimize.
+
 ## Laravel and Phoenix security refresh, 2026-12-25
 
 `composer audit --locked` reported 44 advisories for the Live Laravel lock and 33 for the
