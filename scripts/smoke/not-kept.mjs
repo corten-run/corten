@@ -22,13 +22,166 @@ const SAID = "1,234.56";
  */
 export async function notKept(browser, signsIn) {
   const type = browser.browserType();
+  await drawnBefore(browser, "made again from the HTTP cache");
+  await notHeldBack(browser);
   if (type.name() === "webkit" || !signsIn) return skip("an answer nothing may keep is not shown again", "Playwright's WebKit keeps no document");
   const keeping = steady(await type.launch(
     type.name() === "chromium"
       ? { channel: "chromium", ignoreDefaultArgs: ["--disable-back-forward-cache"] }
       : { firefoxUserPrefs: { "browser.sessionhistory.max_total_viewers": 4, "fission.bfcacheInParent": true } },
   ));
-  await withCleanup(() => cases(keeping, type.name() === "chromium"), () => keeping.close());
+  await withCleanup(async () => {
+    await cases(keeping, type.name() === "chromium");
+    // The driver cannot read a document Firefox kept: `cases` reads those.
+    if (type.name() === "chromium") await drawnBefore(keeping, "kept by the browser");
+  }, () => keeping.close());
+}
+
+/**
+ * How many times the server was asked for the page at `path` (`count` in the smoke's routes). By the
+ * driver's own request: a route on the page's would turn the browser's HTTP cache off.
+ * @param {import("@playwright/test").BrowserContext} context @param {string} path
+ */
+const askedFor = async (context, path) => Number(await (await context.request.get(`${base}/smoke/asked?of=${encodeURIComponent(path)}`)).text());
+
+/**
+ * Once a write in the tab changed a cookie, or may have, Back asks the server for a page drawn before
+ * it, whether the browser kept its document or makes it again from its HTTP cache, and in whichever
+ * document the write was sent. A page with no such write since it was drawn is shown as it was left.
+ * Each case reads what the page shows and whether the server was asked. The HTTP cache is on, as no
+ * request is routed; that a link alone has Back ask for nothing is the check that it is.
+ * @param {import("@playwright/test").Browser} browser the smoke's own, which keeps no document, or one that does
+ * @param {string} how
+ */
+async function drawnBefore(browser, how) {
+  const other = "/smoke/kept";
+  /**
+   * A tab at `path` as `ann`, left by `leave` with a draft typed, and Back.
+   * @param {string} what @param {string} path
+   * @param {(tab: { page: import("@playwright/test").Page, press: (action: string) => Promise<unknown>, link: (to: string, reload?: boolean) => Promise<void> }) => Promise<unknown>} leave
+   * @param {{ asks: boolean, signedOut?: boolean, stores?: boolean, from?: string, itself?: boolean, place?: string }} then `from`: the page the
+   *   tab starts at, `leave` going to `path` itself; `itself`: the browser may ask as it makes the document again; `place`: the address's `#id`
+   */
+  const back = (what, path, leave, { asks, signedOut = asks, stores = true, from = path, itself = false, place = "" }) => withContext(browser, `drawn before a write (${how}): ${what}`, async (context) => {
+    await driverStep(`${what}: set the guest`, context.addCookies([{ name: "guest", value: "ann", url: base }]));
+    if (!stores) await context.addInitScript(() => Object.defineProperty(window, "sessionStorage", { get: () => { throw new DOMException("refused", "SecurityError"); } }));
+    const page = await openPage(context, what);
+    await page.goto(`${base}${from}${place}`);
+    const typed = from === path && (await page.$("textarea")) !== null;
+    if (typed) await page.fill("textarea", "a draft");
+    await leave({
+      page,
+      /** Sends the page's first patch form to `action`, whose answer is drawn or leads elsewhere. */
+      press: async (action) => {
+        const answered = page.waitForResponse((r) => new URL(r.url()).pathname === action.split("?")[0], { timeout: 8000 });
+        await page.evaluate((action) => {
+          const form = /** @type {HTMLFormElement} */ (document.querySelector("main form[data-patch]"));
+          form.action = action;
+          // What a patch of the guest pages' takes the place of, in a page that has none.
+          if (!document.querySelector("#guest-said")) form.after(Object.assign(document.createElement("p"), { id: "guest-said" }));
+          form.requestSubmit();
+        }, action);
+        await answered;
+        await page.waitForTimeout(300);
+      },
+      /** Follows a link to a page in another layout, which opens in a document of its own; `reload` by the browser's own navigation. */
+      link: async (to, reload) => {
+        await page.evaluate(([to, reload]) => {
+          const link = /** @type {HTMLAnchorElement} */ (document.querySelector("main a"));
+          link.href = to;
+          link.toggleAttribute("data-reload", reload);
+        }, /** @type {const} */ ([to, !!reload]));
+        if (new URL(page.url()).pathname === path) await page.evaluate(() => void ((/** @type {any} */ (window)).left = true));
+        await page.click("main a");
+        await page.waitForURL(`**${to}`, { timeout: 8000 });
+        await page.waitForTimeout(300);
+      },
+    });
+    // WebKit takes no cookie change from an answer over http (each is `Secure`): made for it here.
+    if (signedOut) await driverStep(`${what}: sign out`, context.clearCookies({ name: "guest" }));
+    const before = await askedFor(context, path);
+    await page.evaluate(() => void setTimeout(() => window.history.back()));
+    // Past the time a second document would take, if this one were asked for again and again.
+    const shown = () => page.waitForFunction((path) => location.pathname === path && document.readyState === "complete" && document.querySelector("main") && !document.querySelector("[aria-busy]"), path, { timeout: 8000 }).catch(() => {});
+    await shown();
+    await page.waitForTimeout(700);
+    await shown();
+    const [who, draft, anew] = await page.evaluate(() => [
+      document.querySelector("header")?.textContent?.replace(/\s+/g, " ").trim() ?? "",
+      document.querySelector("textarea")?.value ?? "",
+      // Neither the document that was left nor one the browser made again for Back.
+      !(/** @type {any} */ (window).left) && /** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType("navigation")[0]).type !== "back_forward",
+    ]);
+    const asked = (await askedFor(context, path)) - before;
+    check(`Back, to a page ${how}, ${asks ? "asks the server once" : "shows it as it was left"}: ${what}`,
+      page.url() === `${base}${path}${place}` && (asks ? asked === 1 && who.includes("ann") === (!signedOut && typed) && draft === "" : (asked === 0 || itself) && !anew && draft === "a draft"),
+      `asked ${asked}, shows "${who}", typed "${draft}"${anew ? ", in another document" : ""}, at ${page.url()}`);
+  });
+  const out = "/smoke/guest/write/out-in-place";
+  for (const [layout, path] of [["a layout that streams", "/smoke/guest"], ["a layout that streams nothing", "/smoke/guest/in/who-still"]]) {
+    await back(`${layout}, a sign-out by a patch, then a link`, path, async ({ press, link }) => (await press(out), link(other)), { asks: true });
+    await back(`${layout}, a sign-out by a redirect to another layout`, path, async ({ page, press }) => {
+      await page.evaluate(() => void ((/** @type {any} */ (window)).left = true));
+      await press("/smoke/guest/write/out?around=none-live");
+      await page.waitForFunction(() => location.pathname.endsWith("/none-live") && !(/** @type {any} */ (window).left) && document.readyState === "complete", null, { timeout: 8000 });
+    }, { asks: true });
+    await back(`${layout}, a link, then a sign-out there`, path, async ({ press, link }) => (await link(other), press(out)), { asks: true });
+    await back(`${layout}, a link the browser follows itself, then a sign-out there`, path, async ({ press, link }) => (await link(other, true), press(out)), { asks: true });
+    await back(`${layout}, a sign-out by a patch, then a link the browser follows itself`, path, async ({ press, link }) => (await press(out), link(other, true)), { asks: true });
+    await back(`${layout}, a sign-out answered with its own page, then a link`, path, async ({ press, link }) => (await press("/smoke/guest/write/out-with-page"), link(other)), { asks: true });
+    await back(`${layout}, a link alone`, path, ({ link }) => link(other), { asks: false });
+    await back(`${layout}, a link from a page loaded after the write`, path, async ({ page, press, link }) => {
+      await press("/smoke/guest/write/roll-in-place");
+      await link(path);
+      await page.fill("textarea", "a draft");
+      await link(other);
+      // WebKit asks, with any runtime, and puts back what was typed.
+    }, { asks: false, from: other, itself: browser.browserType().name() === "webkit" });
+  }
+  const path = "/smoke/guest/in/who-still";
+  await back("a write the user left before its answer came", path, async ({ page, link }) => {
+    const sent = page.waitForRequest((r) => r.url().endsWith("/write/slowly"));
+    await page.evaluate(() => {
+      const form = /** @type {HTMLFormElement} */ (document.querySelector("main form[data-patch]"));
+      form.action = "/smoke/kept/write/slowly";
+      form.requestSubmit();
+    });
+    await sent;
+    await link(other, true);
+  }, { asks: true, signedOut: false });
+  await back("a page at a place on it, a link, then a sign-out there", path, async ({ press, link }) => (await link(other), press(out)), { asks: true, place: "#guest-foot" });
+  await back("a link, then a sign-out there and a script that clears the tab's storage", path, async ({ page, press, link }) => {
+    await link(other);
+    await press(out);
+    await page.evaluate(() => sessionStorage.clear());
+  }, { asks: true });
+  await back("a page with the handlers runtime, a link, then a sign-out there", "/smoke/handlers", async ({ press, link }) => (await link(other), press(out)), { asks: true });
+  await back("a tab without session storage, a link alone", path, ({ link }) => link(other), { asks: true, signedOut: false, stores: false });
+}
+
+/**
+ * A page that reads itself again goes on doing so once a link the runtime left to the browser turned
+ * out to lead to no page: a download, or an answer with nothing (204).
+ * @param {import("@playwright/test").Browser} browser
+ */
+async function notHeldBack(browser) {
+  const path = "/smoke/guest/in/none-again";
+  for (const [what, to] of [["a download", "/smoke/file"], ["an answer with nothing", "/smoke/nothing"]]) {
+    await withContext(browser, `not held back: ${what}`, async (context) => {
+      const page = await openPage(context, what);
+      await page.goto(`${base}${path}`);
+      await page.evaluate((to) => void (/** @type {HTMLAnchorElement} */ (document.querySelector("main a")).href = to), to);
+      // The runtime's fetch, then the browser's own.
+      let answers = 0;
+      page.on("response", (r) => void (new URL(r.url()).pathname === to && answers++));
+      await page.click("main a");
+      await page.waitForTimeout(1000);
+      const before = await askedFor(context, path);
+      await page.waitForTimeout(4000);
+      const reads = (await askedFor(context, path)) - before;
+      check(`a page that reads itself again goes on after a link to ${what}`, reads >= 2 && page.url() === `${base}${path}`, `${reads} reads in 4 s at ${page.url()}, after ${answers} answers to the link`);
+    });
+  }
 }
 
 /** @param {import("@playwright/test").Browser} browser @param {boolean} chromium */
@@ -236,10 +389,11 @@ async function cases(browser, chromium) {
   });
 
   // To a page of another layout, which the browser opens in a document of its own.
-  for (const [what, path, signsOut] of /** @type {const} */ ([
-    ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true],
-    ["a sign-out where the layout streams nothing", "/smoke/kept", true],
-    ["a link", "/smoke/kept", false],
+  for (const [what, path, signsOut, there] of /** @type {const} */ ([
+    ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true, false],
+    ["a sign-out where the layout streams nothing", "/smoke/kept", true, false],
+    ["a link", "/smoke/kept", false, false],
+    ["a link, with a sign-out there,", "/smoke/kept", true, true],
   ])) {
     await tab(`not kept: ${what} to a page in another layout`, path, async (tab) => {
       await tab.page.evaluate(() => {
@@ -247,14 +401,26 @@ async function cases(browser, chromium) {
         /** @type {HTMLAnchorElement} */ (document.querySelector("#to-kept")).href = "/smoke/guest/everyone";
       });
       await tab.page.fill("textarea", "a draft");
-      const from = await tab.leaveAndBack(signsOut ? 'main button:text-is("in-main")' : "#to-kept");
+      let before = 0;
+      const from = await tab.leaveAndBack(signsOut && !there ? 'main button:text-is("in-main")' : "#to-kept", async () => {
+        if (there) {
+          const answered = tab.page.waitForResponse("**/smoke/guest/write/out-in-place");
+          await tab.press("out-in-place");
+          await answered;
+          await tab.page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Signed out in place", null, { timeout: 8000 });
+        }
+        before = await askedFor(tab.context, "/smoke/kept");
+      });
+      await tab.shown(from, signsOut || !chromium ? "loaded" : "kept");
+      await tab.log.waitForTimeout(300);
       const since = await tab.shown(from, signsOut || !chromium ? "loaded" : "kept");
+      const asked = (await askedFor(tab.context, "/smoke/kept")) - before;
       const last = since.at(-1);
-      const loaded = since.some((one) => one.event === "new" && one.path === "/smoke/kept");
-      // Firefox loads both again, and puts what was typed back itself.
-      const left = since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
+      // A page that sent the write was emptied as it was left. One that did not learns of the write as
+      // it is shown again, so of that one what counts is what stays.
+      const left = !there && since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
       check(`Back after ${what} to a page in another layout ${signsOut ? "asks the server for the page left" : "shows the page as it was left"}`,
-        last?.path === "/smoke/kept" && (signsOut ? loaded && !left : (kept(since) || !chromium) && last.draft === "a draft"), events(since));
+        last?.path === "/smoke/kept" && (signsOut ? asked === 1 && !left && !last.draft : asked === 0 && (kept(since) || !chromium) && last.draft === "a draft"), `asked ${asked}; ${events(since)}`);
     });
   }
 
@@ -278,10 +444,17 @@ async function cases(browser, chromium) {
       } else await drawn(() => tab.press(press));
       await tab.page.evaluate(() => void (/** @type {HTMLAnchorElement} */ (document.querySelector('main a[href="/smoke/guest"]')).href = "/smoke/kept"));
       await tab.page.fill("textarea", "a draft");
-      const since = await tab.shown(await tab.leaveAndBack('main a[href="/smoke/kept"]'), asks || !chromium ? "loaded" : "kept");
+      let before = 0;
+      const from = await tab.leaveAndBack('main a[href="/smoke/kept"]', async () => void (before = await askedFor(tab.context, around)));
+      await tab.shown(from, asks || !chromium ? "loaded" : "kept");
+      await tab.log.waitForTimeout(300);
+      const since = await tab.shown(from, asks || !chromium ? "loaded" : "kept");
+      const asked = (await askedFor(tab.context, around)) - before;
       const left = since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
+      // A document Firefox did not keep it asks for itself, before the runtime does: the last answer
+      // to that address, which its cache holds, was one to the runtime.
       check(`Back to a page drawn after ${what}, from a page in another layout, ${asks ? "asks the server for it" : "shows it as it was left"}`,
-        since.at(-1)?.path === around && (asks ? !left && since.some((one) => one.event === "new") : !chromium || (kept(since) && since.at(-1)?.draft === "a draft")), events(since));
+        since.at(-1)?.path === around && (asks ? (asked === 1 || (asked === 2 && !chromium)) && !left && !since.at(-1)?.draft : !chromium || (asked === 0 && kept(since) && since.at(-1)?.draft === "a draft")), `asked ${asked}; ${events(since)}`);
     });
   }
 

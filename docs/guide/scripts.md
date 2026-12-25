@@ -959,7 +959,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (12,523 bytes, 5,229 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (13,621 bytes, 5,642 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -995,7 +995,8 @@ has.
 
 Reloading such a page loads it with the handlers runtime. Back and forward from there load the page
 they go to in full; entries the page makes itself with `history.pushState` are left to its own
-script, as before.
+script, as before. Once a write in the tab changed a cookie, or may have, Back asks the server for
+such a page drawn before it, as for any other ([The document](views.md#the-document)).
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 

@@ -504,9 +504,15 @@ did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in
 and removes as it reads it is not shown, since the page was read once before it.
 
 A page in another layout, or with another key, opens in a document of its own. After a link, Back
-shows the page left as it was. After a form that changed a cookie, or may have, Back asks the server
-for it, whether or not its layout has a stream, and what was typed there is gone. That ends once a
-later page is drawn with its own layout, as the page a redirect leads to is.
+shows the page left as it was. Once a `data-patch` form in the tab changed a cookie, or may have (its
+answer did not come, or came by a redirect `fetch` follows), Back and forward ask the server for each
+page drawn before it, whichever page sent the form and whether the browser kept the page or makes it
+again from its cache, and what was typed there is gone. A page drawn since, with its layout, comes
+back as it was left; a patch, or a page drawn into `<main>` alone, leaves the layout from before. A
+page made again from the cache can be on the screen for a frame or two before the runtime starts. The
+runtime keeps count in the tab's session storage, and where the browser refuses that (a sandboxed
+frame) each such Back asks. A form the browser sends itself, a write in another tab, and one a script
+sends with its own `fetch` do not count.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So

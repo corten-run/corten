@@ -1123,12 +1123,11 @@ rules something out.
    which would put back the scroll of the page left and, in Firefox, what was typed in it (measured
    in three engines); any other full load of the page at the address is a reload, which keeps the
    visitor's place, and one of a page at another address is the browser's own navigation, before the
-   address changes ([Choice 15](#choice-corten-answer-headers)); the page left by that one is
-   taken off its document as it is left and read again if the browser shows it again, as one that
-   holds a `NoStore` answer is ([Choice 91](#choice-no-page-snapshot)), after a write that changed a
-   cookie, or may have, since the layout on screen was asked for, in any layout, streaming or not: a
-   patch, or a page drawn into `<main>`, leaves what the layout drew for the last visitor. While it is
-   on its way no page reads itself again, since WebKit drops the load for that navigation. The wait
+   address changes ([Choice 15](#choice-corten-answer-headers)). Back and forward ask the server for a
+   page drawn before such a write, in any layout, streaming or not
+   ([Choice 91](#choice-no-page-snapshot)). While the page opened anew is on its way no page reads
+   itself again, since WebKit drops the load for that navigation; a page that leaves by the browser's
+   own navigation goes on reading itself, since a download or a `204` may be all that comes. The wait
    ends when the browser says the load was given up or another navigation takes its place (an address
    a script changes does not), and after 5 minutes at the latest. After 30 seconds it ends for a load
    nothing may say was given up: a plain reload, any load without the Navigation API, and one an
@@ -16265,17 +16264,47 @@ rules something out.
     `<main>`, which nothing after it is sure to replace. It costs a visitor who comes back to such a
     page one read of it, their place on it, and what they typed there, as Firefox costs them for one
     loaded in full.
-    Not built: emptying it as it is shown again (Firefox showed the old page for a frame in one of
-    five returns measured on a screen), keeping the document out of the browser's cache (no way to
+    Not built: emptying it only as it is shown again (Firefox showed the old page for a frame in one
+    of five returns measured on a screen), keeping the document out of the browser's cache (no way to
     do so works in each engine, and it would cost the ordinary pages drawn into it), and loading
     such a page in full (it reads the page twice, and does not cover a patch). What a script draws
     from its own `fetch` or a stream is not counted, as the browser does not count it either.
+
+    A write that changed a cookie, or may have ([Choice 15](#choice-corten-answer-headers)), makes
+    every page the tab drew before it one the server is asked for again, for the visitor may be
+    another. The browser would show those in two ways: the document it kept, or, where it kept none, a
+    new one made from the answer it still has (its HTTP cache), which Back takes without asking
+    whatever the answer's `no-cache` says. So the tab's session storage holds how
+    many such writes there were and the addresses of the pages drawn since the last, layout included.
+    A document knows the count its layout was drawn under and compares it as it is shown again; one
+    made again looks for its address, since that is what the browser keeps an answer by.
+    Where they differ the page is taken off the document and opened anew in its entry's place
+    ([Choice 20](#choice-layout-reads)), as a reload would put back in Firefox what was typed. The
+    page opened is a navigation of its own, not one made again, so it asks once. What is not known
+    counts as drawn before: an address past the last 100, a tab whose storage a script cleared, and
+    any page where the browser refuses the storage. A page with the handlers runtime does the same. A
+    tab with no such write stores nothing, and its pages come back as they were left. Its two limits:
+    a document that did not send the write learns of it only as it is shown again, so a kept one can
+    be on the screen for a frame in Firefox, and one made again is drawn before a module script runs:
+    a small page was there for one or two frames in Firefox (5 to 19 ms) and one in WebKit (3 and 4
+    ms), and none in Chromium, with the runtime in the browser's cache; without it, for as long as
+    the runtime takes to come. It costs the whole runtime 867 bytes and the handlers runtime 1,098
+    before compression.
+    Not built: a mark in the document alone, which a document made again does not have, and which
+    leaves out a page left before the document that sent the write; `Vary: cookie` on each page
+    (Chromium and Firefox then ask on every Back to a document they did not keep, with no cookie
+    changed, and WebKit on none, measured); `no-store` on each page, or `Clear-Site-Data`, which cost
+    every Back or every asset; and an inline script in each page's head that hides one made again
+    before it is drawn, which every page and its CSP would carry for those frames.
 
     Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
     a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
     and under card-market's service worker with the same reads; the writes and the tap at the
     commits below, the write, the `204` write and the write before a full load once per engine by
-    the smoke, and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
+    the smoke, and the tap three times per engine; Back to a document made again, in the three
+    engines, with the server's requests counted, also in WebKit's ephemeral contexts, where the
+    runtime's own reads carry no tag; its frames in five returns in Firefox, two in WebKit and two in
+    Chromium, against a debug build of the watchlist on one Linux machine); platform (`fetch` in its default mode follows RFC 9111 and
     RFC 5861 in Chromium and Firefox, under a service worker too, and in WebKit with no worker,
     which does not match `Vary: cookie` for a cookie a script or the test harness set; the Fetch
     standard's `no-cache` mode sends a conditional request and stores what it gets; RFC 9111
@@ -16292,7 +16321,10 @@ rules something out.
     speed in the order: the visitor who wrote pays one conditional request a page rather than see
     what they wrote missing).
 
-    Revisit when: an engine the repository's Playwright runs sends the runtime's `fetch` to the
+    Revisit when: a browser lets a page say that what it keeps of the pages before a write is not to
+    be shown (the count in session storage goes); the frame a page made again is on the screen is
+    shown to matter to an app (the script in its head is weighed again); an engine the repository's
+    Playwright runs sends the runtime's `fetch` to the
     server within a `Public` page's `max-age` in a profile on disk with no service worker, or
     does not after a write (the card-market smoke checks Back in each); an app measures a need to
     show a stale page and swap the server's fresh read in over it on the same visit; the
@@ -16303,7 +16335,9 @@ rules something out.
 
     Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the table against card-market at `6249a56f60`, the tap at `a0e252592b`, and the
-    write, the `204` write and the write before a full load at `389cfbc10d`.
+    write, the `204` write and the write before a full load at `389cfbc10d`; 2026-12-25, in
+    Chromium 161, Firefox 162 and WebKit revision 2413 (Playwright 1.66.1 on Linux), Back to a page
+    drawn before a write.
 
 92. <a id="choice-handshake-turns"></a>**Connections take turns at a listener's step before HTTP,
     so a burst of TLS handshakes does not hold up the requests of connections already

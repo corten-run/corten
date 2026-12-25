@@ -13,12 +13,15 @@
 //! a form that loads the whole one, and pages whose layout alone knows who is asking, by a layout
 //! read, or reads nothing of them, with that guest's own stream beside `<main>`, and answers nothing
 //! may keep, drawn into the document of a page the browser may.
-use std::sync::{LazyLock, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, OnceLock},
+};
 
 use corten::{
     Error, LayoutRead, LiveResponse, LiveSince, NavTo,
     feed::{Cursor, Feed, FeedResponse, Since},
-    http::request::Parts,
+    http::{StatusCode, request::Parts},
     prelude::*,
     script::{Ref, script},
     security::cookie::{self, SetCookie},
@@ -136,6 +139,20 @@ pub mod url {
     pub struct OutByHand<'a> {
         pub to: &'a str,
     }
+
+    /// How many times the server was asked for the page at `of`, for those that count it ([`count`]):
+    /// a page the browser takes from its own cache is not asked for.
+    #[route("/smoke/asked", get = asked)]
+    pub struct Asked<'a> {
+        pub of: &'a str,
+    }
+
+    /// Links that leave the page on screen: a download, and an answer with nothing (204).
+    #[route("/smoke/file", get = file)]
+    pub struct FileLink;
+
+    #[route("/smoke/nothing", get = nothing)]
+    pub struct NothingLink;
 
     /// A page whose write is sent on (`Req::resend_to`) to one that refuses it, with the app's error
     /// page, in the same layout and for the same viewer.
@@ -612,6 +629,7 @@ fn WithForm() -> impl Document {
 }
 
 async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
+    count(&req);
     if page.form.unwrap_or(false) {
         return req.page(WithForm {});
     }
@@ -1064,11 +1082,32 @@ fn GuestLayout<'a>(
     }
 }
 
+static ASKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+/// Counts an answer of the page `req` asks for ([`url::Asked`]).
+fn count(req: &Req) {
+    *ASKED.lock().unwrap().entry(req.path().to_string()).or_default() += 1;
+}
+
+async fn asked(Params(at): Params<url::Asked<'_>>) -> Json<u64> {
+    Json(ASKED.lock().unwrap().get(&at.of).copied().unwrap_or(0))
+}
+
+async fn file() -> corten::Media {
+    corten::Media::new("text/csv", "a,b\n").attachment("lines.csv")
+}
+
+async fn nothing() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
 async fn guest_page(req: Req) -> HtmlResult {
+    count(&req);
     req.page(GuestLayout { title: "Guest", said: req.notice(), around: None, again: None })
 }
 
 async fn around_page(req: Req, Params(at): Params<url::GuestIn<'_>>) -> HtmlResult {
+    count(&req);
     if at.around == "failing" {
         return Err(Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR));
     }
@@ -1083,6 +1122,7 @@ async fn everyone_page(req: Req) -> Public<HtmlResult> {
 }
 
 async fn again_page(req: Req) -> Public<HtmlResult> {
+    count(&req);
     let again = Some(ReadAgain { after: std::time::Duration::from_secs(1) });
     let page = GuestLayout { title: "Again", said: None, around: None, again };
     Public::new(std::time::Duration::from_secs(60), req.page(page))
@@ -1237,6 +1277,7 @@ fn KeptLayout(title: &str, head: impl Render, beside: &str, live: bool, children
 
 /// Each of these pages looks the guest up, or a link between them would load in full.
 async fn kept_page(req: Req, _guest: Option<Caller<Guest>>, Params(at): Params<url::KeptPage>) -> HtmlResult {
+    count(&req);
     req.page(html! {
         <KeptLayout title="A page" head={html! {}} beside="" live={at.live == Some(true)}><p id={StatementId}></p></KeptLayout>
     })
