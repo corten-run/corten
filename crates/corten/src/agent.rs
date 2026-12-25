@@ -510,14 +510,16 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// request itself went through:
 ///
 /// - A rate limit of each client's requests, whatever their route (the app's, or an area's around
-///   both the endpoint and the route), may skip counting a marked request where it counted that
-///   MCP request, so a tool call spends what its MCP request spent and no more. A limit of a route's or a method's requests never
-///   counted the MCP request, which went to the endpoint's path as a `POST`: it must count and
-///   limit the call, or an agent gets past it without end.
+///   both the endpoint and the route), may skip counting a marked request only where it counted
+///   that MCP request against the same client (a limit by caller may find another there, or none),
+///   so a tool call spends what its MCP request spent and no more. A limit of a route's or a
+///   method's requests never counted the MCP request, which went to the endpoint's path as a
+///   `POST`: it must count and limit the call, or an agent gets past it without end.
 /// - A concurrency limit should not take a second place for a marked request where the MCP
-///   request holds one of the same places: it holds it while its call is answered, and with no
-///   place left the call would wait for one until the request's deadline ends it. A limit of one
-///   route's places, which the MCP request holds none of, takes one for the call.
+///   request holds one of the same places until it is answered, as in the sample below (a permit
+///   kept in the request's extensions is released before the call): with no place left the call
+///   would wait for one until the request's deadline ends it. A limit of one route's places, which
+///   the MCP request holds none of, takes one for the call.
 /// - An authorization check must not take the mark as authorization. It says what the request
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
@@ -550,7 +552,7 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// impl Middleware for Limits {
 ///     async fn call(&self, req: Request, next: impl Next) -> Response {
 ///         if req.extensions().get::<ToolCall>().is_some() {
-///             // Counted, and holding its place, as the MCP request that asked for it.
+///             // Given to the app, so the MCP request was counted here and holds its place.
 ///             return next.run(req).await;
 ///         }
 ///         self.counted.fetch_add(1, Ordering::Relaxed);

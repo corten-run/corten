@@ -16585,10 +16585,11 @@ rules something out.
     middleware can copy one from a marked request, not make one), so a middleware can tell the
     call from a client's own request. A limit may pass a marked request only for a count its MCP
     request went through too: a rate limit of each client's requests, whatever their route (the
-    app's, or an area's around both the endpoint and the route), may skip counting the call, which
-    its MCP request was counted for, and a concurrency limit whose place the MCP request holds
-    should not take a second one, which a limit of one place would wait for until the request's
-    deadline ends it (the deadline starts outside the middleware); a limit
+    app's, or an area's around both the endpoint and the route), may skip counting the call only
+    where it counted the MCP request against the same client, and a concurrency limit whose place
+    the MCP request holds until it is answered should not take a second one, which a limit of one
+    place would wait for until the request's deadline ends it (the deadline starts outside the
+    middleware); a limit
     of one route's or one method's requests never counted the MCP request, a `POST` to the
     endpoint's path, and must count and limit the call, or an agent gets past it without end
     (`ToolCall` documents each, with a middleware of the first kind;
