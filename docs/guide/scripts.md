@@ -980,8 +980,8 @@ fn Counter() -> impl Document {
 
 The handlers runtime has handlers, refs, `keep()`, views, typed events, the page's notice, the
 checks under `corten dev`, the client zone, the service worker and the fill of an empty submit
-key (`SubmitKey::template_field`) as a form is sent. It has no navigation, `data-patch` submits,
-patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
+key (`SubmitKey::template_field`) as a form is sent. It has no client navigation, `data-patch`
+submits, patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
 `corten`. Nothing loads on first use: a page has what it said it needs when it loads. A page
 that says `<Corten />` loads the whole runtime, as every page does unless it says otherwise.
 
@@ -990,6 +990,10 @@ as a document, which the server answers as it answers a page without JavaScript,
 page's markup wrote them or a script made them. A navigation from a page that loaded the whole
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
 has.
+
+After a reload, the handlers runtime reloads a same-document Back or forward traversal to an entry
+made by an earlier document, but leaves an entry made by this document's own `history.pushState`
+alone.
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 

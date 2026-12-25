@@ -834,7 +834,10 @@ rules something out.
    follows keeps it; where it went does not matter, as its answer is drawn as the write's own. A
    swap (`corten-page`) and a patch (`corten-patch`) are both `text/html`, and, as in [Choice 11](#choice-corten-request-header), a
    media type parameter of Corten's own would mix into content negotiation; a document a cache
-   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full.
+   handed to a navigation fetch by mistake carries neither, so the runtime leaves the address
+   uncommitted and lets the browser load the URL as a new document. The same is true for a different
+   shell or a failed fetch when the target is a different address; an equal address or one differing
+   only by its fragment commits and reloads because a browser navigation would stay in the document.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
    requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a
@@ -863,7 +866,11 @@ rules something out.
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Last checked: 2026-12-25, in Chromium, Firefox and WebKit (Playwright 1.66.1), a missing page
+   header, a shell change and a fetch failure used separate documents when their target address
+   differed, while a fragment-only target committed and reloaded. A same-document traversal before
+   load reloaded in full, and the focused history smoke passed the new cases in all three engines;
+   2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
    2026-11-06, a 303 followed with its fragment dropped, refused across origins

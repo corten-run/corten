@@ -1,0 +1,1 @@
+- Fix Back and forward before a page loads to draw the page in a separate document when its runtime or shell cannot draw it ([#3711 Back from a page of another shell leaves its old document on screen](https://github.com/corten-run/corten/issues/3711)).

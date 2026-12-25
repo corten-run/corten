@@ -298,10 +298,13 @@ or at once in a hidden tab, which gets no frames), the browser has restored the 
 position and focus is back on the followed link. So `navigation.transition.finished` and
 `navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
-more is scrolled or focused for the one it replaced. When the runtime loads the page in full
-instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not
-apply. Without the Navigation API, focus does not return to the link either.
+more is scrolled or focused for the one it replaced. When the runtime loads the page in full instead
+(another shell or layout, a stylesheet that did not load, an unreachable server), it leaves the
+address uncommitted and lets the browser navigate to the target, so the page left and the page loaded
+are separate documents. If the target is only a fragment on the current address, it commits and
+reloads instead. A same-document Back or forward before the page has loaded is committed and then
+reloaded in full. When the browser has no Navigation API, its own load restores the page and this
+ordering does not apply; focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
