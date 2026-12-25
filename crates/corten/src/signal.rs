@@ -1285,9 +1285,8 @@ struct Followed {
 }
 
 impl crate::body::Piece for Followed {
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
-        self.body.is_live_feed()
+    fn is_ends_with_client(&self) -> bool {
+        self.body.is_ends_with_client()
     }
 }
 

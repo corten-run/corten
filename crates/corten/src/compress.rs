@@ -1105,8 +1105,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
-    #[cfg(feature = "feed")]
-    let live_feed = body.is_live_feed();
+    let ends_with_client = body.is_ends_with_client();
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {
         let (mut data, mut coder) = state?;
         loop {
@@ -1130,10 +1129,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
         // For a GET borrowing that same answer, polling still finishes the empty coded member.
         return Response::from_parts(parts, Body::encoded_head(chunks));
     }
-    #[cfg(feature = "feed")]
-    let body = Body::from_encoded_stream(chunks, live_feed);
-    #[cfg(not(feature = "feed"))]
-    let body = Body::from_stream(chunks);
+    let body = Body::from_encoded_stream(chunks, ends_with_client);
     Response::from_parts(parts, body)
 }
 

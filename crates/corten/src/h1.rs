@@ -2117,10 +2117,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
-        // A feed's producer is pending here, not just its writer. Keep it alive until all
+        // A marked producer is pending here, not just its writer. Keep it alive until all
         // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
-        #[cfg(feature = "feed")]
-        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_live_feed() {
+        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_ends_with_client() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         self.bound_wait(cx, flushed)
