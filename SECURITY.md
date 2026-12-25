@@ -40,7 +40,7 @@ In scope is anything Corten does on an app's behalf:
 7. `corten-cluster` (outbox, relay, followers) and `corten::agent` (MCP tools).
 
 Out of scope: the app's own handlers and HTML passed through `raw`, settings an app chose to
-loosen (`allow_style_attributes`, `allow_origin` on a `Policy` or an `Api`, `SetCookie::insecure`, `script_readable`),
+loosen (`allow_style_attributes`, `allow_origin` on a `Policy` or an `Api`, `Api::allow_any_origin`, `SetCookie::insecure`, `script_readable`),
 dev mode (`CORTEN_DEV`, `corten dev`), which is not meant to face the internet, and
 vulnerabilities in dependencies that Corten does not make reachable. Report those upstream.
 
