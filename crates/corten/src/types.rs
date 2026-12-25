@@ -69,6 +69,7 @@ enum Registration {
     Add(TsType, &'static str),
     Event(EventDef),
     /// An MCP tool: its name, and what declares its input's type and its output's.
+    #[cfg(feature = "agent")]
     Tool(std::sync::Arc<str>, TsType, TsType),
 }
 
@@ -261,6 +262,7 @@ impl Declarations {
                 self.add_schema(describe, &format!("Types::add::<{name}>()"));
             }
             Registration::Event(event) => self.add_event(event),
+            #[cfg(feature = "agent")]
             Registration::Tool(name, input, output) => {
                 let input = ts(&self.add_schema(input, &format!("tool {name}'s input")), "    ");
                 let output = ts(&self.add_schema(output, &format!("tool {name}'s output")), "    ");

@@ -13,7 +13,8 @@
 //! ```
 //!
 //! Catalogs are JSON objects of strings; nested objects make dotted keys, and each key is a method
-//! (`item.listing_count` is `item_listing_count`). `{name}` in a message is an argument, so
+//! (`item.listing_count` is `item_listing_count`). A key that would be a Rust keyword or a method
+//! the type has (`default`, `number`, `for_locale`) does not compile. `{name}` in a message is an argument, so
 //! `"{count} listings"` takes one parameter, `count`, an [`Arg`]: text, an integer, or a value `t`
 //! formats (`t.number(..)`, `t.money(..)`, `t.date(..)`); `{{` is a brace. An
 //! argument may be named like a Rust keyword (`{type}` is the parameter `r#type`) or in camel
