@@ -140,7 +140,7 @@ impl Cache {
     }
 
     /// Nothing keeps the response, not even the browser's own cache (a statement, a one-time
-    /// code). The browser's back/forward cache may not restore such a page either.
+    /// code). What its back/forward cache does with such a page: [`crate::NoStore`].
     pub(crate) fn no_store() -> Self {
         Cache { kind: Kind::NoStore }
     }

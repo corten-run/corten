@@ -2761,7 +2761,7 @@ nor removes it, and the answer of the page it was for removes it, so it is said 
 request leaves it for the `GET`. That answer is private, as one for a signed-in caller is. A
 notice is text, escaped where it renders, cut at 500 bytes. A page the browser restores from its
 back-forward cache is the page as it was left, toaster and all; Corten does not ask the server for
-it. It is for a page of the app: a route, a place on one, a checked `Local` or a
+it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app: a route, a place on one, a checked `Local` or a
 `#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the

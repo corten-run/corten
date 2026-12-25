@@ -1225,13 +1225,15 @@ export function patch(html, signal) {
  * @param {Set<string>} [within] for a submit's answer, the dialogs and details the control that
  *   sent it was in when it was pressed ({@link asking}), which decides whose open state an element
  *   it replaces takes ({@link opened})
+ * @param {Unstored} [gone] for an answer nothing may keep
  */
-async function apply(html, signal, sent, took, own, asked, within) {
+async function apply(html, signal, sent, took, own, asked, within, gone) {
   const content = parse(html, own);
   // A stylesheet that fails to load leaves the patch unstyled rather than lose a write's answer;
   // the next patch that links it tries again.
   await Promise.all([modulesOf(content), stylesOf(content)]);
   if (signal?.aborted) return;
+  if (gone && gone()) return reload();
   /** The elements this patch puts on the page. @type {Element[]} */
   const put = [];
   let again;
@@ -1243,6 +1245,7 @@ async function apply(html, signal, sent, took, own, asked, within) {
       // Read from the attribute, as `target.id` is a control named id when the target is a form.
       const id = idOf(el) ?? "";
       const target = id && document.getElementById(id);
+      if (gone && target) unstored |= closestOf(target, "main") ? 1 : 2;
       if (hasAttr(el, "data-corten-read-again")) again = el;
       else if (el instanceof HTMLTemplateElement && hasAttr(el, "data-remove")) {
         if (target) {
@@ -1328,6 +1331,7 @@ function readPatchAgain(tag, put) {
       // Read when it is sent: a script may have changed it since (corten-ui's rows::sort keeps a
       // part's order in it).
       const from = /** @type {string} */ (tag.getAttribute("data-from"));
+      const at = left;
       // Offline or unreachable: the part stays as it is.
       const res = await fetch(from, { headers: { corten: "action" } }).catch(() => {});
       if (!res?.headers.has("corten-patch") || !fromHere(res.url)) {
@@ -1339,7 +1343,7 @@ function readPatchAgain(tag, put) {
       if (!here()) return;
       // Changed while the read was on its way: its answer is drawn for what was, so read again.
       if (tag.isConnected && tag.getAttribute("data-from") !== from) continue;
-      await apply(html, undefined, null, undefined, undefined, tag);
+      await apply(html, undefined, null, undefined, undefined, tag, undefined, unstoredBy(res, at));
       return;
     }
   });
@@ -1707,22 +1711,27 @@ function focusNear(el, root, fresh) {
  * @param {boolean} [stay] keep the user's place: the scroll position (Chromium can reset it when
  *   <main> empties), what scrolls inside the page and the `<details>` open on screen
  * @param {Notice} [notice] the answer's, kept if the page has to load in full instead
- * @param {{ apply: () => void } | null} [layout] what changes around `<main>`, drawn in the same
+ * @param {{ fresh: Element[], apply: () => void } | null} [layout] what changes around `<main>`, drawn in the same
  *   frame as the page ({@link swapDocument})
  * @param {DocumentFragment} [content] `html` parsed already (a whole page's head tags and page)
  * @param {boolean} [wholePoll] a whole read again may be superseded by a visible write failure
  * @param {string} [drew] the address (`pageKey`) a navigation drew the page for; none for a
  *   submit's page, which stays the page on screen
  * @param {boolean} [settle] await current-link reconciliation for a traversal
+ * @param {Unstored} [gone] for an answer nothing may keep
  * @returns {Promise<boolean>} false when it loaded the page in full instead
  */
-async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew, settle = false) {
+async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew, settle = false, gone) {
   preload(content);
   const [, styled] = await Promise.all([modulesOf(content), stylesOf(content)]);
   signal?.throwIfAborted();
   if (deferWholeRead(wholePoll)) return false;
   if (!styled) {
     reload(notice);
+    return false;
+  }
+  if (gone && gone()) {
+    reload();
     return false;
   }
   const main = document.querySelector("main");
@@ -1756,6 +1765,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     }
   }
   const draw = () => {
+    unstored = (unstored & 2) | (gone ? (parts.length || layout?.fresh.length ? 3 : 1) : 0);
     const title = content.querySelector("title");
     if (title) {
       document.title = textOf(title) ?? "";
@@ -2207,9 +2217,10 @@ function drawLayout(old, fresh, before, said, inside = false) {
  * @param {Covers} covers the writes whose change to the layout the page draws
  * @param {string} [drew] the address a navigation drew the page for ({@link swapPage})
  * @param {boolean} [settle] await current-link reconciliation for a traversal
+ * @param {Unstored} [gone] for an answer nothing may keep
  * @returns {Promise<boolean>}
  */
-async function swapDocument(html, signal, notice, again, stay, own, covers, drew, settle = false) {
+async function swapDocument(html, signal, notice, again, stay, own, covers, drew, settle = false, gone) {
   const doc = new DOMParser().parseFromString(trustedHTML(html), "text/html");
   // Parsed with scripting off, as `parse` does, so a `<noscript>`'s content would be live.
   for (const noscript of Array.from(doc.querySelectorAll("noscript"))) noscript.replaceChildren();
@@ -2247,6 +2258,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
       return false;
     }
     // Its section stylesheets are the page's, which are on the page already.
+    if (gone) unstored |= 2;
     layout.apply();
     readAgainLater();
     return true;
@@ -2254,7 +2266,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   // The nodes parsed above, not the text parsed again.
   const content = document.createDocumentFragment();
   content.append(...head, ...parts, ...Array.from(childNodesOf(main)));
-  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew, settle);
+  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew, settle, gone);
   // The layout not drawn, the write's own page among the writes it has not drawn: the next
   // navigation reads the page whole, as after a write that redirected.
   if (swappedIn && layout) swappedWhole = text;
@@ -2655,6 +2667,11 @@ function discard(entry) {
   entry?.stop.abort();
 }
 
+function discardAll() {
+  for (const entry of prefetched.values()) discard(entry);
+  prefetched.clear();
+}
+
 /** @param {URL} url */
 function pageKey(url) {
   const key = new URL(url);
@@ -2775,6 +2792,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   // prefetched answer) may never end. Then what waits runs, after the navigation's own end (its
   // focus reset, its scroll), in a task.
   const read = { whole: !!whole };
+  const leftAt = left;
   if (!again) reading.add(read);
   const done = () => {
     if (reading.delete(read) && !reading.size) for (const run of afterReads.splice(0)) setTimeout(run);
@@ -2854,8 +2872,8 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
     // one the page drew already.
     const stay = again || place !== undefined;
     const swappedIn = whole
-      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle)
-      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle);
+      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle, unstoredBy(res, leftAt))
+      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle, unstoredBy(res, leftAt));
     if (swappedIn && !again) announce(notice);
     return swappedIn;
   } finally {
@@ -3717,10 +3735,45 @@ function reload(notice = null) {
   }
   location.reload();
 }
-if (FULL && ALONE) addEventListener("pagehide", () => {
-  left += 1;
-  if (leave) leave();
-});
+/**
+ * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
+ * drew: 1 in `<main>`, until the next page takes its place, 2 beside it, for good. The browser asks
+ * only the answer it loaded the document from whether its back/forward cache may keep it.
+ */
+let unstored = 0;
+/**
+ * For an answer nothing may keep: whether the document was left since it was asked for. A document
+ * the browser kept meanwhile may be shown to someone else, so the page loads again in its place.
+ * @typedef {(() => boolean) | false} Unstored
+ */
+/** @param {Response} res @param {number} at {@link left} when it was asked for @returns {Unstored} */
+const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control") ?? "") && (() => left !== at);
+/** Takes the page off the document, which loads again if it is shown again. */
+function empty() {
+  for (const el of document.querySelectorAll("title, [data-corten-head]")) elementOwn.remove.call(el);
+  document.body.replaceChildren();
+}
+if (FULL && ALONE) {
+  addEventListener("pagehide", ({ persisted }) => {
+    left += 1;
+    if (leave) leave();
+    // Fetched for who was here: a link followed in the document shown again asks the server.
+    discardAll();
+    if (!persisted || !unstored) return;
+    // As the document goes, not once it is back: Firefox shows it for a frame before `pageshow`. After
+    // the app's own listeners, which may read the page a last time: the browser hides it next.
+    if (document.hidden) empty();
+    else addEventListener("visibilitychange", empty, { once: true });
+  });
+  addEventListener("pageshow", ({ persisted }) => {
+    if (!persisted || !unstored) return;
+    // Nothing typed is left to keep, so the app's `beforeunload` prompt cannot leave the page empty.
+    addEventListener("beforeunload", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+    // The link this page was left by is for the document that comes.
+    leave = null;
+    reload();
+  });
+}
 
 /**
  * The pending submit of each `data-patch` form. The same submit again while it is pending (a
@@ -3863,8 +3916,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
   const forget = () => {
     if (method === "GET") return;
     written += 1;
-    for (const entry of prefetched.values()) discard(entry);
-    prefetched.clear();
+    discardAll();
   };
   forget();
   // The writes answered before this one is sent, which its own page, if it answers with one, draws.
@@ -3944,10 +3996,11 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
       pending.n = write || (method !== "GET" && res.status >= 500 ? failedWrite() : 0);
       pending.answered = true;
       const body = await res.text();
+      const gone = unstoredBy(res, leftAt);
       renew();
       signal.throwIfAborted();
       if (res.headers.has("corten-patch")) {
-        await apply(body, signal, sent, res.ok, undefined, undefined, within);
+        await apply(body, signal, sent, res.ok, undefined, undefined, within, gone);
         // In: what it drew is current until a page made before it is drawn over it.
         if (!signal.aborted) undrawn.delete(write);
       } else {
@@ -3956,9 +4009,9 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         // own page is whole, as the page a write redirects to is, so what the write changed around
         // `<main>` (a count the layout reads) is drawn as a browser without JavaScript draws it.
         if (res.headers.has("corten-page")) {
-          await swapPage(body, signal, false, notice);
+          await swapPage(body, signal, false, notice, null, undefined, undefined, undefined, undefined, gone);
           announce(notice);
-        } else if (await swapDocument(body, signal, notice, false, false, true, { through, write })) announce(notice);
+        } else if (await swapDocument(body, signal, notice, false, false, true, { through, write }, undefined, undefined, gone)) announce(notice);
       }
       signal.throwIfAborted();
       if (!write && pending.n) failedWrite(pending.n);
@@ -4219,7 +4272,7 @@ if (FULL && ALONE && navigation?.currentEntry) {
   if (saved) ready.then(() => setTimeout(() => focusFollowed(entry, saved)));
   addEventListener("pageshow", ({ persisted }) => {
     const back = navigation?.currentEntry;
-    if (persisted && back) takeFollowed(back), (leave = null);
+    if (persisted && back && !unstored) takeFollowed(back), (leave = null);
   });
 }
 

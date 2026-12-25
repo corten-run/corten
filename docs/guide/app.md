@@ -2815,8 +2815,12 @@ stay public for clients without credentials. A cache in front of the app must ke
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
 `accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. A `Public` text or JSON answer whose handler reads `req.mode` does not name the headers that choose it, as a page does: have a middleware add `Vary: corten, accept`. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
-`NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
-`async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
+`NoStore<..>` keeps an answer out of every cache:
+`async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
+off the document as the visitor leaves it, so what they typed there is gone. For a page the browser
+loaded in full itself, the browser's back/forward cache decides: Firefox asks again, and Chromium
+may show the page as it was left until a cookie changes, so a sign-out changes one. It goes out `private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
 staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
 line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
@@ -2832,7 +2836,7 @@ and so is a request its extractors refuse before the handler runs (a path that d
 `Caller` that is not signed in). A route whose page is ordinary and whose write's answer
 carries the secret (a new key shown once) names the methods instead,
 `#[route("/account/key", get = page, post = rotate, no_store(post))]`: only `rotate`'s answers
-and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward cache).
+and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward cache, until it shows one of those answers).
 Use `no_store` in a routes module and `NoStore<..>` for a handler added by hand (`Api::route`,
 `Area::route`). Some failures never reach either: a handler that panics, one past its deadline,
 and, for `NoStore<..>`, a request refused before the handler runs. Each sends the app's error page,

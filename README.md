@@ -219,7 +219,7 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  An 18.9 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
+  A 19.2 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
   use: a runtime that loaded navigation and forms later missed a form a script submitted in the
   same turn
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294),

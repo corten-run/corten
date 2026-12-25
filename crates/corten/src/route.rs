@@ -554,8 +554,8 @@ pub use corten_macros::UrlValue;
 ///
 /// A route whose page is ordinary but whose write's answer carries a secret (a new key shown once)
 /// names the methods it covers, `no_store(post)`: the page is cached as any page is (`private,
-/// no-cache` when it reads a caller, so the back/forward cache keeps it), and only the write's
-/// answers, and a write its extractors refuse, are `no-store`:
+/// no-cache` when it reads a caller, so the back/forward cache keeps it until it shows such an
+/// answer), and only the write's answers, and a write its extractors refuse, are `no-store`:
 ///
 /// ```
 /// use corten::prelude::*;

@@ -11,7 +11,8 @@
 //! address of its page, one whose entry names an older address holding a raw NUL, navs whose
 //! entries lead off the site, a page that says it loads the handlers runtime, with a page with
 //! a form that loads the whole one, and pages whose layout alone knows who is asking, by a layout
-//! read, or reads nothing of them, with that guest's own stream beside `<main>`.
+//! read, or reads nothing of them, with that guest's own stream beside `<main>`, and answers nothing
+//! may keep, drawn into the document of a page the browser may.
 use std::sync::{LazyLock, OnceLock};
 
 use corten::{
@@ -134,6 +135,40 @@ pub mod url {
     pub struct OutByHand<'a> {
         pub to: &'a str,
     }
+
+    /// A page the browser may keep, with links to those below and the forms of `StatementWrites`; with
+    /// `live`, beside a live region. Its write answers that the statement is read again as a part.
+    #[route("/smoke/kept", get = kept_page, post = statement_later)]
+    pub struct KeptPage {
+        pub live: Option<bool>,
+    }
+
+    /// The guest's statement: a page nothing may keep.
+    #[route("/smoke/kept/statement", get = statement_page, no_store)]
+    pub struct StatementPage;
+
+    /// The same, reading itself again each second (`ReadAgain`).
+    #[route("/smoke/kept/again", get = statement_again_page, no_store)]
+    pub struct StatementAgainPage;
+
+    /// A page the browser may keep, whose statement is a part it waits for.
+    #[route("/smoke/kept/part", get = statement_part_page)]
+    pub struct StatementPartPage;
+
+    /// That part, which nothing may keep.
+    #[route("/smoke/kept/part/now", get = statement_part, patches, no_store)]
+    pub struct StatementPart;
+
+    /// A write whose answer, which nothing may keep, says the statement as `what` says
+    /// (`STATEMENT_WRITES`).
+    #[route("/smoke/kept/write/{what}", post = statement_write, no_store)]
+    pub struct StatementWrites<'a> {
+        pub what: &'a str,
+    }
+
+    /// Signs the guest out, by a form the browser sends itself.
+    #[route("/smoke/kept/out", post = kept_out)]
+    pub struct KeptOut;
 
     /// The page's `<details>` drawn open, as the answer to a form that asks for it.
     #[route("/smoke/sheet/more", get = open_more)]
@@ -1101,6 +1136,124 @@ impl corten::Answer for ByHand {
 
 async fn out_by_hand(Params(at): Params<url::OutByHand<'_>>) -> ByHand {
     ByHand(url::GuestIn { around: &at.to }.to_string())
+}
+
+/// The ways a form gets a statement: a patch `in-main` or `beside` it, the same `slowly`, the
+/// write's own page, the same `page-slowly`, or a redirect to the statement.
+const STATEMENT_WRITES: [&str; 6] = ["in-main", "beside", "slowly", "with-page", "page-slowly", "to-statement"];
+
+#[derive(Id)]
+struct StatementId;
+
+#[derive(Id)]
+struct BesideId;
+
+/// The guest's statement, or that there is none to show.
+fn statement_of(guest: Option<&Guest>) -> String {
+    guest.map_or_else(|| "No one's statement".to_string(), |Guest(name)| format!("Balance of {name}: 1,234.56"))
+}
+
+/// The page, with `head` in its `<head>`, `beside` beside `<main>` and a live region where `live`.
+#[component]
+fn KeptLayout(title: &str, head: impl Render, beside: &str, live: bool, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>{title}</title>
+                {head}
+                <Corten />
+            </head>
+            <body>
+                <header>
+                    <p id={BesideId}>{beside}</p>
+                    <form method="post" action={url::KeptOut}><button id="out">"Sign out"</button></form>
+                </header>
+                if live {
+                    <corten-live src={url::GuestLine} role="status"><Line text="" /></corten-live>
+                }
+                <main>
+                    <h1>{title}</h1>
+                    {children}
+                    <form><textarea name="draft" aria-label="Draft"></textarea></form>
+                    <a id="to-kept" href={url::KeptPage { live: None }}>"A page"</a>
+                    <a id="to-statement" href={url::StatementPage}>"The statement"</a>
+                    <a id="to-again" href={url::StatementAgainPage}>"The statement, read again"</a>
+                    <a id="to-part" href={url::StatementPartPage}>"A page that waits for it"</a>
+                    <a id="leave" href={url::ScopePage} data-reload>"Leave"</a>
+                    <a id="download" href={url::StatementPage} download>"Download it"</a>
+                    <form method="post" action={url::KeptPage { live: None }} data-patch><button>"later"</button></form>
+                    for what in STATEMENT_WRITES {
+                        <form method="post" action={url::StatementWrites { what }} data-patch><button>{what}</button></form>
+                    }
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// Each of these pages looks the guest up, or a link between them would load in full.
+async fn kept_page(req: Req, _guest: Option<Caller<Guest>>, Params(at): Params<url::KeptPage>) -> HtmlResult {
+    req.page(html! {
+        <KeptLayout title="A page" head={html! {}} beside="" live={at.live == Some(true)}><p id={StatementId}></p></KeptLayout>
+    })
+}
+
+async fn statement_page(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult {
+    let said = statement_of(guest.as_deref());
+    req.page(html! {
+        <KeptLayout title="Statement" head={html! {}} beside="" live={false}><p id={StatementId}>{&said}</p></KeptLayout>
+    })
+}
+
+async fn statement_again_page(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult {
+    let said = statement_of(guest.as_deref());
+    let again = ReadAgain { after: std::time::Duration::from_secs(1) };
+    req.page(html! {
+        <KeptLayout title="Again" head={again} beside="" live={false}><p id={StatementId}>{&said}</p></KeptLayout>
+    })
+}
+
+async fn statement_part_page(req: Req, _guest: Option<Caller<Guest>>) -> HtmlResult {
+    req.page(html! {
+        <KeptLayout title="In a part" head={html! {}} beside="" live={false}>
+            <p id={StatementId}>{ReadAgain::now(url::StatementPart)}</p>
+        </KeptLayout>
+    })
+}
+
+async fn statement_part(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult<Patches> {
+    let said = statement_of(guest.as_deref());
+    req.patch_or(html! { <p id={StatementId}>{&said}</p> }, || async { req.redirect(&url::StatementPartPage) }).await
+}
+
+async fn statement_later(req: Req) -> HtmlResult {
+    let again = ReadAgain { after: std::time::Duration::from_secs(1) }.from(url::StatementPart);
+    let later = html! { <p id={StatementId}>"It is on its way."</p> {again} };
+    req.patch_or(later, || async { req.redirect(&url::KeptPage { live: None }) }).await
+}
+
+async fn statement_write(req: Req, guest: Option<Caller<Guest>>, Params(at): Params<url::StatementWrites<'_>>) -> HtmlResult {
+    let said = &statement_of(guest.as_deref());
+    let home = || async { req.redirect(&url::KeptPage { live: None }) };
+    let what = at.what.as_str();
+    if what.ends_with("slowly") {
+        corten::time::sleep(std::time::Duration::from_millis(1500)).await;
+    }
+    match what {
+        "beside" => req.patch_or(html! { <p id={BesideId}>{said}</p> }, home).await,
+        "with-page" | "page-slowly" => req.page(html! {
+            <KeptLayout title={said} head={html! { <meta name="description" content={said}> }} beside={said} live={false}>
+                <p id={StatementId}>{said}</p>
+            </KeptLayout>
+        }),
+        "to-statement" => req.redirect(&url::StatementPage),
+        _ => req.patch_or(html! { <p id={StatementId}>{said}</p> }, home).await,
+    }
+}
+/// To another page: Chromium keeps no document whose own address the browser goes to again.
+async fn kept_out(req: Req) -> HtmlResult {
+    Ok(req.redirect(&url::ScopePage)?.with_cookie(SetCookie::remove("guest")))
 }
 
 #[derive(Id)]

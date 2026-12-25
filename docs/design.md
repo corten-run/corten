@@ -15974,6 +15974,21 @@ rules something out.
     need a read of the same page on its way across a write; closing them would mean asking the
     server on every read after a write.
 
+    The document itself is the browser's to keep (its back/forward cache), and the browser asks only
+    the answer it loaded the document from. So where the document holds an answer nothing may keep
+    (`NoStore`) that the runtime drew, the runtime empties it as the visitor leaves, once the app's
+    own listeners for that have run, and loads the page again when it is shown again; a prefetched
+    page is dropped as the visitor leaves any document, and a `NoStore` answer that arrives in a
+    document left since it was asked for is not drawn. A page that says nothing of the kind is kept
+    as before, also in the place of one that did, unless such an answer drew something beside
+    `<main>`, which nothing after it is sure to replace. It costs a visitor who comes back to such a
+    page one read of it and what they typed there, as Firefox costs them for one loaded in full.
+    Not built: emptying it as it is shown again (Firefox showed the old page for a frame in one of
+    five returns measured on a screen), keeping the document out of the browser's cache (no way to
+    do so works in each engine, and it would cost the ordinary pages drawn into it), and loading
+    such a page in full (it reads the page twice, and does not cover a patch). What a script draws
+    from its own `fetch` or a stream is not counted, as the browser does not count it either.
+
     Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
     a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
     and under card-market's service worker with the same reads; the writes and the tap at the
