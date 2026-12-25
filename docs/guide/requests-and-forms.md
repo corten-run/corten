@@ -2616,6 +2616,43 @@ One that takes a row out answers `view::Remove(LineId(key))`.
 A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may
 need its area's own deadline (`Area::deadline`, see [Cancellation](cancellation.md)).
 
+An area's prefix is plain text and takes no parameter, so where a page's address starts with one
+(`/{lang}/albums/{id}`, [a locale in the URL](views.md#a-locale-in-the-url)) its upload cannot be a
+post of the page's own route and have such a deadline. Give the upload a route of its own under a
+plain prefix, with the page's parameters after it:
+
+```rust
+use std::time::Duration;
+use corten::prelude::*;
+
+#[corten::routes(area = Uploads)]
+mod uploads {
+    /// The prefix alone: no page is served here.
+    #[route("/upload")]
+    pub struct Uploads;
+
+    #[route("/upload/{lang}/{album}", post = add_photos)]
+    pub struct Photos { pub lang: corten::i18n::Locale<super::Msg>, pub album: u32 }
+}
+# corten::i18n::messages! { pub struct Msg { "en" => "src/i18n/en.json" } }
+# #[derive(Fields)]
+# struct NewPhotos { photos: Files }
+# async fn add_photos(req: Req, Params(at): Params<uploads::Photos>, _: Upload<NewPhotos>) -> String {
+#     req.set_locale(at.lang);
+#     format!("{} {}", req.lang(), at.album)
+# }
+
+# fn main() {
+let app = App::new(Routes::new())
+    .area(|area| uploads::area(area).deadline(Duration::from_secs(600)).body_limit(60 << 20));
+# let _ = app.router();
+# }
+```
+
+The handler calls `req.set_locale(at.lang)` first, as the page's does, or a refusal is in the
+browser's language. The address answers no `GET`: [Where a form posts](#where-a-form-posts) says
+what that asks of the handler.
+
 ## Filters and lists that grow
 
 A list's filters are a GET form: every choice is in the address, so the results can be shared,
