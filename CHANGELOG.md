@@ -19,7 +19,49 @@ write to an `Api` route; a page route's failure takes a few hundred more, for a 
 send before. 0.7.0 includes the security fix in
 [0.6.1](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.6.1.md), for
 [GHSA-h2xw-h585-w2gh An error page could let a shared cache keep one visitor's failure](https://github.com/corten-run/corten/security/advisories/GHSA-h2xw-h585-w2gh). The one breaking
-note comes first.
+note comes first under All changes.
+
+### Upgrading from 0.6
+
+Set `version = "0.7"` for `corten-run` and every other Corten crate in `Cargo.toml`, and run
+`cargo update -p corten-run`, naming the others in the same command (`-p corten-ui`). Install the
+matching command with `cargo install corten-cli --version 0.7.0 --locked`, also where a Dockerfile
+or CI job pins it, then run `corten check`.
+
+Nothing in the public API of `corten-run` is gone, and every signature still accepts what it
+accepted (the generated references of 0.6.1 and 0.7.0, with all features, compared). So the compiler
+does not point at the changes to what an existing app does:
+
+- **Older answers.** The app itself now follows `.stale_while_revalidate(..)` for the `Public` answers
+  it keeps: with a lifetime of 60 seconds and 600 more, one can be 11 minutes old. Shorten the
+  directive where that is too old.
+- **Hidden failures.** Within `.stale_while_revalidate(..)` or `.stale_if_error(..)`, the kept answer
+  goes out where the handler's `500`, `502`, `503` or `504`, panic or passed deadline did. Watch the
+  log for these failures, not only the status.
+- **Background runs.** The run that makes a kept answer again does not pass your middleware. Leave
+  `.stale_while_revalidate(..)` out where the handler reads a task-local set there.
+- **Turning this off.** `Public` has no setting that keeps the app's answer fresh while a CDN may serve
+  it stale, and with `.shared(..)` the app gives it as fresh for all of `s-maxage`. Leave the directives
+  out, or set `App::kept_answers(0)`, which keeps nothing in the whole app
+  ([Past its lifetime](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#past-its-lifetime)).
+- **Clients that ask for JSON.** A `GET` or `HEAD` whose `Accept` starts with `application/json` and
+  admits no HTML (`application/json, */*` admits it) no longer gets a page without data: it gets a
+  `406`, or Problem Details at the page's own `4xx` or `5xx`. Corten's default log leaves the `406`
+  out, and `App::access_log(true)` shows it. Have such clients accept `text/html`, or answer with
+  `req.screen`.
+- **`Vary`.** More failures outside an `Api`, and the redirect to sign in, now name `corten, accept`.
+  Update tests that compare the whole header.
+- **Scrolling.** A page opened from a link starts at its top in Chromium before 149 too, and Back and
+  forward return to the place left in more cases. `navigatesuccess` now follows that scroll; in
+  Chromium 148, the one browser measured, it came before. Remove code of yours that made up for these.
+- **MCP hosts.** `agent::Authorization::new` and `::server` now panic at startup for a host that ends in
+  a number and is no IPv4 address (`https://cards.123`), and both write `https://10.1` as
+  `https://10.0.0.1`, in `resource()` and in the issuers the metadata names. Check that your tokens'
+  audience and issuer match.
+- **MCP output.** A release build now refuses a tool's output whose flattened, hand-written
+  `ToJsonMembers` writes broken JSON, as a debug build did. Call such tools in a test.
+
+### All changes
 
 - **Breaking:** A `GET` or `HEAD` that asks for `application/json` from a page without data now gets
   `406 Not Acceptable` as Problem Details instead of the HTML document, unless its `Accept` admits
@@ -52,7 +94,7 @@ note comes first.
   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520),
   [#3538 Ui::view checks the app's origin with its own parser, so a plain-HTTP public origin or a port past 65535 starts, and the view's links then open over HTTP or throw](https://github.com/corten-run/corten/issues/3538)
 
-- `Authorization::new` and `::server` refuse a host ending in a number that is no IPv4 address (`https://cards.123`), and write IPv4 as browsers do: `http://127.1:8080` becomes `http://127.0.0.1:8080` in `resource()`.
+- `Authorization::new` and `::server` refuse a host ending in a number that is no IPv4 address (`https://cards.123`), and write IPv4 as browsers do: `https://10.1` becomes `https://10.0.0.1` in `resource()`.
   [#3538 Ui::view checks the app's origin with its own parser, so a plain-HTTP public origin or a port past 65535 starts, and the view's links then open over HTTP or throw](https://github.com/corten-run/corten/issues/3538)
 
 - Back and forward return to where each page was left when the page between was shorter (Firefox) or had been scrolled (Chromium), as full page loads do. [#3577 Back in Firefox returns to the wrong place after a link to a shorter page](https://github.com/corten-run/corten/issues/3577)
@@ -66,7 +108,7 @@ note comes first.
   `stale_if_error`. Answers with `shared` are never given stale
   ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
 
-- A page route's failure names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
+- A page route's failure, and one at an address no route has outside an `Api`, names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
 
 - An answer to a request that accepts compression, as nearly every browser's does, now takes its fixed security and `Cache-Control` lines as one block made at startup. So does one read from who asks: by `Caller`, `ClientIp`, `ConnectionInfo`, the visitor's zone, `req.provided()`, `req.notice()` or a layout read. What is sent is the same; `Policy::without_default_cache_control` apps are unchanged. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
 
