@@ -294,6 +294,8 @@ const KEY_DRAWN: u8 = 2;
 /// [`Inner::drawn`]: the stages' signal has signals of `Req`s tied to it ([`Tied`]), read before
 /// the answer is settled ([`Signal::gather`]).
 const TIED: u8 = 4;
+/// [`Inner::drawn`]: the PWA's offline page answers the request ([`Signal::draw_for_no_one`]).
+const FOR_NO_ONE: u8 = 8;
 
 /// The signals of `Req`s a route made with another signal than the stages' ([`taken`]), kept on
 /// the stages' signal (in [`Inner::found`], so it is no larger) for as long as that signal lives:
@@ -1145,6 +1147,18 @@ impl Signal {
     /// looked up is none there.
     pub(crate) fn is_error_page(&self) -> bool {
         self.0.error_page.load(Ordering::Relaxed)
+    }
+
+    /// The PWA's offline page answers the request, one copy for whoever uses the browser: from here
+    /// on a [`crate::Caller`] lookup finds no one, and the page's key holds no caller found before.
+    pub(crate) fn draw_for_no_one(&self) {
+        self.0.drawn.fetch_or(FOR_NO_ONE, Ordering::Relaxed);
+        self.0.marked.iter().for_each(|slot| slot.store(0, Ordering::Relaxed));
+        self.0.callers.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn draws_for_no_one(&self) -> bool {
+        self.0.drawn.load(Ordering::Relaxed) & FOR_NO_ONE != 0
     }
 
     /// The request's locale was negotiated from its `Accept-Language`: the answer's `Vary` names

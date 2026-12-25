@@ -760,6 +760,16 @@ impl StartHere {
         }
     }
 
+    /// As the PWA's offline page is drawn, for no one: a read started already (by a middleware that
+    /// takes [`crate::Req`]) has the request's own headers, so none is drawn there, as none is
+    /// without such a middleware ([`StartHere::at_error_page`]), nor is a value the page it
+    /// replaces gave.
+    pub(crate) fn for_no_one(&self) {
+        let mut here = self.lock();
+        here.reads.0.clear();
+        here.given.clear();
+    }
+
     /// `page`, with the reads polled beside it once they have started.
     pub(crate) async fn beside<F: Future>(&self, page: F) -> F::Output {
         let mut page = std::pin::pin!(page);

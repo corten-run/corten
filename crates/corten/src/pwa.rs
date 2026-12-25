@@ -41,6 +41,9 @@
 //!   connection without a client certificate, in a browser that offers none here (Firefox);
 //!   Chromium offers the one it has. And so does a network that fails the new connection this
 //!   request needs while the page's own still answers.
+//!   On Corten's or the app's error page drawn there ([`crate::Failure::Offline`]) a
+//!   [`crate::Caller`] lookup finds no one, whatever the request says; what a middleware provides
+//!   is drawn.
 //! - A new deploy changes the worker's bytes (the cache name includes the version), the browser
 //!   installs it, and old caches are deleted on activate.
 //!
@@ -660,7 +663,9 @@ impl Pwa {
     /// signed-in user: where it answers that request with a redirect or a `4xx` (but `429`), or the
     /// server takes no connection without a client certificate and the browser offers none, there
     /// is no offline page until the next deploy's worker asks again. Chromium offers a client
-    /// certificate it has even here, so do not draw on this page who holds one.
+    /// certificate it has even here, so do not draw on this page who holds one. On the app's error
+    /// page a [`crate::Caller`] lookup finds no one here ([`crate::Failure::Offline`]); a route of
+    /// the app's own at this path is drawn as any page is.
     pub fn offline(mut self, path: &str) -> Self {
         self.offline = path.into();
         self

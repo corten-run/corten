@@ -605,7 +605,7 @@ impl<R: crate::Route> crate::view::Attrs for Nav<'_, R> {
     fn render_attrs(&self, out: &mut String) {
         let start = out.len() + r#" href=""#.len();
         out.push_str(r#" href=""#);
-        crate::Route::write_href(self.to, out, true);
+        crate::Route::__write_href_html(self.to, out);
         // A derived route's path holds no character escaping changes, and the comparison stops
         // before the query, so the written text is compared. A hand-written route whose path was
         // escaped is compared as its unescaped URL.
@@ -1374,7 +1374,9 @@ pub enum Failure {
     /// for the client's body (that is [`Failure::Failed`] with 408).
     TimedOut,
     /// The PWA's offline page, which the service worker shows when the network is down (sent
-    /// with 200 so the worker keeps it).
+    /// with 200 so the worker keeps it, or the page's own failure where it cannot be drawn). A
+    /// [`crate::Caller`] lookup finds no one on it, and no layout read is drawn; what a middleware
+    /// provides ([`crate::Signal::provide`]) is drawn as on any page.
     Offline,
 }
 
@@ -1576,8 +1578,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// ```
 ///
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
-/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler),
-/// `Accept-Language` and its mode; not its other headers or its body. An extractor's rejection
+/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
+/// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
+/// mode; not its other headers or its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1655,9 +1658,15 @@ where
 }
 
 /// The app's error page for `failure`, sent with its status.
-pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
+pub(crate) async fn error_page(shared: &Shared, mut asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
     let target = asked.target;
+    let for_no_one = matches!(failure, Failure::Offline);
+    if for_no_one {
+        asked.signal.draw_for_no_one();
+        // Nor does an extractor that reads the headers itself, or parts without the signal, find one.
+        asked.credentials = Credentials::default();
+    }
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
@@ -1666,6 +1675,9 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     // calling the page, so they run beside its own reads.
     if !shared.layout_reads.is_empty() {
         if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
+            if for_no_one {
+                here.for_no_one();
+            }
             here.at_error_page(&mut parts, failure.request_at_fault());
         }
     }
@@ -1687,6 +1699,8 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
         // plain text, so a broken error page cannot fail again, kept from a CDN as the failed page
         // was (an extractor's rejection is).
         tracing::error!(status = res.status().as_u16(), "corten: the error page failed");
+        // The service worker would keep this text as the offline page if it were sent with its `200`.
+        let status = if for_no_one { res.status() } else { status };
         let plain = match detail {
             Some(detail) => (status, format!("The page could not be shown.\n\n{detail}")).into_response(),
             None => (status, "The page could not be shown.").into_response(),
@@ -6139,7 +6153,7 @@ impl<R: crate::route::Route> Render for ReadAgainFrom<R> {
         use std::fmt::Write;
         drew_whole(Drew::ReadFrom);
         let _ = write!(out, r#"<template data-corten-read-again="{}" data-from=""#, self.again.seconds());
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }
@@ -6159,7 +6173,7 @@ impl<R: crate::route::Route> Render for ReadNow<R> {
         crate::script::uses(crate::script::PART_MODULE);
         drew_whole(Drew::ReadNow);
         out.push_str(r#"<template data-corten-read-now data-from=""#);
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }
