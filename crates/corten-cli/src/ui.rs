@@ -3570,12 +3570,7 @@ mod tests {
             &css[at..at + css[at..].find('}').unwrap()]
         };
         let track = block(".segmented.fill [role=\"radiogroup\"], .links.fill, .radios.fill > .track {");
-        for part in [
-            "display: grid;",
-            "grid-auto-flow: column;",
-            "grid-auto-columns: minmax(0, 1fr);",
-            "width: 100%;",
-        ] {
+        for part in ["display: grid;", "grid-auto-flow: column;", "grid-auto-columns: minmax(0, 1fr);", "width: 100%;"] {
             assert!(track.contains(part), "the filled track: {part}");
         }
         let any_track = block(".segmented [role=\"radiogroup\"], .links, .track {");
