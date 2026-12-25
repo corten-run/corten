@@ -4,7 +4,8 @@
   counter-reset: kit-step; font-size: var(--control-font-size);
 }
 /* A step, then the line to the next, which grows to share the row, and its description under its
-   name. */
+   name. A row that wraps at the wide layout can end with a line, which then leads to the next
+   row's first step. */
 .steps li {
   display: grid; grid-template-columns: auto minmax(1rem, 1fr); align-items: center; gap: .25rem .5rem;
   flex: 1 1 auto; counter-increment: kit-step;
