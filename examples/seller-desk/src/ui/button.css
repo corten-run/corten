@@ -12,7 +12,7 @@
 @media (hover: hover) { .primary:hover { background: color-mix(in oklab, var(--primary) 88%, var(--foreground)); } }
 .secondary { background: var(--secondary); color: var(--secondary-foreground); }
 @media (hover: hover) { .secondary:hover { background: color-mix(in oklab, var(--secondary) 92%, var(--foreground)); } }
-.outline { background: var(--background); color: var(--foreground); border-color: var(--input); }
+.outline { background: transparent; color: var(--foreground); border-color: var(--input); }
 @media (hover: hover) { .outline:hover, .ghost:hover { background: var(--accent); color: var(--accent-foreground); } }
 .ghost { background: transparent; color: var(--foreground); }
 .destructive { background: var(--destructive); color: var(--destructive-foreground); }

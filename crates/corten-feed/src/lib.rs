@@ -1021,6 +1021,7 @@ mod tests {
         let (seq, rows) = snapshot_of(&feed).await;
         assert_eq!(seq, first + 1);
         assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        assert!(!feed.recover(seq, [Item { id: "third".into(), n: 3 }]), "no write is interrupted now");
         let (after, current) = snapshot_of(&feed).await;
         assert_eq!((seq, rows), (after, current));
     }
@@ -1515,6 +1516,16 @@ mod tests {
         }
     }
 
+    /// Backfill takes what [`Feed::apply`] would have: patches of one line.
+    #[test]
+    fn a_backfilled_patch_is_one_line() {
+        let feed = Feed::<Item>::follow("g7", 1, []);
+        let split = "{\"seq\":1,\n\"changes\":[]}";
+        assert!(matches!(feed.backfill([split.into()]), Err(ApplyError::Invalid(_))));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.backfill([patch(1, "i1", 1)]), Ok(1));
+    }
+
     #[test]
     fn replay_boundary_empty_backfill_at_the_last_sequence() {
         let feed = Feed::<Item>::follow("g7", u64::MAX, []);
@@ -1587,5 +1598,6 @@ mod tests {
         assert_eq!(limiter.open("u1"), 1);
         drop(first);
         assert_eq!(limiter.open("u1"), 0, "dropping the response body releases its permit");
+        assert!(limiter.open.lock().unwrap().is_empty(), "a key with no stream open is not remembered");
     }
 }

@@ -9,7 +9,7 @@
 .checkbox > input:not([role="switch"]) {
   appearance: none; flex: none; display: grid; place-content: center; margin: .125rem 0;
   width: 1rem; height: 1rem; border: 1px solid var(--input); border-radius: 4px;
-  background: var(--background); cursor: inherit;
+  background: transparent; cursor: inherit;
 }
 .checkbox > input:not([role="switch"])::before {
   content: ""; width: .625rem; height: .625rem; transform: scale(0); transition: transform .1s;

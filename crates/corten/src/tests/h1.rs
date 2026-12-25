@@ -2922,6 +2922,9 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
             assert_eq!(statuses(&served.closed(head(len)).await), [status], "{len}");
         }
     }
+    // The next head has the whole limit again, however many came before it behind empty lines.
+    let got = own.closed(format!("{}{}", format!("\r\n\r\n{GET}").repeat(5), head(296))).await;
+    assert_eq!(statuses(&got), [200; 6], "{got}");
     // Sent a byte at a time, the empty lines to the cap are dropped as they come, and the request
     // behind them is answered.
     let mut client = TcpStream::connect(own.addr).await.unwrap();
