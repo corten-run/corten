@@ -17,19 +17,20 @@ export async function fields(orders) {
     copy.append(new Option("A warehouse with a long name"));
     column.append(copy);
     document.body.append(column);
-    const { content, width, height, borderBottomWidth, transform } = getComputedStyle(copy, "::picker-icon");
+    const { content, width, height, borderBottomWidth, borderBottomColor, transform } = getComputedStyle(copy, "::picker-icon");
+    const inTextColor = borderBottomColor === getComputedStyle(copy).color;
     const { clientHeight, scrollHeight } = copy;
     const grows = copy.offsetHeight > /** @type {HTMLSelectElement} */ (select).offsetHeight;
     copy.style.height = "24px";
     const own = copy.offsetHeight;
     column.remove();
-    return { content, width, height, borderBottomWidth, transform, clientHeight, scrollHeight, grows, own };
+    return { content, width, height, borderBottomWidth, inTextColor, transform, clientHeight, scrollHeight, grows, own };
   });
   const arrow = "Select: its arrow is the kit's chevron, and a choice wider than the control stays inside it";
   if (drawn) {
     check(
       arrow,
-      drawn.content === '""' && drawn.width === drawn.height && parseFloat(drawn.width) > 5 && drawn.borderBottomWidth !== "0px" && drawn.transform !== "none" &&
+      drawn.content === '""' && drawn.width === drawn.height && parseFloat(drawn.width) > 5 && drawn.borderBottomWidth !== "0px" && drawn.inTextColor && drawn.transform !== "none" &&
         drawn.scrollHeight <= drawn.clientHeight && drawn.grows === (engine === "chromium") && drawn.own === 24,
       JSON.stringify(drawn),
     );
