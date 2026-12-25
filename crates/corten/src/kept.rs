@@ -1004,8 +1004,8 @@ pub(crate) struct Kept(Arc<Entry>);
 
 struct Tags {
     body: DefaultHasher,
-    // no-transform contributes one bit to the validator of the same body and fields.
-    wire: [OnceLock<HeaderValue>; 2],
+    // One for each form an answer of the same body and fields can have.
+    wire: [OnceLock<HeaderValue>; crate::cache::Form::COUNT],
 }
 
 fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
@@ -1045,18 +1045,17 @@ impl Kept {
         body: &Bytes,
         headers: &HeaderMap,
         ready: bool,
-        opted_out: bool,
+        form: crate::cache::Form,
     ) -> HeaderValue {
-        let make = |hash| {
-            HeaderValue::from_bytes(&crate::cache::tagged(hash, headers, ready, opted_out)).expect("hex is a header value")
-        };
+        let make =
+            |hash| HeaderValue::from_bytes(&crate::cache::tagged(hash, headers, ready, form)).expect("hex is a header value");
         let key = &*crate::cache::TAG_KEY;
         let Some(entry) = Self::of(extensions, body) else { return make(body_hash(body, key)) };
         let tags = entry.tags(key);
         let make = || make(tags.body.clone());
         let original = entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v));
         if !ready && headers.iter().filter(|(n, _)| crate::cache::counts(n)).eq(original) {
-            tags.wire[usize::from(opted_out)].get_or_init(make).clone()
+            tags.wire[form as usize].get_or_init(make).clone()
         } else {
             make()
         }
@@ -3366,7 +3365,7 @@ mod tests {
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(kept.clone()));
         let headers = HeaderMap::new();
-        let hash = |body: &Bytes| Kept::validator(&extensions, body, &headers, false, false);
+        let hash = |body: &Bytes| Kept::validator(&extensions, body, &headers, false, crate::cache::Form::Shared);
         let copy = Bytes::copy_from_slice(&kept.body);
         assert!(kept.tags.get().is_none());
         assert_eq!(hash(&copy), hash(&kept.body), "the same bytes, the same hash, kept or not");
