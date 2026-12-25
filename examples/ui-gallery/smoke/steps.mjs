@@ -143,7 +143,8 @@ export async function steps(orders) {
       const first = row[0];
       const last = row[row.length - 1];
       const firstHasNoLine = first.line === null;
-      const lastHasNoTail = last.line === null || (direction === "rtl" ? last.line.start >= last.mark.right - 1 : last.line.end <= last.mark.left + 1);
+      const markCenter = (last.mark.left + last.mark.right) / 2;
+      const lastHasNoTail = last.line === null || (direction === "rtl" ? last.line.start >= markCenter - 1 : last.line.end <= markCenter + 1);
       return firstHasNoLine && lastHasNoTail && row.every((item) => !item.line || (item.line.start >= bounds.left - 1 && item.line.end <= bounds.right + 1));
     });
     const rowItems = rows(seven);
