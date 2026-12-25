@@ -8675,7 +8675,7 @@ async fn a_marked_quiet_stream_ends_with_client_promptly() {
                 let _guard = &guard;
                 std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
             });
-            async move { Body::from_stream(stream).ends_with_client() }
+            async move { crate::Relay::new(StatusCode::OK, HeaderMap::new(), Body::from_stream(stream).ends_with_client()) }
         }
     };
     let table = Table::new().route("/stream", get(stream));
