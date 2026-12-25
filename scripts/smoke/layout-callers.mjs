@@ -15,7 +15,7 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
   const kept = (page) => page.evaluate(() => /** @type {any} */ (window).__marker === 1);
   /**
    * Does `act`, which leads to a page, and waits until its `<main>` is in: swapped into this document,
-   * or in one that loaded.
+   * or in one that loaded. Says so when none was in 10 s: what follows is then the page before it.
    * @param {import("@playwright/test").Page} page @param {() => Promise<unknown>} act
    */
   const drawn = async (page, act) => {
@@ -24,7 +24,7 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
     await page.waitForFunction(() => {
       const first = /** @type {any} */ (document.querySelector("main > *"));
       return first && !first.__left && document.readyState === "complete";
-    }, null, { timeout: 10_000 }).catch(() => {});
+    }, null, { timeout: 10_000 }).catch(() => console.log("late: no page was drawn within 10 s of the act, so the next check reads the one before it"));
   };
   /**
    * A tab at `path` as `guest`, with its stream open where the layout has one.
