@@ -849,7 +849,9 @@ rules something out.
    sends `corten-notice` back, with the page's path, when a page it swapped in reads itself again
    (`ReadAgain`): the cookie is gone by then, and without the notice the read would differ from the
    page on screen and replace it, losing what the user typed. Only a `GET` for that path not from
-   another site is read for it, and its answer varies by it.
+   another site is read for it, and its answer varies by it. For a page it loads in full in place of
+   one that drew the notice ([Choice 20](#choice-layout-reads)), a load no header can be sent with, it
+   writes the cookie again, with the page's path as it is where the server writes its hash.
 
    `corten-cookies` says that the answer to a form changed a cookie the browser sends, which may
    have signed someone in or out: `fetch` hides `Set-Cookie` from a script, and no standard header
@@ -864,8 +866,9 @@ rules something out.
    (the network failed, or a redirect led to another site), counts as one that changed a cookie, since
    its answer was not read, and so does one whose answer came by a redirect `fetch` follows
    (`req.resend_to`, or one the handler makes itself), since what the redirect said is lost. Where that
-   redirect led to a page (`corten-page`, which only a `GET` gets), the page itself loads in full; a
-   form sent on is answered as the write it is, and the page after it does. The header takes about 450
+   redirect led to a page of a `GET` (`corten-page: 1`), its error page too, that page itself loads in
+   full. A form sent on is answered as the write it is, and the page after it does; its error page says
+   `corten-page: write`, since it is no page at an address. The header takes about 450
    to 750 more instructions, by the build, for a small patch or a write's own page. A cookie set by a
    Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
    API's answer is made without the mode, so none of the three is seen.
@@ -1102,8 +1105,12 @@ rules something out.
    ([Choice 15](#choice-corten-answer-headers)) loads in full while the layout has, beside `<main>`, a
    `<corten-live>` or an element an `on:connect` of the app's own ran for, whether or not that holds a
    stream: a script's `EventSource` or WebSocket cannot be seen. corten-ui's handlers open none, so
-   those, known by the `ui.` its scripts' names start with, do not count; the script of another crate
-   with that prefix does not compile. The runtime cannot tell a
+   those do not count: the macro ends each script of that crate with an export that says so
+   (`$opensNoStream`), and one without it, of another library or an older corten-ui, counts, which costs
+   a full load too many at worst. That load is a navigation in the entry's place, not a reload, which
+   would put back the scroll of the page left and, in Firefox, what was typed in it (measured in three
+   engines). While it is on its way no page reads itself again, since WebKit drops the load for that
+   navigation; for 30 seconds, as nothing says that the user kept it from happening. The runtime cannot tell a
    theme, or the same visitor's session with a new value, from a sign-out, and a full load that was
    not needed is the safe side. Where none of these is, a cookie decides nothing; a stream a script
    opened as its module loaded or on a click is then kept, which the guide says.

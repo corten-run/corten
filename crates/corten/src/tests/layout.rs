@@ -219,12 +219,20 @@ mod layout_reads {
 
         #[route("/any-patch", post = any_patch)]
         pub struct AnyPatch;
+
+        #[route("/signed-in-patch", post = signed_in_patch)]
+        pub struct SignedInPatch;
     }
 
     /// A write named in a routes module that answers a patch, from a handler whose answer type
     /// (`HtmlResult`) may be a page too.
     async fn any_patch(req: Req) -> HtmlResult {
         req.action().ok_or_else(Error::not_found)?.patch(html! { <p id={MsgId}>"too short"</p> })
+    }
+
+    /// The same, with a session cookie on it.
+    async fn signed_in_patch(req: Req) -> HtmlResult {
+        Ok(any_patch(req).await?.with_cookie(SetCookie::new("session", "ada")))
     }
 
     /// A write named in a routes module whose answer can be a page: drawn again with what it refused.
@@ -2954,7 +2962,9 @@ mod layout_reads {
     /// with its own page (a form drawn again, `/typed-write`) or, with `WRITE_ANSWER=patch`, a patch
     /// from a route whose answer type may be a page too (`HtmlResult`, `/any-patch`), or with
     /// `WRITE_ANSWER=patches`, a patch from a route that answers patches alone
-    /// (`HtmlResult<Patches>`, `/patches-only`): `WRITE_REQUESTS` (200) requests in process, one at a
+    /// (`HtmlResult<Patches>`, `/patches-only`), or with `WRITE_ANSWER=cookie`, a patch that sets the
+    /// session cookie, which the browser had with the value `WRITE_COOKIE` (`ada` sets it to what it
+    /// was): `WRITE_REQUESTS` (200) requests in process, one at a
     /// time, in an app with two layout reads or, with `WRITE_READS=0`, none. With `WRITE_MODE=page`
     /// the same write comes from a browser without JavaScript (no `corten` header), whose page is the
     /// same whole document; with `WRITE_MODE=main` from a runtime that does not draw a write's own
@@ -2970,8 +2980,10 @@ mod layout_reads {
         let path = match answer.as_str() {
             "patch" => "/any-patch",
             "patches" => "/patches-only",
+            "cookie" => "/signed-in-patch",
             _ => "/typed-write",
         };
+        let session = std::env::var("WRITE_COOKIE").ok().map(|value| format!("session={value}"));
         let reads = !std::env::var("WRITE_READS").is_ok_and(|v| v == "0");
         let mode = std::env::var("WRITE_MODE").unwrap_or_default();
         let app = App::new(shop_url::router());
@@ -2989,6 +3001,9 @@ mod layout_reads {
                     "page" => {}
                     "main" => req = req.header("corten", "action"),
                     _ => req = req.header("corten", "action").header("prefer", "corten-draws=whole"),
+                }
+                if let Some(session) = &session {
+                    req = req.header("cookie", session);
                 }
                 let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
                 let status = res.status();

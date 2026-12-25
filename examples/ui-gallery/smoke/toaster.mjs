@@ -38,6 +38,18 @@ export async function toasterIsNoStream(browser) {
     return location.pathname === "/orders" && first && !first.__left && document.readyState === "complete";
   }, null, { timeout: 10_000 }).catch(() => {});
   check("a patch that changed a cookie, in a layout with a toaster, leaves the next page to the same document", patched && (await kept()), JSON.stringify({ patched, kept: await kept() }));
+  // The same script without what corten-ui's build says of it, as any other library's `ui.` one is.
+  await page.route("**/ui.toaster*.js", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace("export function $opensNoStream() {}", "") });
+  });
+  await page.goto(`${base}/`);
+  await page.evaluate(() => void (/** @type {any} */ (window).__marker = 1));
+  await page.getByRole("button", { name: "Save draft" }).click();
+  const again = await said("Draft saved.");
+  await page.getByRole("link", { name: "Orders", exact: true }).first().click();
+  const loaded = await page.waitForFunction(() => location.pathname === "/orders" && /** @type {any} */ (window).__marker !== 1, null, { timeout: 5000 }).then(() => true, () => false);
+  check("a script that does not say it opens no stream counts as one that may, whatever its name", again && loaded, JSON.stringify({ again, loaded }));
   await page.context().close();
 }
 

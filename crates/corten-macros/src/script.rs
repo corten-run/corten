@@ -108,12 +108,7 @@ impl Module {
                     format!("[package.metadata.corten] scripts = \"{prefix}\": a prefix is letters, digits, _ and -"),
                 )
             }
-            Some(prefix) if reserved(&prefix, std::env::var("CARGO_PKG_NAME").ok().as_deref()) => {
-                return err(
-                    span,
-                    "[package.metadata.corten] scripts = \"ui\": the prefix `ui` is corten-ui's own; choose another, such as this crate's name".to_string(),
-                )
-            }
+
             Some(prefix) => format!("{prefix}.{stem}"),
             None => stem,
         };
@@ -129,7 +124,10 @@ impl Module {
             }
         }
         let keeps = keeps(&source).map_err(at)?;
-        let served = crate::comments::strip(&source);
+        let mut served = crate::comments::strip(&source);
+        if opens_no_stream(std::env::var("CARGO_PKG_NAME").ok().as_deref()) {
+            served.push_str(OPENS_NO_STREAM);
+        }
         Ok(Module { name, file, path: path.display().to_string(), served, handlers, groups, keeps, imports, siblings })
     }
 
@@ -408,10 +406,14 @@ pub fn prefix() -> Option<String> {
     None
 }
 
-/// Whether `package` may not have the scripts prefix `prefix`: `ui` is corten-ui's alone, since the
-/// runtime takes an `on:connect` of a `ui.` script to hold no stream (`streams` in `corten.js`).
-fn reserved(prefix: &str, package: Option<&str>) -> bool {
-    prefix == "ui" && package != Some("corten-ui")
+/// What a script of corten-ui's ends with. The runtime takes an `on:connect` of a module that exports
+/// it to open no stream (`streams` in `corten.js`), and of any other, whatever its name, to open one.
+/// A function, as an MCP App view takes a script's exports to be.
+const OPENS_NO_STREAM: &str = "export function $opensNoStream() {}\n";
+
+/// Whether the scripts of `package`, the crate being built, open no stream: corten-ui's.
+fn opens_no_stream(package: Option<&str>) -> bool {
+    package == Some("corten-ui")
 }
 
 /// A JavaScript name as a Rust identifier: as is, raw for a Rust keyword, `a{i}` otherwise.
@@ -2941,13 +2943,12 @@ export function toggled(event, sel, c, level, done, cleared, n) {}
         assert!(parse_all(typed).unwrap().3.is_empty());
     }
 
-    /// The script of a crate with `scripts = "ui"` is read by corten-ui alone; the crate at
-    /// `CARGO_MANIFEST_DIR` is this one, which has no prefix, so the rule is asked for by itself.
+    /// By the crate, not by its scripts' prefix: another library with `scripts = "ui"` builds, and
+    /// what its `on:connect` opens counts.
     #[test]
-    fn the_prefix_ui_is_corten_ui_s_alone() {
-        assert!(!reserved("ui", Some("corten-ui")));
-        assert!(reserved("ui", Some("shop-ui")) && reserved("ui", None));
-        assert!(!reserved("shop", Some("shop-ui")) && !reserved("uix", Some("uix")));
+    fn only_corten_ui_s_scripts_open_no_stream() {
+        assert!(opens_no_stream(Some("corten-ui")));
+        assert!(!opens_no_stream(Some("shop-ui")) && !opens_no_stream(Some("corten-ui-extra")) && !opens_no_stream(None));
     }
 
     #[test]

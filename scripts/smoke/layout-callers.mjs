@@ -140,6 +140,146 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
       });
     }
   }
+  // The page after it is as one opened by a link: a reload would put back the scroll of the page left
+  // and, in Firefox, what was typed in it.
+  for (const [how, path, what] of /** @type {const} */ ([
+    ["to another page", "/smoke/guest", "out-to-everyone"],
+    ["to the same page", "/smoke/guest", "out"],
+    ["by a redirect the handler makes itself, to another page", "/smoke/guest/everyone", "none-live"],
+    ["by a redirect the handler makes itself, to the same page", "/smoke/guest/in/none-live", "none-live"],
+  ])) {
+    const anew = `the page after signing out ${how} opens at its top, with none of what the last guest typed`;
+    const byHand = what === "none-live";
+    // No cookie is needed for one the handler makes itself: the runtime loads its page in full either way.
+    if ((!signsIn && !byHand) || (byHand && !swaps)) {
+      skip(anew, signsIn ? noSwaps : cookies);
+      continue;
+    }
+    await tab(anew, path, signsIn ? "ann" : null, async ({ page, press }) => {
+      await page.setViewportSize({ width: 600, height: 200 });
+      await page.fill("textarea", "ann's draft");
+      // Again until it is there: the smaller window may not be laid out yet.
+      await page.waitForFunction(() => (scrollTo(0, document.documentElement.scrollHeight), scrollY > 100));
+      await page.evaluate((what) => {
+        // Pressed by script, where the page is: a click scrolls to the button first.
+        addEventListener("pagehide", () => sessionStorage.setItem("left-at", String(scrollY)));
+        /** @type {any} */ (window).__press = () => [...document.querySelectorAll("main button")].find((b) => b.textContent === what)?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      }, what);
+      await drawn(page, () => page.evaluate(() => /** @type {any} */ (window).__press()));
+      // The browser puts a scroll or a field back by the time the page has loaded, or just after.
+      await page.waitForTimeout(400);
+      const [stays, leftAt] = [await kept(page), Number(await page.evaluate(() => sessionStorage.getItem("left-at")))];
+      const [y, typed] = [await page.evaluate(() => scrollY), await page.inputValue("textarea")];
+      check(anew, !stays && leftAt > 100 && y === 0 && typed === "", JSON.stringify({ stays, leftAt, y, typed }));
+    });
+  }
+
+  // The fetch before the full load has the page drawn once, notice and all: the page loaded in its
+  // place draws it too, once, and says it in no event.
+  /** @type {[string, string, string, string, (tab: { page: import("@playwright/test").Page, press: (what: string) => Promise<void>, follow: (path: string) => Promise<void> }) => Promise<unknown>][]} */
+  const saying = [
+    ["the write that signs out", "/smoke/guest/in/none-live", "out-said", "Signed out", async () => {}],
+    ["a write after a sign-out with a patch", "/smoke/guest/in/none-live", "save", "Saved", ({ press }) => press("out-in-place")],
+    ["a write sent on to another", "/smoke/guest/in/none-live", "save-resent", "Saved", async () => {}],
+    ["a write after a sign-out whose answer fetch refuses", "/smoke/guest/in/none-live", "save", "Saved", async ({ page, press }) => {
+      await page.route("**/smoke/guest/write/out-in-place*", (route) => route.abort());
+      await press("out-in-place");
+    }],
+    ["a write after a link cut a sign-out off", "/smoke/guest/in/none-live", "save", "Saved", async ({ page, follow }) => {
+      await page.route("**/smoke/guest/write/out-in-place*", () => {});
+      const sent = page.waitForRequest((r) => r.url().includes("/smoke/guest/write/out-in-place"), { timeout: 5000 });
+      await page.click('main button:text-is("out-in-place")');
+      await sent;
+      await follow("/smoke/guest/in/none-live");
+    }],
+    ["a write whose page names another guest", "/smoke/guest", "save", "Saved", ({ page }) => page.context().addCookies([{ name: "guest", value: "bob", url: base }])],
+  ];
+  for (const [how, path, what, text, before] of saying) {
+    const notice = `the notice of ${how} is drawn by the page that loads in full, once`;
+    if (!signsIn || !swaps) {
+      skip(notice, signsIn ? noSwaps : cookies);
+      continue;
+    }
+    await tab(notice, path, "ann", async ({ page, press, follow }) => {
+      await page.addInitScript(() => document.addEventListener("corten:notice", () => sessionStorage.setItem("told", "1")));
+      await before({ page, press, follow });
+      const stayed = await kept(page);
+      await press(what);
+      const [said, loaded] = [await page.textContent("#guest-said"), !(await kept(page))];
+      await page.reload();
+      const [again, told] = [await page.textContent("#guest-said"), await page.evaluate(() => sessionStorage.getItem("told"))];
+      check(notice, stayed && loaded && said === text && again === "" && told === null, JSON.stringify({ stayed, loaded, said, again, told }));
+    });
+  }
+
+  // A page that reads itself again navigates, for which WebKit drops a full load on its way.
+  const pending = "a page that reads itself again waits for the full load a sign-out asked for";
+  const refused = "a page that stays, as the user kept that load from happening, reads itself again 30 s later";
+  if (!swaps) skip(pending, noSwaps), skip(refused, noSwaps);
+  else {
+    const path = "/smoke/guest/in/none-again";
+    const guest = signsIn ? "ann" : null;
+    await tab(pending, path, guest, async ({ page, line }) => {
+      let loads = 0;
+      await page.route(`**${path}`, async (route) => {
+        if (route.request().headers().corten) return route.continue();
+        loads += 1;
+        // Longer than the second after which the page reads itself again.
+        await page.waitForTimeout(2500);
+        await route.continue().catch(() => {});
+      });
+      await page.click('main button:text-is("none-again")');
+      const loaded = await page.waitForFunction(() => /** @type {any} */ (window).__marker !== 1 && document.readyState === "complete", null, { timeout: 10_000 }).then(() => true, () => false);
+      const after = await line("no one");
+      check(pending, loaded && loads === 1 && after.endsWith("for no one"), JSON.stringify({ loaded, loads, after }));
+    });
+    await tab(refused, "/smoke/guest/in/none-live", guest, async ({ page }) => {
+      await page.clock.install();
+      await page.goto(`${base}${path}`);
+      let reads = 0;
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === path && r.headers().corten) reads += 1;
+      });
+      let asked = 0;
+      page.on("dialog", (dialog) => ((asked += 1), dialog.dismiss()));
+      await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
+      await page.click('main button:text-is("none-again")');
+      for (let n = 0; n < 50 && !asked; n++) await page.waitForTimeout(100);
+      // The form's own read of the page it leads to has been.
+      reads = 0;
+      await page.waitForTimeout(2500);
+      const waited = reads;
+      await page.clock.fastForward(30_000);
+      for (let n = 0; n < 50 && !reads; n++) await page.waitForTimeout(100);
+      check(refused, asked === 1 && waited === 0 && reads > 0, JSON.stringify({ asked, waited, reads }));
+    });
+  }
+
+  const error = "a form sent on to a write that refuses it draws the error page in place, at the address of the page it was sent from";
+  if (!swaps) skip(error, noSwaps);
+  else {
+    await withContext(browser, error, async (context) => {
+      const page = await openPage(context, error);
+      await page.goto(`${base}/smoke/refused`);
+      /** @type {string[]} */
+      const asked = [];
+      page.on("request", (r) => {
+        if (new URL(r.url()).pathname === "/smoke/refused") asked.push(r.method());
+      });
+      await page.evaluate(() => {
+        /** @type {any} */ (window).__marker = 1;
+        // A stream beside `<main>`, so that a write that may have changed who is asking counts.
+        const live = document.createElement("corten-live");
+        live.setAttribute("src", "/smoke/guest/line");
+        document.body.append(live);
+      });
+      await page.click("#refused");
+      const shown = await page.waitForFunction(() => document.querySelector("main h1")?.textContent === "Something went wrong", null, { timeout: 5000 }).then(() => true, () => false);
+      const now = { shown, kept: await kept(page), at: page.url().slice(base.length), asked };
+      check(error, shown && now.kept && now.at === "/smoke/refused" && asked.join() === "POST,POST", JSON.stringify(now));
+    });
+  }
+
   const quiet = "signing out by a redirect the handler makes itself, in a layout with no stream, draws the page it leads to in the same document";
   if (!signsIn || !swaps) skip(quiet, signsIn ? noSwaps : cookies);
   else {
@@ -172,14 +312,20 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
   }
 
   // As a dropped connection leaves it, and a redirect the handler makes itself to another site.
-  const lost = "a sign-out whose answer fetch refuses closes the last guest's stream at the next page";
-  if (!signsIn) skip(lost, cookies);
-  else {
+  for (const method of ["post", "get"]) {
+    const lost = `a sign-out by a ${method} form whose answer fetch refuses closes the last guest's stream at the next page`;
+    if (!signsIn) {
+      skip(lost, cookies);
+      continue;
+    }
     await tab(lost, "/smoke/guest/in/none-live", "ann", async ({ page, line, press, follow }) => {
       await page.route("**/smoke/guest/write/out-in-place*", async (route) => {
         await page.context().clearCookies();
         await route.abort();
       });
+      await page.evaluate((method) => {
+        for (const form of document.forms) if (form.action.includes("out-in-place")) form.method = method;
+      }, method);
       await press("out-in-place");
       const still = await line("ann");
       await follow("/smoke/guest/everyone");

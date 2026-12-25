@@ -919,9 +919,9 @@ imports another as `./ui.listbox.js`; an import without the prefix does not comp
 
 A crate of components for other apps prefixes the names it puts in the page, so they never meet
 an app's own: `[package.metadata.corten] scripts = "shop"` in its `Cargo.toml` makes its scripts
-`shop.combo_box.js` and its roots `data-scope="shop-combo-box"`. `corten-ui` does this with `ui`, which
-no other crate can have, since the runtime takes an `on:connect` of a `ui.` script to open no stream
-([The document](views.md#the-document)): its scripts do not compile.
+`shop.combo_box.js` and its roots `data-scope="shop-combo-box"`. `corten-ui` does this with `ui`, so a
+library beside it takes another prefix. An `on:connect` of a library's counts as the app's own in
+[the document](views.md#the-document); only corten-ui's are known to open no stream.
 
 ## When handlers run
 
@@ -952,7 +952,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,827 bytes, 4,910 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (11,858 bytes, 4,930 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 

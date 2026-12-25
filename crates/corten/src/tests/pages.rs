@@ -1821,6 +1821,15 @@ async fn a_redirect_notice_is_read_once_by_the_page_it_was_for() {
         let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
         assert!(body.contains("<p>Batch 3517 deleted; 2 left.</p>"), "{body}");
     }
+    // As the runtime gives it back for a page it loads in full: the page by its path.
+    for (path, drawn) in [("%2Fdone", true), ("%2Fdon%65", true), ("%2Fother", false), ("done", false)] {
+        let cookie = format!("__Host-corten-notice=p={path}&m=Deleted.");
+        let req = Request::get("/done").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(set(&res), if drawn { vec![gone] } else { vec![] }, "{path}");
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert_eq!(body.contains("<p>Deleted.</p>"), drawn, "{path} {body}");
+    }
     let res = fetch("/other", Some("nav")).await.unwrap();
     assert!(set(&res).is_empty() && res.headers().get("corten-notice").is_none(), "another page leaves it");
     // A HEAD request (a link preview) leaves it for the page's GET.

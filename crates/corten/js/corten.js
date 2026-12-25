@@ -2227,7 +2227,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   const main = doc.querySelector("main");
   const layout = main && layoutChanges(doc, again ? null : notice, covers, again || own);
   if (!main || (!layout && !own)) {
-    reload(notice);
+    reload(notice, !again);
     return false;
   }
   preload(doc.head);
@@ -2954,14 +2954,16 @@ function readAgainLater() {
 
 /**
  * Calls `read` after `seconds` while `wanted()`, once the tab is visible and no form's answer or
- * navigation is on its way (it will change the page: read after it).
+ * navigation is on its way (it will change the page: read after it), nor a full load: WebKit drops
+ * that for a page's read of itself, which navigates. One the user kept from happening (an app's
+ * `beforeunload` prompt, Stop) is not told of, so a page still here after 30 s reads again.
  * @param {number} seconds @param {() => boolean} wanted @param {() => unknown} read
  */
 function readLater(seconds, wanted, read) {
   const wait = () => {
     if (!wanted()) return;
     if (document.hidden) document.addEventListener("visibilitychange", wait, { once: true });
-    else if (submits.size || navigation?.transition) setTimeout(wait, seconds * 1000);
+    else if (submits.size || navigation?.transition || performance.now() - reloaded < 30_000) setTimeout(wait, seconds * 1000);
     else read();
   };
   setTimeout(wait, seconds * 1000);
@@ -2969,7 +2971,7 @@ function readLater(seconds, wanted, read) {
 
 /**
  * What the runtime's own navigations carry in `info` ({@link go}), under keys only this module has.
- * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
+ * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean, [ANEW]?: boolean }} Info
  * @typedef {Omit<NavigateEvent, "info"> & { readonly info: Info | undefined }} RuntimeNavigateEvent
  */
 // The Navigation API, where the browser has it (and the build handles navigations).
@@ -2983,6 +2985,8 @@ const KEEP_PLACE = Symbol("corten.keepPlace");
  * when only the `#id` differs from the address, since the write may have changed the page.
  */
 const LOAD = Symbol("corten.load");
+/** Key of a page the browser loads itself, in place of the document ({@link reload}). */
+const ANEW = Symbol("corten.anew");
 /** What started a navigation the server redirected, or a write's answer sent on: still marked busy. */
 const SOURCE = Symbol("corten.source");
 /**
@@ -3009,10 +3013,11 @@ let writesIn = 0;
 const undrawn = new Set();
 /**
  * Whether something beside `<main>` may hold a stream of the visitor's: a `<corten-live>`, or an
- * `on:connect` of the app's own, whatever it does. corten-ui's (`ui.`) open none.
+ * `on:connect` of the app's own, whatever it does. corten-ui's open none, which each of its modules
+ * says by an export only its build gives it (crates/corten-macros/src/script.rs).
  */
 function streams() {
-  const own = [...connected].filter((el) => bindings(el).some((b) => b.type === "connect" && !b.module.startsWith("ui.")));
+  const own = [...connected].filter((el) => bindings(el).some((b) => b.type === "connect" && !modules.get(b.module)?.$opensNoStream));
   return [...own, ...document.querySelectorAll("corten-live")].some((el) => !closestOf(el, "main"));
 }
 /**
@@ -3022,8 +3027,10 @@ function streams() {
  */
 const cookied = new Set();
 /**
- * A form's answer changed a cookie, or may have. While the layout {@link streams}, that is one more
- * undrawn write, so the next page is read whole and loads in full.
+ * Who is asking may have changed: a form's answer changed a cookie, or may have (one a navigation
+ * cut off, one `fetch` refused, one that came by a redirect it followed), or a page drawn under the
+ * user names someone else. While the layout {@link streams}, that is one more undrawn write, so the
+ * next page is read whole and loads in full.
  */
 function changedCookie() {
   if (!streams()) return;
@@ -3240,6 +3247,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     event.downloadRequest !== null ||
     posts(event) ||
     event.navigationType === "reload" ||
+    !!event.info?.[ANEW] ||
     sourceIn(event, "[data-reload]");
   const entry = navigation?.currentEntry;
   // The focused link this page is left by, while the page is the entry's own.
@@ -3719,21 +3727,33 @@ function named(el, name) {
  * `beforeunload` prompt) drops only the submits waiting then, not every later one.
  */
 let left = 0;
+/** When the runtime last asked for a full load ({@link readLater}). */
+let reloaded = -30_000;
 /**
  * Loads the page again from the server, with the notice of the answer it takes the place of: kept
  * for that page's load, for as long as its cookie would have lasted (not one a read again sent
- * back, which the user has seen).
- * @param {Notice} [notice]
+ * back, which the user has seen). A reload puts back the scroll of the page left, and in Firefox
+ * what was typed in it: with `anew`, for a page that may be another visitor's, it is a navigation in
+ * the entry's place, which starts at the top with the fields as sent. It goes to the address without
+ * its `#id`, with which it would only scroll. A notice the page drew goes back in the cookie its
+ * answer removed (`Notice::of` in `page.rs`), so the page loaded in its place draws it too.
+ * @param {Notice} [notice] @param {boolean} [anew]
  */
-function reload(notice = null) {
+function reload(notice = null, anew) {
   left += 1;
+  reloaded = performance.now();
   try {
     if (FULL && written) sessionStorage.setItem(WROTE, "");
-    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
+    const m = notice?.get("m") ?? "";
+    if (FULL && anew && notice?.has("d")) document.cookie = `${isSecureContext ? "__Host-" : ""}${NOTICE}=${new URLSearchParams({ p: location.pathname, m })};path=/;max-age=60;samesite=lax${isSecureContext ? ";secure" : ""}`;
+    else if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, m, Date.now() + 60000]));
   } catch {
     // No session storage (a sandboxed frame): the page loads without them.
   }
-  location.reload();
+  if (!FULL || !anew) return location.reload();
+  const to = location.href.split("#")[0] ?? "";
+  if (navigation) go(to, { history: "replace", info: { [ANEW]: true } });
+  else location.replace(to);
 }
 /**
  * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
@@ -3968,13 +3988,14 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         location.assign(to);
         if (same) reload();
       }
-    } else if (res.redirected && fromHere(res.url) && res.headers.has("corten-page") && streams()) {
-      // The page such a redirect led to (a `GET`'s, unlike what a form sent on answers with) loads in
-      // full there, as without JavaScript: the stream may be the last visitor's.
+    } else if (res.redirected && fromHere(res.url) && res.headers.get("corten-page") === "1" && streams()) {
+      // The page such a redirect led to (a `GET`'s, its error page too; what a form sent on answers
+      // with says `write`) loads in full there, as without JavaScript: the stream may be the last
+      // visitor's.
       renew();
       submits.delete(form);
       history[res.url === location.href ? "replaceState" : "pushState"](null, "", res.url);
-      reload(noticeOf(res));
+      reload(noticeOf(res), true);
     } else if (fromHere(res.url) && res.headers.has("corten-shell") && shellChanged(res)) {
       renew();
       reload(noticeOf(res));
@@ -4051,10 +4072,11 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
     // A write a navigation cut off was numbered by that navigation. One that failed on its way where
     // the page says so (the network failed, or the body of an answer that took it was cut off, or
     // did not draw) may have been applied too: the next navigation reads the whole page, but not the
-    // page reading itself again, which would draw away the failure shown.
+    // page reading itself again, which would draw away the failure shown. A `GET` form's answer
+    // (a sign-out that redirects to another site) may have changed a cookie all the same.
     if (signal.aborted) return;
     if (pending.n) failedWrite(pending.n);
-    else if (pending.went && !pending.answered && method !== "GET") failedWrite(), changedCookie();
+    else if (pending.went && !pending.answered) method !== "GET" && failedWrite(), changedCookie();
     // Offline, the server unreachable, or the browser leaving the page (a full navigation without
     // the Navigation API cancels it): the form stays as it is, and the page can say so. A submit
     // that waited goes with it, since it would fail the same way, and the user sends it again.

@@ -1657,6 +1657,7 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
+    let target = asked.target;
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
@@ -1693,6 +1694,11 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
         // A request for data gets the failure as Problem Details instead ([`vary_as_the_page`]).
         vary_as_the_page(res.headers_mut());
+    }
+    // A refused write's page is none at that address, which the runtime could not tell from a `GET`'s
+    // once `fetch` followed a redirect to it.
+    if !matches!(target.method, http::Method::GET | http::Method::HEAD) && res.headers().contains_key(PAGE_HEADER) {
+        res.headers_mut().insert(PAGE_HEADER, HeaderValue::from_static("write"));
     }
     // Keep the observation even on the plain fallback when the render refused or failed.
     if drew_key {
@@ -2512,7 +2518,10 @@ impl Notice {
                     _ => {}
                 }
             }
-            if to.is_some_and(|to| *to == *path_key(path)) {
+            // The runtime, which gives a notice back for a page it loads in full in place of the one
+            // that drew it, names the page by its path.
+            let key = path_key(path);
+            if to.is_some_and(|to| *to == *key || (to.starts_with('/') && *path_key(&to) == *key)) {
                 return Some(Notice { text: text.unwrap_or_default().into(), signal: signal.clone(), gone });
             }
         }
@@ -4892,8 +4901,15 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
 /// asking may have changed with it, which the runtime asks where the layout holds a stream. A cookie
 /// set to the value it has (a session kept alive), one removed that was not there and a redirect's
 /// notice change nothing.
-fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
-    let changed = res.headers().get_all(header::SET_COOKIE).iter().any(|set| {
+fn note_cookies<'a>(sent: impl Iterator<Item = &'a HeaderValue> + Clone, res: &mut Response) {
+    // Once over the headers, which a small patch has few of, rather than a lookup of each name.
+    let changed = res.headers().iter().any(|(key, set)| {
+        if *key == CLEAR_SITE_DATA {
+            return set.to_str().is_ok_and(|set| set.split(',').any(|what| matches!(what.trim(), r#""cookies""# | r#""*""#)));
+        }
+        if *key != header::SET_COOKIE {
+            return false;
+        }
         let Ok(set) = set.to_str() else { return true };
         let (pair, attributes) = set.split_once(';').unwrap_or((set, ""));
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
@@ -4901,10 +4917,8 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
         if name == NOTICE_COOKIE || name == PLAIN_NOTICE_COOKIE {
             return false;
         }
-        let had = crate::security::cookie::get_in(sent.iter(), name).unwrap_or_default();
+        let had = crate::security::cookie::get_in(sent.clone(), name).unwrap_or_default();
         removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
-    }) || res.headers().get_all(CLEAR_SITE_DATA).iter().any(|cleared| {
-        cleared.to_str().is_ok_and(|cleared| cleared.split(',').any(|what| matches!(what.trim(), r#""cookies""# | r#""*""#)))
     });
     if changed {
         res.headers_mut().insert(COOKIES_HEADER, HeaderValue::from_static("changed"));
@@ -5057,10 +5071,13 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
     let asked = Asked::new(req, shared, page, signal);
-    // Every line: a browser may send its cookies on several over HTTP/2.
-    let cookies: Vec<HeaderValue> = match asked.mode {
-        Mode::Action => req.headers().get_all(header::COOKIE).iter().cloned().collect(),
-        _ => Vec::new(),
+    // Every line: a browser may send its cookies on several over HTTP/2. The usual one needs no `Vec`.
+    let (cookie, more): (_, Vec<HeaderValue>) = match asked.mode {
+        Mode::Action => {
+            let mut lines = req.headers().get_all(header::COOKIE).iter().cloned();
+            (lines.next(), lines.collect())
+        }
+        _ => (None, Vec::new()),
     };
     let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
@@ -5083,7 +5100,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     #[cfg(not(debug_assertions))]
     let mut res = res;
     if asked.mode == Mode::Action {
-        note_cookies(&cookies, &mut res);
+        note_cookies(cookie.iter().chain(&more), &mut res);
     }
     let status = res.status();
     let error = status.is_client_error() || status.is_server_error();

@@ -25,6 +25,7 @@ use corten::{
 };
 use futures_util::{StreamExt, stream};
 
+use crate::account::Viewer;
 use crate::layout::Layout;
 
 #[corten::routes(area = Smoke, state = crate::app::Shared)]
@@ -134,6 +135,13 @@ pub mod url {
     #[route("/smoke/guest/out/{to}", get = out_by_hand, post = out_by_hand)]
     pub struct OutByHand<'a> {
         pub to: &'a str,
+    }
+
+    /// A page whose write is sent on (`Req::resend_to`) to one that refuses it, with the app's error
+    /// page, in the same layout and for the same viewer.
+    #[route("/smoke/refused", get = refused_page, post = refused)]
+    pub struct Refused {
+        pub sent: Option<bool>,
     }
 
     /// A page the browser may keep, with links to those below and the forms of `StatementWrites`; with
@@ -934,7 +942,7 @@ struct GuestSaidId;
 struct GuestLinesId;
 
 /// What the guest pages' buttons do ([`guest_write`]).
-const GUEST_WRITES: [&str; 14] = [
+const GUEST_WRITES: [&str; 16] = [
     "ann",
     "bob",
     "out",
@@ -942,6 +950,8 @@ const GUEST_WRITES: [&str; 14] = [
     "out-in-place",
     "out-with-page",
     "out-resent",
+    "out-said",
+    "save-resent",
     "theme",
     "theme-in-place",
     "roll",
@@ -1081,6 +1091,10 @@ async fn guest_write(req: Req, headers: corten::http::HeaderMap, Params(at): Par
         Some(around) => Ok(req.redirect(&url::GuestIn { around })?.with_cookie(cookie)),
         None => Ok(req.redirect(&url::GuestPage)?.with_cookie(cookie)),
     };
+    let back_saying = |text: &str| match &at.around {
+        Some(around) => req.redirect_with_notice(&url::GuestIn { around }, text),
+        None => req.redirect_with_notice(&url::GuestPage, text),
+    };
     let said = |said: &'static str| html! { <p id={GuestSaidId}>{said}</p> };
     let out = SetCookie::remove("guest");
     let theme = SetCookie::new("guest-theme", &turn.to_string());
@@ -1107,10 +1121,9 @@ async fn guest_write(req: Req, headers: corten::http::HeaderMap, Params(at): Par
         }
         "to-everyone" => req.redirect(&url::EveryonePage),
         "to-again" => req.redirect(&url::AgainPage),
-        "save" => match &at.around {
-            Some(around) => req.redirect_with_notice(&url::GuestIn { around }, "Saved"),
-            None => req.redirect_with_notice(&url::GuestPage, "Saved"),
-        },
+        "save" => back_saying("Saved"),
+        "save-resent" => req.resend_to(&url::GuestWrites { what: "save", around: at.around.as_deref() }),
+        "out-said" => Ok(back_saying("Signed out")?.with_cookie(out)),
         name => back(SetCookie::new("guest", name)),
     }
 }
@@ -1136,6 +1149,21 @@ impl corten::Answer for ByHand {
 
 async fn out_by_hand(Params(at): Params<url::OutByHand<'_>>) -> ByHand {
     ByHand(url::GuestIn { around: &at.to }.to_string())
+}
+
+async fn refused_page(req: Req, viewer: Option<Caller<Viewer>>) -> HtmlResult {
+    req.page(html! {
+        <Layout req={&req} title="Refused" viewer={viewer.as_deref()} head="">
+            <form method="post" action={url::Refused { sent: None }} data-patch><button id="refused">"Send"</button></form>
+        </Layout>
+    })
+}
+
+async fn refused(req: Req, Params(at): Params<url::Refused>) -> HtmlResult {
+    match at.sent {
+        Some(true) => Err(Error::status(corten::http::StatusCode::FORBIDDEN)),
+        _ => req.resend_to(&url::Refused { sent: Some(true) }),
+    }
 }
 
 /// The ways a form gets a statement: a patch `in-main` or `beside` it, the same `slowly`, the

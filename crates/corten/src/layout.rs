@@ -336,22 +336,37 @@ pub(crate) fn locate(page: &str, places: &mut Places) {
 }
 
 /// `page` with each place's mark replaced by what `draw` writes for it (nothing, for a page Corten
-/// does not fill). A place out of order (see [`locate`]) is found by its whole mark.
-fn splice(page: &str, token: u64, slots: &[Slot], mut draw: impl FnMut(usize, &Slot, &mut String)) -> String {
+/// does not fill), and the 16 blanks at `name`, when it has one, by the name. A place out of order
+/// (see [`locate`]) is found by its whole mark.
+fn splice(
+    page: &str,
+    token: u64,
+    slots: &[Slot],
+    name: Option<(usize, u64)>,
+    mut draw: impl FnMut(usize, &Slot, &mut String),
+) -> String {
     let mut out = String::with_capacity(page.len() + 64 * slots.len());
+    let copy = |out: &mut String, from: usize, to: usize| match name {
+        Some((at, name)) if (from..to).contains(&at) => {
+            out.push_str(&page[from..at]);
+            out.push_str(std::str::from_utf8(&hex(name)).expect("hex digits"));
+            out.push_str(&page[at + 16..to]);
+        }
+        _ => out.push_str(&page[from..to]),
+    };
     let mut rest = 0;
     let mut moved = Vec::new();
     for (index, slot) in slots.iter().enumerate() {
         match mark_end(page, token, slot.at, index).filter(|_| slot.at >= rest) {
             Some(end) => {
-                out.push_str(&page[rest..slot.at]);
+                copy(&mut out, rest, slot.at);
                 draw(index, slot, &mut out);
                 rest = end;
             }
             None => moved.push(index),
         }
     }
-    out.push_str(&page[rest..]);
+    copy(&mut out, rest, page.len());
     // A place out of order: found by its whole mark, which no other place or text has.
     for index in moved {
         let mark = mark(token, index);
@@ -373,7 +388,7 @@ pub(crate) fn strip(page: &mut String, places: &Places) {
     if places.slots.is_empty() {
         return;
     }
-    *page = splice(page, places.token, &places.slots, |_, _, _| {});
+    *page = splice(page, places.token, &places.slots, None, |_, _, _| {});
 }
 
 /// On a [`crate::Public`] answer: the same for everyone, so no layout read's value is drawn in it.
@@ -429,17 +444,14 @@ impl Asking {
 /// In the head of a page whose layout has places for reads: who those reads found, for the runtime
 /// to compare after a write. A client navigation does not start the reads, so the page's key
 /// (`corten-shell`) cannot hold it; without it, signing out would leave a kept layout element
-/// following its last visitor's stream. [`StartHere::fill`] writes the name over the blanks, in
-/// their width; a page it does not fill, that is the same for everyone (`Public`) or whose reads
+/// following its last visitor's stream. [`StartHere::fill`] writes the name in place of the blanks,
+/// in their width; a page it does not fill, that is the same for everyone (`Public`) or whose reads
 /// looked no one up keeps the blanks, which name no one.
 pub(crate) const CALLERS: &str = r#"<meta name="corten-callers" content="                ">"#;
 
-/// `page` with `name` over the blanks of [`CALLERS`], which it was rendered with at `at`.
-fn name_callers(page: &mut String, at: usize, name: u64) {
-    if page.get(at..).is_some_and(|rest| rest.starts_with(CALLERS)) {
-        let end = at + CALLERS.len() - r#"">"#.len();
-        page.replace_range(end - 16..end, std::str::from_utf8(&hex(name)).expect("hex digits"));
-    }
+/// Where the blanks of [`CALLERS`] are in `page`, which was rendered with it at `at`.
+fn callers_blanks(page: &str, at: usize) -> Option<usize> {
+    page.get(at..)?.starts_with(CALLERS).then_some(at + CALLERS.len() - r#"">"#.len() - 16)
 }
 
 /// A registered read with its types erased.
@@ -954,21 +966,30 @@ impl StartHere {
         // those were; when they found someone, each refusal counts, so a visitor who lost a role is
         // named otherwise. Not named when no read looked, which says nothing of who is asking, or
         // when one is missing (it panicked, or passed the deadline), who may have looked for another.
-        let mut callers: Vec<u64> = Vec::new();
-        let mut found = false;
+        let (mut first, mut others) = (None, Vec::new());
+        let (mut mixed, mut found) = (0u64, false);
         for Started { asked, .. } in &here.reads.0 {
             found |= asked.found.load(Ordering::Relaxed);
-            for hash in asked.callers.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-                if !callers.contains(hash) {
-                    callers.push(*hash);
+            for &hash in asked.callers.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+                if first == Some(hash) || others.contains(&hash) {
+                    continue;
+                }
+                mixed = mixed.wrapping_add(hash);
+                if first.is_none() {
+                    first = Some(hash);
+                } else {
+                    others.push(hash);
                 }
             }
         }
-        let named = if found { callers.iter().fold(0u64, |mixed, hash| mixed.wrapping_add(*hash)) } else { 0 };
-        let names = !callers.is_empty() && here.reads.0.len() == started;
+        let names = first.is_some() && here.reads.0.len() == started;
         // The name is the visitor's, whether or not a value of theirs is drawn.
         personal |= names;
-        let mut out = splice(page, pending.places.token, &pending.places.slots, |_, slot, out| {
+        let name = names
+            .then(|| callers_blanks(page, pending.places.callers))
+            .flatten()
+            .map(|at| (at, shared.callers_key(if found { mixed } else { 0 })));
+        let out = splice(page, pending.places.token, &pending.places.slots, name, |_, slot, out| {
             // A read the app does not start draws nothing, a value the page gave included; looked
             // for first, wherever the place is, so it is logged.
             let Some(read) = shared.layout_reads.iter().find(|read| read.id() == slot.id) else {
@@ -984,9 +1005,6 @@ impl StartHere {
             }
         });
         drop(values);
-        if names {
-            name_callers(&mut out, pending.places.callers, shared.callers_key(named));
-        }
         // What the page gave stays for that error page, moved, not copied; a `Public` page's stays
         // out, as its reads do.
         if !refused && !given.is_empty() {
