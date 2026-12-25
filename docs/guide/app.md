@@ -5570,7 +5570,9 @@ named variants in one arm with `failure.default_text()` to use the default page'
 title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
 
 Its extractors see the request's URL, `Cookie`, `Authorization`, `Accept-Language` and mode,
-not its body (a body extractor does not compile). The caller is looked up only when the error
+not its body (a body extractor does not compile). A `HeaderMap` compiles there and holds those
+headers alone: any other, one the client sent (`Host`) or one a layer or a middleware added to the
+request (`X-Request-Id`), is missing from it, and nothing says so. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
