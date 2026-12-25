@@ -1102,11 +1102,12 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     }
     let (mut parts, body) = res.into_parts();
     parts.headers.insert(header::CONTENT_ENCODING, coder.coding().header());
-    parts.headers.remove(header::CONTENT_LENGTH);
+    // An answer with a declared length has a tail a half-closed client is owed. Coding it takes
+    // the length off, so the mark goes too: the connection could no longer tell.
+    let sized = parts.headers.remove(header::CONTENT_LENGTH).is_some();
+    let ends_with_client = !sized && body.is_ends_with_client();
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
-    #[cfg(feature = "feed")]
-    let live_feed = body.is_live_feed();
     let chunks = futures_util::stream::unfold(Some((body.into_data_stream(), coder)), |state| async move {
         let (mut data, mut coder) = state?;
         loop {
@@ -1130,10 +1131,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
         // For a GET borrowing that same answer, polling still finishes the empty coded member.
         return Response::from_parts(parts, Body::encoded_head(chunks));
     }
-    #[cfg(feature = "feed")]
-    let body = Body::from_encoded_stream(chunks, live_feed);
-    #[cfg(not(feature = "feed"))]
-    let body = Body::from_stream(chunks);
+    let body = Body::from_encoded_stream(chunks, ends_with_client);
     Response::from_parts(parts, body)
 }
 

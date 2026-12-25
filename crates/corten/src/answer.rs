@@ -1731,9 +1731,12 @@ impl Answer for StatusCode {
 /// was written for (its scripts' nonces and hosts). Without one, the app's applies. Corten does
 /// not compress it: its encoding is the upstream's (forward the client's `Accept-Encoding` to
 /// have the upstream compress, with an HTTP client that does not decode the body: for reqwest,
-/// without its `gzip`, `brotli` and `zstd` features). When the client
-/// leaves, the body is dropped, and with it the upstream request. What else to drop
-/// (`Set-Cookie`, say) is the route's to decide before it builds the answer.
+/// without its `gzip`, `brotli` and `zstd` features). When the client leaves, a body marked with
+/// [`Body::ends_with_client`] is dropped once its output has flushed, and with it the upstream
+/// request; an unmarked body keeps the ordinary half-close rule. Mark an open stream, such as an
+/// event stream, and not a file or another answer that ends by itself, which a client may still be
+/// reading after it closes its sending side. What else to drop (`Set-Cookie`, say) is the route's
+/// to decide before it builds the answer.
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};

@@ -81,7 +81,7 @@ pub enum Abort {
     /// The client went away before the response was sent: it closed the connection, cancelled the
     /// fetch, or left a stream. A read or write error ends the
     /// connection. A clean read-side EOF may be a half-close and does not itself cancel the
-    /// answer. On plain TCP on Linux, an HTTP/1.1 handler still waiting behind it with nothing
+    /// answer, except a live feed's or a stream marked with [`crate::http::Body::ends_with_client`]. On plain TCP on Linux, an HTTP/1.1 handler still waiting behind it with nothing
     /// written has an interim `100 Continue` sent ahead of its answer, and a client that closed
     /// its socket answers that with a reset, which ends with this reason about a round trip
     /// later. Otherwise a quiet wait after the EOF, or after an abandoned upload's discard limit,
@@ -1285,9 +1285,8 @@ struct Followed {
 }
 
 impl crate::body::Piece for Followed {
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
-        self.body.is_live_feed()
+    fn is_ends_with_client(&self) -> bool {
+        self.body.is_ends_with_client()
     }
 }
 

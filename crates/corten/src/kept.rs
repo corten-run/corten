@@ -2235,9 +2235,8 @@ struct Reading<F> {
 }
 
 impl<F: FnOnce(Verdict) + Send + Unpin + 'static> crate::body::Piece for Reading<F> {
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
-        self.body.is_live_feed()
+    fn is_ends_with_client(&self) -> bool {
+        self.body.is_ends_with_client()
     }
 }
 

@@ -13633,9 +13633,11 @@ rules something out.
 
     **Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
     section 9.6). The ordinary rule remains for finite answers, SSE and non-feed streams. An
-    open-ended feed may be cut only after EOF, while the producer is pending and all output is
-    flushed. Feed policy is attached by `FeedResponse` or `Body::wrap_feed`; a generic body
-    replacement does not inherit it. A client that closes the whole plain TCP connection on Linux
+    open-ended body marked with `Body::ends_with_client` may be cut only after EOF, while the
+    producer is pending and all output is flushed. Feed policy is attached by `FeedResponse` or
+    `Body::wrap_feed`; an app-created producer opts in with `Body::ends_with_client`, and a
+    generic body replacement does not inherit the mark. Declared-length, whole, empty and `HEAD`
+    bodies are unaffected. A client that closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
     longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
     of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
@@ -13647,7 +13649,8 @@ rules something out.
     It is fixed-test evidence, not a browser or Mixed Production result. Cancelling on every FIN,
     an app option for either rule, reading again for the reset, and waiting on an unprovided error
     event were rejected because they either violate the half-close decision or need a second
-    transport path.
+    transport path. The opt-in body mark is not cancellation on every FIN: it uses the same
+    response-started, pending-producer, flushed-output gate as a started feed subscription.
 
     **Answer, framing and differential rules.** The gate compares Corten with hyper on the same
     stream, including follow-up and close, masking only `Date`. Outside its listed differences,
@@ -13904,7 +13907,8 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-05, the default waiver, hosted Request Cost and live-byte comparison at
+    Last checked: 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
+    the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
     `595d2d4704`; 2026-12-02, HttpArena memory and liveness at `4614847263`; 2026-12-18, idle

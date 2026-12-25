@@ -42,7 +42,8 @@ raises it. A deadline that finds the handler waiting for more of the body is the
 instead (the request had not arrived whole in time; a 413 while a body over its limit is read
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
 A clean FIN can be a half-close from a client still reading
-its answer. It does not itself abort the handler or its stream. A read error still drops
+its answer. It does not itself abort the handler or its stream, except a live feed's or one marked with
+`Body::ends_with_client` ([Relays](app.md#relays)). A read error still drops
 waiting work promptly. A browser that aborts a `fetch`, or a proxy whose client left, sends the
 same FIN, so on plain TCP on Linux a handler still waiting behind it on an HTTP/1.1 request,
 before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: a

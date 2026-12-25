@@ -8552,6 +8552,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
 
     enum Source {
         Ordinary,
+        Marked,
         #[cfg(feature = "feed")]
         ReplacesFeed,
         #[cfg(feature = "feed")]
@@ -8562,6 +8563,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
             ("text/event-stream", None, Source::Ordinary),
             ("text/plain", None, Source::Ordinary),
             ("text/event-stream", Some("25"), Source::Ordinary),
+            ("text/event-stream", Some("25"), Source::Marked),
             #[cfg(feature = "feed")]
             ("text/event-stream", None, Source::ReplacesFeed),
             #[cfg(feature = "feed")]
@@ -8581,9 +8583,10 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
                             Ok(Bytes::from_static(b"data: last\n\n"))
                         }),
                     ));
+                let body = if matches!(_kind, Source::Marked) { body.ends_with_client() } else { body };
                 let mut response = Response::new(body);
                 #[cfg(feature = "feed")]
-                if !matches!(_kind, Source::Ordinary) {
+                if !matches!(_kind, Source::Ordinary | Source::Marked) {
                     let feed = subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))));
                     response = if matches!(_kind, Source::ReplacesFeed) {
                         let mut feed = feed.into_response();
@@ -8599,7 +8602,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
                             })
                         })
                     };
-                    assert_eq!(response.body().is_live_feed(), matches!(_kind, Source::MarkedFeed));
+                    assert_eq!(response.body().is_ends_with_client(), matches!(_kind, Source::MarkedFeed));
                 }
                 response.headers_mut().insert("content-type", content_type.parse().unwrap());
                 if let Some(content_length) = content_length {
@@ -8626,6 +8629,122 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
             );
         }
     }
+}
+
+/// A marked stream does not discard bytes that were already produced before the client FIN.
+#[tokio::test(start_paused = true)]
+async fn a_marked_stream_delivers_produced_bytes_after_fin() {
+    use futures_util::{stream, StreamExt};
+
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let event = Bytes::from(vec![b'x'; 32 * 1024]);
+    let service = Does({
+        let event = event.clone();
+        move |_| {
+            Response::new(
+                Body::from_stream(stream::iter([Ok::<_, std::io::Error>(event.clone())]).chain(stream::pending()))
+                    .ends_with_client(),
+            )
+        }
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    client.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    let (ended, result) = tokio::join!(serving.as_mut(), tokio::time::timeout(SOON, client.read_to_end(&mut reply)));
+    assert!(ended.is_none());
+    result.unwrap().unwrap();
+    assert!(reply.windows(event.len()).any(|window| window == event.as_ref()), "the produced body was cut");
+}
+
+/// Compression takes a declared length off the answer. A marked stream that had one still
+/// delivers its tail to a client that closed its sending side, and one that had none still ends
+/// with its client, as both do uncoded.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn a_marked_streams_declared_length_outlives_its_compression() {
+    use futures_util::{stream, StreamExt};
+
+    for (sized, coding) in [(true, "identity"), (true, "gzip"), (false, "identity"), (false, "gzip")] {
+        let handler = move || async move {
+            let first = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]);
+            let body = if sized {
+                Body::from_stream(first.chain(stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok(Bytes::from_static(b"data: last\n\n"))
+                })))
+            } else {
+                Body::from_stream(first.chain(stream::pending()))
+            };
+            let mut response = Response::new(body.ends_with_client());
+            response.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
+            if sized {
+                response.headers_mut().insert("content-length", "25".parse().unwrap());
+            }
+            response
+        };
+        let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: {coding}\r\n\r\n").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (got, closed) = read_bytes(&mut client, SOON).await;
+        let coded = String::from_utf8_lossy(&got).to_ascii_lowercase().contains("content-encoding: gzip");
+        assert!(closed && coded == (coding == "gzip"), "sized {sized}, {coding}: closed {closed}, coded {coded}");
+        let whole = got.ends_with(if coded { b"0\r\n\r\n".as_slice() } else { b"data: last\n\n" });
+        assert_eq!(whole, sized, "sized {sized}, {coding}: the whole answer is sent only when its length was declared");
+        served.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_marked_quiet_stream_ends_with_client_promptly() {
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let stream = {
+        let dropped = Arc::clone(&dropped);
+        move || {
+            let guard = Dropped(Arc::clone(&dropped));
+            let stream = futures_util::stream::poll_fn(move |_| {
+                let _guard = &guard;
+                std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
+            });
+            async move { crate::Relay::new(StatusCode::OK, HeaderMap::new(), Body::from_stream(stream).ends_with_client()) }
+        }
+    };
+    let table = Table::new().route("/stream", get(stream));
+    let app = App::new(Routes::from(table));
+    let served = Served::start(app, true).await;
+    let mut client = TcpStream::connect(served.addr).await.unwrap();
+    client.write_all(format!("GET /stream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    tokio::time::timeout(SOON, async {
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(client.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    client.shutdown().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !dropped.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok(),
+        "the marked stream did not end with its client"
+    );
+    served.stop().await;
 }
 
 /// FIN must not discard output when the peer is still reading it. Exercise both ways the

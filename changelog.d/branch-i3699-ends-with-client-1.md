@@ -1,0 +1,1 @@
+- `Body::ends_with_client()` marks an open stream, such as a relayed event stream, that Corten drops as soon as its client closes, and with it the upstream request ([#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699)).

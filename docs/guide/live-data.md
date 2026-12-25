@@ -485,8 +485,9 @@ To track presence or metrics around the stream, take the status, headers and bod
 `into_http().into_parts()`. Use `corten::http::Body::wrap_feed(body, your_wrapper)`, where
 `your_wrapper` takes the feed body and returns an HTTP body that polls and owns it, then return
 `Relay::new(parts.status, parts.headers, wrapped)`. Reboxing the raw feed with `Body::new` or
-making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior.
-Finite replies and other event streams keep the ordinary rule
+making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior; a
+stream of the app's own that ends only when its client leaves asks for it with
+`Body::ends_with_client()`. Finite replies and unmarked event streams keep the ordinary rule
 ([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
@@ -962,8 +963,10 @@ Corten has two kinds of push of its own, chosen by who keeps what is sent:
 
 A stream in a format someone else defines (server-sent events a partner's client already reads)
 is that protocol, not a page's, and the app writes it: a `Relay` of its own body
-(`Body::from_stream`, `text/event-stream`). Corten adds none of what it gives its own streams,
-so the app does three things itself:
+(`Body::from_stream`, `text/event-stream`). A stream that ends only when its client leaves
+is marked with `Body::ends_with_client()`, so it and any upstream request behind it end when the
+client closes; one that ends by itself is not, or a client could lose its tail. Corten adds none of what it
+gives its own streams, so the app does three things itself:
 
 1. Sends `X-Accel-Buffering: no` in the `Relay`'s headers and writes a comment line (`:`) on a
    quiet stream at least every 15 seconds, or a proxy in front holds the events back or closes
