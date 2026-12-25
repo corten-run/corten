@@ -645,6 +645,28 @@ mod tests {
         client(peer, forwarded.split(',').rev().filter(|e| !e.is_empty()), &nets(proxies))
     }
 
+    /// A zone's name is 1 to 64 letters, digits and `/`, `_`, `+` and `-`, and starts with none of
+    /// `/`, `-` and `+`. The cookie it comes from is the client's to write, and [`ZoneName`] has
+    /// room for 64 bytes.
+    #[test]
+    fn a_zone_name_is_up_to_64_bytes_of_a_zones_letters() {
+        let longest = "A".repeat(64);
+        for name in ["UTC", "America/Argentina/Buenos_Aires", "America/Port-au-Prince", "Etc/GMT+5", "Etc/GMT-14", &longest] {
+            assert!(zone_name(name), "{name}");
+        }
+        let longer = "A".repeat(65);
+        for name in ["", "/etc/localtime", "-UTC", "+05:00", "+05", "../UTC", "Europe/Z\u{fc}rich", "UTC ", "Etc.UTC", &longer] {
+            assert!(!zone_name(name), "{name}");
+        }
+        #[cfg(feature = "zones")]
+        for (name, kept) in [(&longest, Some(&longest)), (&longer, None)] {
+            let mut headers = HeaderMap::new();
+            headers.insert(http::header::COOKIE, format!("{ZONE_COOKIE}={name}").parse().unwrap());
+            let read = ZoneName::of(headers.get_all(http::header::COOKIE).iter());
+            assert_eq!(read.as_ref().map(ZoneName::as_str), kept.map(String::as_str), "{} bytes", name.len());
+        }
+    }
+
     #[test]
     fn networks_parse_as_written() {
         assert!(Network::parse("10.0.0.0/8").is_some());
