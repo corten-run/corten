@@ -2221,6 +2221,96 @@ mod tests {
         assert_eq!(negotiate(&HeaderMap::new()), Accepts::default());
     }
 
+    /// A coding listed twice has the higher of its weights, wherever each stands.
+    #[test]
+    fn a_coding_listed_twice_has_its_higher_weight() {
+        let at = |value: &str| negotiate(&accept(value)).now(GZIP_FIRST_MAX);
+        assert_eq!(at("br, br;q=0.1, gzip;q=0.5"), Some(Coding::Brotli));
+        assert_eq!(at("br;q=0.1, br, gzip;q=0.5"), Some(Coding::Brotli));
+    }
+
+    /// The smallest body worth compressing is [`MIN_SIZE`] itself, held or streamed at a stated size.
+    #[test]
+    fn a_body_is_compressed_from_the_smallest_size_worth_it() {
+        for (size, coded) in [(MIN_SIZE - 1, false), (MIN_SIZE, true)] {
+            assert_eq!(buffered_size(size), coded, "{size}");
+            let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(vec![b'a'; size as usize]))]);
+            let media = crate::response::IntoResponse::into_response(crate::Media::stream_sized("text/csv", size, chunks));
+            let res = finish(media, negotiate(&accept("gzip")), None, None);
+            assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded, "a stream of {size}");
+        }
+    }
+
+    /// A compressed answer offers no ranges: they would be of bytes made for this request.
+    #[test]
+    fn a_compressed_answer_offers_no_ranges() {
+        let held = || Body::from(vec![b'a'; 2048]);
+        let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: 1\n\n"))]);
+        for (kind, body) in [("text/plain", held()), ("text/event-stream", Body::from_stream(chunks))] {
+            let mut res = Response::new(body);
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+            res.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            let res = finish(res, negotiate(&accept("gzip")), None, None);
+            assert!(res.headers().contains_key(header::CONTENT_ENCODING), "{kind}");
+            assert!(!res.headers().contains_key(header::ACCEPT_RANGES), "{kind}");
+        }
+    }
+
+    /// What keeps a buffered answer as it is does so beside a repeated header too, which is read
+    /// another way than a response with one line of each.
+    #[test]
+    fn an_answer_with_a_repeated_header_keeps_what_forbids_compressing_it() {
+        for (name, value) in [
+            (header::CONTENT_RANGE, "bytes 0-1/2"),
+            (header::CONTENT_ENCODING, "br"),
+            (header::CACHE_CONTROL, "public, no-transform"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for cookie in ["a=1", "b=2"] {
+                headers.append(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            assert!(!blocks_buffered_coding(&headers));
+            headers.insert(&name, HeaderValue::from_static(value));
+            assert!(blocks_buffered_coding(&headers), "{name}");
+        }
+    }
+
+    /// `x-gzip` is gzip's old name, which RFC 9110 (8.4.1.3) asks a recipient to read as it.
+    #[test]
+    fn x_gzip_is_gzip() {
+        let at = |value: &str| {
+            let a = negotiate(&accept(value));
+            (a.now(GZIP_FIRST_MAX), a.stored())
+        };
+        assert_eq!(at("x-gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
+        assert_eq!(at("br;q=0.5, X-GZIP"), (Some(Coding::Gzip), Some(Coding::Gzip)));
+    }
+
+    /// Text and the structured types an app sends compress; a type that is already compressed, or
+    /// that Corten does not know, is sent as it is.
+    #[test]
+    fn every_text_and_structured_type_is_compressed_and_no_other() {
+        for essence in [
+            "text/html",
+            "text/css",
+            "text/javascript",
+            "text/vtt",
+            "application/json",
+            "application/problem+json",
+            "application/javascript",
+            "application/manifest+json",
+            "application/xml",
+            "application/wasm",
+            "image/svg+xml",
+        ] {
+            assert!(compressible(essence) && precompressible(essence), "{essence}");
+        }
+        assert!(compressible("text/event-stream") && !precompressible("text/event-stream"), "a chunk at a time only");
+        for essence in ["", "image/png", "image/avif", "font/woff2", "video/mp4", "application/zip", "application/octet-stream"] {
+            assert!(!compressible(essence), "{essence}");
+        }
+    }
+
     /// Past 16 KiB a body compressed per request takes brotli on a tie, as before gzip went
     /// first; the client's ranking still comes first, and zstd still leads.
     #[test]

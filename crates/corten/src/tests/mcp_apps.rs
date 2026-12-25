@@ -526,6 +526,8 @@ fn a_stylesheet_url_is_read_by_the_property_it_is_in() {
         ("a{background:image(\"https://x.example/a.png\")}", Some("image(\"https://x.example/a.png\")")),
         ("a{background:image(ltr \"/a.png\", red)}", Some("image(\"/a.png\")")),
         ("a{background:image-set(var(--u) 1x)}", Some("image-set(var(..)")),
+        // Nor what a function of the stylesheet's own gives.
+        ("a{background:image-set(--pick(1) 1x)}", Some("image-set(--pick(..)")),
     ] {
         assert_eq!(css_loads(css).as_deref(), says, "{css}");
     }

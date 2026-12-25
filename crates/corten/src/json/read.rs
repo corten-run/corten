@@ -1398,6 +1398,17 @@ mod tests {
         }
     }
 
+    /// An escape's digits in either case, and what only serde_json decides: `-0` in an integer, and
+    /// nesting past what it takes, whose error is its own.
+    #[test]
+    fn an_uppercase_escape_is_read_and_a_negative_zero_and_deep_nesting_are_serde_json_s() {
+        assert!(same::<String>(r#""\u00E9\uD83C\uDFB4\u00aF""#));
+        assert!(!same::<i64>("-0"));
+        let nested = |n: usize| r#"{"inner":"#.repeat(n) + "null" + &"}".repeat(n);
+        assert!(same::<Page>(&nested(50)));
+        assert!(!same::<Page>(&nested(130)));
+    }
+
     /// What serde_json decides (an error, or None for a missing Option) is handed to it.
     #[test]
     fn what_the_reader_does_not_take_serde_json_answers() {

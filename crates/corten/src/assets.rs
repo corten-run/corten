@@ -2132,6 +2132,52 @@ mod tests {
         http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes()
     }
 
+    /// A comment is read as a space, and a string or a template literal, whatever it holds, as written.
+    #[test]
+    fn a_script_without_its_comments_keeps_its_strings() {
+        for (script, left) in
+            [(r#"a("x\"// y"); // z"#, r#"a("x\"// y"); "#), ("`a\n// b`; // c", "`a\n// b`; "), ("import/* a */x", "import x")]
+        {
+            assert_eq!(String::from_utf8(without_comments(script.as_bytes())).unwrap(), left, "{script}");
+        }
+    }
+
+    /// A range is of the file's own bytes, so an answer already coded, or one that is a part
+    /// itself, is left whole, however many headers it has.
+    #[test]
+    fn a_range_is_not_cut_from_a_coded_or_partial_answer() {
+        for extra in [0, crate::response::APP_HEADERS + 1] {
+            let answer = |given: Option<(header::HeaderName, &'static str)>| {
+                let mut res = Response::new(Body::from("abcdef"));
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-app-{n}").as_bytes()).unwrap();
+                    res.headers_mut().insert(name, HeaderValue::from_static("1"));
+                }
+                if let Some((name, value)) = given {
+                    res.headers_mut().insert(name, HeaderValue::from_static(value));
+                }
+                (finish_range(&mut res, b"bytes=0-1"), res.status())
+            };
+            assert_eq!(answer(None), (true, StatusCode::PARTIAL_CONTENT), "{extra}");
+            for given in [(header::CONTENT_ENCODING, "gzip"), (header::CONTENT_RANGE, "bytes 0-5/9")] {
+                assert_eq!(answer(Some(given.clone())), (false, StatusCode::OK), "{extra}: {given:?}");
+            }
+        }
+    }
+
+    /// `corten dev` serves the files `embed!` would compile in: not those of a linked directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_is_not_read() {
+        let dir = Scratch::new("assets-linked");
+        std::fs::create_dir_all(dir.join("public")).unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        std::fs::write(dir.join("public/a.txt"), "a").unwrap();
+        std::fs::write(dir.join("elsewhere/b.txt"), "b").unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("public/linked")).unwrap();
+        assert_eq!(read_dir(&dir.join("public")).unwrap(), [("a.txt".to_owned(), Bytes::from("a"))]);
+    }
+
     /// A file's tag is its hash in 16 hex digits, quoted, with each coding's tag after a `-`.
     #[test]
     fn an_etag_is_the_hash_in_hex_and_the_coding() {
@@ -2610,6 +2656,41 @@ mod tests {
         assert_eq!(content_type("captions/en.vtt"), "text/vtt; charset=utf-8");
     }
 
+    /// Every other file an app serves is named by its type too: with `nosniff` on each answer, a
+    /// browser does not run or draw one named wrongly.
+    #[test]
+    fn a_file_has_the_type_its_extension_names() {
+        for (path, kind) in [
+            ("scripts/cart.js", "text/javascript; charset=utf-8"),
+            ("scripts/cart.mjs", "text/javascript; charset=utf-8"),
+            ("app.css", "text/css; charset=utf-8"),
+            ("offline.html", "text/html; charset=utf-8"),
+            ("data.json", "application/json"),
+            ("app.js.map", "application/json"),
+            ("app.webmanifest", "application/manifest+json"),
+            ("logo.svg", "image/svg+xml"),
+            ("card.png", "image/png"),
+            ("card.jpg", "image/jpeg"),
+            ("card.JPEG", "image/jpeg"),
+            ("card.webp", "image/webp"),
+            ("card.avif", "image/avif"),
+            ("card.gif", "image/gif"),
+            ("favicon.ico", "image/x-icon"),
+            ("inter.woff2", "font/woff2"),
+            ("inter.woff", "font/woff"),
+            ("search.wasm", "application/wasm"),
+            ("intro.mp4", "video/mp4"),
+            ("intro.webm", "video/webm"),
+            ("intro.vtt", "text/vtt; charset=utf-8"),
+            ("robots.txt", "text/plain; charset=utf-8"),
+            ("feed.xml", "application/xml"),
+            ("archive.zip", "application/octet-stream"),
+            ("LICENSE", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type(path), kind, "{path}");
+        }
+    }
+
     #[test]
     fn range_selection_uses_the_first_line_of_each_name_in_either_order() {
         let tag = HeaderValue::from_static("\"current\"");
@@ -2934,6 +3015,16 @@ mod tests {
         assert!(body(head).await.is_empty());
         let missing = current.replace("clip.mp4", "missing.mp4");
         assert_eq!(ask(Method::GET, &missing, &[(header::IF_MATCH, "*")]).await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A directory with both icons serves the `.ico`, the type every browser that asks for the path reads.
+    #[tokio::test]
+    async fn the_ico_is_the_favicon_before_the_svg() {
+        let root = dir("favicon-both", &[("favicon.ico", "ico"), ("favicon.svg", "<svg/>")]);
+        let app = crate::Router::from(favicon(Some(&Arc::new(Assets::load(&root, "/assets").unwrap())), false));
+        let res = app.oneshot(Request::get(FAVICON_PATH).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/x-icon");
+        assert_eq!(body(res).await, "ico");
     }
 
     #[tokio::test]

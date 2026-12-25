@@ -3407,6 +3407,54 @@ mod tests {
         }
     }
 
+    /// An apostrophe separates the parts of `filename*` (RFC 8187), so one in the name is encoded.
+    #[test]
+    fn an_apostrophe_in_an_encoded_name_does_not_end_its_language() {
+        assert_eq!(
+            super::disposition("attachment", "Ash's café.csv"),
+            r#"attachment; filename="Ash's caf_.csv"; filename*=UTF-8''Ash%27s%20caf%C3%A9.csv"#
+        );
+    }
+
+    /// A relayed answer keeps what the upstream says of the answer, and none of what it says of its
+    /// connection: the hop-by-hop headers, and each one its `Connection` names, on any line.
+    #[test]
+    fn a_relayed_answer_leaves_every_hop_by_hop_header_behind() {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in [
+            ("connection", "close, X-Hop"),
+            ("connection", "x-other-hop"),
+            ("x-hop", "1"),
+            ("x-other-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-authenticate", "Basic"),
+            ("proxy-authorization", "Basic YTpi"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
+            ("etag", "\"1\""),
+            ("x-kept", "1"),
+        ] {
+            headers.append(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
+        }
+        let relay = super::Relay::new(http::StatusCode::OK, headers, crate::body::Body::from("x"));
+        let mut kept: Vec<&str> = relay.0.headers().keys().map(http::HeaderName::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["etag", "x-kept"]);
+    }
+
+    /// A stream that makes fewer or more bytes than it said ends as a failure, never as a whole body.
+    #[tokio::test]
+    async fn a_stream_that_does_not_keep_its_stated_size_fails() {
+        for (said, whole) in [(6, true), (7, false), (5, false), (0, false)] {
+            let chunks = futures_util::stream::iter(["abc", "def"].map(|part| Ok::<_, std::io::Error>(bytes::Bytes::from(part))));
+            let res = super::IntoResponse::into_response(super::Media::stream_sized("text/csv", said, chunks));
+            let read = http_body_util::BodyExt::collect(res.into_body()).await;
+            assert_eq!(read.is_ok(), whole, "it said {said}");
+        }
+    }
+
     #[test]
     fn a_public_answer_takes_the_app_s_headers_and_not_corten_s_or_the_connection_s() {
         for name in
