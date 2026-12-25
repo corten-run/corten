@@ -74,6 +74,7 @@
   .steps:not(.timeline) li:last-child { grid-template-columns: minmax(0, 1fr); }
   /* The connector belongs to the mark it reaches, so a row's first mark has no loose line and a
      row's last mark has no line past it. */
+  .steps:not(.timeline) li:nth-child(4n + 1)::after { content: none; }
   .steps:not(.timeline) li:not(:nth-child(4n + 1))::after {
     content: ""; position: absolute; grid-area: auto; inset-block-start: .875rem;
     inset-inline-start: calc(-50% + .875rem); inset-inline-end: calc(50% + .875rem);

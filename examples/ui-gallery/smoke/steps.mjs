@@ -169,6 +169,7 @@ export async function steps(orders) {
         noLooseEnds: noLoose(items, bounds),
         pageWidth: document.documentElement.scrollWidth <= innerWidth,
         secondRowFirstLine: rows(items)[1]?.[0]?.line ?? null,
+        centers: items.map((item) => (item.mark.left + item.mark.right) / 2),
       };
       sample.remove();
       return result;
@@ -185,7 +186,7 @@ export async function steps(orders) {
     longWord.remove();
     extra.remove();
     const centers = four.map((item) => (item.mark.left + item.mark.right) / 2);
-    const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 2);
+    const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 1);
     const first = rowItems[0] ?? [];
     const second = rowItems[1] ?? [];
     const aligned = second.length === 3 && second.every((item, i) => Math.abs((item.mark.left + item.mark.right) / 2 - (first[i].mark.left + first[i].mark.right) / 2) <= 1);
@@ -199,6 +200,7 @@ export async function steps(orders) {
       variants,
       longWordFits,
       doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
+      mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - centers[0]) <= 1,
     };
   });
   check(
@@ -206,7 +208,7 @@ export async function steps(orders) {
     mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth &&
       JSON.stringify(mobileRows.variants.map((variant) => variant.rowLengths)) === JSON.stringify([[1], [2], [3], [4, 1]]) &&
       mobileRows.variants.every((variant) => variant.noLooseEnds && variant.pageWidth) && mobileRows.longWordFits &&
-      mobileRows.doneAtWrappedRowStartHasNoLine,
+      mobileRows.doneAtWrappedRowStartHasNoLine && mobileRows.mark5UnderMark1,
     JSON.stringify(mobileRows),
   );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
