@@ -3064,6 +3064,8 @@ mod tests {
         // A `HEAD` reads the query as the `GET` it asks about does.
         let Form(picks): Form<Picks> = Form::from_request(request("HEAD", "/?page=3", None, ""), &()).await.unwrap();
         assert_eq!(picks.page, Some(3));
+        let bad_head = Form::<Picks>::from_request(request("HEAD", "/?page=x", None, ""), &()).await.unwrap_err();
+        assert_eq!(bad_head.into_response().status(), StatusCode::BAD_REQUEST, "as its GET is");
         // The content type is matched in any case, its parameters after it.
         let upper = Some("Application/X-WWW-Form-URLEncoded; charset=UTF-8");
         let Form(picks): Form<Picks> = Form::from_request(request("POST", "/", upper, "page=4"), &()).await.unwrap();

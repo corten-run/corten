@@ -281,6 +281,7 @@ mod tests {
         let up = |seq, n| patch_json(seq, &[Change::Upsert { id: "a", value: &item("a", n) }]);
         assert_eq!(replica.apply_json(&up(11, 5)), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(11, 99)), Ok(Applied::Duplicate));
+        assert_eq!(replica.apply_json(&up(9, 99)), Ok(Applied::Duplicate), "older than the snapshot");
         assert_eq!(replica.apply_json(&patch_json::<Item>(12, &[Change::Remove { id: "b" }])), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(14, 99)), Err(ApplyError::Gap { have: 12, got: 14 }));
         assert_eq!(replica.rows().values().cloned().collect::<Vec<_>>(), vec![item("a", 5)]);

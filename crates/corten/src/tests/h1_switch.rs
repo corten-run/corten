@@ -1494,6 +1494,21 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
     }
 }
 
+/// A refused `CONNECT` ends its connection and does not repeat a `keep-alive` its handler said: what
+/// came behind it may be the tunnel's bytes, and is not read as a request.
+#[tokio::test]
+async fn a_refused_connect_says_no_keep_alive_and_reads_nothing_behind_it() {
+    let app = routes(Table::new()).connect(|_| async { (StatusCode::FORBIDDEN, [(header::CONNECTION, "keep-alive")], "denied") });
+    let server = Server::start(app, true, None);
+    let mut client = server.client();
+    client.write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
+    let answer = head(&mut client).await;
+    assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("\r\nconnection: close\r\n"), "{answer}");
+    assert!(!answer.contains("keep-alive"), "{answer}");
+    assert_eq!(tail(&mut client).await, b"denied");
+    server.stop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
     for own in [true, false] {
