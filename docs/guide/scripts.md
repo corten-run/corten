@@ -957,7 +957,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (12,311 bytes, 5,098 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (12,219 bytes, 5,092 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -980,8 +980,8 @@ fn Counter() -> impl Document {
 
 The handlers runtime has handlers, refs, `keep()`, views, typed events, the page's notice, the
 checks under `corten dev`, the client zone, the service worker and the fill of an empty submit
-key (`SubmitKey::template_field`) as a form is sent. It has no client navigation, `data-patch`
-submits, patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
+key (`SubmitKey::template_field`) as a form is sent. It has no navigation, `data-patch` submits,
+patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
 `corten`. Nothing loads on first use: a page has what it said it needs when it loads. A page
 that says `<Corten />` loads the whole runtime, as every page does unless it says otherwise.
 
@@ -991,9 +991,9 @@ page's markup wrote them or a script made them. A navigation from a page that lo
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
 has.
 
-After a reload, the handlers runtime reloads a same-document Back or forward traversal to an entry
-made by an earlier document, but leaves an entry made by this document's own `history.pushState`
-alone.
+Reloading such a page loads it with the handlers runtime. Back and forward from there load the page
+they go to in full; entries the page makes itself with `history.pushState` are left to its own
+script, as before.
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 
@@ -1657,7 +1657,7 @@ which closes its dialog. Tool names, arguments and outputs are checked against t
 writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
 
 The view's document holds its scripts inline, each a function rather than a module, after a
-runtime of its own, `embed.js` (15,070 bytes, 6,130 gzipped): the runtime of
+runtime of its own, `embed.js` (14,523 bytes, 5,941 gzipped): the runtime of
 [pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
 after it when a script imports that.
 `corten/host` does the handshake as the document loads (`ui/initialize`, then

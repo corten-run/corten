@@ -834,10 +834,11 @@ rules something out.
    follows keeps it; where it went does not matter, as its answer is drawn as the write's own. A
    swap (`corten-page`) and a patch (`corten-patch`) are both `text/html`, and, as in [Choice 11](#choice-corten-request-header), a
    media type parameter of Corten's own would mix into content negotiation; a document a cache
-   handed to a navigation fetch by mistake carries neither, so the runtime leaves the address
-   uncommitted and lets the browser load the URL as a new document. The same is true for a different
-   shell or a failed fetch when the target is a different address; an equal address or one differing
-   only by its fragment commits and reloads because a browser navigation would stay in the document.
+   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full. It
+   does that by a navigation of the browser's own, before the address changes, so the page left and
+   the page loaded are two documents and Back between them is the browser's own (#3711). An address
+   that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
+   document.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
    requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a

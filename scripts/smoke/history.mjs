@@ -509,6 +509,10 @@ const backToLinkCases = [
       }));
       await driverStep(`${name}: go back to the handlers document's own entry`, page.goBack());
       await reach(page, name, "the handlers page's own entry", () => location.pathname === "/smoke-handlers-history" && document.title === "Handlers history");
+      await driverStep(`${name}: go forward to the entry the document made`, page.goForward());
+      await reach(page, name, "the entry the handlers page made", () => location.search === "?own");
+      await driverStep(`${name}: go back again`, page.goBack());
+      await reach(page, name, "the handlers page's first entry again", () => location.pathname === "/smoke-handlers-history" && !location.search);
       const same = await driverStep(`${name}: confirm the handlers document stayed`, page.evaluate(() => globalThis.smokeHandlersDocument === document));
       await driverStep(`${name}: go back to the earlier document entry`, page.goBack());
       await reach(page, name, "News after the handlers Back", onNews);

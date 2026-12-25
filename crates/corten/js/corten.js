@@ -2804,8 +2804,12 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       return;
     }
     const notice = noticeOf(res);
+    // A read again's notice is the one the page drew and the user has seen: a full load in its
+    // place does not say it again. The answer does not say whether the notice was sent back or is
+    // another tab's cookie notice for this path; that one is then not announced here either.
     if (again) notice?.set("r", "");
     if (!res.headers.has(whole ? "corten-shell" : "corten-page") || shellChanged(res)) {
+      if (deferWholeRead(whole && again)) return;
       const target = new URL(res.url);
       target.hash ||= new URL(url).hash;
       if (precommit && pageKey(target) !== pageKey(new URL(location.href))) {
@@ -2825,9 +2829,6 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
     const drew = pageKey(took ? new URL(res.url) : url);
     signal.throwIfAborted();
     if (deferWholeRead(whole && again)) return;
-    // A read again's notice is the one the page drew and the user has seen: a full load in its
-    // place does not say it again. The answer does not say whether the notice was sent back or is
-    // another tab's cookie notice for this path; that one is then not announced here either.
     // The server redirected (a `Caller` sending someone to sign in). Changing the address with
     // history.replaceState would abort this navigation and the body with it, so read the body,
     // then navigate again to where it came from, in place of this entry, with the page in hand.
@@ -3339,17 +3340,16 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   interceptVisit(event, visiting, after, { scroll: "manual", focusReset: "manual" }, !again);
 });
 
-// A handlers page can be reloaded after a whole runtime swapped it in. Its earlier entries still
-// belong to that document, so a traversal to one must load it instead of leaving the page shown.
-if (!FULL && ALONE && "navigation" in window) {
-  const handlerNavigation = /** @type {Navigation} */ (window.navigation);
-  const ownEntries = new Set();
-  if (handlerNavigation.currentEntry) ownEntries.add(handlerNavigation.currentEntry.key);
-  handlerNavigation.addEventListener("navigate", (event) => {
-    if (event.navigationType === "push" && event.destination.sameDocument) ownEntries.add(event.destination.key);
-    if (event.navigationType === "traverse" && event.destination.sameDocument && !event.hashChange && event.canIntercept && !ownEntries.has(event.destination.key)) {
-      event.intercept({ handler: async () => reload() });
-    }
+// A page the whole runtime swapped in, then reloaded into this one: the entries before and after it
+// are still "same document" to the browser, though this document never drew them, so going to one
+// would change the address and leave this page on screen. It is loaded instead. An entry the page
+// makes itself (`history.pushState`) is not among them.
+if (!FULL && !EMBED && ALONE && "navigation" in window) {
+  const { navigation } = /** @type {Window & { navigation: Navigation }} */ (window);
+  const others = new Set(navigation.entries().map((entry) => entry.key));
+  others.delete(navigation.currentEntry?.key ?? "");
+  navigation.addEventListener("navigate", (event) => {
+    if (others.has(event.destination.key) && event.destination.sameDocument && !event.hashChange && event.canIntercept) event.intercept({ handler: async () => reload() });
   });
 }
 
@@ -3703,7 +3703,7 @@ function named(el, name) {
  * `beforeunload` prompt) drops only the submits waiting then, not every later one.
  */
 let left = 0;
-/** @param {Notice | null} notice @param {string} pathname */
+/** @param {Notice} notice @param {string} pathname */
 function saveReload(notice, pathname) {
   left += 1;
   try {
