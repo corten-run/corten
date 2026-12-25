@@ -298,7 +298,8 @@ export async function responsiveTables(browser, orders) {
       const head = /** @type {HTMLTableSectionElement} */ (t.tHead);
       const label = /** @type {Element} */ (t.querySelector("tbody [class*='table__label']"));
       const was = head.cloneNode(true);
-      /** The head's height, how many of its cells are drawn, and each control not on top at its own centre. */
+      /** Before anything in the head takes the focus, its height and how many of its cells are drawn; then,
+       * with the focus on each control in turn, how many are not on top at their own centre. */
       const read = () => ({
         height: Math.round(head.getBoundingClientRect().height),
         drawn: [...head.rows[0].cells].filter((c) => getComputedStyle(c).clipPath === "none").length,
