@@ -305,6 +305,8 @@ export async function responsiveTables(browser, orders) {
         drawn: [...head.rows[0].cells].filter((c) => getComputedStyle(c).clipPath === "none").length,
         covered: [...head.querySelectorAll("a, input:not([hidden]), [tabindex]")].filter((control) => {
           /** @type {HTMLElement} */ (control).focus();
+          // WebKit scrolls to what takes the focus a frame later.
+          control.scrollIntoView({ block: "center" });
           const { left, top, width, height } = control.getBoundingClientRect();
           return document.activeElement !== control || !control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
         }).length,
