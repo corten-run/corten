@@ -957,7 +957,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,908 bytes, 4,957 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (12,311 bytes, 5,098 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -1653,7 +1653,7 @@ which closes its dialog. Tool names, arguments and outputs are checked against t
 writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
 
 The view's document holds its scripts inline, each a function rather than a module, after a
-runtime of its own, `embed.js` (14,523 bytes, 5,941 gzipped): the runtime of
+runtime of its own, `embed.js` (15,070 bytes, 6,130 gzipped): the runtime of
 [pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
 after it when a script imports that.
 `corten/host` does the handshake as the document loads (`ui/initialize`, then

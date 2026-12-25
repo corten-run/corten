@@ -2782,6 +2782,10 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       if (deferWholeRead(whole && again)) return;
       // Offline or the server is unreachable: load the URL as a normal navigation, which the
       // service worker (if any) answers with the offline page, and the browser otherwise explains.
+      if (precommit && pageKey(new URL(url)) !== pageKey(new URL(location.href))) {
+        fullNavigation(url.href, precommit.history, null, source);
+        return;
+      }
       await precommit?.commit();
       signal.throwIfAborted();
       reload();
@@ -2799,6 +2803,21 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       go(new URL(to, res.url).href, { history: precommit?.history ?? "replace", info: { [LOAD]: true, [KEEP_PLACE]: place, [SOURCE]: source, [WRITTEN]: whole } });
       return;
     }
+    const notice = noticeOf(res);
+    if (again) notice?.set("r", "");
+    if (!res.headers.has(whole ? "corten-shell" : "corten-page") || shellChanged(res)) {
+      const target = new URL(res.url);
+      target.hash ||= new URL(url).hash;
+      if (precommit && pageKey(target) !== pageKey(new URL(location.href))) {
+        fullNavigation(target.href, precommit.history, notice, source);
+        return;
+      }
+      // The address must be this page's before reload when the target is only a fragment away.
+      await precommit?.commit(res);
+      signal.throwIfAborted();
+      reload(notice);
+      return;
+    }
     // The address changes now that the answer is here, as a full load's does: whatever is done
     // with the answer after this (a swap, a full load) starts from it.
     const took = (await precommit?.commit(res)) ?? false;
@@ -2806,15 +2825,9 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
     const drew = pageKey(took ? new URL(res.url) : url);
     signal.throwIfAborted();
     if (deferWholeRead(whole && again)) return;
-    const notice = noticeOf(res);
     // A read again's notice is the one the page drew and the user has seen: a full load in its
     // place does not say it again. The answer does not say whether the notice was sent back or is
     // another tab's cookie notice for this path; that one is then not announced here either.
-    if (again) notice?.set("r", "");
-    if (!res.headers.has(whole ? "corten-shell" : "corten-page") || shellChanged(res)) {
-      reload(notice);
-      return;
-    }
     // The server redirected (a `Caller` sending someone to sign in). Changing the address with
     // history.replaceState would abort this navigation and the body with it, so read the body,
     // then navigate again to where it came from, in place of this entry, with the page in hand.
@@ -2935,7 +2948,7 @@ function readLater(seconds, wanted, read) {
 
 /**
  * What the runtime's own navigations carry in `info` ({@link go}), under keys only this module has.
- * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
+ * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [LEAVE_TO_BROWSER]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
  * @typedef {Omit<NavigateEvent, "info"> & { readonly info: Info | undefined }} RuntimeNavigateEvent
  */
 // The Navigation API, where the browser has it (and the build handles navigations).
@@ -2957,6 +2970,8 @@ const SOURCE = Symbol("corten.source");
  * again too ({@link swapDocument}).
  */
 const WRITTEN = Symbol("corten.written");
+/** A real navigation the runtime leaves to the browser, rather than intercepting. */
+const LEAVE_TO_BROWSER = Symbol("corten.leaveToBrowser");
 /**
  * The writes that may change what the layout draws, numbered in the order their outcome came: one
  * that redirected, answered with its own page whole or with a patch that took it, one a navigation
@@ -3176,7 +3191,8 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // same-document traversals too, and do need the page.
   const skip =
     !event.canIntercept ||
-    !loaded ||
+    event.info?.[LEAVE_TO_BROWSER] ||
+    (!loaded && !(event.navigationType === "traverse" && event.destination.sameDocument && !event.hashChange)) ||
     // A navigation the server sent, or the page reading itself again, is fetched even when only
     // the `#id` differs from the address, or nothing does.
     (!event.info?.[LOAD] && !event.info?.[READ_AGAIN] && (event.hashChange || (event.destination.sameDocument && event.navigationType !== "traverse"))) ||
@@ -3198,6 +3214,10 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   leave = skip && entry && event.navigationType === "push" && !event.destination.sameDocument && event.downloadRequest === null && (() => takeFollowed(entry, by));
   if (leave && !loaded) leave();
   if (skip) return;
+  if (!loaded && event.navigationType === "traverse" && event.destination.sameDocument && !event.hashChange) {
+    event.intercept({ handler: async () => reload() });
+    return;
+  }
   const url = new URL(event.destination.url);
   const again = event.info?.[READ_AGAIN];
   // The dwell of the link followed ends: the server may answer with another page (a redirect),
@@ -3319,6 +3339,20 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   interceptVisit(event, visiting, after, { scroll: "manual", focusReset: "manual" }, !again);
 });
 
+// A handlers page can be reloaded after a whole runtime swapped it in. Its earlier entries still
+// belong to that document, so a traversal to one must load it instead of leaving the page shown.
+if (!FULL && ALONE && "navigation" in window) {
+  const handlerNavigation = /** @type {Navigation} */ (window.navigation);
+  const ownEntries = new Set();
+  if (handlerNavigation.currentEntry) ownEntries.add(handlerNavigation.currentEntry.key);
+  handlerNavigation.addEventListener("navigate", (event) => {
+    if (event.navigationType === "push" && event.destination.sameDocument) ownEntries.add(event.destination.key);
+    if (event.navigationType === "traverse" && event.destination.sameDocument && !event.hashChange && event.canIntercept && !ownEntries.has(event.destination.key)) {
+      event.intercept({ handler: async () => reload() });
+    }
+  });
+}
+
 /**
  * The runtime's own navigation (a redirect followed, a `corten-location`, a write's page):
  * `navigation.navigate`, with its `committed` promise handled, since one that another navigation
@@ -3334,6 +3368,15 @@ function go(url, options) {
   const { committed, finished } = /** @type {Required<NavigationResult>} */ (/** @type {NonNullable<typeof navigation>} */ (navigation).navigate(url, options));
   committed.catch(() => {});
   return finished;
+}
+
+/**
+ * Leaves an answer that cannot be drawn to the browser, keeping it in a document of its own.
+ * @param {string} url @param {"push" | "replace"} history @param {Notice} notice @param {Element | null | undefined} source
+ */
+function fullNavigation(url, history, notice, source) {
+  saveReload(notice, new URL(url, location.href).pathname);
+  go(url, { history, info: { [LEAVE_TO_BROWSER]: true, [SOURCE]: source } }).catch(() => {});
 }
 
 /** Whether the browser lets a navigation say when its address changes (`precommitHandler`). */
@@ -3660,6 +3703,16 @@ function named(el, name) {
  * `beforeunload` prompt) drops only the submits waiting then, not every later one.
  */
 let left = 0;
+/** @param {Notice | null} notice @param {string} pathname */
+function saveReload(notice, pathname) {
+  left += 1;
+  try {
+    if (FULL && written) sessionStorage.setItem(WROTE, "");
+    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([pathname, notice.get("m"), Date.now() + 60000]));
+  } catch {
+    // No session storage (a sandboxed frame): the page loads without them.
+  }
+}
 /**
  * Loads the page again from the server, with the notice of the answer it takes the place of: kept
  * for that page's load, for as long as its cookie would have lasted (not one a read again sent
@@ -3667,13 +3720,7 @@ let left = 0;
  * @param {Notice} [notice]
  */
 function reload(notice = null) {
-  left += 1;
-  try {
-    if (FULL && written) sessionStorage.setItem(WROTE, "");
-    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
-  } catch {
-    // No session storage (a sandboxed frame): the page loads without them.
-  }
+  saveReload(notice, location.pathname);
   location.reload();
 }
 if (FULL && ALONE) addEventListener("pagehide", () => {
