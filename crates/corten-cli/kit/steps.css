@@ -76,7 +76,7 @@
      row's last mark has no line past it. */
   .steps:not(.timeline) li:not(:nth-child(4n + 1))::after {
     content: ""; position: absolute; inset-block-start: .875rem; inset-inline-start: calc(-50% + .875rem);
-    width: calc(100% - 1.75rem); height: 1px; z-index: 0;
+    inset-inline-end: calc(50% + .875rem); width: auto; height: 1px; z-index: 0;
   }
   .steps:not(.timeline) li > :is(a, span) {
     position: relative; z-index: 1; display: inline-flex; min-inline-size: 0; flex-direction: column;
