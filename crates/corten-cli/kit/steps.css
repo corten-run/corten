@@ -19,7 +19,7 @@
 .steps li > :is(a, span)::before {
   content: counter(kit-step) / ""; display: inline-grid; place-items: center; flex: none; box-sizing: border-box;
   width: 1.75rem; height: 1.75rem; border: 1px solid var(--border); border-radius: 50%;
-  background: var(--background); color: var(--foreground); font-size: .8125rem; font-weight: 500; font-variant-numeric: tabular-nums;
+  background: transparent; color: var(--foreground); font-size: .8125rem; font-weight: 500; font-variant-numeric: tabular-nums;
 }
 .steps li > a { transition: color .15s; }
 @media (hover: hover) { .steps li > a:hover { color: var(--foreground); } }
