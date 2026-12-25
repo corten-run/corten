@@ -1246,7 +1246,8 @@ mod tests {
     fn a_key_is_not_a_method_the_messages_type_has() {
         let named = |text: &str| -> BTreeSet<String> {
             let code = text.lines().filter(|line| !line.trim_start().starts_with("//"));
-            let after_fn = code.flat_map(|line| line.split(" fn ").skip(1));
+            let words: Vec<&str> = code.flat_map(str::split_whitespace).collect();
+            let after_fn = words.windows(2).filter(|pair| pair[0] == "fn").map(|pair| pair[1]);
             let names = after_fn.map(|rest| rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect());
             // A message's own method is a placeholder (`fn __A2(`).
             names.filter(|name: &String| !name.starts_with("__A")).collect()
@@ -1262,6 +1263,7 @@ mod tests {
         let i18n = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../corten/src/i18n.rs");
         let of_the_trait = named(&between(&std::fs::read_to_string(i18n).unwrap(), "\npub trait Messages:", "\n}"));
         assert!(of_the_trait.contains("negotiate"), "{of_the_trait:?}");
+        assert!(TYPE.starts_with("#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]"), "their methods, below");
         let derived = ["clone", "clone_from", "default", "eq", "ne", "hash", "hash_slice", "fmt"].map(String::from);
         for name in written.into_iter().chain(of_the_trait).chain(derived) {
             let refused = method_name(&name).expect_err(&name);
