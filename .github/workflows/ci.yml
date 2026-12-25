@@ -395,10 +395,9 @@ jobs:
       # With four jobs and cached dependencies, one codegen unit for the corten test harness passed
       # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. The opt-level stays.
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
-      # Thin LTO ran again for every test program and every doc test, most of this job's time.
-      # Nothing here tests it: link_clash sets its own, and the examples' images, which the
-      # browser smokes run, are built with the workspace's profile as it is.
-      CARGO_PROFILE_RELEASE_LTO: "off"
+      # Thin LTO runs again for every test program and doc test. A pull request goes without it, to
+      # answer sooner; a push to main, a dispatch and a release's tag keep the workspace's.
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'off' || 'thin' }}
     steps:
       - uses: actions/checkout@v7
       # The CLI integration tests run `corten check` (Clippy and rustfmt) and a profile build

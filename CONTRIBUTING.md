@@ -446,8 +446,9 @@ benchmark checks do not inherit this decision. `msrv` checks the supported Rust 
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-`rust-release` builds with LTO off and 32 codegen units, to fit the runner's memory and shorten the
-job; the examples' images, which the browser smokes run, keep the workspace's release profile.
+`rust-release` builds the workspace's tests with 32 codegen units, to fit the runner's memory, and
+in a pull request's run with LTO off, to answer sooner; a push to `main` and a release's tag run
+the same tests with the workspace's thin LTO. A test that runs cargo itself gets neither override.
 When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
 after the release suite, with no separate path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
@@ -909,9 +910,9 @@ establish a general ranking.
          for the exact base and the checked candidate tree. Pull request CI checks the
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
-         is unavailable, run locally on x86-64 Linux with the LTO and codegen units CI's release
-         job uses (its summary names them):
-         `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
+         is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
+         (its summary names them; LTO, off in a pull request's run, does not change a size):
+         `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.

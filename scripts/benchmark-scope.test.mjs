@@ -787,7 +787,9 @@ test("the layout summary binds one passing size report to the checked tree", {
   writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
   const job = rustWorkflow()["rust-release"], step = job.steps.find(step => step.name === layoutStepName);
   assert.equal(job.env?.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "32");
-  assert.equal(job.env?.CARGO_PROFILE_RELEASE_LTO, "off");
+  // Only a pull request goes without the workspace's LTO: main and a release's tag test with it.
+  assert.equal(job.env?.CARGO_PROFILE_RELEASE_LTO, "${{ github.event_name == 'pull_request' && 'off' || 'thin' }}");
+  assert.match(readFileSync(new URL("Cargo.toml", root), "utf8"), /^\[profile\.release\][^[]*^lto = "thin"$/m);
   const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
   const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
   const summary = join(cwd, "summary.md");
@@ -802,7 +804,7 @@ test("the layout summary binds one passing size report to the checked tree", {
   ])) {
     writeFileSync(summary, "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
-      cwd, env: { ...env, ...job.env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+      cwd, env: { ...env, ...job.env, CARGO_PROFILE_RELEASE_LTO: "off", PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
         GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
       encoding: "utf8", timeout: 10_000,
     });
