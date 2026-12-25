@@ -10,7 +10,7 @@ use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, Tok
 
 use crate::{
     style::Css,
-    tokens::{err, is_ident, is_punct, literal, q, q_at, stream, Error},
+    tokens::{compile_error, err, is_ident, is_punct, literal, q, q_at, stream, Error},
 };
 
 /// `css` (the component's own `{name}.css`) or `css = path::Owner` (another component's, from
@@ -399,15 +399,21 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let body = if scoped { mark_root(&body, &scope_name)? } else { body };
 
     let mut used = Vec::new();
+    let mut errors = Vec::new();
     let body = match &css {
         Some(css) => {
-            let mut copy = Group::new(Delimiter::Brace, css.rewrite(body.stream(), false, &mut used)?);
+            let mut copy = Group::new(Delimiter::Brace, css.rewrite(body.stream(), false, &mut used, &mut errors));
             copy.set_span(body.span());
             copy
         }
         None => body,
     };
-    let mut out = stream(attrs);
+    // Beside the component, not in its place, so the compiler checks everything else in this build.
+    // In a constant, not in the module: rustc leaves out the unknown names of a module that has a
+    // `compile_error!` straight in it.
+    let mut out: TokenStream =
+        errors.iter().flat_map(|(span, message)| q("const _: () = { __A0 };", &[compile_error(*span, message)])).collect();
+    out.extend(stream(attrs));
     out.extend(stream(vis.iter().cloned()));
     out.extend(q(
         "struct __A0 __A1 __A2",

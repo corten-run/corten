@@ -10,7 +10,7 @@ mod nesting;
 
 use crate::style::Css;
 use crate::tokens::{
-    compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream, string_value, Error,
+    compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, q_at, stream, string_value, Error,
 };
 
 /// Elements that never have children or a closing tag.
@@ -3014,6 +3014,8 @@ impl Gen {
                     .expect("a path parses");
                     let keys: TokenStream =
                         if keyed { q("::corten::script::Keyed", &[]) } else { q("::corten::script::NoKey", &[]) };
+                    // An error in what the ref is put on points at the ref, not the whole `html!`.
+                    let at = first_span(expr);
                     match wide {
                         // `ref={trigger as HTMLElement}`: a ref on several kinds of element, typed as one they all are.
                         Some(wide) => {
@@ -3025,12 +3027,14 @@ impl Gen {
                                     t
                                 })
                                 .collect();
-                            self.code(q(
+                            self.code(q_at(
+                                at,
                                 "::corten::script::__private::ref_attr_as::<__A1, __A2, __A3, __A4>(&(__A0), __OUT);",
                                 &[expr.clone(), el, ty, holds, keys],
                             ))
                         }
-                        None => self.code(q(
+                        None => self.code(q_at(
+                            at,
                             "::corten::script::__private::ref_attr::<__A1, __A2, __A3>(&(__A0), __OUT);",
                             &[expr.clone(), el, holds, keys],
                         )),
@@ -3061,8 +3065,10 @@ impl Gen {
                                 format!("::corten::script::ev::{}", crate::dom::event(dom_event)).parse().expect("a path parses");
                             (literal(event), ty)
                         };
+                        // An argument that does not fit is an error at the call, not at the whole `html!`.
+                        let at = first_span(expr);
                         let expr = keywords(expr.clone(), &ty, &target);
-                        binds.extend(q("(__A0, &(__A1) as &dyn ::corten::script::Bind),", &[printed, expr]));
+                        binds.extend(q_at(at, "(__A0, &(__A1) as &dyn ::corten::script::Bind),", &[printed, expr]));
                     }
                     if !binds_before.is_empty() {
                         self.code(binds_before);

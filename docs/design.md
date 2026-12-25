@@ -834,7 +834,13 @@ rules something out.
    follows keeps it; where it went does not matter, as its answer is drawn as the write's own. A
    swap (`corten-page`) and a patch (`corten-patch`) are both `text/html`, and, as in [Choice 11](#choice-corten-request-header), a
    media type parameter of Corten's own would mix into content negotiation; a document a cache
-   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full.
+   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full. It
+   does that by a navigation of the browser's own, before the address changes, so the page left and
+   the page loaded are two documents and Back between them is the browser's own
+   ([#3711 Back pressed before a page's load event changes the address but leaves the old page on screen, because the runtime skips a same-document traversal until load](https://github.com/corten-run/corten/issues/3711)).
+   An address that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
+   document. So is one whose fetch failed after a write: a reload asks the server, where a
+   navigation could be answered with the HTTP cache's copy from before the write.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
    requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a
@@ -863,7 +869,11 @@ rules something out.
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Last checked: 2026-12-25, in Chromium, Firefox and WebKit (Playwright 1.66.1), a missing page
+   header, a shell change and a fetch failure used separate documents when their target address
+   differed, while a fragment-only target committed and reloaded. A same-document traversal before
+   load reloaded in full, and the focused history smoke passed the new cases in all three engines;
+   2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
    2026-11-06, a 303 followed with its fragment dropped, refused across origins
@@ -13623,9 +13633,11 @@ rules something out.
 
     **Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
     section 9.6). The ordinary rule remains for finite answers, SSE and non-feed streams. An
-    open-ended feed may be cut only after EOF, while the producer is pending and all output is
-    flushed. Feed policy is attached by `FeedResponse` or `Body::wrap_feed`; a generic body
-    replacement does not inherit it. A client that closes the whole plain TCP connection on Linux
+    open-ended body marked with `Body::ends_with_client` may be cut only after EOF, while the
+    producer is pending and all output is flushed. Feed policy is attached by `FeedResponse` or
+    `Body::wrap_feed`; an app-created producer opts in with `Body::ends_with_client`, and a
+    generic body replacement does not inherit the mark. Declared-length, whole, empty and `HEAD`
+    bodies are unaffected. A client that closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
     longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
     of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
@@ -13637,7 +13649,8 @@ rules something out.
     It is fixed-test evidence, not a browser or Mixed Production result. Cancelling on every FIN,
     an app option for either rule, reading again for the reset, and waiting on an unprovided error
     event were rejected because they either violate the half-close decision or need a second
-    transport path.
+    transport path. The opt-in body mark is not cancellation on every FIN: it uses the same
+    response-started, pending-producer, flushed-output gate as a started feed subscription.
 
     **Answer, framing and differential rules.** The gate compares Corten with hyper on the same
     stream, including follow-up and close, masking only `Date`. Outside its listed differences,
@@ -13894,7 +13907,8 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-05, the default waiver, hosted Request Cost and live-byte comparison at
+    Last checked: 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
+    the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
     `595d2d4704`; 2026-12-02, HttpArena memory and liveness at `4614847263`; 2026-12-18, idle
@@ -16721,10 +16735,11 @@ rules something out.
     middleware can copy one from a marked request, not make one), so a middleware can tell the
     call from a client's own request. A limit may pass a marked request only for a count its MCP
     request went through too: a rate limit of each client's requests, whatever their route (the
-    app's, or an area's around both the endpoint and the route), may skip counting the call, which
-    its MCP request was counted for, and a concurrency limit whose place the MCP request holds
-    should not take a second one, which a limit of one place would wait for until the request's
-    deadline ends it (the deadline starts outside the middleware); a limit
+    app's, or an area's around both the endpoint and the route), may skip counting the call only
+    where it counted the MCP request against the same client, and a concurrency limit whose place
+    the MCP request holds until it is answered should not take a second one, which a limit of one
+    place would wait for until the request's deadline ends it (the deadline starts outside the
+    middleware); a limit
     of one route's or one method's requests never counted the MCP request, a `POST` to the
     endpoint's path, and must count and limit the call, or an agent gets past it without end
     (`ToolCall` documents each, with a middleware of the first kind;

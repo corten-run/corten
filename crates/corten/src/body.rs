@@ -93,8 +93,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         false
     }
 
@@ -337,9 +336,8 @@ impl Piece for Carried {
         self.body.held()
     }
 
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
-        self.body.is_live_feed()
+    fn is_ends_with_client(&self) -> bool {
+        self.body.is_ends_with_client()
     }
 
     fn framing(&self) -> Framing<'_> {
@@ -534,6 +532,39 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
+    /// Mark this body as ending when its client closes its side of the connection.
+    ///
+    /// It is for a stream that ends only when someone leaves, such as an upstream's event stream
+    /// passed through a [`crate::Relay`]. A client that closes looks the same as one that only
+    /// finished sending and still reads, so Corten keeps an unmarked body for the second. It drops
+    /// a marked one, and with it the upstream request, once the client's FIN is known, everything
+    /// produced has been written and the stream has nothing more ready. Request bytes the server
+    /// has not read hide a FIN and delay that.
+    ///
+    /// Do not mark a body that ends by itself: a client still reading it would get a cut answer,
+    /// which over HTTP/1.1 breaks off without its last chunk and over HTTP/1.0 looks whole. A body
+    /// whose length is known keeps the ordinary rule, marked or not. Mark the body last: one wrapped in another
+    /// type afterwards (a middleware's, or an `http_body::Body` given to [`Body::new`]) has no mark.
+    ///
+    /// ```
+    /// use corten::http::Body;
+    /// use futures_util::stream;
+    ///
+    /// let body = Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>())
+    ///     .ends_with_client();
+    /// # let _ = body;
+    /// ```
+    pub fn ends_with_client(self) -> Self {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|body| body.is_end_stream() || body.size_hint().exact().is_some() || body.is_ends_with_client())
+        {
+            return self;
+        }
+        Body::piece(Boxing { body: self, _kind: EndsWithClient })
+    }
+
     /// Wrap a feed body for observation or cleanup without losing idle disconnect handling.
     ///
     /// The wrapper must poll the supplied body for events and drop it when the wrapper is dropped.
@@ -552,15 +583,14 @@ impl Body {
         let live = feed.is_subscription();
         let body = wrap(feed);
         if live {
-            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
+            Body(Some(Box::pin(Boxing { body, _kind: EndsWithClient })))
         } else {
             Self::new(body)
         }
     }
 
-    #[cfg(feature = "feed")]
-    pub(crate) fn is_live_feed(&self) -> bool {
-        self.0.as_ref().is_some_and(|body| body.is_live_feed())
+    pub(crate) fn is_ends_with_client(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_ends_with_client())
     }
 
     pub(crate) fn piece(piece: impl Piece) -> Self {
@@ -761,13 +791,13 @@ impl Body {
         Self::piece(Streamed { stream, _kind: Head::<false, true> })
     }
 
-    #[cfg(all(feature = "feed", feature = "compress-rust"))]
-    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    #[cfg(feature = "compress-rust")]
+    pub(crate) fn from_encoded_stream<S>(stream: S, ends_with_client: bool) -> Self
     where
         S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
     {
-        if live_feed {
-            Self::piece(Streamed { stream, _kind: LiveFeed })
+        if ends_with_client {
+            Self::piece(Streamed { stream, _kind: EndsWithClient })
         } else {
             Self::from_stream(stream)
         }
@@ -906,16 +936,14 @@ where
 {
 }
 
-#[cfg(feature = "feed")]
-struct LiveFeed;
+struct EndsWithClient;
 
-#[cfg(feature = "feed")]
-impl<B> Piece for Boxing<B, LiveFeed>
+impl<B> Piece for Boxing<B, EndsWithClient>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         true
     }
 }
@@ -954,12 +982,12 @@ where
 {
 }
 
-#[cfg(all(feature = "feed", feature = "compress-rust"))]
-impl<S> Piece for Streamed<S, LiveFeed>
+#[cfg(feature = "compress-rust")]
+impl<S> Piece for Streamed<S, EndsWithClient>
 where
     S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
 {
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         true
     }
 }

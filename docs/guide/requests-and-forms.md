@@ -298,10 +298,11 @@ or at once in a hidden tab, which gets no frames), the browser has restored the 
 position and focus is back on the followed link. So `navigation.transition.finished` and
 `navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
-more is scrolled or focused for the one it replaced. When the runtime loads the page in full
-instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not
-apply. Without the Navigation API, focus does not return to the link either.
+more is scrolled or focused for the one it replaced. When the page is loaded in full
+instead (another shell or layout, a stylesheet that did not load, an unreachable server, or Back
+pressed before the page on screen had finished loading), or the browser has no Navigation API, the
+browser's own load restores the page and this ordering does not apply. Without the Navigation API,
+focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
@@ -432,16 +433,22 @@ client's own request. A limit may pass a marked request only for a count the MCP
 through too:
 
 1. A rate limit of each client's requests, whatever their route (the app's, or an area's around
-   both the endpoint and the route), may skip counting a marked request: its MCP request was
-   counted. A limit of one route's or one method's requests never counted the MCP request, a
-   `POST` to the endpoint's path, so it must count and limit the call, or an agent gets past it
-   without end.
+   both the endpoint and the route), may skip counting a marked request only where it counted the
+   MCP request against the same client (a limit by caller may find another there, or none). A
+   limit of one route's or one method's requests never counted the MCP request, a `POST` to the
+   endpoint's path, so it must count and limit the call, or an agent gets past it without end.
 2. A concurrency limit should not take a second place for a marked request where the MCP request
-   holds one of the same places: it holds it while its call is answered, and with no place left
-   the call would wait for one until the request's deadline ends it. A limit of one route's
-   places, which the MCP request holds none of, takes one for the call.
+   holds one of the same places until it is answered, as in the sample below (a permit kept in
+   the request's extensions is released before the call): with no place left the call would wait
+   for one until the request's deadline ends it. A limit of one route's places, which the MCP
+   request holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+4. A count of each client's requests kept in a caller's lookup (`Identify`) must count the call.
+   Often nothing else looks that caller up for the MCP request (an endpoint whose tools take no
+   caller, or a caller found another way), so a lookup that skipped a marked request would let an
+   agent past the limit without end. Where the endpoint or a middleware does look it up, one
+   client request counts twice: allow for it in the limit.
 
 A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
 request on at once, which saves the call that work: a tool's result takes nothing of them. Of its
@@ -454,7 +461,7 @@ reads).
 impl Middleware for Limits {
     async fn call(&self, req: Request, next: impl Next) -> Response {
         if req.extensions().get::<ToolCall>().is_some() {
-            // Counted, and holding its place, as the MCP request that asked for it.
+            // Given to the app, so the MCP request was counted here and holds its place.
             return next.run(req).await;
         }
         self.counted.fetch_add(1, Ordering::Relaxed);
@@ -526,6 +533,116 @@ type is a type parameter or a `dyn ToJsonMembers`, unless a middleware changed o
 the answer was made on another thread or it is a `Public` one large enough to be kept. A
 hand-written `Serialize` in the type is trusted to follow serde's protocol, as a closure
 tool's is: only a debug build catches one that writes two keys in a row.
+
+`Refused::forbidden()` names no scope, so a tool's call that it refuses is the `Forbidden` of the
+table. A route that wants the client to ask for a scope its token lacks answers the `403` with the
+challenge itself, from an extractor its handler takes, over plain HTTP as over MCP:
+
+```rust
+use corten::{
+    caller,
+    extract::FromRequestParts,
+    http::{header::WWW_AUTHENTICATE, request::Parts, HeaderValue, IntoResponse, Response},
+    prelude::*,
+};
+
+/// Who a bearer token was issued to, and the scopes it has.
+#[derive(Clone, Hash)]
+struct Agent { scopes: Vec<String> }
+# impl<S: Sync> Identify<S> for Agent {
+#     async fn identify(parts: &Parts, _: &S) -> Result<Self, Refused> {
+#         let challenge = Challenge::bearer("status");
+#         match caller::bearer(&parts.headers) {
+#             Some("reads") => Ok(Agent { scopes: vec!["incidents:read".into()] }),
+#             Some("writes") => Ok(Agent { scopes: vec!["incidents:read".into(), "incidents:write".into()] }),
+#             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
+#             None => Err(Refused::unauthorized(challenge)),
+#         }
+#     }
+# }
+
+/// The caller's token has both scopes a write needs.
+struct MayWrite;
+
+impl<S: Send + Sync> FromRequestParts<S> for MayWrite {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        // Without a token, or with a wrong one, `Agent`'s own refusal: a 401.
+        let Caller(agent) = Caller::<Agent>::find(parts, state).await.map_err(IntoResponse::into_response)?;
+        if ["incidents:read", "incidents:write"].iter().all(|needed| agent.scopes.iter().any(|has| has == needed)) {
+            return Ok(MayWrite);
+        }
+        let mut refused = Refused::forbidden().message("This needs a token that may write incidents.").into_response();
+        let challenge = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+        refused.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+        Err(refused)
+    }
+}
+
+#[derive(FromJson, ToJson)]
+struct Incident { title: String }
+
+async fn open(_: MayWrite, Json(new): Json<Incident>) -> JsonResult<Incident> {
+    Ok(Json(new))
+}
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Api)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Api;
+#     #[route("/api/incidents", post = open, tool = "incidents.open", tool_output = Incident)]
+#     pub struct Incidents;
+# }
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Mcp)]
+# mod mcp {
+#     #[route("/mcp")]
+#     pub struct Mcp;
+# }
+# #[cfg(not(feature = "agent"))]
+# fn main() {}
+# #[cfg(feature = "agent")]
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::{agent::Tools, http::{header::AUTHORIZATION, Method}};
+#     let scope = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+#     let app = App::new(Routes::new()).api(api::api).test();
+#     let post = |token: &str| {
+#         let new = Incident { title: "Slow".into() };
+#         app.call(Method::POST, &api::Incidents).header(AUTHORIZATION, &format!("Bearer {token}")).json(&new)
+#     };
+#     assert_eq!(post("writes").await.status(), 200);
+#     assert_eq!(post("wrong").await.status(), 401);
+#     let refused = post("reads").await;
+#     assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     assert_eq!(refused.headers()["content-type"], "application/problem+json");
+#     assert!(refused.text().contains("This needs a token that may write incidents."), "{}", refused.text());
+#     // Whether the endpoint finds a caller of its own or none.
+#     let own: Tools<Caller<Agent>> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     let none: Tools<()> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     for tools in [own.route::<()>(), none.route::<()>()] {
+#         let app = App::new(Routes::new()).api(api::api).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools)).test();
+#         let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"incidents.open","arguments":{"title":"Slow"}}}"#;
+#         let ask = |token: &str| {
+#             let ask = app.call(Method::POST, &mcp::Mcp).header(AUTHORIZATION, &format!("Bearer {token}"));
+#             ask.body("application/json", call)
+#         };
+#         let done = ask("writes").await;
+#         assert!(done.status() == 200 && done.text().contains("Slow"), "{}", done.text());
+#         let refused = ask("reads").await;
+#         assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     }
+# }
+```
+
+The challenge names every scope the call needs, those the token has already among them, since the
+client asks for a token with what it reads there. Write it in the form above: a header line with
+this challenge alone, each value quoted, a comma and a space between two parameters, and one space
+between two scopes. In another form an MCP client may not be told which scope to ask for. Send it
+only where a token with those scopes would pass, since a client that reads it goes back to its
+authorization server and tries again: a caller their role refuses, or one found by a session
+cookie, gets `Refused::forbidden()`.
 
 The route's deadline bounds the call; the connection the MCP request came on keeps that request's
 deadline for shutdown, not the route's. Of the route's answer the tool's reads its status, its body
@@ -2505,6 +2622,43 @@ One that takes a row out answers `view::Remove(LineId(key))`.
 
 A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may
 need its area's own deadline (`Area::deadline`, see [Cancellation](cancellation.md)).
+
+An area's prefix is plain text and takes no parameter, so where a page's address starts with one
+(`/{lang}/albums/{id}`, [a locale in the URL](views.md#a-locale-in-the-url)) its upload cannot be a
+post of the page's own route and have such a deadline. Give the upload a route of its own under a
+plain prefix, with the page's parameters after it:
+
+```rust
+use std::time::Duration;
+use corten::prelude::*;
+
+#[corten::routes(area = Uploads)]
+mod uploads {
+    /// The prefix alone: no page is served here.
+    #[route("/upload")]
+    pub struct Uploads;
+
+    #[route("/upload/{lang}/{album}", post = add_photos)]
+    pub struct Photos { pub lang: corten::i18n::Locale<super::Msg>, pub album: u32 }
+}
+# corten::i18n::messages! { pub struct Msg { "en" => "src/i18n/en.json" } }
+# #[derive(Fields)]
+# struct NewPhotos { photos: Files }
+# async fn add_photos(req: Req, Params(at): Params<uploads::Photos>, _: Upload<NewPhotos>) -> String {
+#     req.set_locale(at.lang);
+#     format!("{} {}", req.lang(), at.album)
+# }
+
+# fn main() {
+let app = App::new(Routes::new())
+    .area(|area| uploads::area(area).deadline(Duration::from_secs(600)).body_limit(60 << 20));
+# let _ = app.router();
+# }
+```
+
+The handler calls `req.set_locale(at.lang)` first, as the page's does, or a refusal is in the
+browser's language. The address answers no `GET`: [Where a form posts](#where-a-form-posts) says
+what that asks of the handler.
 
 ## Filters and lists that grow
 

@@ -1165,6 +1165,8 @@ mod tests {
         );
         assert!(parse_message("{self}").unwrap_err().contains("rename it in the catalog"));
         assert!(parse_message("{_}").is_err());
+        let ours = parse_message("{__corten_form}").unwrap_err();
+        assert!(ours.contains("rename it in the catalog"), "a name the generated code uses: {ours}");
         assert_eq!(parse_message("{updatedAt}").unwrap(), vec![Part::Arg("updatedAt".into())], "the catalog's name is kept");
         assert_eq!(
             (snake_case("updatedAt"), snake_case("itemID"), snake_case("v2Name"), snake_case("count")),

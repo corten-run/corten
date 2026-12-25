@@ -942,6 +942,13 @@ impl<A: Args + ?Sized> Display for Found<'_, A> {
     }
 }
 
+/// The plain text, as `to_string()` gives it, for what takes a [`Text`] as a `String`.
+impl<A: Args + ?Sized> From<Found<'_, A>> for String {
+    fn from(found: Found<'_, A>) -> String {
+        found.to_string()
+    }
+}
+
 /// Used by the code `messages!` generates. Not a public API.
 #[doc(hidden)]
 pub mod __private {
@@ -1006,6 +1013,14 @@ impl<F: Fn(&mut Sink<'_>)> Display for Text<F> {
         let mut out = String::new();
         (self.0)(&mut Sink { out: &mut out, html: false });
         f.write_str(&out)
+    }
+}
+
+/// The plain text, as `to_string()` gives it, so a message with arguments goes where one without
+/// does: `errors.add(f.copies, t.copies_from_to(1, 3))` ([`Errors::add`](crate::Errors::add)).
+impl<F: Fn(&mut Sink<'_>)> From<Text<F>> for String {
+    fn from(text: Text<F>) -> String {
+        text.to_string()
     }
 }
 
@@ -1496,6 +1511,9 @@ mod tests {
         let args = [("title", "<Pika>"), ("n", "2")];
         assert_eq!(en.by_key("item.image", &args).unwrap().to_html(), "&lt;Pika&gt; image 2", "escaped in a page");
         assert_eq!(fr.by_key("item.image", &args).unwrap().to_string(), "Image 2 de <Pika>");
+        let mut errors = crate::Errors::new();
+        errors.add_form(fr.by_key("item.image", &args).unwrap());
+        assert_eq!(errors.form(), Some("Image 2 de <Pika>"), "as it is, for a form's message");
         assert_eq!(en.by_key("item.listings", &[("unused", 1)]).unwrap().to_string(), "Listings", "no arguments");
         assert_eq!(en.by_key("brace", &[("x", 0)]).unwrap().to_html(), "{literal} &amp; more");
         assert!(en.by_key("item_listings", &args).is_none(), "the catalog key, not the method name");
