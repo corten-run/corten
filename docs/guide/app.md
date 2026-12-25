@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux, for a server with 16 or more CPUs whose handlers never block a thread ([one event loop per core](#one-event-loop-per-core)); a runtime of your own, for 24 or more CPUs without it ([many CPUs without per_core](#many-cpus-without-per_core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -1609,12 +1609,24 @@ sends an empty `500` and closes instead. Protocol handoff is available only when
 
 ## One event loop per core
 
-On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
-wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
-Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
-per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. With fewer than 32
-workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
+On Linux, `corten::serve(App::new(url::router()).per_core()).await` gives each available CPU a
+single-threaded Tokio runtime with its own timers and I/O driver, called a worker below. Without
+it, `serve` uses the runtime you called it on. Off Linux the setting does nothing.
+
+Try it on a server with 16 or more CPUs whose handlers never block a thread, when it answers many
+short requests, opens many connections that each send few, or has many requests waiting on timers
+or I/O at once. One runtime shared by that many CPUs spends more CPU on each request, and on 24 it
+left some CPUs idle. In a loopback test of small answers over 512 open connections, `per_core()`
+served 9 to 15% more requests a second than the default on 2 to 8 CPUs, 30% more on 16 and 75%
+more on 24. Handlers that each waited 10 ms gained nothing up to 16 CPUs, 15% on 24 and 65% on 32.
+With a new connection every ten requests it served 12 to 63% more, but on 4 and 8 CPUs its p99 was
+almost twice the default's. On few CPUs keep the default unless your own measurement says
+otherwise: the gain is small, and one handler that blocks stops a larger share of the server
+([design Choice 79](../design.md#choice-per-core) has the runs).
+
+Budget about four runtime file descriptors per worker, plus one per worker per listening address
+for TCP. If a worker runtime or thread cannot start, Corten logs a warning and serves on the
+calling runtime. With fewer than 32 workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
 them. With 32 or more, each accepts from a socket of its own on each address
 ([below](#a-listening-socket-for-each-worker)). With a Unix
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
@@ -1625,8 +1637,7 @@ consecutive accepts without waiting (64 from a socket of its own), giving connec
 on the worker a chance to run.
 Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
 for the client does not pause accepts. The OS schedules the threads; the option
-does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
-runtime you called it on.
+does not pin them to CPUs.
 
 It is still one app. The workers share its handlers, state, stages, cached answers, connection
 limit, timeouts and shutdown. Each worker has its own copy of the route table: each route's
@@ -1749,6 +1760,28 @@ It is still the one for what `corten::time` does not have: pausing and advancing
 tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
 `DelayQueue` in `tokio-util`).
+
+### Many CPUs without per_core
+
+If you have 24 or more CPUs and cannot use `per_core()`, because a handler blocks its thread or a
+dependency calls `block_in_place`, build the shared runtime yourself and have it look for new I/O
+more often. This `main` replaces the one with `#[tokio::main]`:
+
+```rust,ignore
+fn main() -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().event_interval(7).build()?;
+    runtime.block_on(corten::serve(App::new(url::router())))
+}
+```
+
+A busy Tokio worker looks for new I/O once every 61 tasks it runs. With a few hundred open
+connections over many CPUs that is late: other workers sleep while requests wait. In the loopback
+test of small answers over 512 connections, `event_interval(7)` served 41% more requests a second
+on 24 CPUs and 28% more on 32. Below 24 CPUs keep Tokio's own interval unless your measurement says
+otherwise, because the shorter one can make answers later: on 16 it served 9% more with a p99 16%
+longer, and on 8 with 4,096 connections it served no more and the p99 tripled. Handlers that wait on
+timers gained nothing on 24. Measure it with your own traffic
+([design Choice 79](../design.md#choice-per-core) has the runs).
 
 ### A listening socket for each worker
 
@@ -2723,6 +2756,9 @@ async fn home(req: Req) -> Public<HtmlResult> {
     Public::new(Duration::from_secs(60), page).stale_while_revalidate(Duration::from_secs(600))
 }
 ```
+
+The app itself may give that page until it is 11 minutes old, its 60 seconds and the 600 more, while
+the handler makes it again ([Past its lifetime](#past-its-lifetime)).
 
 Its handler may only take inputs that cannot tell who is asking (`Params`, `Form`,
 `State`, `Req`, `Signal`, `Json`, ..., marked `Anonymous`), so a `Caller`, a `HeaderMap` or a

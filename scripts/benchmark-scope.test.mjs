@@ -2683,7 +2683,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
   assert.deepEqual([read.needs, read.if, read.strategy],
     ["prepare", "needs.prepare.outputs.run == 'true'", { "fail-fast": false, matrix: { part: ["kept", "turnover"] } }]);
-  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2160\)\)" >> "\$GITHUB_ENV"$/);
+  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2700\)\)" >> "\$GITHUB_ENV"$/);
   assert.deepEqual(read.steps.at(-2).env, { PART: "${{ matrix.part }}" });
   const collect = read.steps.at(-2).run;
   assert.match(collect, /^node bench\/request-cost\/shards\.mjs restore "\$builds"$/m);

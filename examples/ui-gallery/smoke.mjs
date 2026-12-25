@@ -32,6 +32,7 @@ import { tableCells, responsiveTables } from "./smoke/table.mjs";
 import { segmentedLinks, segmentedRadios } from "./smoke/segmented.mjs";
 import { layout, appSpacing } from "./smoke/layout.mjs";
 import { card } from "./smoke/card.mjs";
+import { surface } from "./smoke/surface.mjs";
 import { controlSizing } from "./smoke/control-sizing.mjs";
 import { meterProgress } from "./smoke/meter-progress.mjs";
 import { navBar, touchScroll } from "./smoke/nav-bar.mjs";
@@ -83,6 +84,7 @@ await runSmoke(async (browser) => {
   await segmentedLinks(orders);
   await layout(orders);
   await card(orders);
+  await surface(page, orders);
   await controlSizing(orders);
   await meterProgress(orders, browser);
   const { start, end, row } = await navBar(orders, browser);

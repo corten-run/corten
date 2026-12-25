@@ -287,6 +287,7 @@ async fn public_server_refuses_connect_without_dispatch() {
     }));
     for (head, status) in [
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501),
+        ("CONNECT dest.test:443 HTTP/1.1\r\n\r\n", 400),
         ("CONNECT dest.test HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT /path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT http://dest.test:443/path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
@@ -299,6 +300,7 @@ async fn public_server_refuses_connect_without_dispatch() {
         let mut wire = String::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut wire)).await.unwrap().unwrap();
         assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{head:?}: {wire}");
+        assert!(wire.contains("\r\ncache-control: private, no-store\r\n"), "{head:?}: {wire}");
     }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
