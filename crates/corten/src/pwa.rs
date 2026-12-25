@@ -37,8 +37,10 @@
 //! - A new deploy changes the worker's bytes (the cache name includes the version), the browser
 //!   installs it, and old caches are deleted on activate.
 //!
-//! When the network is gone, the runtime's navigation fetch fails and it reloads the URL as a
-//! normal navigation, which the worker answers with the offline page.
+//! When the network is gone, the runtime's navigation fetch fails and it loads the URL as a normal
+//! navigation, which the worker answers with the offline page. The browser may first use a copy its
+//! HTTP cache holds of a [`Public`](crate::Public) page; after a write the page asks the server
+//! instead, so the user is not shown one from before the write.
 //!
 //! The worker is generated, so an app adds its own worker code (push notifications, background
 //! sync) with [`Pwa::import_script`]: a same-origin script, loaded with `importScripts` before the

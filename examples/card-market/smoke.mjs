@@ -363,13 +363,33 @@ try {
     await full.close();
   }
 
-  // Offline: a fresh navigation through the runtime falls back to the worker's offline page.
+  // Offline, a navigation through the runtime is the browser's own load. The home page is `Public`,
+  // so the browser may hold a copy of it. This document has sent a write (the price alert): it asks
+  // the server, not that copy, and gets the worker's offline page.
+  /** @param {string} want */
+  const heading = async (want) => {
+    await page.waitForFunction((want) => document.querySelector("h1")?.textContent === want, want, { timeout: 10_000 }).catch(() => {});
+    return page.textContent("h1");
+  };
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await context.setOffline(true);
+  await page.click('header a[href="/"]');
+  const afterWrite = await heading("Not available");
+  check("offline after a write, a navigation shows the offline page, not a copy from before the write", afterWrite === "Not available", `${afterWrite}`);
+  await context.setOffline(false);
+  await page.goto(`${base}/items/item_5`);
   await page.reload();
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   await context.setOffline(true);
   await page.click('header a[href="/"]');
-  await page.waitForFunction(() => document.querySelector("h1")?.textContent === "Not available", null, { timeout: 10_000 }).catch(() => {});
-  check("offline navigation shows the offline page", (await page.textContent("h1")) === "Not available");
+  const held = await heading("Popular items");
+  check("offline, a navigation shows a Public page the browser still holds", held === "Popular items", `${held}`);
+  const cacheCdp = await context.newCDPSession(page);
+  await cacheCdp.send("Network.clearBrowserCache");
+  await cacheCdp.detach();
+  await page.click('main a[href="/items/item_5"]');
+  const gone = await heading("Not available");
+  check("offline navigation shows the offline page", gone === "Not available", `${gone}`);
   await context.setOffline(false);
 
   // Under the worker, a range of a versioned file still goes to the network as a 206, after the

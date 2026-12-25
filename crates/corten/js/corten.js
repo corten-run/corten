@@ -2782,7 +2782,9 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       if (deferWholeRead(whole && again)) return;
       // Offline or the server is unreachable: load the URL as a normal navigation, which the
       // service worker (if any) answers with the offline page, and the browser otherwise explains.
-      if (precommit && pageKey(new URL(url)) !== pageKey(new URL(location.href))) {
+      // After a write it is a reload, which asks the server: a navigation could be answered with
+      // the HTTP cache's copy from before the write.
+      if (!written && precommit && pageKey(new URL(url)) !== pageKey(new URL(location.href))) {
         fullNavigation(url.href, precommit.history, null, source);
         return;
       }
