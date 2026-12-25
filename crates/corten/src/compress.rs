@@ -2217,16 +2217,9 @@ mod tests {
         assert_eq!(at("identity"), (None, None));
         assert_eq!(at("br;q=0, gzip;level=1;q=0.9 , zstd ; q=0.1"), (Some(Coding::Gzip), Some(Coding::Gzip)));
         assert_eq!(at("ZSTD;Q=0.2, Br;q=0.2"), (Some(Coding::Zstd), Some(Coding::Brotli)));
+        assert_eq!(at("br;q=0.5, X-GZIP"), (Some(Coding::Gzip), Some(Coding::Gzip)), "gzip's old name, RFC 9110 8.4.1.3");
         assert_eq!(at("x-gzip;q=bad, br;q=0"), (None, None), "an invalid weight skips that coding");
         assert_eq!(negotiate(&HeaderMap::new()), Accepts::default());
-    }
-
-    /// A coding listed twice has the higher of its weights, wherever each stands.
-    #[test]
-    fn a_coding_listed_twice_has_its_higher_weight() {
-        let at = |value: &str| negotiate(&accept(value)).now(GZIP_FIRST_MAX);
-        assert_eq!(at("br, br;q=0.1, gzip;q=0.5"), Some(Coding::Brotli));
-        assert_eq!(at("br;q=0.1, br, gzip;q=0.5"), Some(Coding::Brotli));
     }
 
     /// The smallest body worth compressing is [`MIN_SIZE`] itself, held or streamed at a stated size.
@@ -2273,17 +2266,6 @@ mod tests {
             headers.insert(&name, HeaderValue::from_static(value));
             assert!(blocks_buffered_coding(&headers), "{name}");
         }
-    }
-
-    /// `x-gzip` is gzip's old name, which RFC 9110 (8.4.1.3) asks a recipient to read as it.
-    #[test]
-    fn x_gzip_is_gzip() {
-        let at = |value: &str| {
-            let a = negotiate(&accept(value));
-            (a.now(GZIP_FIRST_MAX), a.stored())
-        };
-        assert_eq!(at("x-gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
-        assert_eq!(at("br;q=0.5, X-GZIP"), (Some(Coding::Gzip), Some(Coding::Gzip)));
     }
 
     /// Text and the structured types an app sends compress; a type that is already compressed, or

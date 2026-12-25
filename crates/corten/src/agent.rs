@@ -4553,24 +4553,30 @@ mod tests {
     /// after it in its segment (`{name}.xml`) may be a `.`, which alone a client resolves away.
     #[tokio::test]
     async fn a_null_argument_is_left_out_and_a_dot_before_text_is_a_value() {
-        let (router, _, _) = derived_app(true);
-        for (name, arguments) in
-            [("derived.get", json!({ "id": "1", "rev": null, "section": null })), ("derived.feed", json!({ "name": "." }))]
-        {
+        let (router, _, area_seen) = derived_app(true);
+        for (name, arguments, value) in [
+            ("derived.get", json!({ "id": "1", "rev": null, "section": null }), "ada kept 1 "),
+            ("derived.feed", json!({ "name": "." }), "."),
+        ] {
             let res = derived_rpc(&router, call(name, arguments), &[("authorization", "Bearer ada")]).await;
-            assert_eq!(res["result"]["isError"], json!(false), "{name}: {res}");
+            assert_eq!(res["result"]["structuredContent"]["value"], value, "{name}: {res}");
         }
+        assert_eq!(*area_seen.lock().unwrap(), ["/derived/items/1", "/derived/feeds/..xml"]);
     }
 
-    /// A call's arguments are an object, a JSON answer is one with any parameters, and an output that
-    /// says it is well formed is still looked at at both ends.
+    /// Arguments that are there are an object: a list, a text or `null` is refused.
     #[tokio::test]
-    async fn a_call_s_shape_is_checked_before_it_is_read() {
+    async fn a_call_s_arguments_are_an_object() {
         for arguments in [json!([]), json!("x"), json!(null)] {
             let (status, res) = rpc(call("ping", arguments.clone()), true).await;
             let said = (status, &res["error"]["code"], &res["error"]["message"]);
             assert_eq!(said, (StatusCode::OK, &json!(-32602), &json!("arguments must be an object")), "{arguments}");
         }
+    }
+
+    /// An answer's type is JSON in any case and with any parameters, and only by its whole name.
+    #[test]
+    fn a_media_type_is_read_by_its_name_alone() {
         for (sent, json) in [
             ("application/json", true),
             ("Application/JSON ; charset=utf-8", true),
@@ -4580,6 +4586,11 @@ mod tests {
             let headers = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(sent))]);
             assert_eq!(is_media(&headers, crate::api::JSON), json, "{sent}");
         }
+    }
+
+    /// An output that says it is well formed, so is not parsed, is still looked at at both ends.
+    #[test]
+    fn an_output_that_is_not_parsed_starts_and_ends_as_an_object() {
         assert_eq!(not_one_object(" {\"a\":1}\n", false), None);
         assert!(not_one_object("{\"a\":1} x", false).is_some());
     }
@@ -5009,8 +5020,8 @@ mod tests {
 
     /// A route tool's call forwards the MCP request's headers but those that frame, code or
     /// describe that request's own body (a digest, language or range of the JSON-RPC message
-    /// would be wrong of the route's body), negotiate or condition its answer, or are MCP's or
-    /// Corten's runtime's own.
+    /// would be wrong of the route's body), negotiate or condition its answer, resume a stream,
+    /// manage its connection, or are MCP's or Corten's runtime's own.
     #[test]
     fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
         let mut req = Request::post("/mcp").body(Body::empty()).unwrap();
@@ -5030,8 +5041,24 @@ mod tests {
             ("content-type", "application/json"),
             ("content-length", "2"),
             ("if-none-match", "\"1\""),
+            ("if-match", "\"1\""),
+            ("if-modified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-unmodified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-range", "\"1\""),
+            ("expect", "100-continue"),
+            ("prefer", "respond-async"),
+            ("last-event-id", "4"),
+            ("connection", "keep-alive"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
             ("mcp-session-id", "s"),
+            ("mcp-protocol-version", "2025-06-18"),
             ("corten-mode", "data"),
+            ("corten-target", "main"),
         ] {
             req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
@@ -5041,34 +5068,6 @@ mod tests {
         let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["accept-language", "authorization", "cookie", "x-trace"]);
-    }
-
-    /// Each header that would make the route's answer conditional, partial or interim, or resume a
-    /// stream, is the MCP request's own.
-    #[test]
-    fn a_route_tool_s_call_forwards_no_condition_or_expectation_of_the_mcp_request() {
-        for name in [
-            "expect",
-            "if-match",
-            "if-modified-since",
-            "if-none-match",
-            "if-range",
-            "if-unmodified-since",
-            "last-event-id",
-            "mcp-protocol-version",
-            "prefer",
-            "range",
-            "connection",
-            "keep-alive",
-            "proxy-connection",
-            "te",
-            "trailer",
-            "transfer-encoding",
-            "upgrade",
-            "corten-target",
-        ] {
-            assert!(!forwarded(&HeaderName::from_static(name)), "{name}");
-        }
     }
 
     /// Vouches for the request as a trusting middleware might: adds `x-trusted`, which the client

@@ -1399,13 +1399,15 @@ mod tests {
     }
 
     /// An escape's digits in either case, and what only serde_json decides: `-0` in an integer, and
-    /// nesting past what it takes, whose error is its own.
+    /// nesting past what the reader follows, up to serde_json's own limit and past it.
     #[test]
     fn an_uppercase_escape_is_read_and_a_negative_zero_and_deep_nesting_are_serde_json_s() {
         assert!(same::<String>(r#""\u00E9\uD83C\uDFB4\u00aF""#));
         assert!(!same::<i64>("-0"));
         let nested = |n: usize| r#"{"inner":"#.repeat(n) + "null" + &"}".repeat(n);
         assert!(same::<Page>(&nested(50)));
+        assert!(!same::<Page>(&nested(110)), "past the reader's limit");
+        assert!(serde_json::from_str::<Page>(&nested(110)).is_ok(), "and within serde_json's");
         assert!(!same::<Page>(&nested(130)));
     }
 

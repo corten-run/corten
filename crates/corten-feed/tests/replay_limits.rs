@@ -1,6 +1,6 @@
 //! The limits of a feed's replay log at their exact values, and what its responses say about
 //! caching.
-use corten_feed::{Cursor, Feed, Row, Since, AHEAD, REPLAY, REPLAY_BYTES};
+use corten_feed::{ApplyError, Cursor, Feed, Row, Since, AHEAD, REPLAY, REPLAY_BYTES};
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 
@@ -92,8 +92,8 @@ async fn a_backfill_keeps_the_newest_patches_up_to_the_byte_limit() {
 #[test]
 fn a_backfill_that_starts_at_zero_is_refused() {
     let feed = at(1);
-    let refused = feed.backfill([patch(0, "x"), patch(1, "y")]).unwrap_err();
-    assert!(refused.to_string().contains("backfill 0..=1 does not end at 1"), "{refused}");
+    let refused = feed.backfill([patch(0, "x"), patch(1, "y")]);
+    assert!(matches!(refused, Err(ApplyError::Invalid(_))), "{refused:?}");
     assert_eq!(feed.backfill([patch(1, "y")]).unwrap(), 1, "and leaves the log as it was");
 }
 

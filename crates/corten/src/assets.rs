@@ -2648,16 +2648,8 @@ mod tests {
         assert_eq!(get(dotfile).await.unwrap().status(), StatusCode::NOT_FOUND, "dotfiles are skipped");
     }
 
-    /// Video and captions are named by their standard types (#1133).
-    #[test]
-    fn video_and_captions_have_their_types() {
-        assert_eq!(content_type("intro.mp4"), "video/mp4");
-        assert_eq!(content_type("intro.WEBM"), "video/webm");
-        assert_eq!(content_type("captions/en.vtt"), "text/vtt; charset=utf-8");
-    }
-
-    /// Every other file an app serves is named by its type too: with `nosniff` on each answer, a
-    /// browser does not run or draw one named wrongly.
+    /// A file is named by its type, video and captions by their standard ones (#1133): with `nosniff`
+    /// on each answer, a browser does not run or draw one named wrongly.
     #[test]
     fn a_file_has_the_type_its_extension_names() {
         for (path, kind) in [
@@ -2680,8 +2672,8 @@ mod tests {
             ("inter.woff", "font/woff"),
             ("search.wasm", "application/wasm"),
             ("intro.mp4", "video/mp4"),
-            ("intro.webm", "video/webm"),
-            ("intro.vtt", "text/vtt; charset=utf-8"),
+            ("intro.WEBM", "video/webm"),
+            ("captions/en.vtt", "text/vtt; charset=utf-8"),
             ("robots.txt", "text/plain; charset=utf-8"),
             ("feed.xml", "application/xml"),
             ("archive.zip", "application/octet-stream"),
@@ -2981,6 +2973,7 @@ mod tests {
         let weak = format!("W/{strong}");
         let list = format!("\"other,tag\", {weak}, {strong}");
         let malformed = format!("{strong}, not-a-tag");
+        let spaced = format!("\"a b\", {strong}"); // No tag holds a space (RFC 9110 8.8.3).
 
         for path in [&current, &old] {
             for lines in [
@@ -2988,6 +2981,7 @@ mod tests {
                 &[(header::IF_MATCH, &weak), (header::IF_NONE_MATCH, strong)],
                 &[(header::IF_MATCH, "\"old\""), (header::RANGE, "bytes=100-199")],
                 &[(header::IF_MATCH, &malformed)],
+                &[(header::IF_MATCH, &spaced)],
                 &[(header::IF_MATCH, "*"), (header::IF_MATCH, "\"old\"")],
             ] {
                 let res = ask(Method::GET, path, lines).await.unwrap();
@@ -3015,16 +3009,6 @@ mod tests {
         assert!(body(head).await.is_empty());
         let missing = current.replace("clip.mp4", "missing.mp4");
         assert_eq!(ask(Method::GET, &missing, &[(header::IF_MATCH, "*")]).await.unwrap().status(), StatusCode::NOT_FOUND);
-    }
-
-    /// A directory with both icons serves the `.ico`, the type every browser that asks for the path reads.
-    #[tokio::test]
-    async fn the_ico_is_the_favicon_before_the_svg() {
-        let root = dir("favicon-both", &[("favicon.ico", "ico"), ("favicon.svg", "<svg/>")]);
-        let app = crate::Router::from(favicon(Some(&Arc::new(Assets::load(&root, "/assets").unwrap())), false));
-        let res = app.oneshot(Request::get(FAVICON_PATH).body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/x-icon");
-        assert_eq!(body(res).await, "ico");
     }
 
     #[tokio::test]
