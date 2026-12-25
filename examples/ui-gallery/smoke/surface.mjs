@@ -13,6 +13,7 @@ export async function surface(gallery, orders) {
   const filled = (page, controls) =>
     page.evaluate((controls) => {
       const root = document.documentElement.style;
+      const was = root.getPropertyValue("--background");
       root.setProperty("--background", "rgb(1, 2, 3)");
       const out = Object.entries(controls).flatMap(([name, selector]) => {
         const [element, pseudo] = selector.split("::");
@@ -21,7 +22,7 @@ export async function surface(gallery, orders) {
         const fill = getComputedStyle(el, pseudo && `::${pseudo}`).backgroundColor;
         return fill === "rgba(0, 0, 0, 0)" ? [] : [`${name}: ${fill}`];
       });
-      root.removeProperty("--background");
+      root.setProperty("--background", was);
       return out;
     }, controls);
   const wrong = [

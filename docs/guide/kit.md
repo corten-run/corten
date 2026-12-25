@@ -62,8 +62,9 @@ guide](styles.md#design-tokens) writes colors (sRGB with its hex, or `oklch`); t
 fails, naming the file and property, if a component reads one the theme lacks. The kit's own
 look is warm grays with a weathering-steel orange as `--primary` and `--ring`. Its text meets
 WCAG AA contrast in both themes, which a test of `corten ui` checks: each `-foreground` on its
-color, each tone on a card (an alert's text), the muted text on the page and on a card and the
-chosen tab's text on the page 4.5:1, and `--input` (a field's border) 3:1 on the page.
+color, each tone on a card (an alert's text), the page's text and the muted text on the page and
+on a card and the chosen tab's text on the page 4.5:1, and `--input` (a field's border) 3:1 on the
+page and on a card.
 `--tab-selected-color`, the text of the chosen tab or segmented choice (a `TabGroup` tab, a
 `ChoiceGroup` option in a `Segmented`, a `SegmentedLinks` link, a `SegmentedRadio`), is a
 reference rather than a value, `"{foreground}"` in both themes, so it follows the theme's text. A
@@ -73,8 +74,11 @@ surface stays `--background`, and under forced colors the chosen one is outlined
 
 A bordered control (an `Outline` `Button`, every field, a menu button, an unchecked checkbox or
 radio, the current page in `Pagination`, a step's number) has no fill of its own, so it stands on
-the page, a card or a dialog in that surface's color. Over a picture, give it a class of the app's
-with a `background`.
+the page, a card or a dialog in that surface's color. Its text is `--foreground` and its border
+`--input`, so a theme keeps both readable on `--card` too, and a surface of the app's that turns
+the page's colors around (a dark card on a light page) sets those two on itself. Over a picture,
+give the control a class of the app's with a `background`. The parts drawn as raised, a chosen tab
+and the thumb of a slider or switch, keep `--background`.
 
 Sizes are tokens too, so a theme changes them in one place and the copied files stay the kit's:
 `--control-height` (a button, field, select, menu button or page link of the default size, and the
