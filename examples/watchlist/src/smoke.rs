@@ -1229,7 +1229,10 @@ async fn statement_part(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult<Pa
 
 async fn statement_later(req: Req) -> HtmlResult {
     let again = ReadAgain { after: std::time::Duration::from_secs(1) }.from(url::StatementPart);
-    let later = html! { <p id={StatementId}>"It is on its way."</p> {again} };
+    let later = html! {
+        <p id={StatementId}>"It is on its way."</p>
+        {again}
+    };
     req.patch_or(later, || async { req.redirect(&url::KeptPage { live: None }) }).await
 }
 
