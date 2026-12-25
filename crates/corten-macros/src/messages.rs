@@ -13,6 +13,9 @@ use crate::{
     tokens::{err, escape, is_ident, is_punct, q, stream, string_value, Error},
 };
 
+/// The keys whose method would be a Rust keyword or one the messages type already has: those
+/// written below, the `Messages` trait's and the derived traits'. An inherent method hides a
+/// trait's, so a message named `for_locale` would break `Msg::for_locale("en")` where it is called.
 const RESERVED: &[&str] = &[
     "as",
     "async",
@@ -70,12 +73,20 @@ const RESERVED: &[&str] = &[
     "index",
     "from_index",
     "negotiate",
+    "for_locale",
+    "clone",
+    "default",
+    "eq",
+    "ne",
+    "hash",
+    "fmt",
     "js",
     "by_key",
     "number",
     "percent",
     "change",
     "money",
+    "signed_money",
     "parse_money",
     "date",
     "time",
@@ -236,19 +247,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         let args = arg_names(parts);
         let doc = format!(" {}: {}", default.tag, display(parts));
         let pieces_for = |locale: &Locale| -> TokenStream { pieces(plain_of(locale, key)) };
-        let found = if locales.len() == 1 {
-            pieces_for(default)
-        } else {
-            let mut arms = TokenStream::new();
-            for (n, locale) in locales.iter().enumerate().skip(1) {
-                arms.extend(q(
-                    "__A0 => __A1,",
-                    &[TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(n as u8)).into(), pieces_for(locale)],
-                ));
-            }
-            arms.extend(q("_ => __A0,", &[pieces_for(default)]));
-            q("match self.0 __A0", &[stream([TokenTree::Group(Group::new(Delimiter::Brace, arms))])])
-        };
+        let found = by_locale(&locales, &pieces_for);
         key_arms.extend(q("__A0 => ::core::option::Option::Some(__A1),", &[string(key).into(), found]));
         let body_for = |locale: &Locale| -> TokenStream {
             let parts = plain_of(locale, key);
@@ -257,37 +256,13 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             }
             writes(parts)
         };
-        let mut by_locale = if locales.len() == 1 {
-            body_for(default)
-        } else {
-            let mut arms = TokenStream::new();
-            for (n, locale) in locales.iter().enumerate().skip(1) {
-                arms.extend(q(
-                    "__A0 => __A1,",
-                    &[TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(n as u8)).into(), body_for(locale)],
-                ));
-            }
-            arms.extend(q("_ => __A0,", &[body_for(default)]));
-            q("match self.0 __A0", &[stream([TokenTree::Group(Group::new(Delimiter::Brace, arms))])])
-        };
+        let mut body = by_locale(&locales, &body_for);
         if !args.is_empty() {
             let wire_for = |locale: &Locale| -> TokenStream {
                 let parts = plain_of(locale, key);
                 stream([string(&wire(parts))])
             };
-            let by_locale = if locales.len() == 1 {
-                wire_for(default)
-            } else {
-                let mut arms = TokenStream::new();
-                for (n, locale) in locales.iter().enumerate().skip(1) {
-                    arms.extend(q(
-                        "__A0 => __A1,",
-                        &[TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(n as u8)).into(), wire_for(locale)],
-                    ));
-                }
-                arms.extend(q("_ => __A0,", &[wire_for(default)]));
-                q("match self.0 __A0", &[stream([TokenTree::Group(Group::new(Delimiter::Brace, arms))])])
-            };
+            let wires = by_locale(&locales, &wire_for);
             let names: Vec<&str> = args.iter().map(String::as_str).collect();
             let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
             let js_doc =
@@ -299,14 +274,14 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                     vis.clone(),
                     ident(&method).into(),
                     TokenTree::Literal(proc_macro::Literal::u64_suffixed(crate::script::message_id(&names))).into(),
-                    by_locale,
+                    wires,
                 ],
             ));
         }
         if args.is_empty() {
             methods.extend(q(
                 "#[doc = __A0] #[inline] __A1 const fn __A2(self) -> &'static str { __A3 }",
-                &[string(&doc).into(), vis.clone(), ident(&method).into(), by_locale],
+                &[string(&doc).into(), vis.clone(), ident(&method).into(), body],
             ));
         } else {
             let mut params = TokenStream::new();
@@ -319,9 +294,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 params = param;
                 take = taken;
             }
-            by_locale = q(
+            body = q(
                 "__A1 ::corten::i18n::Text::new(move |__corten_sink: &mut ::corten::i18n::Sink<'_>| __A0)",
-                &[stream([TokenTree::Group(Group::new(Delimiter::Brace, by_locale))]), take],
+                &[brace(body), take],
             );
             methods.extend(q(
                 "#[doc = __A0] #[inline] __A1 fn __A2(self, __A3) -> ::corten::i18n::Text<impl Fn(&mut ::corten::i18n::Sink<'_>)> { __A4 }",
@@ -330,7 +305,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                     vis.clone(),
                     ident(&method).into(),
                     params,
-                    by_locale,
+                    body,
                 ],
             ));
         }
@@ -1260,6 +1235,34 @@ mod tests {
         assert!(method_name("change").is_err(), "a method messages! writes");
         assert!(method_name("button.change").is_ok());
         assert!(method_name("1st").is_err());
+    }
+
+    /// Every method the messages type has: a public one this file writes (`__A1 const fn js(`, after
+    /// its visibility), one of the `Messages` trait and one of the traits it derives.
+    #[test]
+    fn a_key_is_not_a_method_the_messages_type_has() {
+        let named = |line: &str, before: &str| {
+            let (_, after) = line.split_once(before)?;
+            let name: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            (!name.starts_with("__")).then_some(name)
+        };
+        let written = include_str!("messages.rs").lines().filter_map(|line| {
+            let line = line.replace("const fn ", "fn ");
+            (0..10).find_map(|n| named(&line, &format!("__A{n} fn ")))
+        });
+        let written: BTreeSet<String> = written.collect();
+        assert!(written.contains("signed_money") && written.contains("by_key") && written.contains("js"), "{written:?}");
+        let i18n = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../corten/src/i18n.rs");
+        let i18n = std::fs::read_to_string(i18n).unwrap();
+        let (_, body) = i18n.split_once("pub trait Messages: Copy + 'static {").unwrap();
+        let (body, _) = body.split_once("\n}").unwrap();
+        let of_the_trait: BTreeSet<String> = body.lines().filter_map(|line| named(line, "    fn ")).collect();
+        assert!(of_the_trait.contains("negotiate"), "{of_the_trait:?}");
+        let derived = ["clone", "default", "eq", "ne", "hash", "fmt"].map(String::from);
+        for name in written.into_iter().chain(of_the_trait).chain(derived) {
+            let refused = method_name(&name).expect_err(&name);
+            assert!(refused.contains("is a word Rust or messages! uses"), "{refused}");
+        }
     }
 
     #[test]
