@@ -1,6 +1,6 @@
 import { readHttp } from "./http.mjs";
 import { errors as playwrightErrors } from "@playwright/test";
-import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, settleReply, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
+import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, settleReply, withContext, withCleanup, watchRoute, openPage, nativePost } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function patchUploads(errors, page, part) {
@@ -744,36 +744,8 @@ export async function uploads(page, live, errors, signsIn) {
     await driverStep("uploads: noScript: addCookies", noScript.addCookies(await driverStep("uploads: page: cookies", page.context().cookies())));
     const plainAccount = await openPage(noScript, "native account form");
     await plainAccount.goto(`${base}/account`);
-    /** Return the POST response from this main-frame navigation, not an unrelated POST seen while it loads.
-     * @param {string} button @param {string} action */
-    const post = async (button, action) => {
-      const budget = steps(30_000, "native account form exceeded 30 s");
-      const target = new URL("/account?do=" + action, base).href;
-      let phase = "load the previous document";
-      try {
-        await budget.step(() => plainAccount.waitForLoadState("load"));
-        // Arm before activating. The catch also handles page closure if the press fails.
-        const loaded = plainAccount.waitForNavigation({ waitUntil: "load", timeout: 30_000 }).catch(() => null);
-        const sent = plainAccount.waitForRequest((r) => r.isNavigationRequest() && r.frame() === plainAccount.mainFrame() && r.method() === "POST" && r.url() === target,
-          { timeout: 30_000 }).catch(() => null);
-        phase = "activate submit";
-        await budget.step(() => plainAccount.locator(button).press("Enter", { noWaitAfter: true, timeout: 30_000 }));
-        phase = "observe the form POST";
-        const request = await budget.step(() => sent);
-        if (!request) throw new Error("no matching request");
-        phase = "load the POST destination";
-        const navigation = await budget.step(() => loaded);
-        let origin = navigation?.request();
-        while (origin?.redirectedFrom()) origin = origin.redirectedFrom();
-        if (origin !== request) throw new Error("loaded navigation did not originate at the form POST");
-        phase = "read the POST response";
-        const response = await budget.step(() => request.response());
-        if (!response) throw new Error("no POST response");
-        return response;
-      } catch (error) {
-        throw new Error("native account " + action + ": " + phase + ": " + String(error).split("\n")[0]);
-      }
-    };
+    /** @param {string} button @param {string} action */
+    const post = (button, action) => nativePost(plainAccount, "native account " + action, button, "/account?do=" + action);
     const nameButton = "main form:has(input[name=name]) button";
     await plainAccount.fill("main input[name=name]", "Ada");
     const renamed = await post(nameButton, "name");
