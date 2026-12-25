@@ -2891,8 +2891,8 @@ included, go out as its handler made them, since no stage runs the cache rule th
 cannot mark an answer public any other way: a response it builds by hand is not an answer a route
 can name, and if anything read a caller the answer is private whatever its header says.
 
-A `Cache-Control` written by hand counts for what it plainly says: a `no-store` on any of its
-lines, and a `private` only when the header is one line of plain text with no quoted value (with
+<a id="cache-control-by-hand"></a>A `Cache-Control` written by hand counts for what it plainly says:
+a `no-store` on any of its lines, and a `private` only when the header is one line of plain text with no quoted value (with
 more lines, a quoted value or a byte that is not text, a cache could read it another way) and no
 `no-store` (`no-store=1` too) sits beside `must-understand` (a browser that knows the status
 could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
@@ -3257,23 +3257,31 @@ Whether a shared cache may hold the answer counts too, since a cache also adds e
 another as one visitor's (the request has a cookie or an `Authorization`, or the answer sets a
 cookie). A cache that asks for a signed-in visitor with the tag of everyone's copy gets the whole
 page, `private`, which it does not keep; the visitor's own browser gets a `304` for its copy, with a
-renewed session cookie if the app sets one. The first `Public` page after signing in or out is sent whole. An answer that is private for
-everyone has one tag, whoever asks.
+renewed session cookie if the app sets one. The first `Public` page after signing in or out is sent
+whole. An answer that is private for everyone has one tag, whoever asks. A `private` counts here as
+[in a `Cache-Control` written by hand](#cache-control-by-hand): one on a header line of its own, or
+after a quoted value, does not.
 
 An answer without a tag of Corten's cannot be told apart that way: one with an `ETag` of the app's
 own, a static file, a relayed or `unstaged` answer, an API's. A `304`, a `206` and the answer to a
-`HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie and says,
-apart from that cookie, that a shared cache may hold it, it goes out without the cookie. A `304` or
-a `200` then has the `Cache-Control` everyone's has; any other status, an app's own `206` with its
-bytes included, goes out `private`. The cookie goes with the visitor's other answers, a whole one at
-the same URL included. An answer that says `private` or `no-store` itself keeps it, and so does one
-that says nothing where the default is `private, no-cache`: not on an `unstaged` route or under
-`without_default_cache_control`. An app that makes its own tag gives an answer for one visitor
-another tag than everyone's, since Corten does not change it. Its own `304` repeats the `Cache-Control`, `Vary`, `ETag`, `Expires` and
-`Content-Location` its `200` would have had
-([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)): Corten takes
-a `304` that leaves out a `public` for one that says nothing, so it goes out `private` with its cookie.
+`HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie:
 
+- If it says, apart from that cookie, that a shared cache may hold it, it goes out without the
+  cookie. The cookie goes with the visitor's other answers, a whole one at the same URL included.
+- A `304` or a `200` that loses its cookie so has the `Cache-Control` everyone's has, unless Corten
+  keeps it private for another reason: it is a `Public` answer to a request with credentials, a
+  caller was read for it, or it is a `HEAD`'s `200` that gets no tag after all (`no-store` beside
+  `must-understand`). Any other status goes out `private`, an app's own `206` with its bytes included.
+- If it says `private` or `no-store` itself, in one line, it keeps the cookie. So does one that says
+  nothing where the default is `private, no-cache`: not on an `unstaged` route or under
+  `without_default_cache_control`.
+
+An app that makes its own tag gives an answer for one visitor another tag than everyone's, since
+Corten does not change it. Its own `304` has to repeat the `Cache-Control`, `Vary`, `ETag`, `Expires`
+and `Content-Location` its `200` would have had
+([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)). Corten takes
+one that leaves out a `public` for an answer that says nothing, so it goes out `private` with its
+cookie, and a cache adds that `304`, its cookie included, to the copy it holds under the tag.
 A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
 or a `Cache-Control` it adds to an answer everyone shares.
 
