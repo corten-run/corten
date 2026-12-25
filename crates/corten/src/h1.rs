@@ -104,8 +104,9 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A started live feed subscription is cut on EOF when its
-//! producer waits and its output has flushed. A client that closed the whole connection sends
+//! an answer already begun is cut. A started live feed subscription, or a body the app marked
+//! with [`Body::ends_with_client`], is cut on EOF when its producer waits and its output has
+//! flushed. A client that closed the whole connection sends
 //! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
 //! request, before any of its answer is written, has a `100 Continue` written ahead of it
 //! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
@@ -2116,10 +2117,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(flushed)
     }
 
-    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
+    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, body: &Body, coding: &Coding) -> io::Result<()> {
         // A marked producer is pending here, not just its writer. Keep it alive until all
         // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
-        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_ends_with_client() {
+        if flushed && self.eof && self.gone > self.begun && !matches!(coding, Coding::Length(_)) && body.is_ends_with_client() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         self.bound_wait(cx, flushed)

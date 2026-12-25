@@ -491,12 +491,12 @@ limits and [host checks](#host-names) apply. The details are:
    returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
    server has flushed its output. A body an app marks with
    [`Body::ends_with_client`](https://docs.rs/corten-run/latest/corten/http/struct.Body.html#method.ends_with_client)
-   follows the same rule; mark a relayed or app-created open stream when it owes the client
-   nothing after that FIN. It need not wait for the next event or keep-alive. A client that still
+   follows the same rule; mark an open stream, relayed or the app's own, that ends only when its
+   client leaves. It need not wait for the next event or keep-alive. A client that still
    wants events must leave its sending side open. Other responses, including live fragments,
    ordinary relayed event streams and a feed's finite resync reply, keep the ordinary half-close
-   rule unless their body is marked. Declared-length, whole, empty and `HEAD` bodies are not
-   affected by the mark.
+   rule unless their body is marked. An answer with a declared length is not cut, marked or
+   not, and compressing it does not change that.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
@@ -4378,10 +4378,11 @@ long relayed stream holds no compression context: the encoding is the upstream's
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
 and `zstd` features off). When the connection drops the body, it also drops the upstream request.
-For a relayed stream that has nothing owed to a client after its clean FIN, call
-`Body::from_stream(upstream.bytes_stream()).ends_with_client()` before passing it to `Relay::new`;
-the connection then drops the body and upstream promptly after its output is flushed. An unmarked
-body keeps the ordinary half-close rule. A clean close can look like a half-close. `send_timeout`
+A client's clean close looks the same as one that only finished sending and still reads its answer,
+so an ordinary relay is kept for a while after it. A relayed stream that ends only when its client leaves, such as
+an event stream, is passed as `Body::from_stream(upstream.bytes_stream()).ends_with_client()`: the
+connection drops it, and the upstream request, as soon as the client closes and what was produced
+is written. Do not mark a file or another answer that ends by itself. Without the mark, `send_timeout`
 (60 seconds when it is `None`) bounds a quiet relay after a known FIN or when an abandoned upload
 reaches its discard limit. Otherwise a hidden EOF can leave it waiting
 ([connection behavior](#cortens-own-connection)). The route decides what else to drop (such as

@@ -8656,6 +8656,45 @@ async fn a_marked_stream_delivers_produced_bytes_after_fin() {
     assert!(reply.windows(event.len()).any(|window| window == event.as_ref()), "the produced body was cut");
 }
 
+/// Compression takes a declared length off the answer. A marked stream that had one still
+/// delivers its tail to a client that closed its sending side, and one that had none still ends
+/// with its client, as both do uncoded.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn a_marked_streams_declared_length_outlives_its_compression() {
+    use futures_util::{stream, StreamExt};
+
+    for (sized, coding) in [(true, "identity"), (true, "gzip"), (false, "identity"), (false, "gzip")] {
+        let handler = move || async move {
+            let first = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]);
+            let body = if sized {
+                Body::from_stream(first.chain(stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok(Bytes::from_static(b"data: last\n\n"))
+                })))
+            } else {
+                Body::from_stream(first.chain(stream::pending()))
+            };
+            let mut response = Response::new(body.ends_with_client());
+            response.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
+            if sized {
+                response.headers_mut().insert("content-length", "25".parse().unwrap());
+            }
+            response
+        };
+        let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: {coding}\r\n\r\n").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (got, closed) = read_bytes(&mut client, SOON).await;
+        let coded = String::from_utf8_lossy(&got).to_ascii_lowercase().contains("content-encoding: gzip");
+        assert!(closed && coded == (coding == "gzip"), "sized {sized}, {coding}: closed {closed}, coded {coded}");
+        let whole = got.ends_with(if coded { b"0\r\n\r\n".as_slice() } else { b"data: last\n\n" });
+        assert_eq!(whole, sized, "sized {sized}, {coding}: the whole answer is sent only when its length was declared");
+        served.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn a_marked_quiet_stream_ends_with_client_promptly() {
     struct Dropped(Arc<AtomicBool>);

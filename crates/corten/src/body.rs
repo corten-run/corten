@@ -538,10 +538,13 @@ impl Body {
     /// passed through a [`crate::Relay`]. A client that closes looks the same as one that only
     /// finished sending and still reads, so Corten keeps an unmarked body for the second. It drops
     /// a marked one, and with it the upstream request, once the client's FIN is known, everything
-    /// produced has been written and the stream has nothing more ready.
+    /// produced has been written and the stream has nothing more ready. Request bytes the server
+    /// has not read hide a FIN and delay that.
     ///
-    /// Do not mark a body that ends by itself: the client may still be reading the rest. A body
-    /// whose length is known is returned as it is.
+    /// Do not mark a body that ends by itself: a client still reading it would get a cut answer,
+    /// which over HTTP/1.1 breaks off without its last chunk and over HTTP/1.0 looks whole. A body
+    /// whose length is known is not cut, marked or not. Mark the body last: one wrapped in another
+    /// type afterwards (a middleware's, or an `http_body::Body` given to [`Body::new`]) has no mark.
     ///
     /// ```
     /// use corten::http::Body;
