@@ -527,6 +527,116 @@ the answer was made on another thread or it is a `Public` one large enough to be
 hand-written `Serialize` in the type is trusted to follow serde's protocol, as a closure
 tool's is: only a debug build catches one that writes two keys in a row.
 
+`Refused::forbidden()` names no scope, so a tool's call that it refuses is the `Forbidden` of the
+table. A route that wants the client to ask for a scope its token lacks answers the `403` with the
+challenge itself, from an extractor its handler takes, over plain HTTP as over MCP:
+
+```rust
+use corten::{
+    caller,
+    extract::FromRequestParts,
+    http::{header::WWW_AUTHENTICATE, request::Parts, HeaderValue, IntoResponse, Response},
+    prelude::*,
+};
+
+/// Who a bearer token was issued to, and the scopes it has.
+#[derive(Clone, Hash)]
+struct Agent { scopes: Vec<String> }
+# impl<S: Sync> Identify<S> for Agent {
+#     async fn identify(parts: &Parts, _: &S) -> Result<Self, Refused> {
+#         let challenge = Challenge::bearer("status");
+#         match caller::bearer(&parts.headers) {
+#             Some("reads") => Ok(Agent { scopes: vec!["incidents:read".into()] }),
+#             Some("writes") => Ok(Agent { scopes: vec!["incidents:read".into(), "incidents:write".into()] }),
+#             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
+#             None => Err(Refused::unauthorized(challenge)),
+#         }
+#     }
+# }
+
+/// The caller's token has both scopes a write needs.
+struct MayWrite;
+
+impl<S: Send + Sync> FromRequestParts<S> for MayWrite {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        // Without a token, or with a wrong one, `Agent`'s own refusal: a 401.
+        let Caller(agent) = Caller::<Agent>::find(parts, state).await.map_err(IntoResponse::into_response)?;
+        if ["incidents:read", "incidents:write"].iter().all(|needed| agent.scopes.iter().any(|has| has == needed)) {
+            return Ok(MayWrite);
+        }
+        let mut refused = Refused::forbidden().message("This needs a token that may write incidents.").into_response();
+        let challenge = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+        refused.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+        Err(refused)
+    }
+}
+
+#[derive(FromJson, ToJson)]
+struct Incident { title: String }
+
+async fn open(_: MayWrite, Json(new): Json<Incident>) -> JsonResult<Incident> {
+    Ok(Json(new))
+}
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Api)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Api;
+#     #[route("/api/incidents", post = open, tool = "incidents.open", tool_output = Incident)]
+#     pub struct Incidents;
+# }
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Mcp)]
+# mod mcp {
+#     #[route("/mcp")]
+#     pub struct Mcp;
+# }
+# #[cfg(not(feature = "agent"))]
+# fn main() {}
+# #[cfg(feature = "agent")]
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::{agent::Tools, http::{header::AUTHORIZATION, Method}};
+#     let scope = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+#     let app = App::new(Routes::new()).api(api::api).test();
+#     let post = |token: &str| {
+#         let new = Incident { title: "Slow".into() };
+#         app.call(Method::POST, &api::Incidents).header(AUTHORIZATION, &format!("Bearer {token}")).json(&new)
+#     };
+#     assert_eq!(post("writes").await.status(), 200);
+#     assert_eq!(post("wrong").await.status(), 401);
+#     let refused = post("reads").await;
+#     assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     assert_eq!(refused.headers()["content-type"], "application/problem+json");
+#     assert!(refused.text().contains("This needs a token that may write incidents."), "{}", refused.text());
+#     // Whether the endpoint finds a caller of its own or none.
+#     let own: Tools<Caller<Agent>> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     let none: Tools<()> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     for tools in [own.route::<()>(), none.route::<()>()] {
+#         let app = App::new(Routes::new()).api(api::api).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools)).test();
+#         let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"incidents.open","arguments":{"title":"Slow"}}}"#;
+#         let ask = |token: &str| {
+#             let ask = app.call(Method::POST, &mcp::Mcp).header(AUTHORIZATION, &format!("Bearer {token}"));
+#             ask.body("application/json", call)
+#         };
+#         let done = ask("writes").await;
+#         assert!(done.status() == 200 && done.text().contains("Slow"), "{}", done.text());
+#         let refused = ask("reads").await;
+#         assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     }
+# }
+```
+
+The challenge names every scope the call needs, those the token has already among them, since the
+client asks for a token with what it reads there. Write it in the form above: a header line with
+this challenge alone, each value quoted, a comma and a space between two parameters, and one space
+between two scopes. In another form an MCP client may not be told which scope to ask for. Send it
+only where a token with those scopes would pass, since a client that reads it goes back to its
+authorization server and tries again: a caller their role refuses, or one found by a session
+cookie, gets `Refused::forbidden()`.
+
 The route's deadline bounds the call; the connection the MCP request came on keeps that request's
 deadline for shutdown, not the route's. Of the route's answer the tool's reads its status, its body
 and, of its headers, `Content-Type`, `WWW-Authenticate` and a `429`'s or `503`'s
