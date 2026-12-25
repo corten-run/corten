@@ -1021,6 +1021,7 @@ mod tests {
         let (seq, rows) = snapshot_of(&feed).await;
         assert_eq!(seq, first + 1);
         assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        assert!(!feed.recover(seq, [Item { id: "third".into(), n: 3 }]), "no write is interrupted now");
         let (after, current) = snapshot_of(&feed).await;
         assert_eq!((seq, rows), (after, current));
     }
@@ -1303,6 +1304,8 @@ mod tests {
         let feed = feed();
         let mut body = feed.live(cursor(&feed, 2)).into_body();
         assert_eq!(read_events(&mut body, 1).await, "retry: 1000\n\n");
+        let mut furthest = feed.live(cursor(&feed, AHEAD)).into_body();
+        assert_eq!(read_events(&mut furthest, 1).await, "retry: 1000\n\n", "as far ahead as a cursor may be");
         for n in 1..=3 {
             feed.write(|tx| tx.get_mut("i1").unwrap().n = n);
         }
@@ -1515,6 +1518,57 @@ mod tests {
         }
     }
 
+    /// The replay log holds its newest patches: [`REPLAY`] of them, and no more than
+    /// [`REPLAY_BYTES`], the newest one always. A follower's backfill is held to the same bounds.
+    #[tokio::test]
+    async fn the_replay_log_keeps_its_newest_patches_within_its_bounds() {
+        let last = REPLAY as u64 + 2;
+        let empty = |seq| patch_json::<Item>(seq, &[]);
+        let feed = Feed::<Item>::follow("g7", 0, []);
+        for seq in 1..=last {
+            assert_eq!(feed.apply(&empty(seq)), Ok(Applied::Applied));
+        }
+        let late = Feed::<Item>::follow("g7", last, []);
+        assert_eq!(late.backfill((1..=last).map(empty)), Ok(REPLAY));
+        for feed in [&feed, &late] {
+            let gone = read_events(&mut feed.live(cursor(feed, 1)).into_body(), 1).await;
+            assert!(gone.contains("cursor-expired"), "patch 2 is gone: {gone}");
+            let mut replay = feed.live(cursor(feed, 2)).into_body();
+            let replay = read_events(&mut replay, 2).await;
+            assert!(replay.starts_with("retry: 1000\n\nevent: patch\nid: g7-3\n"), "{replay}");
+        }
+
+        let mebibyte = "x".repeat(1 << 20);
+        let large = |seq| patch_json::<Item>(seq, &[Change::Remove { id: &mebibyte }]);
+        let kept = REPLAY_BYTES / (1 << 20) - 1;
+        let feed = Feed::<Item>::follow("g7", 0, []);
+        for seq in 1..=10 {
+            assert_eq!(feed.apply(&large(seq)), Ok(Applied::Applied));
+        }
+        assert_eq!(feed.lock().log.len(), kept);
+        let late = Feed::<Item>::follow("g7", 10, []);
+        assert_eq!(late.backfill((1..=10).map(large)), Ok(kept));
+        assert_eq!(late.lock().log.front().map(|batch| batch.seq), feed.lock().log.front().map(|batch| batch.seq));
+
+        let over = "x".repeat(REPLAY_BYTES);
+        let feed = Feed::<Item>::follow("g7", 0, []);
+        for seq in 1..=2 {
+            assert_eq!(feed.apply(&patch_json::<Item>(seq, &[Change::Remove { id: &over }])), Ok(Applied::Applied));
+            assert_eq!(feed.lock().log.len(), 1, "the newest is kept whatever its size");
+        }
+    }
+
+    /// Backfill takes what [`Feed::apply`] would have: patches of one line, numbered from 1.
+    #[test]
+    fn a_backfilled_patch_is_one_line_and_numbered_from_1() {
+        let feed = Feed::<Item>::follow("g7", 1, []);
+        let split = "{\"seq\":1,\n\"changes\":[]}";
+        assert!(matches!(feed.backfill([split.into()]), Err(ApplyError::Invalid(_))));
+        assert!(matches!(feed.backfill([patch(0, "i1", 0), patch(1, "i1", 1)]), Err(ApplyError::Invalid(_))));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.backfill([patch(1, "i1", 1)]), Ok(1));
+    }
+
     #[test]
     fn replay_boundary_empty_backfill_at_the_last_sequence() {
         let feed = Feed::<Item>::follow("g7", u64::MAX, []);
@@ -1587,5 +1641,6 @@ mod tests {
         assert_eq!(limiter.open("u1"), 1);
         drop(first);
         assert_eq!(limiter.open("u1"), 0, "dropping the response body releases its permit");
+        assert!(limiter.open.lock().unwrap().is_empty(), "a key with no stream open is not remembered");
     }
 }

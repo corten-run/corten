@@ -3869,6 +3869,30 @@ mod tests {
         assert!(!names(br#"cspx="/c""#, b"csp"));
     }
 
+    /// What a browser may run scripts in has a document's lines (`Permissions-Policy`, where
+    /// reports go): HTML and every XML type, whatever the case, the padding and the parameters.
+    #[test]
+    fn a_document_is_html_or_any_xml_type() {
+        for kind in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "Text/HTML ;charset=utf-8",
+            "text/xml",
+            "application/xml",
+            "Application/XML ; charset=utf-8",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "Application/Atom+XML ; charset=utf-8",
+        ] {
+            assert!(html(kind.as_bytes()), "{kind}");
+        }
+        for kind in
+            ["", ";", "text/plain", "text/htmlx", "xtext/html", "application/xml-dtd", "text/plain; of=image/svg+xml", "xml"]
+        {
+            assert!(!html(kind.as_bytes()), "{kind}");
+        }
+    }
+
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (k, v) in pairs {
@@ -4512,6 +4536,91 @@ mod tests {
         }
     }
 
+    /// An `Origin` is a page's on the requested host when its name and port are the host's, a port
+    /// left out being its scheme's own; anything more than a scheme, a name and a port is none.
+    #[test]
+    fn an_origin_is_on_the_host_it_names_alone() {
+        for (origin, host, scheme) in [
+            ("https://a.com", "a.com", "https"),
+            ("HTTPS://A.com", "a.COM", "https"),
+            ("https://a.com", "a.com:443", "https"),
+            ("https://a.com:443", "a.com", "https"),
+            ("https://a.com", "a.com:", "https"),
+            ("http://a.com:80", "a.com", "http"),
+            ("http://a.com:8080", "a.com:8080", "http"),
+            ("http://[::1]:3000", "[::1]:3000", "http"),
+        ] {
+            assert_eq!(on_host(origin, host).map(|on| on.0), Some(scheme), "{origin} on {host}");
+        }
+        for (origin, host) in [
+            ("https://a.com", "b.com"),
+            ("https://a.com", "a.com:80"),
+            ("http://a.com", "a.com:443"),
+            ("https://a.com:8443", "a.com"),
+            ("https://u@a.com", "u@a.com"),
+            ("https://a.com/x", "a.com/x"),
+            ("https://a.com?q", "a.com?q"),
+            ("https://a.com#f", "a.com#f"),
+            ("https://a.com\\x", "a.com\\x"),
+            ("capacitor://a.com", "a.com"),
+            ("a.com", "a.com"),
+            ("null", "null"),
+            ("https://", ""),
+        ] {
+            assert_eq!(on_host(origin, host), None, "{origin} on {host}");
+        }
+    }
+
+    /// The hosts a browser counts as secure over plain `http`, with a port or the root's dot, and
+    /// the names that only look like them.
+    #[test]
+    fn loopback_is_localhost_the_names_under_it_and_127_0_0_0_8() {
+        for at in [
+            "localhost",
+            "LocalHost:3000",
+            "localhost.",
+            "localhost.:3000",
+            "a.localhost",
+            "a.localhost.",
+            "127.0.0.1",
+            "127.9.9.9:80",
+            "[::1]",
+            "[::1]:80",
+        ] {
+            assert!(loopback(at), "{at}");
+        }
+        for at in
+            ["", ".", ".localhost", "localhost..", "notlocalhost", "localhost.example", "128.0.0.1", "127.0.0.1.example", "[::2]"]
+        {
+            assert!(!loopback(at), "{at}");
+        }
+    }
+
+    /// A service served without an app refuses what HTTP does not allow before the service is asked,
+    /// and every tunnel: a `CONNECT` whose target is not a host and port alone is a `400`.
+    #[test]
+    fn a_standalone_connection_refuses_what_http_does_not_allow_and_every_tunnel() {
+        const BAD: Option<StatusCode> = Some(StatusCode::BAD_REQUEST);
+        for (method, target, host, refused) in [
+            ("GET", "/", Some("localhost"), None),
+            ("GET", "http://localhost/", Some("localhost"), None),
+            ("GET", "/", None, BAD),
+            ("GET", "/", Some("a, b"), BAD),
+            ("CONNECT", "localhost:443", Some("localhost"), Some(StatusCode::NOT_IMPLEMENTED)),
+            ("CONNECT", "localhost:443", None, BAD),
+            ("CONNECT", "http://localhost/tunnel", Some("localhost"), BAD),
+            ("CONNECT", "/tunnel", Some("localhost"), BAD),
+        ] {
+            let mut req = http::Request::builder().method(method).uri(target);
+            if let Some(host) = host {
+                req = req.header(header::HOST, host);
+            }
+            let mut req = req.body(crate::http::Body::empty()).unwrap();
+            mark_unnamed(&mut req);
+            assert_eq!(transport_refusal(&req), refused, "{method} {target} {host:?}");
+        }
+    }
+
     /// What the log says of a refused request: its reason, each with a line of its own, and
     /// nothing of its query or of a user in its target.
     #[test]
@@ -4647,6 +4756,18 @@ mod tests {
         assert_eq!(refused("http://user@localhost/", &["localhost"]), None);
     }
 
+    /// A name written with the root's dot is the name without it, as a request's `Host` is.
+    #[test]
+    fn a_host_set_with_the_roots_dot_is_the_name_without_it() {
+        for set in ["shop.example.", "Shop.Example.", ".shop.example."] {
+            let policy = Policy::new().host(set);
+            for host in ["shop.example", "shop.example.", "shop.example.:8080"] {
+                let req = http::Request::builder().uri("/").header(header::HOST, host).body(crate::http::Body::empty()).unwrap();
+                assert_eq!(policy.host_check().asked(&req), Asked::Here, "{set} asked for as {host}");
+            }
+        }
+    }
+
     #[test]
     #[should_panic(expected = "Policy::host takes a name")]
     fn a_host_with_a_port_is_a_startup_panic() {
@@ -4778,6 +4899,9 @@ mod tests {
             &uri,
             &headers(&[("sec-fetch-site", "same-site"), ("origin", "https://admin.example.com"), ("host", "a.com")])
         ));
+        // `Host: a.com:` has an empty port (RFC 3986 3.2.3), which is the scheme's default.
+        assert!(p.same_origin(&post, &uri, &headers(&[("origin", "https://a.com"), ("host", "a.com:")])));
+        assert!(!p.same_origin(&post, &uri, &headers(&[("origin", "https://a.com:8443"), ("host", "a.com:")])));
         assert!(p.same_origin(&post, &uri, &headers(&[])), "native apps and agents send neither header");
     }
 

@@ -974,6 +974,47 @@ mod tests {
         assert_eq!(bytes_up_to(Body::empty(), 0).await.unwrap().as_deref(), Some(&b""[..]));
     }
 
+    /// The field a refusal names is the answer's only while that is the refusal as it was made: a
+    /// layer that says another status or another text answers with its own.
+    #[cfg(feature = "json")]
+    #[test]
+    fn a_refused_field_is_named_only_by_the_refusal_as_it_was_made() {
+        let made = || {
+            super::BodyRejection::new(StatusCode::BAD_REQUEST, "qty: is required")
+                .with_field("qty".into(), "is required".into())
+                .into_response()
+        };
+        assert!(super::RefusedField::of(&made()).is_some());
+        let mut res = made();
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        assert!(super::RefusedField::of(&res).is_none(), "another status");
+        let mut res = made();
+        *res.body_mut() = Body::from("not today");
+        assert!(super::RefusedField::of(&res).is_none(), "another text");
+    }
+
+    /// A poll that waits for the body and for a handler with a kept answer behind it is known by
+    /// the first of the two, which the deadline answers for.
+    #[test]
+    fn a_poll_that_waits_twice_is_known_by_its_first_wait() {
+        use super::{forget_wait, wait_held, waited, Arriving, Waited};
+        let wait_for_body = || {
+            let mut body = Arriving(Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>()));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(http_body::Body::poll_frame(std::pin::Pin::new(&mut body), &mut cx).is_pending());
+        };
+        forget_wait();
+        wait_for_body();
+        assert_eq!(waited(), Waited::Body);
+        wait_held();
+        assert_eq!(waited(), Waited::Body);
+        forget_wait();
+        wait_held();
+        wait_for_body();
+        assert_eq!(waited(), Waited::Held);
+        forget_wait();
+    }
+
     #[tokio::test]
     async fn a_body_over_the_limit_is_none_whether_its_length_is_known_or_not() {
         assert_eq!(bytes_up_to(Body::from("123456"), 5).await.unwrap(), None);
@@ -1322,6 +1363,26 @@ mod tests {
         let bytes = (0..3000).map(|n| Ok::<_, std::io::Error>(Bytes::from(vec![b'a' + (n % 26) as u8])));
         let want: Vec<u8> = (0..3000).map(|n| b'a' + (n % 26) as u8).collect();
         assert_eq!(all(&mut pieces_up_to(Body::from_stream(stream::iter(bytes)), 3000)).await, Ok(want), "a byte at a time");
+    }
+
+    /// A body's stream is not asked for more once it has ended: it may panic then, as a stream is
+    /// allowed to.
+    #[tokio::test]
+    async fn a_body_s_stream_is_not_polled_past_its_end() {
+        let mut polls = 0;
+        let once = stream::poll_fn(move |_| {
+            polls += 1;
+            std::task::Poll::Ready(match polls {
+                1 => Some(Ok::<_, std::io::Error>(Bytes::from_static(b"12"))),
+                2 => None,
+                _ => panic!("polled past its end"),
+            })
+        });
+        let mut pieces = pieces_up_to(Body::from_stream(once), 5);
+        assert_eq!(pieces.chunk().await.unwrap().as_deref(), Some(&b"12"[..]));
+        for _ in 0..2 {
+            assert_eq!(pieces.chunk().await.unwrap(), None);
+        }
     }
 
     /// Over the limit is a 413 at the piece that went over (none of it handed out) and at every

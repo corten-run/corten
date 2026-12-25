@@ -1209,6 +1209,28 @@ async fn a_caller_with_nowhere_to_sign_in_is_a_401_page() {
     assert_eq!((status, &body[..]), (StatusCode::OK, "acme"));
 }
 
+/// The error page is told a refusal of who is asking from a handler's own failure at its status.
+#[tokio::test]
+async fn the_error_page_tells_a_refusal_from_a_failure_at_the_same_status() {
+    async fn names_it(failure: crate::Failure, req: Req) -> HtmlResult {
+        req.test_page("Failed", html! { <p>{format!("{failure:?}")}</p> })
+    }
+    async fn refuses() -> crate::Result<&'static str> {
+        Err(crate::Refused::forbidden().into())
+    }
+    async fn fails() -> crate::Result<&'static str> {
+        Err(Error::status(StatusCode::FORBIDDEN))
+    }
+    let router = App::new(Routes::from(Table::new().route("/refuses", get(refuses)).route("/fails", get(fails))))
+        .error_page(names_it, ())
+        .router();
+    for (uri, named) in [("/refuses", "<p>Refused {"), ("/fails", "<p>Failed {")] {
+        let (status, _, body) = guarded(&router, "GET", uri, None, &[("accept", "text/html")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(body.contains(named), "{uri}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn a_sign_in_page_that_needs_a_caller_is_an_error_not_a_loop() {
     let router =

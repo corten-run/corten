@@ -299,6 +299,7 @@ async fn public_server_refuses_connect_without_dispatch() {
         let mut wire = String::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut wire)).await.unwrap().unwrap();
         assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{head:?}: {wire}");
+        assert!(status != 501 || wire.contains("\r\ncache-control: private, no-store\r\n"), "{head:?}: {wire}");
     }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();

@@ -3812,6 +3812,21 @@ mod tests {
         }
     }
 
+    /// An answer whose body is shorter than its `Content-Length` is its connection's last, whether its
+    /// last piece says it is or the body ends behind it: the client would read the next answer as the
+    /// rest of this one.
+    #[tokio::test]
+    async fn a_body_shorter_than_its_length_ends_the_connection() {
+        let mut conn = Conn::new(tokio::io::duplex(64).0, 32 * 1024, None, true);
+        let piece = || Bytes::from_static(b"hi");
+        assert_eq!(conn.piece(piece(), true, &mut Coding::Length(5)), Some(false));
+        let mut coding = Coding::Length(5);
+        assert_eq!(conn.piece(piece(), false, &mut coding), None);
+        assert!(conn.end(coding).is_err());
+        assert_eq!(conn.piece(piece(), true, &mut Coding::Length(2)), Some(true));
+        assert!(conn.end(Coding::Length(0)).unwrap());
+    }
+
     /// The note of a head's names lasts while the service is called with its request, and goes
     /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
     /// admit the names of a request the thread serves next, nor the field lines of a held head
