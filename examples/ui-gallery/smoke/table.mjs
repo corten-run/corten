@@ -292,7 +292,8 @@ export async function responsiveTables(browser, orders) {
     });
     check("Table: on a phone a stacked table's sort link is drawn, so it sorts by touch", stacked.head > 1 && sorter.width > 1 && sorter.height > 1 && sorter.inside && sorter.at === 390, JSON.stringify({ head: stacked.head, ...sorter }));
     // The other headers are clipped. A head's checkbox is drawn like its link, with a label after it,
-    // and what focus lands on is what is drawn there; one that is hidden draws no line.
+    // and what focus lands on is what is drawn there; one that is hidden draws no line. Text that a
+    // script focuses is drawn while it has the focus.
     const heads = await table.evaluate((t) => {
       const head = /** @type {HTMLTableSectionElement} */ (t.tHead);
       const label = /** @type {Element} */ (t.querySelector("tbody [class*='table__label']"));
@@ -301,7 +302,7 @@ export async function responsiveTables(browser, orders) {
       const read = () => ({
         height: Math.round(head.getBoundingClientRect().height),
         drawn: [...head.rows[0].cells].filter((c) => getComputedStyle(c).clipPath === "none").length,
-        covered: [...head.querySelectorAll("a, input:not([hidden])")].filter((control) => {
+        covered: [...head.querySelectorAll("a, input:not([hidden]), [tabindex]")].filter((control) => {
           /** @type {HTMLElement} */ (control).focus();
           const { left, top, width, height } = control.getBoundingClientRect();
           return document.activeElement !== control || !control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
@@ -321,15 +322,18 @@ export async function responsiveTables(browser, orders) {
       const hidden = read();
       box.remove();
       const none = read();
+      const note = Object.assign(document.createElement("span"), { tabIndex: -1, textContent: "Buyer" });
+      head.rows[0].cells[0].replaceChildren(note);
+      const focused = read();
       head.replaceWith(was);
-      return { sortable, both, checkbox, beside, hidden, none };
+      return { sortable, both, checkbox, beside, hidden, none, focused };
     });
     check(
-      "Table: on a phone a stacked table draws only the headers that hold a link or a checkbox, each on top where focus lands, a label beside the checkbox, and no line for a head with neither or a hidden one",
+      "Table: on a phone a stacked table draws only the headers that hold a link or a checkbox, each on top where focus lands, a label beside the checkbox, no line for a head with neither or a hidden one, and any header while it holds the focus",
       [heads.sortable, heads.both, heads.checkbox].map((h) => h.drawn).join() === "1,2,1" &&
         [heads.sortable, heads.both, heads.checkbox].every((h) => h.height > 1 && h.covered === 0) &&
         heads.beside &&
-        [heads.hidden, heads.none].every((h) => h.height <= 1 && h.drawn === 0),
+        [heads.hidden, heads.none, heads.focused].every((h) => h.height <= 1 && h.drawn === 0 && h.covered === 0),
       JSON.stringify(heads),
     );
     const rolesName = "Table: stacked, the accessibility tree still has a table, its column headers and cells, which the labels do not name";
