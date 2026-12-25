@@ -16791,7 +16791,8 @@ rules something out.
     and 51, 83.5 (0.34%) more, one whose tool takes the caller 27,594.8 and 57 against 27,456.5
     and 57, 138.3 (0.504%) more, a refused call 27,057.2 and 56 against 26,994.1 and 56, a call to a
     tool the endpoint does not have 24,695.0 and 49 against 24,640.8 and 49, and `tools/list`
-    60,865.6 and 159 (main's test has no such case); a route alone is 10,460.8 and 20 against
+    60,865.6 and 159 (main's test has no such case; the list was then built for each request, and
+    is written once since `5fa9cae9b6`, below); a route alone is 10,460.8 and 20 against
     10,463.9 and 20, and one that takes its caller 13,301.8 and 26 against 13,302.3 and 26; in an
     app with middleware of its own (one that writes six caching headers) a route is 18,704.6 and 27
     against 18,712.1 and 27, and a closure tool's call 32,566.2 and 58 against 32,497.2 and 58. An
@@ -16807,7 +16808,14 @@ rules something out.
     81. `tools/list` on an endpoint with route tools is 53,503.6 and 130 with no header to forward
     and 54,920.3 and 134 with one: a message that is no call pays the copy of the client's headers,
     1,416.7 instructions and four allocations here, so that no middleware can add to what reaches
-    the route. In an app with
+    the route. Since `5fa9cae9b6` the list is written once, when the endpoint's route is made, and
+    an answer copies that text: counted on 2026-12-24 by the same test (rustc 1.100.1, Callgrind
+    with jemalloc preloaded, (1,200 requests minus 200) / 1,000, medians of three runs of each
+    build in alternating order, each within 0.1 instructions; a release build with LTO off and 32
+    codegen units, so these do not compare with the figures above), `tools/list` is 20,995.4
+    instructions against 85,275.7 on `f9f8c157df`, and on an endpoint with route tools 21,556.0
+    against 74,712.7; a closure tool's call is 30,884.7 against 31,214.5, one whose tool takes the
+    caller 34,904.8 against 35,258.5 and a route tool's `GET` 43,306.3 against 43,893.2. In an app with
     middleware, a route tool's call runs that middleware for the route's request as well as for
     the MCP request: a `GET`'s call is 50,381.2 instructions and 78 allocations against 45,302.5
     and 71 at `326691ad30` (5,078.7, 11.2%, and 7 more) and a JSON `POST`'s 55,581.0 and 93
