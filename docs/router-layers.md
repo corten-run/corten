@@ -129,7 +129,8 @@ site ([below](#a-post-from-any-site)).
 3. `error_pages` is a word outside an API only. Under an API the stage is the API's JSON for
    a failure, which is the floor's, so the word would take nothing off and the macro refuses
    it in an API's module, as it refuses `host`, the other of the floor's checks.
-   `allowed_origins` is a word in an API's module only, the one scope that has the setting.
+   `allowed_origins` is a word in an API's module only, the one scope that has the setting, and
+   `same_origin` outside one only: an API allows other sites itself, by name or every one.
 4. `unstaged` stays, with the meaning it has, and is defined by stages, not by words: the
    stack that keeps no stage, on a route that answers reads only. Since three stages have no
    word, no `without(..)` can leave none, and the empty stack keeps one spelling. `without()`
@@ -163,14 +164,20 @@ browser sent it. What it does, and why each part is there:
    Taken off only when another site sent it, the route would answer one way in a test and
    another behind the provider.
 4. It is no agent's tool. A route tool's call is made for a caller, and it is no form.
-5. It takes no planned write, whose check is not optional
-   ([Choice 28](design.md#choice-fixed-stages)).
+5. It is not in an API's module, where no case for it is known: a page of another site calls an
+   API with a token, and `Api::allow_origin` and `Api::allow_any_origin` let it. A protection is
+   turned off by name only where a real case needs it, and allowing it there later breaks no app.
+6. It takes no planned write, whose check is not optional
+   ([Choice 28](design.md#choice-fixed-stages)): those are an API's alone.
 
-So the handler has only what was posted, which it must check: the provider's signature, and that
-the `state` is one this browser was given. It cannot do the second alone, since the browser's
-cookie is not there (nor would a `SameSite=Lax` one be sent on such a post at all): it keeps the
-checked answer once, under its `state`, and redirects to a `get` that compares the `state` with
-the cookie and signs in. The guide has the whole of it
+So the handler has only what was posted, which the app must check: the provider's signature, that
+it answers a sign-in the app began and nobody answered yet (a `state` kept and taken once, and the
+`nonce` kept under it), and that this browser began it. The handler cannot make the last one,
+since the browser's cookie is not there (nor would a `SameSite=Lax` one be sent on such a post at
+all): it keeps the checked answer under a new key, given to nobody but the browser that posted, and
+redirects to a `get` that compares the cookie with the one kept and signs in. Kept under the
+`state`, the answer could be fetched by whoever began the sign-in, who need not be the visitor it
+names. The guide has the whole of it
 ([A form post from a site not known in advance](guide/app.md#a-form-post-from-a-site-not-known-in-advance)).
 
 What no part of this covers, and the guide says: an identity a proxy in front of the app adds as
@@ -271,7 +278,8 @@ row fails `cargo test`.
 ### The guarantees
 
 1. A write meets the same-origin check, or its handler cannot tell whose browser sent it. The
-   check is the floor's, and `same_origin`, its word, goes with one `post` whose readers are all
+   check is the floor's, and `same_origin`, its word, goes with one `post` outside an API
+   whose readers are all
    in the `Asker` column's "No" rows ([A post from any site](#a-post-from-any-site)); every other
    route, with any method, names words and keeps the check. `Methods::__without` asserts the one
    `post` again when the router is built. `unstaged`, which has no such check, stays reads only.
@@ -356,8 +364,9 @@ outside an API (guarantee 6); each reader the two traits refuse that a handler c
 `deadline`; `Caller<T>`, `Req`, `Upgrade` and `LiveSince` against `error_pages`), and the
 `KEEPS_STAGES` assertion for a page, with passing examples beside them, among them `post`, `put`,
 `patch`, `delete`, `trace`, `any` and a named post, and a body reader that keeps `deadline`; and
-`same_origin` on a `get`, a `get` with a `post`, a `put`, an `any`, a tool and in a module with a
-caller, and with `Option<Caller<T>>`, `HeaderMap`, the whole `Request` and an app's own extractor,
+`same_origin` on a `get`, a `get` with a `post`, a `put`, an `any`, a tool, in an API's module and in
+one with a caller, and with `Option<Caller<T>>`, `HeaderMap`, the whole `Request` and an app's own
+extractor,
 beside one that compiles.
 Guarantee 10's are
 step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
@@ -1571,7 +1580,8 @@ Smallest first, each pull request reviewable and readable alone.
    `Api::allow_any_origin`. It had no gate to pass, since neither saves anything. Tests: the
    doctests in `corten::stage`; in `tests::words`, posts from four kinds of other site against a
    route that keeps the check, what each way of finding who is asking gets with and without the
-   word, every other check on such a route, and no plan bound for it; in `tests::api`, any origin's
+   word, every other check on such a route, and an API's route given the word by hand, which does
+   not start; in `tests::api`, any origin's
    reads, writes, preflights and switches. A route that names nothing runs what it ran: the word
    is read only of a write the check has already refused, and what takes the credentials off is a
    wrapper `staged` gives a route that names it.
@@ -1618,7 +1628,8 @@ Smallest first, each pull request reviewable and readable alone.
 5. A word for the rest of the floor, or a router that serves without a host policy. The
    same-origin check was on this list as "a word for it could only ever be a mistake", which was
    wrong: a sign-in provider's form comes from another site, one an app cannot always name. For
-   it, not chosen: the word on a write that knows its visitor, which is the forgery the check
+   it, not chosen: the word in an API's module, for which no case is known; the word on a
+   write that knows its visitor, which is the forgery the check
    stops; an allowed origin taken from what was posted, which is read after the check and is the
    sender's to write; the check left on with the credentials taken off for every cross-site
    write, which would let any site post to every route of every app; and taking off the cookies
@@ -1676,7 +1687,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    the apps that want part of the stages are APIs called by services, behind a gateway; such
    an API needs `Caller<T>` and not the app's health paths; an app that implements a word's
    trait for its extractor keeps the obligation the trait documents, as with
-   `answer::Unstaged`; and an app that names `same_origin` checks the signature and the `state`
+   `answer::Unstaged`; and an app that names `same_origin` makes the three checks the guide shows
    of what is posted, which nothing here can see it do.
 7. Value: Values 6 (higher-level features built from the pieces an app can use directly);
    Values 7 (the default stays production-ready); Values 4 (each combination the defaults
@@ -1702,13 +1713,14 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 7. An app's extractor that implements a word's trait is found reading what the stage
    protects, which says the documented obligation is not enough and the traits should close.
 8. A route needs another site's post and the visitor in one request (a provider whose answer can
-   be read only once, with no store to keep it in), which `same_origin` refuses; an app that names
+   be read only once, with no store to keep it in), which `same_origin` refuses; an API has a post
+   only a form on a site not known in advance can send; an app that names
    `same_origin` is found acting for the visitor by a way the page does not list; or browsers stop
    sending `Sec-Fetch-Site` or start sending a `Lax` cookie on a cross-site post.
 9. A second design ahead of its code needs a page: the two then move to a directory of their
    own, with its rules in CONTRIBUTING.md.
 10. A condition under [Revisit handoff when](#revisit-handoff-when) comes true: it binds as
-   these do.
+    these do.
 
 ## Last checked
 
@@ -1762,5 +1774,5 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     `OptionalFromRequestParts` impl read for what it says of who is asking, and held to the table
     by `tests::words`; OAuth 2.0 Form Post Response Mode 1.0, and `SameSite=Lax` in
     draft-ietf-httpbis-rfc6265bis-20 (5.6.7: not on a cross-site `POST`, sent on the top-level
-    `GET` a redirect makes of it), read; SAML's POST binding not read, and no browser or provider
-    run.
+    `GET` a redirect makes of it), OpenID Connect Core 1.0 (3.2.2.11, 15.5.2) and RFC 9700 (2.1,
+    4.4.2), read; SAML's POST binding not read, and no browser or provider run.

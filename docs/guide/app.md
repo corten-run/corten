@@ -2604,25 +2604,26 @@ not (each customer brings its own SAML server, or the provider's page sends no r
 form says `Origin: null` as any sandboxed frame does), one route says `without(same_origin)`, and
 any site may post to it.
 
-So anyone can have any visitor's browser post anything there, and two checks are the route's own.
-Leave out either and the route is a hole:
+So anyone can have any visitor's browser post anything there, and three checks are the app's own.
+Leave out one and the route is a hole:
 
-1. The provider's signature on what was posted, with its audience and expiry, by the protocol's
-   library. It says the provider wrote it.
-2. The `state` the app made when this visitor started to sign in, compared with the copy in a
-   cookie of this browser. It says the answer is for this visitor. Without it, someone posts
-   their own valid answer from a page of theirs, and the visitor is signed in to the wrong
-   account and fills it with their data.
+1. The provider wrote the answer: its signature, issuer, audience and expiry, by the protocol's
+   library.
+2. It answers a sign-in this app began, and does so once. The app makes a `state` and a `nonce`
+   for each sign-in and keeps the `nonce` under the `state`. The provider sends the `state` back
+   beside its answer and writes the `nonce` into what it signs.
+3. This visitor's browser began it. A cookie given out at the start says so.
 
-The post can make only the first. Its handler never learns whose browser sent it, and no
-`SameSite=Lax` cookie comes with another site's post anyway. So it checks the signature, keeps
-the answer once under its `state`, and redirects to a `get`, which the browser asks for with its
-cookies; that one compares the `state` and signs in:
+The post makes the first two. Its handler never learns whose browser sent it, and no
+`SameSite=Lax` cookie comes with another site's post anyway. So it takes out what was kept under
+the `state`, compares the `nonce`, keeps the answer under a new key and redirects to a `get` with
+that key. The browser asks for that one with its cookies, and it makes the third check and signs in:
 
 ```rust
 use std::{
-    collections::HashMap,
+    collections::{hash_map::Entry, HashMap},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use corten::{
@@ -2646,17 +2647,54 @@ mod url {
 
     #[route("/sign-in/finish", get = finish)]
     pub struct Finish {
-        pub state: String,
+        pub key: String,
     }
 }
 
-/// Checked answers waiting for their browser, by `state`. In the database, with an expiry of a few
-/// minutes, where the app runs more than once.
+/// Sign-ins under way: by `state` until the provider answers, then by the key `returned` makes. In
+/// the database where the app runs more than once.
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<HashMap<String, User>>>);
+struct Shared(Arc<Mutex<HashMap<String, Started>>>);
+
+struct Started {
+    /// The cookie of the browser that began it, which the provider never sees.
+    browser: String,
+    /// What the provider has to write into its answer.
+    nonce: String,
+    until: Instant,
+    /// Whom the answer names, once it has come.
+    user: Option<User>,
+}
 
 struct User {
     id: u64,
+}
+
+impl Shared {
+    /// Anyone can begin a sign-in, so there is a limit to how many are kept.
+    const MOST: usize = 10_000;
+
+    fn keep(&self, key: &str, started: Started) -> corten::Result<()> {
+        let mut kept = self.0.lock().expect("no holder panics");
+        if kept.len() >= Self::MOST {
+            kept.retain(|_, started| started.until > Instant::now());
+        }
+        if kept.len() >= Self::MOST {
+            return Err(Error::status(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        kept.insert(key.to_owned(), started);
+        Ok(())
+    }
+
+    /// Takes it out, so each step is made once. A step that is not the next one takes nothing.
+    fn take(&self, key: String, answered: bool) -> corten::Result<Started> {
+        match self.0.lock().expect("no holder panics").entry(key) {
+            Entry::Occupied(at) if at.get().user.is_some() == answered && at.get().until > Instant::now() => {
+                Ok(at.remove())
+            }
+            _ => Err(Error::status(StatusCode::FORBIDDEN)),
+        }
+    }
 }
 
 #[derive(Fields)]
@@ -2665,45 +2703,57 @@ struct Answer {
     id_token: String,
 }
 
-async fn sign_in(req: Req) -> HtmlResult {
-    // 128 bits from the operating system's random source, as text a cookie and a URL carry.
-    let state = random_token();
-    let provider = Uri::try_from(format!("https://id.example/authorize?response_mode=form_post&state={state}"))
-        .map_err(Error::new)?;
-    Ok(req.redirect(&provider)?.with_cookie(SetCookie::new("sign-in", &state).max_age(600)))
+async fn sign_in(req: Req, State(shared): State<Shared>) -> HtmlResult {
+    // Each is 128 bits from the operating system's random source, as text a cookie and a URL carry.
+    let (state, nonce, browser) = (random_token(), random_token(), random_token());
+    // Beside them, the client's id, its `redirect_uri` and `scope=openid`.
+    let provider = Uri::try_from(format!(
+        "https://id.example/authorize?response_type=id_token&response_mode=form_post&state={state}&nonce={nonce}"
+    ))
+    .map_err(Error::new)?;
+    let cookie = SetCookie::new("__Host-sign-in", &browser).max_age(600);
+    let until = Instant::now() + Duration::from_secs(600);
+    shared.keep(&state, Started { browser, nonce, until, user: None })?;
+    Ok(req.redirect(&provider)?.with_cookie(cookie))
 }
 
 /// Any site can send this. It signs no one in.
 async fn returned(req: Req, State(shared): State<Shared>, Form(answer): Form<Answer>) -> HtmlResult {
-    let Some(user) = verify(&answer.id_token) else { return Err(Error::status(StatusCode::FORBIDDEN)) };
-    shared.0.lock().expect("no holder panics").insert(answer.state.clone(), user);
-    req.redirect(&url::Finish { state: answer.state })
+    // A sign-in this app began and nobody has answered, or a refusal.
+    let started = shared.take(answer.state, false)?;
+    let Some(user) = verify(&answer.id_token, &started.nonce) else {
+        return Err(Error::status(StatusCode::FORBIDDEN));
+    };
+    // A new key, which only the browser that sent this post is given. Whoever began the sign-in
+    // knows its `state`, and could ask for the answer under it before that browser does.
+    let key = random_token();
+    shared.keep(&key, Started { user: Some(user), ..started })?;
+    req.redirect(&url::Finish { key })
 }
 
 async fn finish(
     req: Req,
-    Params(url::Finish { state }): Params<url::Finish>,
+    Params(url::Finish { key }): Params<url::Finish>,
     State(shared): State<Shared>,
     headers: HeaderMap,
 ) -> HtmlResult {
-    // This browser's own, or it did not start this sign-in.
-    if cookie::get(&headers, "sign-in") != Some(&state) {
+    let started = shared.take(key, true)?;
+    // The browser that sent the post, by its key, is the one that began the sign-in, by its cookie.
+    let began = cookie::get(&headers, "__Host-sign-in") == Some(started.browser.as_str());
+    let Some(user) = started.user.filter(|_| began) else {
         return Err(Error::status(StatusCode::FORBIDDEN));
-    }
-    // Taken out, so an answer signs in once.
-    let user = shared.0.lock().expect("no holder panics").remove(&state);
-    let Some(user) = user else { return Err(Error::status(StatusCode::FORBIDDEN)) };
+    };
     let session = start_session(user.id);
     Ok(req
         .redirect(&url::Account)?
-        .with_cookie(SetCookie::new("session", &session))
-        .with_cookie(SetCookie::remove("sign-in")))
+        .with_cookie(SetCookie::new("__Host-session", &session))
+        .with_cookie(SetCookie::remove("__Host-sign-in")))
 }
 
 /// The provider's library: the signature by the provider's keys, the issuer, the audience, the
-/// expiry, and the `nonce` this sign-in sent. A stand-in here that refuses every answer, so a copy
-/// refuses until the real check replaces it.
-fn verify(_id_token: &str) -> Option<User> {
+/// expiry, and that the token's `nonce` is the one given here. A stand-in that refuses every
+/// answer, so a copy refuses until the real check replaces it.
+fn verify(_id_token: &str, _nonce: &str) -> Option<User> {
     None
 }
 # fn random_token() -> String { "a-token".to_owned() }
@@ -2714,10 +2764,38 @@ let app = App::new(url::router(Shared::default()));
 # let _ = app.router();
 ```
 
+What is tried against such a route, and what refuses it:
+
+1. **A stolen token**, posted by its thief under the `state` of a sign-in of their own: the token
+   has another `nonce`. Posted under its own `state`, if the thief has that too, it is refused
+   when the sign-in has been answered. Otherwise the answer waits for a cookie the thief does not
+   have, and the visitor signs in again.
+2. **The same post again**: the first one took out what was under its `state`.
+3. **A sign-in the visitor did not begin.** Someone has the visitor's browser post an answer
+   that names themselves, to have the visitor work in their account: the browser's cookie is not
+   the one kept with that answer.
+4. **A link to the provider that carries the thief's `state` and `nonce`**: the visitor's own
+   provider signs an answer that names the visitor, for a sign-in the thief began. Only the
+   visitor's browser is given the key, and only the thief's has the cookie, so neither finishes.
+5. **A second tab** is no attack: beginning again replaces the cookie, so the sign-in begun last
+   finishes, and the one in the earlier tab is refused and has to begin again.
+
+Beginning sign-ins until the limit is reached keeps others from signing in for ten minutes, so
+`/sign-in` belongs under the app's rate limit.
+
+The `__Host-` in the cookies' names has the browser refuse one that another host set for the whole
+domain, which a page on a sibling subdomain could otherwise put in place of the visitor's. Keep
+`__Host-sign-in` `SameSite=Lax`, as `SetCookie` makes it: a `strict()` cookie is not sent on the
+redirect that follows another site's post, so `finish` would refuse everyone. For the same reason a
+session cookie that is `strict()` is not sent on the way to `/account`: the visitor is signed in, but
+that first page is drawn as for someone who is not, until they follow a link on it.
+
 What the word needs and does, each checked when the crate compiles unless it says otherwise:
 
 1. The route's only handler is `post = ..`, in a module without `caller = ..` and with no
-   `tool`. A read never meets the check, and no form sends another method.
+   `tool`. A read never meets the check, and no form sends another method. It is not in an API's
+   module: an API says which sites may write to it with `Api::allow_origin`, or
+   `Api::allow_any_origin` for every one.
 2. The handler takes nothing that can tell who is asking: not `Caller` or `Option<Caller>`,
    `HeaderMap`, the whole `Request`, `ConnectionInfo`, `ClientIp`, `ClientZone`, `Upgrade`,
    `LiveSince` or `feed::Since`. It takes the route's `Params`, `State`, `Signal`, `Req` and a body.
@@ -2730,7 +2808,10 @@ What the word needs and does, each checked when the crate compiles unless it say
    visitor who is not signed in. A middleware that turns away whoever is not signed in turns
    every post to this route away.
 4. The host check, the deadline, the body limit, the middleware and the security headers are as on
-   any route. The word goes beside the others.
+   any route. The word goes beside the others, and when the app starts its route is held where
+   theirs are (rule 6 of [the section above](#a-route-without-some-stages)). So a path that begins
+   with a parameter, `/{tenant}/saml/acs`, does not start in any app, since it could answer under
+   Corten's own `/corten/`: write `/sso/{tenant}/acs`.
 
 What Corten cannot take away, so the app must not act on it for such a route: a header a proxy in
 front adds to say who is asking (an identity-aware proxy's), the client's address or certificate
@@ -2738,12 +2819,15 @@ where a middleware reads them, what an `App::layer` found, since it runs before 
 taken off, and being reachable only from an office network the visitor's browser is on. A session
 middleware that gives every request without a session a new one would replace the visitor's own on
 this route: have it skip this path. And the answer can still set a cookie, so a `returned` that
-signed the visitor in itself would compile, and would be the hole of check 2.
+signed the visitor in itself would compile, and would be the hole of check 3.
 
-An answer no visitor asked for (SAML's sign-in started at the provider) has no `state` to compare:
-redirect to `sign_in`, which starts one that has. A `state` alone is not enough where the answer
-names the request it is for: give the library the `nonce` (OpenID Connect) or the request's id
-(SAML's `InResponseTo`) to compare too.
+The `nonce` is compared in `returned`, by `verify`, with the one `sign_in` kept, as OpenID Connect
+has the app do for a token that comes through the browser (Core 1.0, 3.2.2.11). In SAML the request's
+id does its work, which the answer names in `InResponseTo`, and `RelayState` that of the `state`. An
+answer no visitor asked for (SAML's sign-in started at the provider) has nothing kept to compare:
+have `returned` redirect to `sign_in`, which begins one that has. Where the app has more than one
+provider, keep beside the `nonce` which one was asked, and check the answer by that one's keys and
+issuer alone: any of them can sign an answer that names another one's user.
 
 ## Static files
 

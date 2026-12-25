@@ -2772,7 +2772,8 @@ rules something out.
 
 28. <a id="choice-fixed-stages"></a>**A request uses one fixed stage order. An app's own steps are one
     `Middleware` tuple in that order. A route may keep every stage, name which of four it goes
-    without, or use `unstaged`; one `post` may also go without the same-origin check.** The stages
+    without, or use `unstaged`; one `post` outside an API may also go without the same-origin
+    check.** The stages
     are `corten::middleware`'s and are resolved at compile time. `Server` does not choose or reorder
     `App` stages ([Choice 25](#choice-axum-router)). The page-tag stage may skip a `GET` hash, but
     not an otherwise taggable `HEAD`, because a same-length older page must not be freshened
@@ -2800,19 +2801,23 @@ rules something out.
     `without(same_origin)` lets a form on any site post to one route, for a sign-in provider that
     returns the visitor by a form (OAuth 2.0's `form_post`, SAML's POST binding) from an origin the
     app cannot name in advance. The check stops another site from acting as the visitor, so the
-    route may not know the visitor: `post` is its only handler, it is no tool, its module names no
-    caller, its readers are held by an allow list (`stage::WithoutSameOrigin`: no `Caller`,
+    route may not know the visitor: `post` is its only handler, it is no tool, its module is no
+    API's and names no caller, its readers are held by an allow list (`stage::WithoutSameOrigin`:
+    no `Caller`,
     `HeaderMap`, whole `Request`, connection, address or live context), and every `POST` to it
     loses `Cookie` and `Authorization` before the app's middleware, so what no bound sees (a
     middleware, what it provides, a layout's reads, the error page) finds no one. It has no planned
-    write, which always makes the check. The handler must check what was posted; the guide shows
-    the word only with the provider's signature and the `state`
+    write, which always makes the check. The app must check what was posted; the guide shows
+    the word only with the provider's signature, a `state` and `nonce` the app kept and takes once,
+    and the browser that began the sign-in, compared on a second request
     ([A form post from a site not known in advance](guide/app.md#a-form-post-from-a-site-not-known-in-advance)),
     which names what stays uncovered: identity a proxy adds, a middleware's reading of the
     connection, a tower layer's work and a network the visitor is on. An API may allow any origin
     (`Api::allow_any_origin`) under the rule its named ones have: a cross-site write that carries
     cookies is refused and no answer allows credentials. Its answers say `*` and do not vary on
-    `Origin`. Not chosen: the word beside a reader of who is asking, which is the forgery itself;
+    `Origin`. Not chosen: the word beside a reader of who is asking, which is the forgery itself; the
+    word in an API's module, since a protection goes by name only where a real case needs it, none
+    is named for an API, whose sites are its own to allow, and allowing it later breaks no app;
     an origin the app decides per request, which would be decided by what another site sent; and
     taking the credentials off every cross-site write of every route in place of refusing it.
 
@@ -3463,8 +3468,11 @@ rules something out.
     `SameSite=Lax` cookie on another site's `POST`, and sends it on the top-level `GET` a redirect
     makes of it, draft-ietf-httpbis-rfc6265bis-20, 5.6.7, which the guide's second request rests on;
     a browser gives a script no answer that says `*` to a request with credentials, by the Fetch
-    standard); bet (an app that names `same_origin` checks the signature and the `state`, which
-    Corten cannot see); value (one way to do each thing, Value 5, and good defaults with easy
+    standard); reasoned (the guide's checks follow OpenID Connect Core 1.0, 3.2.2.11 and
+    15.5.2, the `nonce` compared and bound to the browser; RFC 9700, 2.1, a `state` used once and bound to
+    the browser, and 4.4.2, the provider asked kept with it); bet (an app that names `same_origin` makes
+    the checks the guide shows, which Corten cannot see);
+    value (one way to do each thing, Value 5, and good defaults with easy
     overrides, Value 7; one place that says what goes around a route, the stages or an unstaged
     route's lane, for 71 to 86 instructions that keep the route inside the bound below, Value 5
     within Value 1).
@@ -3476,12 +3484,14 @@ rules something out.
     rule or a `Vary` on credentials), another reader or answer enters the fixed response path (last
     met when `String` and `Bytes` joined the write plan and a planned write came to answer text,
     2026-12-16), its scope's
-    lines change, an app must have another site's post and the visitor in one request, which
-    `same_origin` refuses, or finds the visitor on such a route by a way the guide does not name,
-    or a browser keeps something to identify its visitor by, other than a cookie, that an API open
-    to any origin takes for a caller, an admitted field other than `Accept-Encoding` (whose one
+    lines change, an admitted field other than `Accept-Encoding` (whose one
     negotiation the planned writer already applies) starts to affect a stage, or a different answer
-    class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot
+    class wins a byte-identical comparison; an app must have another site's post and the visitor in
+    one request, which `same_origin` refuses, or finds the visitor on such a route by a way the guide
+    does not name; an API has a post that only a form on a site not known in advance can send, and
+    that `Api::allow_any_origin` cannot let in; a browser keeps something to identify its visitor by,
+    other than a cookie, that an API open to any origin takes for a caller;
+    an app needs a step at a stage the tuple's place cannot
     reach and a tower layer around the app cannot serve it; or a stage with no word (the middleware,
     the security headers, the cache rule) saves cycles a request under load beyond the spread of
     alternated rounds when a route goes without it, after taking out the work the request or the
@@ -3628,8 +3638,8 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-24, `same_origin` and an API open to any origin, by `tests::words`,
-    `tests::api` and the doctests of `corten::stage` at `d86806590d`, with no browser run;
+    Last checked: 2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
+    `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
     2026-12-24, words on a write and beside a body reader, by `tests::words` and the
     counts at `90e7ad2517` against `18247eb5ea`;
     2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
@@ -17454,8 +17464,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes. A
     route that names words is held to an unstaged route's limits on where it is declared and
     what its path can reach ([Choice 28](#choice-fixed-stages)). Its handlers may read a body only
-    while it keeps `deadline`. The same-origin check on a write goes only from a route whose one
-    handler is a `post` that cannot learn who is asking (`without(same_origin)`), so no route
+    while it keeps `deadline`. The same-origin check on a write goes only from a route outside an API
+    whose one handler is a `post` that cannot learn who is asking (`without(same_origin)`), so no
+    route
     takes a post from any site and knows its visitor in the same request.
     An unstaged route has
     no same-origin check, deadline, middleware,

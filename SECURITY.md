@@ -41,6 +41,8 @@ In scope is anything Corten does on an app's behalf:
 
 Out of scope: the app's own handlers and HTML passed through `raw`, settings an app chose to
 loosen (`allow_style_attributes`, `allow_origin` on a `Policy` or an `Api`, `Api::allow_any_origin`, `SetCookie::insecure`, `script_readable`),
+what the app itself has to check on a route that says `without(same_origin)` (who wrote the post, and
+whose browser sent it),
 dev mode (`CORTEN_DEV`, `corten dev`), which is not meant to face the internet, and
 vulnerabilities in dependencies that Corten does not make reachable. Report those upstream.
 
