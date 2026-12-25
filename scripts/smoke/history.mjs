@@ -180,6 +180,8 @@ const onSector = () => location.pathname === "/news" && location.search.startsWi
 const onAlerts = () => location.pathname === "/alerts" && !navigation.transition && !document.querySelector("main[aria-busy]");
 const onPlace = () => location.hash === "#briefing" && new URLSearchParams(location.search).has("r") && !navigation.transition && !document.querySelector("main[aria-busy]");
 
+const staticPage = (title, heading, image = "") => `<!doctype html><title>${title}</title><main><h1>${heading}</h1>${image}</main>`;
+
 /** @param {import("@playwright/test").Page} page @param {string} name @param {string} what @param {() => boolean} test */
 const reach = (page, name, what, test) => driverStep(`${name}: wait for ${what}`, page.waitForFunction(test));
 
@@ -623,6 +625,134 @@ const backToLinkCases = [
       first: () => addEventListener("DOMContentLoaded", () => /** @type {HTMLElement | null} */ (document.querySelector("header nav a"))?.focus()),
     });
     check(name, full && !back.on && !back.body && now.kept === "[]", JSON.stringify({ back, now, full }));
+  }],
+  ["Back draws a same-origin page without the Corten runtime", async (page, name) => {
+    await withRoutes(page, name, async (routes) => {
+      await routes.install((url) => url.pathname === "/smoke-no-runtime", (route) => route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        body: staticPage("No runtime", "No runtime"),
+      }));
+      await driverStep(`${name}: add the static link`, page.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "/smoke-no-runtime";
+        link.textContent = "No runtime";
+        document.querySelector("main")?.prepend(link);
+        link.focus();
+        link.click();
+      }));
+      await reach(page, name, "the page without the runtime", () => location.pathname === "/smoke-no-runtime" && document.title === "No runtime");
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News after Back", onNews);
+      const current = await page.evaluate(() => ({ path: location.pathname, title: document.title }));
+      check(name, current.title.startsWith("News"), JSON.stringify(current));
+    });
+  }],
+  ["Back before load from another shell draws the earlier page", async (page, name) => {
+    const image = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await routes.install((url) => url.pathname === "/smoke-other-shell", (route) => route.fulfill({
+        status: 200,
+        headers: { "content-type": "text/html", "corten-shell": "other-shell" },
+        body: staticPage("Other shell", "Other shell", '<img src="/smoke-other-shell.png">'),
+      }));
+      await routes.install((url) => url.pathname === "/smoke-other-shell.png", async (route) => {
+        await image.promise;
+        await settleReply(`${name}: release the shell image`, route.fulfill({ status: 204 }));
+      });
+      const imageRequest = page.waitForRequest("**/smoke-other-shell.png");
+      await driverStep(`${name}: add the other-shell link`, page.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "/smoke-other-shell";
+        link.textContent = "Other shell";
+        document.querySelector("main")?.prepend(link);
+        link.focus();
+        link.click();
+      }));
+      await driverStep(`${name}: hold the other-shell image`, imageRequest);
+      await reach(page, name, "the other shell", () => location.pathname === "/smoke-other-shell" && document.title === "Other shell");
+      await driverStep(`${name}: go back before the other shell loads`, page.goBack());
+      await reach(page, name, "News after the early Back", onNews);
+    }, image.release);
+  }],
+  ["Back before load after a reload of a swapped page draws the earlier page", async (page, name) => {
+    const image = holdReply(page);
+    let hold = false;
+    let documentLoads = 0;
+    await withRoutes(page, name, async (routes) => {
+      const runtime = await page.evaluate(() => Array.from(document.scripts, (script) => script.src).find((src) => src.endsWith("/corten.js")));
+      await routes.install((url) => url.pathname === "/news" && url.searchParams.has("sector"), async (route) => {
+        documentLoads++;
+        const nav = !!route.request().headers().corten;
+        const body = `<!doctype html><html><head><title>Energy</title><meta name="corten-shell" content="fixture"><script type="module" src="${runtime}"></script></head><body><main><h1>Energy</h1><img src="/smoke-slow-swap-${documentLoads}.png"></main></body></html>`;
+        await route.fulfill({ status: 200, headers: nav ? { "content-type": "text/html", "corten-page": "1" } : { "content-type": "text/html" }, body });
+      });
+      await routes.install((url) => url.pathname.startsWith("/smoke-slow-swap-"), async (route) => {
+        const response = { status: 200, contentType: "image/png", headers: { "cache-control": "no-store" }, body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
+        if (!hold) return route.fulfill(response);
+        await image.promise;
+        await settleReply(`${name}: release the reloaded page image`, route.fulfill(response));
+      });
+      const imageRequest = page.waitForRequest("**/smoke-slow-swap-1.png");
+      await driverStep(`${name}: add the swapped link`, page.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "/news?sector=energy";
+        link.textContent = "Slow swap";
+        link.id = "smoke-slow-swap";
+        document.querySelector("main")?.prepend(link);
+        link.focus();
+        link.click();
+      }));
+      await driverStep(`${name}: wait for the swapped image`, imageRequest);
+      await reach(page, name, "the swapped page", () => location.search === "?sector=energy" && document.title === "Energy" && !!document.querySelector('img[src="/smoke-slow-swap-1.png"]'));
+      hold = true;
+      const reloadedImage = page.waitForRequest("**/smoke-slow-swap-2.png");
+      await driverStep(`${name}: reload the swapped page`, page.reload({ waitUntil: "domcontentloaded" }));
+      await driverStep(`${name}: hold the reloaded page image`, reloadedImage);
+      await driverStep(`${name}: go back before the reloaded page loads`, page.goBack());
+      await reach(page, name, "News after the reloaded page's Back", onNews);
+    }, image.release);
+  }],
+  ["Handlers runtime reloads an earlier document entry but not its own push entry", async (page, name) => {
+    await withRoutes(page, name, async (routes) => {
+      const handlers = await driverStep(`${name}: find the handlers runtime`, page.evaluate(() => {
+        const whole = Array.from(document.scripts, (script) => script.src).find((src) => src.endsWith("/corten.js"));
+        if (!whole) throw Error("the whole runtime script was not found");
+        return whole.replace(/corten\.js$/, "handlers.js");
+      }));
+      await routes.install((url) => url.pathname === "/smoke-handlers-history", (route) => {
+        const nav = !!route.request().headers().corten;
+        return route.fulfill({
+          status: 200,
+          headers: nav ? { "content-type": "text/html", "corten-page": "1" } : { "content-type": "text/html" },
+          body: `<!doctype html><html><head><title>Handlers history</title><script type="module" src="${handlers}"></script></head><body><main><h1>Handlers history</h1></main></body></html>`,
+        });
+      });
+      await driverStep(`${name}: add the handlers link`, page.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "/smoke-handlers-history";
+        link.textContent = "Handlers history";
+        document.querySelector("main")?.prepend(link);
+        link.click();
+      }));
+      await reach(page, name, "the swapped handlers page", () => location.pathname === "/smoke-handlers-history" && document.title === "Handlers history");
+      await driverStep(`${name}: reload into the handlers runtime`, page.reload({ waitUntil: "domcontentloaded" }));
+      await driverStep(`${name}: make a same-document entry`, page.evaluate(() => {
+        globalThis.smokeHandlersDocument = document;
+        history.pushState({}, "", "/smoke-handlers-history?own");
+      }));
+      await driverStep(`${name}: go back to the handlers document's own entry`, page.goBack());
+      await reach(page, name, "the handlers page's own entry", () => location.pathname === "/smoke-handlers-history" && document.title === "Handlers history");
+      await driverStep(`${name}: go forward to the entry the document made`, page.goForward());
+      await reach(page, name, "the entry the handlers page made", () => location.search === "?own");
+      await driverStep(`${name}: go back again`, page.goBack());
+      await reach(page, name, "the handlers page's first entry again", () => location.pathname === "/smoke-handlers-history" && !location.search);
+      const same = await driverStep(`${name}: confirm the handlers document stayed`, page.evaluate(() => globalThis.smokeHandlersDocument === document));
+      await driverStep(`${name}: go back to the earlier document entry`, page.goBack());
+      await reach(page, name, "News after the handlers Back", onNews);
+      const title = await page.title();
+      check(name, same && title.startsWith("News"), JSON.stringify({ same, title }));
+    });
   }],
 ];
 

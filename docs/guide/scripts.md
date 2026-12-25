@@ -957,7 +957,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,908 bytes, 4,957 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (12,219 bytes, 5,092 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -990,6 +990,10 @@ as a document, which the server answers as it answers a page without JavaScript,
 page's markup wrote them or a script made them. A navigation from a page that loaded the whole
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
 has.
+
+Reloading such a page loads it with the handlers runtime. Back and forward from there load the page
+they go to in full; entries the page makes itself with `history.pushState` are left to its own
+script, as before.
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 

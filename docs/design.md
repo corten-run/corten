@@ -834,7 +834,13 @@ rules something out.
    follows keeps it; where it went does not matter, as its answer is drawn as the write's own. A
    swap (`corten-page`) and a patch (`corten-patch`) are both `text/html`, and, as in [Choice 11](#choice-corten-request-header), a
    media type parameter of Corten's own would mix into content negotiation; a document a cache
-   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full.
+   handed to a navigation fetch by mistake carries neither, so the runtime loads the URL in full. It
+   does that by a navigation of the browser's own, before the address changes, so the page left and
+   the page loaded are two documents and Back between them is the browser's own
+   ([#3711 Back pressed before a page's load event changes the address but leaves the old page on screen, because the runtime skips a same-document traversal until load](https://github.com/corten-run/corten/issues/3711)).
+   An address that differs by its fragment alone is reloaded instead, as such a navigation would stay in the
+   document. So is one whose fetch failed after a write: a reload asks the server, where a
+   navigation could be answered with the HTTP cache's copy from before the write.
    `corten-shell` is the key of the page around `<main>`, compared with the one the page loaded
    with, not a validator of the answer, so it is not an `ETag`, which caches and conditional
    requests read (a page's `ETag` is its body's, beside it). `corten-notice` hands the runtime a
@@ -863,7 +869,11 @@ rules something out.
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Last checked: 2026-12-25, in Chromium, Firefox and WebKit (Playwright 1.66.1), a missing page
+   header, a shell change and a fetch failure used separate documents when their target address
+   differed, while a fragment-only target committed and reloaded. A same-document traversal before
+   load reloaded in full, and the focused history smoke passed the new cases in all three engines;
+   2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
    2026-11-06, a 303 followed with its fragment dropped, refused across origins
