@@ -2352,9 +2352,10 @@ that sets a cookie is `private, no-cache` (`private, no-store` when it says `no-
 caching it says, and it and a `NoStore` one (a `NoStore<Relay>`'s upstream headers included) lose
 any `*-cache-control` header and the other caching headers a CDN reads first that
 [Caching](#caching) lists (`Surrogate-Control`, `Edge-Control`, ...), so no shared cache hands one
-visitor's cookie or one-time answer to another. One that sets a cookie carries that with it, as a
-staged answer does: another app of Corten's whose staged middleware relays it inline and takes
-the cookie off still sends it as that visitor's ([Caching](#caching)).
+visitor's cookie or one-time answer to another; a `304`, a `206` or the answer to a `HEAD` that does
+not say `private` or `no-store` itself goes out without the cookie
+([why](#the-pages-the-app-keeps)). One that sets a cookie carries that with it, as a staged answer
+does: another app of Corten's whose staged middleware relays it inline and takes the cookie off still sends it as that visitor's ([Caching](#caching)).
 In an app whose policy says `Policy::hsts`, every answer from an unstaged route's path carries
 `Strict-Transport-Security` as a staged answer does: its handler's, the host check's `421` and
 `400`, the router's `404`, `405` and `501`, and a panic's `500` (the API's JSON under its prefix
@@ -2900,11 +2901,11 @@ included, go out as its handler made them, since no stage runs the cache rule th
 cannot mark an answer public any other way: a response it builds by hand is not an answer a route
 can name, and if anything read a caller the answer is private whatever its header says.
 
-A `Cache-Control` written by hand counts for what it plainly says: a `no-store` on any of its
-lines, and a `private` only when the header is one line of plain text with no quoted value (with
-more lines, a quoted value or a byte that is not text, a cache could read it another way) and no
-`no-store` (`no-store=1` too) sits beside `must-understand` (a browser that knows the status
-could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
+<a id="cache-control-by-hand"></a>A `Cache-Control` written by hand counts for what it plainly says:
+a `no-store` on any of its lines, and a `private` only when the header is one line of plain text
+with no quoted value (with more lines, a quoted value or a byte that is not text, a cache could read
+it another way) and no `no-store` (`no-store=1` too) sits beside `must-understand` (a browser that
+knows the status could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
@@ -3256,11 +3257,46 @@ WebKit asked without a tag, which is taken to mean it keeps no HTTP cache there,
 [design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
-whoever is asking, since the tag is the hash of the answer this request would be sent; it still
+whoever is asking, since the tag is made from the answer this request would be sent; it still
 carries the answer's headers and cookies. The runtime's headers count because a cache keeps a
 stored header the `304` leaves out: a copy that came with a notice must not stand in for an
-answer without one. The
-tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
+answer without one.
+
+Whether a shared cache may hold the answer counts too, since a cache also adds every header a
+`304` brings to the copy its tag names. So the same `Public` page has one tag as everyone's and
+another as one visitor's (the request has a cookie or an `Authorization`, or the answer sets a
+cookie). A cache that asks for a signed-in visitor with the tag of everyone's copy gets the whole
+page, `private`, which it does not keep; the visitor's own browser gets a `304` for its copy, with a
+renewed session cookie if the app sets one. The first `Public` page after signing in or out is sent
+whole. An answer that is private for everyone has one tag, whoever asks. A `private` counts here as
+[in a `Cache-Control` written by hand](#cache-control-by-hand): one on a header line of its own, or
+after a quoted value, does not.
+
+An answer without a tag of Corten's cannot be told apart that way: one with an `ETag` of the app's
+own, a static file, a relayed or `unstaged` answer, an API's. A `304`, a `206` and the answer to a
+`HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie:
+
+- If it says, apart from that cookie, that a shared cache may hold it, it goes out without the
+  cookie. The cookie goes with the visitor's other answers, a whole one at the same URL included.
+- A `304` or a `200` that loses its cookie so has the `Cache-Control` everyone's has, unless Corten
+  keeps it private for another reason: it is a `Public` answer to a request with credentials, a
+  caller was read for it, or it is a `HEAD`'s `200` that gets no tag after all (`no-store` beside
+  `must-understand`). Any other status goes out `private`, an app's own `206` with its bytes included.
+- If it says `private` or `no-store` itself, in one line, it keeps the cookie. So does one that says
+  nothing where the default is `private, no-cache`: not on an `unstaged` route or under
+  `without_default_cache_control`.
+
+An app that makes its own tag gives an answer for one visitor another tag than everyone's, since
+Corten does not change it. Its own `304` has to repeat the `Cache-Control`, `Vary`, `ETag`, `Expires`
+and `Content-Location` its `200` would have had
+([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)). Corten takes
+one that leaves out a `public` for an answer that says nothing, so it goes out `private` with its
+cookie, and a cache adds that `304`, its cookie included, to the copy it holds under the tag.
+
+A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
+or a `Cache-Control` it adds to an answer everyone shares.
+
+The tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
 and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
 `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: on a fresh page the
 hash would cost about a third of the render. A proxy in front of the app must pass the browser's `Accept-Encoding` on

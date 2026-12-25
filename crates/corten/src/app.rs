@@ -6273,6 +6273,7 @@ impl<S: Steps> Layer<S> {
                 .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
             given => given,
         };
+        let deferred = given.is_some();
         let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -6294,9 +6295,20 @@ impl<S: Steps> Layer<S> {
         if drew_key {
             cache::unrepeatable(&mut res);
         }
+        // Whether a cache could join the answer to one everyone is given, by what it says before it
+        // is settled, which makes every answer that sets a cookie private. One given its lines in
+        // one pass sets none.
+        let mut joined = false;
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
+            let whole = asset.is_none() && page.target.method != http::Method::HEAD;
+            joined = cache::joins_shared(&res, whole, !self.policy.cache_default());
+            // One the tag stage leaves as it is: only a `200` without a tag may get one there.
+            if joined && (has.is_none() || res.status() != http::StatusCode::OK || res.headers().contains_key(header::ETAG)) {
+                cache::drop_joined_cookies(&mut res);
+                joined = false;
+            }
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -6317,8 +6329,13 @@ impl<S: Steps> Layer<S> {
                 {
                     given = None;
                 }
-                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said).await;
+                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
+                // Corten's tag for it names no answer everyone is given.
+                joined = joined && !res.headers().contains_key(header::ETAG);
             }
+        }
+        if joined {
+            cache::drop_joined_cookies(&mut res);
         }
         // CORS adds no line that blocks coding.
         if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {

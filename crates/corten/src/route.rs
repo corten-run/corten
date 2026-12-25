@@ -4730,7 +4730,7 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
+            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res, true)));
         }
         if HSTS {
             // Only a `GET`'s answer reaches the writer with the body the block rides on: the
@@ -4738,6 +4738,10 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             if let Some(wire) = self.wire.filter(|_| *req.method() == http::Method::GET) {
                 return Box::pin(laned(self, route.call(req), wire));
             }
+        }
+        // Its answer, unlike a `GET`'s whole one, may be joined to one a cache holds.
+        if *req.method() == http::Method::HEAD {
+            return Box::pin(laned(self, route.call(req), OfHead));
         }
         Box::pin(laned(self, route.call(req), ()))
     }
@@ -4755,7 +4759,17 @@ trait LaneLines: Send + 'static {
 impl LaneLines for () {
     #[inline]
     fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
-        unstaged_headers::<HSTS>(res)
+        unstaged_headers::<HSTS>(res, true)
+    }
+}
+
+/// The lines of `()`, for the answer to a `HEAD`.
+struct OfHead;
+
+impl LaneLines for OfHead {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        unstaged_headers::<HSTS>(res, false)
     }
 }
 
@@ -4819,7 +4833,7 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
         res.extensions_mut().insert(crate::security::PolicyOwed(wire));
         return res;
     }
-    unstaged_headers::<HSTS>(res)
+    unstaged_headers::<HSTS>(res, true)
 }
 
 /// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
@@ -4827,12 +4841,17 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
 /// [`crate::NoStore`] answer (a relayed upstream's caching headers included). One that sets a
 /// cookie is marked [`crate::cache::Personal`] too, as a staged answer that sets one is: a staged
 /// middleware of another Corten app that relays it inline and takes the cookie off still settles it
-/// as one visitor's.
-fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> crate::response::Response {
+/// as one visitor's. Where a cache could join the answer to one it gives everyone
+/// ([`crate::cache::joins_shared`], which `whole` is for) it loses the cookie, and a `304` or a
+/// `HEAD`'s `200` then goes out as everyone's does.
+fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response, whole: bool) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
-    let cookie = res.headers().contains_key(header::SET_COOKIE);
+    let mut cookie = res.headers().contains_key(header::SET_COOKIE);
+    if cookie && crate::cache::joins_shared(&res, whole, true) {
+        cookie = crate::cache::drop_joined_cookies(&mut res);
+    }
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));

@@ -5549,8 +5549,13 @@ async fn cache_stages_keep_incoming_headers_while_the_handler_sees_middleware_ed
     let send = |req: http::request::Builder| router.clone().oneshot(req.body(Body::empty()).unwrap());
     let first = send(Request::head("/")).await.unwrap();
     assert_eq!(first.headers()[header::CACHE_CONTROL], "public, max-age=60", "the incoming mode was a document");
-    let tag = first.headers()[header::ETAG].clone();
-    let cached = send(Request::get("/").header(header::COOKIE, "session=abc").header(header::IF_NONE_MATCH, tag)).await.unwrap();
+    let everyone = first.headers()[header::ETAG].clone();
+    let signed_in = || Request::get("/").header(header::COOKIE, "session=abc");
+    let whole = send(signed_in().header(header::IF_NONE_MATCH, &everyone)).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK, "everyone's copy is not this visitor's");
+    let tag = whole.headers()[header::ETAG].clone();
+    assert_ne!(tag, everyone);
+    let cached = send(signed_in().header(header::IF_NONE_MATCH, tag)).await.unwrap();
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(cached.headers()[header::CACHE_CONTROL], "private, no-cache", "the incoming request carried a cookie");
     assert_eq!(cached.headers()["x-saw-answer"], "yes");
@@ -12439,8 +12444,8 @@ async fn tag_canonicalizes_a_drained_whole_body() {
     assert!(body.held().unwrap().is_empty());
     assert_ne!(body.boxed_size(), 0);
 
-    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE).await;
-    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE, false).await;
+    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.headers()[header::ETAG], empty.headers()[header::ETAG]);
     assert_eq!(tagged.body().boxed_size(), 0);
 }
@@ -12451,13 +12456,13 @@ async fn tag_an_empty_body() {
 
     let fresh = || Response::new(Body::empty());
     assert!(fresh().body().held().unwrap().is_empty());
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.status(), StatusCode::OK);
     assert!(tagged.body().is_end_stream());
     assert_eq!(tagged.body().size_hint().exact(), Some(0));
     assert_eq!(tagged.body().boxed_size(), 0);
     let tag = tagged.headers()[header::ETAG].clone();
-    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE).await;
+    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE, false).await;
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(again.headers()[header::ETAG], tag);
     assert_eq!(again.body().size_hint().exact(), None);
@@ -12493,17 +12498,17 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     assert_eq!(frames().size_hint().exact(), Some(11));
     assert!(frames().held().is_none());
     // Only a request that names a tag has a body Corten does not hold read for one (#2560).
-    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE).await;
+    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE, false).await;
     assert!(!unread.headers().contains_key(header::ETAG));
     assert!(unread.body().held().is_none());
     let other = [HeaderValue::from_static("W/\"0000000000000000\"")];
-    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE).await;
-    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE).await;
+    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE, false).await;
+    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE, false).await;
     assert_eq!(multi.headers(), whole.headers());
     assert!(multi.body().held().is_none(), "what the tag read stays out of compression");
     assert_eq!(multi.headers()[header::ETAG], whole.headers()[header::ETAG]);
 
-    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE).await;
+    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE, false).await;
     assert_ne!(whole.headers()[header::ETAG], distinct.headers()[header::ETAG]);
     for response in [whole, multi] {
         let mut body = response.into_body();
@@ -13131,7 +13136,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
     let sent = finish(tagged, accepts, None, None);
