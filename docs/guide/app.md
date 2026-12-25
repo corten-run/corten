@@ -767,6 +767,140 @@ list; what it does not find there as written (a subdomain's own part, another ho
 name when the app answers to any) is also checked, and is taken only when every byte of it
 passes; a name with a byte that does not is refused.
 
+### A site for each customer's name
+
+The app reads the name a request asks for twice: a middleware refuses a name that is no customer's,
+which `any_host` leaves to the app, and an extractor gives a handler the customer whose name it is.
+Both read it with one function, by the rule above: the target's own host first, then `Host`:
+
+```rust
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use corten::{
+    answer::Anonymous,
+    extract::FromRequestParts,
+    http::{header::HOST, request::Parts, uri::Authority, HeaderMap, IntoResponse, Request, Response, StatusCode, Uri},
+    prelude::*,
+    security::Policy,
+    Error,
+};
+
+#[derive(Clone)]
+struct Customer { title: String }
+
+/// Each customer by the name of their site, in lowercase. A real app fills it from its store.
+#[derive(Clone)]
+struct Sites(Arc<HashMap<String, Customer>>);
+
+/// The name a request asks for, in lowercase, without a port or a last dot; `None` when it names
+/// none. A `Host` this cannot read is an empty name, which no customer has, and not `None`.
+fn asked(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    let at = match uri.authority() {
+        Some(target) => Some(target.clone()),
+        None => headers.get(HOST)?.to_str().ok().and_then(|host| host.parse::<Authority>().ok()),
+    };
+    let name = at.map_or_else(String::new, |at| at.host().to_ascii_lowercase());
+    Some(name.strip_suffix('.').unwrap_or(&name).to_owned())
+}
+
+/// Refuses a name that is no customer's. Like Corten's own check, it lets through `localhost` and
+/// the names under it, an IP address (a health check's) and a request that names no host.
+struct KnownNames(Sites);
+
+impl Middleware for KnownNames {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let known = asked(req.uri(), req.headers()).is_none_or(|name| {
+            let local = name == "localhost" || name.ends_with(".localhost");
+            local || name.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() || self.0.0.contains_key(&name)
+        });
+        if !known {
+            return Error::status(StatusCode::MISDIRECTED_REQUEST).into_response();
+        }
+        next.run(req).await
+    }
+}
+
+/// The customer whose name the request asks for; a 404 where it is no customer's.
+struct Site(Customer);
+
+impl FromRequestParts<Sites> for Site {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, sites: &Sites) -> Result<Self, Error> {
+        let name = asked(&parts.uri, &parts.headers).ok_or_else(Error::not_found)?;
+        sites.0.get(&name).cloned().map(Site).ok_or_else(Error::not_found)
+    }
+}
+
+// It reads which site is asked for and nothing of who asks, so a `Public` handler may take it.
+impl Anonymous for Site {}
+
+#[corten::routes(state = Sites)]
+mod url {
+    #[route("/", get = home)]
+    pub struct Home;
+}
+
+async fn home(Site(customer): Site) -> Public<String> {
+    Public::new(Duration::from_secs(60), format!("{} status", customer.title))
+}
+
+fn app(sites: Sites) -> App<impl Middleware> {
+    App::new(url::router(sites.clone())).policy(Policy::new().any_host()).middleware(KnownNames(sites))
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     let sites = ["status.acme.example", "status.globex.example"].map(|name| {
+#         (name.to_string(), Customer { title: name.split('.').nth(1).unwrap().to_string() })
+#     });
+#     let app = app(Sites(Arc::new(HashMap::from(sites)))).test();
+#     let get = |path: &str, name: &str| {
+#         let ask = app.get(&corten::Local::parse(path).unwrap());
+#         if name.is_empty() { ask } else { ask.header(HOST, name) }
+#     };
+#     for (name, text) in [
+#         ("status.acme.example", "acme status"),
+#         ("status.globex.example", "globex status"),
+#         ("Status.Globex.Example.:8443", "globex status"),
+#     ] {
+#         let page = get("/", name).await;
+#         assert_eq!((page.status(), page.text()), (StatusCode::OK, text), "{name}");
+#         assert!(page.headers()["cache-control"].to_str().unwrap().starts_with("public"), "{name}");
+#     }
+#     // No customer's name, at any address, one Corten's check takes and this cannot read included.
+#     for name in ["evil.example", "status.acme.example.evil.example", "status.acme.example,evil.example", "acme%2eexample"] {
+#         for path in ["/", "/nope", "/health/live"] {
+#             assert_eq!(get(path, name).await.status(), StatusCode::MISDIRECTED_REQUEST, "{path} at {name}");
+#         }
+#     }
+#     for name in ["", "localhost:3000", "acme.localhost:3000", "10.0.0.7:3000", "[::1]:3000"] {
+#         assert_eq!(get("/health/live", name).await.status(), StatusCode::OK, "{name}");
+#         assert_eq!(get("/", name).await.status(), StatusCode::NOT_FOUND, "{name}");
+#     }
+# }
+```
+
+1. The check is a middleware and not left to the handlers, so a route added later has it too. What
+   goes through no middleware is answered at every name: a route that says `unstaged`
+   ([below](#a-route-outside-the-stages)), so use that word only for an answer any site may read,
+   an API's answer to a preflight, and the `403` for a write another site sent. In an app that
+   serves [tunnels](#connect-tunnels) the check has to let `CONNECT` through, whose target is where
+   the tunnel goes and not a name of the app's.
+2. The name says which customer's page is asked for, never who asks: any client can send any name.
+   What is private to a customer takes a `Caller` too, found to belong to that customer.
+3. The name is the one that reaches the app. Behind a proxy that puts one name of its own in
+   `Host`, every customer's request asks for that one, so have the proxy pass on the name it was
+   asked for ([deploy](deploy.md#what-the-proxy-must-do)). Corten does not read
+   `X-Forwarded-Host`, which any client can write: read it only in an app that no client reaches
+   but through a proxy that replaces it.
+4. A shared cache in front must have in its key the same name it sends the app as `Host`, or it
+   gives one customer's page to another's visitors. nginx's default key does not: it has the
+   upstream's name. Where nginx sends `Host $http_host`, a location that caches pages takes
+   `proxy_cache_key $scheme://$http_host$request_uri`; `$host` there can be another name than the one
+   sent, in a request whose target names a host too.
+5. An error page's request has no `Host`, so an error page that takes `Site` fails, and the visitor
+   gets plain text. Give it the customer from the middleware, with `signal.provide`
+   ([Error pages](#error-pages)); it is `None` where the name was refused.
+
 ## The client's address
 
 A handler that needs the visitor's IP address (to pass it to an API whose limits are per client,
