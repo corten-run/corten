@@ -318,6 +318,7 @@ export async function responsiveTables(browser, orders) {
       const checkbox = read();
       const [b, w] = [box.getBoundingClientRect(), words.getBoundingClientRect()];
       const beside = w.width > 1 && w.left >= b.right && w.top < b.bottom;
+      box.blur();
       box.hidden = true;
       const hidden = read();
       box.remove();
