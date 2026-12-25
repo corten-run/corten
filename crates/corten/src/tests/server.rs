@@ -287,6 +287,7 @@ async fn public_server_refuses_connect_without_dispatch() {
     }));
     for (head, status) in [
         ("CONNECT dest.test:443 HTTP/1.1\r\nHost: localhost\r\n\r\n", 501),
+        ("CONNECT dest.test:443 HTTP/1.1\r\n\r\n", 400),
         ("CONNECT dest.test HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT /path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
         ("CONNECT http://dest.test:443/path HTTP/1.1\r\nHost: localhost\r\n\r\n", 400),
@@ -299,6 +300,7 @@ async fn public_server_refuses_connect_without_dispatch() {
         let mut wire = String::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut wire)).await.unwrap().unwrap();
         assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{head:?}: {wire}");
+        assert!(wire.contains("\r\ncache-control: private, no-store\r\n"), "{head:?}: {wire}");
     }
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
@@ -1850,9 +1852,12 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     };
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
+    // A loopback address of each case's own: another test's `127.0.0.1:0` may be given a port the
+    // moment it is free, and the ports freed below are bound again (#3529).
+    let host = format!("127.0.{}.{}", 1 + u8::from(fallback), 1 + u8::from(abort));
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
-    let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
-    listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
+    let mut listeners = bind(Some(&host), 0).await.unwrap();
+    listeners.extend(bind(Some(&host), 0).await.unwrap());
     let mut probes = Vec::with_capacity(listeners.len());
     let listeners = listeners
         .into_iter()
@@ -1917,7 +1922,7 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     for (address, probe) in probes {
         timeout(PER_CORE_WAIT, async {
             assert!(!listener_is_listening(&probe), "the owned socket still listens");
-            bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
+            bind(Some(&host), address.port()).await.expect("can rebind while the worker is blocked");
         })
         .await
         .expect("the owned socket stopped listening before the worker was released");

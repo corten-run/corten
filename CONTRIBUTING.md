@@ -621,8 +621,8 @@ The watch form's other presses (watching and unwatching a stock, the submit the 
 and the formaction button) are made in the page too, as a loaded Firefox's click on them can miss.
 The multipart rejection case presses its button in the page and waits for its POST under one
 five-second deadline. It then gives the expected title and heading five seconds to appear.
-With JavaScript disabled, each account form uses a native Enter press after the preceding
-document has loaded. The press, matching main-frame POST and destination load share 30 seconds.
+With JavaScript disabled, each account, watch and alert form uses a native Enter press after the
+preceding document has loaded. The press, matching main-frame POST and destination load share 30 seconds.
 The POST response is checked only if that same request led to the loaded document, directly or
 through a redirect. No missing post is retried.
 The two Firefox failures in

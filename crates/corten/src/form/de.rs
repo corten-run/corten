@@ -17,37 +17,114 @@ use std::{borrow::Cow, fmt};
 
 use serde::de::{self, value::StrDeserializer, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 
+use crate::extract::RefusedField;
+
 pub type Pair<'a> = (Cow<'a, str>, Cow<'a, str>);
 
 /// Why a form or query string did not read into its type: the field and what was wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormError {
-    message: String,
+    message: Message,
     /// A word a unit-variant enum does not have: a query value written by an older version of
     /// the app, or by hand.
     unknown_word: bool,
     /// A path parameter's, read with the query (one followed by text in its segment).
     in_path: bool,
+    /// What of the message can be said without the value sent.
+    says: Says,
+}
+
+/// An error's text, and the route's parameter it is about once that is known, for the `fields` of a
+/// JSON failure. Boxed with it, so what a request that fits passes around is no larger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Message {
+    Text(String),
+    About(Box<(String, RefusedField)>),
+}
+
+const _: () = assert!(size_of::<FormError>() <= size_of::<String>() + size_of::<usize>());
+
+/// Where in an error's message the words after the value begin (`, expected u32`), so that what was
+/// expected can be said without the value the client sent, which serde's own messages repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Says(u32);
+
+impl Says {
+    /// The words of the app's own type, which may hold the value anywhere.
+    const ANYTHING: Says = Says(0);
+    /// No value: the whole message can be repeated.
+    const NO_VALUE: Says = Says(u32::MAX);
+
+    fn from(at: usize) -> Says {
+        u32::try_from(at).map_or(Says::ANYTHING, Says)
+    }
 }
 
 impl FormError {
     fn new(message: impl Into<String>) -> Self {
-        FormError { message: message.into(), unknown_word: false, in_path: false }
+        FormError { message: Message::Text(message.into()), unknown_word: false, in_path: false, says: Says::ANYTHING }
     }
 
     /// A path parameter that did not read.
     pub(crate) fn in_path(message: impl Into<String>) -> Self {
-        FormError { message: message.into(), unknown_word: false, in_path: true }
+        FormError { in_path: true, ..FormError::new(message) }
     }
 
     pub(crate) fn is_in_path(&self) -> bool {
         self.in_path
     }
+
+    /// The error, about the route's parameter `name`: `message` says what is wrong with it. Corten's
+    /// words never repeat the value; an app's `Deserialize` can put it in what it expects.
+    #[cold]
+    pub(crate) fn about(self, name: impl Into<String>, message: impl Into<String>) -> Self {
+        let parameter = RefusedField { name: name.into(), message: message.into() };
+        let text = match self.message {
+            Message::Text(text) => text,
+            Message::About(about) => about.0,
+        };
+        FormError { message: Message::About(Box::new((text, parameter))), ..self }
+    }
+
+    /// The parameter [`FormError::about`] named.
+    pub(crate) fn parameter(&self) -> Option<&RefusedField> {
+        match &self.message {
+            Message::Text(_) => None,
+            Message::About(about) => Some(&about.1),
+        }
+    }
+
+    fn text(&self) -> &str {
+        match &self.message {
+            Message::Text(text) => text,
+            Message::About(about) => &about.0,
+        }
+    }
+
+    /// The message without the value the client sent: `invalid value, expected u32`.
+    fn without_value(&self) -> String {
+        let text = self.text();
+        match self.says {
+            Says::NO_VALUE => text.to_owned(),
+            Says::ANYTHING => "invalid value".to_owned(),
+            // serde's words before the value: "invalid type: ..", "unknown variant `..".
+            Says(at) => {
+                let what = text.split([':', '`']).next().unwrap_or_default().trim_end();
+                format!("{what}{}", text.get(at as usize..).unwrap_or_default())
+            }
+        }
+    }
+
+    /// serde's message for a value that is not what was `expected`, marked where the value ends.
+    fn unlike(what: &str, unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        let value = format!("{what}: {unexpected}");
+        FormError { says: Says::from(value.len()), ..FormError::new(format!("{value}, expected {expected}")) }
+    }
 }
 
 impl fmt::Display for FormError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.text())
     }
 }
 
@@ -58,11 +135,30 @@ impl de::Error for FormError {
         FormError::new(msg.to_string())
     }
 
+    // serde's own wording in each, marked so the value can be left out of it.
+    #[cold]
+    fn invalid_type(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        FormError::unlike("invalid type", unexpected, expected)
+    }
+
+    #[cold]
+    fn invalid_value(unexpected: de::Unexpected<'_>, expected: &dyn de::Expected) -> Self {
+        FormError::unlike("invalid value", unexpected, expected)
+    }
+
+    #[cold]
+    fn invalid_length(len: usize, expected: &dyn de::Expected) -> Self {
+        let message = <de::value::Error as de::Error>::invalid_length(len, expected).to_string();
+        FormError { says: Says::NO_VALUE, ..FormError::new(message) }
+    }
+
     #[cold]
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
-        // serde's own wording, marked so a query parameter can read the word as missing.
+        // Marked too so a query parameter can read the word as missing. An enum with no words
+        // expects none, so its message says so in serde's words instead.
         let message = <de::value::Error as de::Error>::unknown_variant(variant, expected).to_string();
-        FormError { message, unknown_word: true, in_path: false }
+        let says = if expected.is_empty() { Says::ANYTHING } else { Says::from("unknown variant ``".len() + variant.len()) };
+        FormError { unknown_word: true, says, ..FormError::new(message) }
     }
 }
 
@@ -183,7 +279,7 @@ fn unescaped(text: &str, plus: bool, percent: bool) -> Cow<'_, str> {
 pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Option<fn() -> T>) -> Result<T, FormError> {
     match (keyed(pairs, key), default) {
         ([], Some(default)) => Ok(default()),
-        ([], None) => T::deserialize(Missing(key)),
+        ([], None) => T::deserialize(Missing(key)).map_err(|e| e.about(key, missing(key))),
         (values, default) => T::deserialize(Values(values)).or_else(|e| {
             // A word the app no longer has (an old bookmark, an address edited by hand) reads as
             // if the key were missing, so a filter, a sort or a tab falls back to its default
@@ -193,7 +289,7 @@ pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Op
                     return read;
                 }
             }
-            Err(FormError::new(format!("{key}: {e}")))
+            Err(FormError::new(format!("{key}: {e}")).about(key, e.without_value()))
         }),
     }
 }
@@ -263,7 +359,7 @@ pub fn entry<K: de::DeserializeOwned, V: de::DeserializeOwned>(
     match one(key).and_then(|k| Ok((k, one(value)?))) {
         Ok(pair) => Ok(Some(pair)),
         Err(e) if e.unknown_word => Ok(None),
-        Err(e) => Err(FormError::new(format!("{prefix}{key}: {e}"))),
+        Err(e) => Err(FormError::new(format!("{prefix}{key}: {e}")).about(format!("{prefix}{key}"), e.without_value())),
     }
 }
 
@@ -286,9 +382,15 @@ pub(crate) fn path_value<'de, T: de::DeserializeSeed<'de>>(seed: T, text: &str) 
 
 /// A path parameter `value` that is not a `ty`: Cannot parse `x` to a `u32` for a primitive (axum's
 /// `Path` said that for one value, and named the value's index in a route's tuple), and as serde
-/// says it for the app's own type, whose path is never shown.
-pub(crate) fn not_in_path(value: &str, ty: &str, error: FormError) -> FormError {
+/// says it for the app's own type, whose path is never shown. `name` is the parameter's.
+pub(crate) fn not_in_path(name: &str, value: &str, ty: &str, error: FormError) -> FormError {
     FormError::in_path(if ty.contains("::") { format!("{error}") } else { format!("Cannot parse `{value}` to a `{ty}`") })
+        .about(name, error.without_value())
+}
+
+/// serde's words for a field that was not sent.
+fn missing(key: &str) -> String {
+    format!("missing field `{key}`")
 }
 
 /// A key the query does not have: `None`, an empty list, or the error serde gives a missing field.
@@ -298,7 +400,7 @@ impl<'de> Deserializer<'de> for Missing<'_> {
     type Error = FormError;
 
     fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, FormError> {
-        Err(FormError::new(format!("missing field `{}`", self.0)))
+        Err(FormError::new(missing(self.0)))
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormError> {
@@ -439,10 +541,10 @@ impl Nested<'_, '_> {
     /// serde's own errors ("missing field", "unknown field") name the field alone: the group's
     /// path goes in front, unless a value's error already starts with its full key.
     fn at(&self, error: FormError) -> FormError {
-        if error.message.starts_with(self.path) {
+        if error.text().starts_with(self.path) {
             error
         } else {
-            FormError::new(format!("{}: {}", self.path, error.message))
+            FormError::new(format!("{}: {error}", self.path))
         }
     }
 }
@@ -772,7 +874,10 @@ impl<'b> Values<'_, 'b> {
         match self.0 {
             [(_, value)] => Ok(value),
             [] => Err(FormError::new("no value")),
-            _ => Err(FormError::new(format!("sent {} times; a field that takes several values is a Vec", self.0.len()))),
+            _ => {
+                let message = format!("sent {} times; a field that takes several values is a Vec", self.0.len());
+                Err(FormError { says: Says::NO_VALUE, ..FormError::new(message) })
+            }
         }
     }
 }
@@ -919,7 +1024,9 @@ impl<'de> SeqAccess<'de> for List<'_, '_> {
         match self.0.next() {
             // A list holding a word the app does not have is refused, not read as missing: the
             // word is one of several the address chose, not the whole parameter.
-            Some(pair) => seed.deserialize(Values(std::slice::from_ref(pair))).map(Some).map_err(|e| FormError::new(e.message)),
+            Some(pair) => {
+                seed.deserialize(Values(std::slice::from_ref(pair))).map(Some).map_err(|e| FormError { unknown_word: false, ..e })
+            }
             None => Ok(None),
         }
     }
@@ -1287,6 +1394,41 @@ mod tests {
         // The field sent as itself beside such keys reads as itself.
         let form: Bulk = from_bytes(b"sort=new&notify=on&notify.x=3").expect("reads");
         assert!(form.notify);
+    }
+
+    /// A field renamed to a name with a dot in it is read under that name, beside a field named by
+    /// what is before the dot: its key is not that field's group.
+    #[test]
+    fn a_field_whose_own_name_has_a_dot_is_read_under_it() {
+        #[derive(Debug, Deserialize)]
+        struct Place {
+            geo: Option<String>,
+            #[serde(rename = "geo.lat")]
+            lat: Option<u32>,
+        }
+        let place: Place = from_bytes(b"geo.lat=45").expect("reads");
+        assert_eq!((place.geo, place.lat), (None, Some(45)));
+    }
+
+    /// A row's key is followed by a dot and its field, or by nothing: a key written another way is
+    /// refused with how it is written, not read as a field with a character left off.
+    #[test]
+    fn a_rows_key_is_followed_by_a_dot_or_nothing() {
+        #[derive(Debug, Deserialize)]
+        struct Line {
+            #[allow(dead_code)]
+            qty: u32,
+        }
+        #[derive(Debug, Deserialize)]
+        struct Lines {
+            #[allow(dead_code)]
+            lines: BTreeMap<u32, Line>,
+        }
+        assert_eq!(from_bytes::<Lines>(b"lines[7].qty=1").expect("reads").lines.len(), 1);
+        for key in ["lines[7]-qty", "lines[7]xqty", "lines[7][qty]", "lines[7"] {
+            let error = from_bytes::<Lines>(format!("{key}=1").as_bytes()).unwrap_err().to_string();
+            assert!(error.contains("a row's field is named rows[key].field"), "{key}: {error}");
+        }
     }
 
     #[test]

@@ -1186,6 +1186,22 @@ probe refuses to start when jemalloc is not the allocator in use. With the 64 Ki
 earlier images the nine cases measured then counted up to 22 instructions fewer (`get` 18,972 against 18,987,
 `unstaged` 12,838 against 12,860, `page-browser` the same).
 
+`json-value` alone is counted with a larger thread cache for small blocks
+(`tcache_nslots_small_min:1024,tcache_nslots_small_max:1024`), and with `abort_conf:true`, so
+jemalloc stops the probe if it does not know those settings. With the default cache the count moved in
+steps with the number of routes the app registers, which this request does not use: with 0 to 32 more
+routes, `019e0af56e` read from 406,736 to 418,925 instructions a request, and now reads from 368,807 to
+369,088
+([#3683 Request Cost's json-value count steps by 1% to 3% with the number of routes the app registers, so a change that adds no work can fail it](https://github.com/corten-run/corten/issues/3683)).
+The likely cause, which was not traced to a block size, is that one of these requests takes more small
+blocks than the default cache keeps, so each sent some back to the arena and fetched them again, at a
+cost that followed what startup had left there. Limits of 128, 200, 256 and 512 still stepped within
+33 more routes; 1,024 reads within one instruction of 2,048 at every number tried up to 256. So the
+figure leaves out work an app's allocator does have, about 9% of the whole request's instructions,
+and a change that alters only the sizes or the reuse of this case's blocks, and not their number, can
+pass unseen here. The allocations are counted as before. Do not compare the figure with one taken
+before this.
+
 ## What a count is not
 
 1. Not a property of Corten alone. The count is of this probe's binary, run one way. Beside
@@ -1284,12 +1300,12 @@ turnover instructions and the remaining turnover allocations use the other.
    A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
    after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
-   past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
+   past `STOP_AT`, 45 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent
    its budget before completing allocation rows ([#2848 Request Cost can spend its 36-minute budget before counting every allocation row](https://github.com/corten-run/corten/issues/2848)).
    Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
-   the sample, and a stopped run can take 10 more seconds to end. The 42-minute job limit
+   the sample, and a stopped run can take 10 more seconds to end. The 51-minute job limit
    leaves time to seal and upload the part, not a guarantee.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status

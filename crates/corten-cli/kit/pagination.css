@@ -5,9 +5,9 @@
   padding: 0 .625rem; box-sizing: border-box; font-size: var(--control-font-size); font-weight: 500; color: var(--foreground);
   text-decoration: none; border: 1px solid transparent; border-radius: calc(var(--radius) - 2px); transition: background-color .15s;
 }
-.page:hover, a.step:hover { background: var(--accent); color: var(--accent-foreground); }
+@media (hover: hover) { .page:hover, a.step:hover { background: var(--accent); color: var(--accent-foreground); } }
 .page:focus-visible, .step:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.page[aria-current="page"] { border-color: var(--input); background: var(--background); }
+.page[aria-current="page"] { border-color: var(--input); background: transparent; }
 .step[aria-disabled="true"] { opacity: .5; }
 .previous::before, .next::after { content: ""; width: .375rem; height: .375rem; border: solid currentColor; border-width: 1.5px 1.5px 0 0; }
 .previous::before { transform: rotate(-135deg); }

@@ -163,6 +163,24 @@ async fn a_page_that_waits_for_a_part_preloads_the_part_module() {
     assert!(headers["cache-control"].to_str().unwrap().contains("immutable"), "{headers:?}");
 }
 
+/// What a button's `command` does where the browser has no Invoker Commands is a module beside the
+/// runtime, versioned and cached with it, which both builds of the runtime import from there and no
+/// page preloads (#3677).
+#[tokio::test]
+async fn the_button_commands_module_is_served_beside_the_runtime() {
+    let routes = Table::new().route("/", get(|req: Req| async move { req.test_page("Home", html! { <p>"Hi"</p> }) }));
+    assert_eq!(crate::commands_path(), format!("/corten/{}/commands.js", crate::runtime_version()));
+    let (_, _, page) = call_with(app(routes.clone(), None), "GET", "/", None, None).await;
+    assert!(!page.contains("commands.js"), "{page}");
+    let (status, headers, body) = call_with(app(routes, None), "GET", crate::commands_path(), None, None).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, crate::COMMANDS_JS));
+    assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
+    assert!(headers["cache-control"].to_str().unwrap().contains("immutable"), "{headers:?}");
+    for runtime in [crate::RUNTIME_JS, crate::HANDLERS_JS] {
+        assert!(runtime.contains("./commands.js") && runtime.contains("commandForElement"), "the runtime loads it");
+    }
+}
+
 /// A route that says `patches` mounted by hand (`Area::route`) with a `get` handler that answers
 /// one, as its routes module would: the runtime's read of it still gets the patch. One that may
 /// answer the page does not compile (`Methods`'s doctest).

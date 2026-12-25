@@ -1060,7 +1060,12 @@ has reported its zone, and without JavaScript; draw a date the first page shows 
 `corten_ui::LocalTime`, whose script writes it again in the browser's zone there, in the
 server's own format, so it is right on the first page too. A date in an attribute
 (`title={..}`) has no element to write again and stays in UTC on that page. A live part's
-fragments, rendered as the stream is read, are in the zone too. A value that names a day rather
+fragments, rendered as the stream is read, are in the zone too, as is a patch or a deferred part
+the first page asks for (a `Public` one is in UTC, as below). So draw such a date in `LocalTime` on
+the page and in its parts alike. One drawn without it can stay in UTC beside another in the
+browser's zone, and near midnight the two name different days. For the same reason an app that
+keeps a zone for the account passes it to `.zone(..)` on the page and on every part of it, or on
+neither, not only while the browser's is unknown. A value that names a day rather
 than an instant (a report's window, a week's start, a due date, an API's `"2026-09-02"`) is a
 `corten::i18n::Day`, which `t.date(day, style)` writes as that day in every zone; it has no
 `.zone(..)` and no time, so the compiler keeps it from being written as an instant. `Day` parses
@@ -1157,6 +1162,11 @@ cookie the app sets). Where `/` sends a visitor first is the app's: a handler th
 `req.t::<Msg>()` and redirects to its `Locale::of` (its answer depends on `Accept-Language`, so it
 is not `Public`). Every page in an app with messages says its locale in `Content-Language`,
 whichever way it was chosen.
+
+A page in a right-to-left language needs `dir` on `<html>`: a browser does not take the direction
+from `lang`, and Corten writes none. Make it a message, `"page": { "dir": "rtl" }` in `ar.json` and
+`"ltr"` in `en.json`, and draw it in the layout, `<html lang={req.lang()} dir={t.page_dir()}>`, so a
+language added later does not compile until its catalog says which it is.
 
 The layout links each page to itself in the other languages, from routes the handler passes it. A
 navigation between two pages of one language keeps the layout, so the `hreflang` tags are a component

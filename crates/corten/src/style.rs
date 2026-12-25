@@ -224,6 +224,19 @@
 //! }
 //! ```
 //!
+//! Every such class is reported, and the rest of the markup is checked in the same build (here
+//! `nmae`):
+//!
+//! ```compile_fail,E0425
+//! use corten::prelude::*;
+//!
+//! #[component(css)]
+//! fn BadgeList<'a>(name: &'a str) -> impl Render {
+//!     html! { <ul class={Lsit}><li class={Bdage}>{nmae}</li></ul> }
+//! }
+//! # fn main() {}
+//! ```
+//!
 //! Its classes are global to the app (`.badge-list__*`), so two components with one name in
 //! different modules (each feature's `SettingsForm`) fail to build, at link, rather than the app
 //! when it starts; the error names the symbol `corten__two_components_style__badge_list`. Rename

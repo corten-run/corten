@@ -63,8 +63,8 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
    on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
 5. **Browsers.** The runtime and `corten-ui` are tested in Chromium, Firefox and WebKit. Pages swap
    without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+,
-   Safari 26.2+); elsewhere each link is a full page load, and forms, patches and handlers still
-   work ([design Limit 1](docs/design.md#limit-navigation-api)).
+   Safari 26.2+); elsewhere each link is a full page load, and forms, patches, handlers and the
+   buttons that open a dialog still work ([design Limit 1](docs/design.md#limit-navigation-api)).
 
 ## Quick start
 
@@ -222,7 +222,7 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  An 18.7 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
+  An 18.9 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
   use: a runtime that loaded navigation and forms later missed a form a script submitted in the
   same turn
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294),

@@ -33,9 +33,10 @@
 //!    it is read; as the answer (`JsonResult<T>`) the 200 response, with `T`'s schema as it is
 //!    written.
 //! 3. Every operation's `default` response is the API's failure: a Problem Details document
-//!    (RFC 9457, `application/problem+json`), or the API's own JSON when it sets
-//!    [`crate::Api::errors`]. An answer that may carry a failure of its own adds it: JSON for a
-//!    `JsonResponse` or a `JsonResult` (its `JsonError::Own`), any content for a `Relay`.
+//!    (RFC 9457, `application/problem+json`; its `fields` name the inputs and parameters
+//!    refused), or the API's own JSON when it sets [`crate::Api::errors`]. An answer that may
+//!    carry a failure of its own adds it: JSON for a `JsonResponse` or a `JsonResult` (its
+//!    `JsonError::Own`), any content for a `Relay`.
 //! 4. A credential is a security scheme ([`Operation::api_key`], [`Operation::bearer`]), which
 //!    an `Option<..>` of the argument makes optional, as it does a body, a parameter or a header.
 //! 5. What the types cannot say is described as what it is and no more: a `JsonResponse` or a
@@ -1129,7 +1130,8 @@ fn place_refs(schema: &mut Value, at: &str) {
 }
 
 /// The schema of a Problem Details document as Corten writes one, with the members a refusal
-/// of a form's input or a well-formed JSON body that does not fit its type adds (`fields`, `form`).
+/// of a form's input, a well-formed JSON body that does not fit its type or a path or query
+/// parameter that does not fit its own adds (`fields`, `form`).
 fn problem() -> Value {
     json!({
         "description": "A failure, as Problem Details (RFC 9457)",
@@ -1719,6 +1721,106 @@ mod tests {
             operation.response_body(status, "Packet", media, json!({}));
             assert_eq!(operation.responses[status.as_str()]["content"], json!({ (media): { "schema": {} } }));
         }
+    }
+
+    /// What an argument that may be left out reads is not required, and a credential named twice is
+    /// one way to call the operation.
+    #[test]
+    fn an_optional_argument_s_header_is_not_required_and_a_credential_is_listed_once() {
+        struct Traced;
+        impl super::Argument for Traced {
+            fn describe(operation: &mut super::Operation<'_>) {
+                operation.header("x-trace", true, "");
+            }
+        }
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "get",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        <Option<Traced> as super::Argument>::describe(&mut operation);
+        operation.security.clear();
+        for _ in 0..2 {
+            operation.require("x-key", json!({ "type": "apiKey", "in": "header", "name": "x-key" }));
+        }
+        assert_eq!((operation.security.len(), operation.security[0].0.len()), (1, 1));
+        assert_eq!(parameters.list, [json!({ "name": "x-trace", "in": "header", "schema": { "type": "string" } })]);
+    }
+
+    /// Each status an operation states above 399 has the default failure's formats too, a 5xx as a
+    /// 4xx: one the status describes the same way is not repeated, and a relay's wildcard, which
+    /// every named type goes before, is left as it is.
+    #[test]
+    fn a_stated_failure_has_the_default_one_s_formats_once() {
+        let problem = json!({ "type": "object" });
+        let content = |media: &str, schema: &Value| json!({ "content": { media: { "schema": schema } } });
+        let json = "application/problem+json";
+        let defaults = json!({ "Own": content(json, &problem), "Relay": content("*/*", &json!({})) });
+        let mut paths = json!({
+            "/own": { "get": { "responses": {
+                "default": { "$ref": "#/components/responses/Own" },
+                "409": content(json, &problem),
+                "503": { "content": {} },
+            } } },
+            "/relay": { "get": { "responses": {
+                "default": { "$ref": "#/components/responses/Relay" },
+                "502": content("*/*", &json!({ "type": "string" })),
+            } } },
+        });
+        super::describe_explicit_failures(paths.as_object_mut().unwrap(), defaults.as_object().unwrap());
+        let responses = |path: &str| paths[path]["get"]["responses"].clone();
+        assert_eq!(responses("/own")["409"], content(json, &problem));
+        assert_eq!(responses("/own")["503"], content(json, &problem));
+        assert_eq!(responses("/relay")["502"], content("*/*", &json!({ "type": "string" })));
+    }
+
+    /// A document checked out with Windows line endings is up to date.
+    #[test]
+    fn a_document_s_line_endings_do_not_make_it_out_of_date() {
+        let dir = crate::tests::Scratch::new("openapi-lines");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("openapi.json");
+        std::fs::write(&path, "{\r\n}\r\n").unwrap();
+        super::sync(&path, "{\n}\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\r\n}\r\n");
+    }
+
+    /// OpenAPI ignores a parameter for each of these headers, however it is written, so none is
+    /// described as one.
+    #[test]
+    fn a_header_openapi_ignores_is_refused_as_a_parameter() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "get",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        for name in ["accept", "Content-Type", "AUTHORIZATION"] {
+            assert!(catch_unwind(AssertUnwindSafe(|| operation.header(name, true, ""))).is_err(), "{name}");
+        }
+        operation.header("x-request-id", false, "");
+        assert_eq!(parameters.list, [json!({ "name": "x-request-id", "in": "header", "schema": { "type": "string" } })]);
+    }
+
+    /// `~` and `/` are the two characters a JSON Pointer's step escapes, `~` first (RFC 6901 3), and
+    /// a path's braces are encoded in a URI's fragment.
+    #[test]
+    fn a_path_is_one_step_of_a_reference() {
+        assert_eq!(super::token("/~ash/{id}"), "~1~0ash~1%7Bid%7D");
+        assert_eq!(super::token("~1"), "~01");
     }
 
     /// A feed is described as server-sent events, which no route in the tested document answers

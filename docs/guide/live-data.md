@@ -485,8 +485,9 @@ To track presence or metrics around the stream, take the status, headers and bod
 `into_http().into_parts()`. Use `corten::http::Body::wrap_feed(body, your_wrapper)`, where
 `your_wrapper` takes the feed body and returns an HTTP body that polls and owns it, then return
 `Relay::new(parts.status, parts.headers, wrapped)`. Reboxing the raw feed with `Body::new` or
-making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior.
-Finite replies and other event streams keep the ordinary rule
+making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior; a
+stream of the app's own that ends only when its client leaves asks for it with
+`Body::ends_with_client()`. Finite replies and unmarked event streams keep the ordinary rule
 ([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
@@ -682,6 +683,21 @@ An app that authenticates with an NKey, a JWT or credentials (including an auth 
 signs the server's nonce), or uses key-value, object store, the service API or WebSockets, adds
 those features (`nkeys`, `kv`, `object-store`, `service`, `websockets`) to that line itself.
 Without `nkeys`, a signing auth callback still compiles but its connection is refused.
+
+<a id="nats-crypto-provider"></a>
+**Choose the cryptography when the build has two.** The line above turns on rustls's `ring`.
+Another crate can turn on its `aws_lc_rs`, as tokio-rustls does by default. rustls then chooses
+neither, and connecting to NATS over TLS panics with "Could not automatically determine the
+process-level CryptoProvider"
+([nats.rs #1705 TLS connect panics when ring and aws-lc-rs are both built and no default provider is installed](https://github.com/nats-io/nats.rs/issues/1705)).
+In such an app, choose first thing in `main` (a test that connects over TLS needs it too, once in
+its process):
+
+```rust,ignore
+async_nats::rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no provider is installed yet");
+```
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
@@ -947,8 +963,10 @@ Corten has two kinds of push of its own, chosen by who keeps what is sent:
 
 A stream in a format someone else defines (server-sent events a partner's client already reads)
 is that protocol, not a page's, and the app writes it: a `Relay` of its own body
-(`Body::from_stream`, `text/event-stream`). Corten adds none of what it gives its own streams,
-so the app does three things itself:
+(`Body::from_stream`, `text/event-stream`). A stream that ends only when its client leaves
+is marked with `Body::ends_with_client()`, so it and any upstream request behind it end when the
+client closes; one that ends by itself is not, or a client could lose its tail. Corten adds none of what it
+gives its own streams, so the app does three things itself:
 
 1. Sends `X-Accel-Buffering: no` in the `Relay`'s headers and writes a comment line (`:`) on a
    quiet stream at least every 15 seconds, or a proxy in front holds the events back or closes

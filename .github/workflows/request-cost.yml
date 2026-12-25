@@ -75,7 +75,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.run == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 42
+    timeout-minutes: 51
     strategy:
       fail-fast: false
       matrix:
@@ -83,7 +83,7 @@ jobs:
     steps:
       # Bound checkout, downloads and collection together, with six minutes to seal and upload.
       - name: When the readings end
-        run: echo "STOP_AT=$(($(date +%s) + 2160))" >> "$GITHUB_ENV"
+        run: echo "STOP_AT=$(($(date +%s) + 2700))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

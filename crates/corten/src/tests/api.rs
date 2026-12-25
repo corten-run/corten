@@ -1824,6 +1824,296 @@ async fn an_api_writes_the_failures_corten_answers_in_its_own_shape() {
     assert_eq!(body, r#"{"mine":1}"#, "a handler's own JSON failure passes through");
 }
 
+/// The state of a stock line, a word in its address.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StockState {
+    New,
+    Used,
+}
+
+impl std::fmt::Display for StockState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StockState::New => "new",
+            StockState::Used => "used",
+        })
+    }
+}
+
+/// A type of the app's own, whose words for a value that does not fit repeat it.
+#[derive(serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct Sku(String);
+
+impl TryFrom<String> for Sku {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        match text.starts_with("SKU-") {
+            true => Ok(Sku(text)),
+            false => Err(format!("{text} is no SKU, expected SKU-{text}")),
+        }
+    }
+}
+
+impl std::fmt::Display for Sku {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A type of the app's own that says what it expects in serde's way, in words that hold serde's.
+pub struct Grade(char);
+
+impl<'de> serde::Deserialize<'de> for Grade {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            "A" | "B" => Ok(Grade(text.as_bytes()[0].into())),
+            _ => Err(serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a grade, expected A or B")),
+        }
+    }
+}
+
+impl std::fmt::Display for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(crate::Route)]
+#[route(query)]
+pub struct StockPaging {
+    pub page: Option<u32>,
+}
+
+/// A set that refuses a value itself, naming no parameter.
+pub struct StockChoice(Option<u32>);
+
+#[derive(crate::Route)]
+#[route(query)]
+pub struct StockChoiceRead {
+    pub choice: Option<u32>,
+}
+
+impl crate::route::FromQuery for StockChoice {
+    type Link<'a> = StockChoiceRead;
+    type Read = StockChoiceRead;
+
+    fn link(&self) -> StockChoiceRead {
+        StockChoiceRead { choice: self.0 }
+    }
+
+    fn from_query(read: StockChoiceRead) -> Result<Self, crate::form::FormError> {
+        match read.choice {
+            Some(9) => Err(serde::de::Error::custom("no such choice")),
+            choice => Ok(StockChoice(choice)),
+        }
+    }
+}
+
+#[crate::routes(api = StockApi)]
+mod stock_api {
+    use super::*;
+
+    #[route("/stock")]
+    pub struct StockApi;
+
+    #[route("/stock/shelves/{shelf}/{name}", get = stock)]
+    pub struct Shelf {
+        pub shelf: u32,
+        pub name: String,
+        pub count: u32,
+        #[serde(rename = "perPage")]
+        pub per_page: Option<u32>,
+        pub state: Vec<StockState>,
+        pub sku: Option<Sku>,
+        pub grade: Option<Grade>,
+        #[route(prefix = "dim.")]
+        pub dims: std::collections::BTreeMap<String, u32>,
+        #[route(query)]
+        pub paging: StockPaging,
+        #[route(query)]
+        pub choice: StockChoice,
+    }
+
+    #[route("/stock/files/{number}.xml", get = stock_file)]
+    pub struct File {
+        pub number: u32,
+    }
+}
+
+async fn stock(crate::Params(at): crate::Params<stock_api::Shelf>) -> String {
+    let words: Vec<_> = at.state.iter().map(ToString::to_string).collect();
+    format!("{} {} {} {:?} {:?} {:?}", at.shelf, at.name, at.count, at.per_page, words, at.sku.map(|sku| sku.0))
+}
+
+async fn stock_file(crate::Params(at): crate::Params<stock_api::File>) -> String {
+    at.number.to_string()
+}
+
+#[crate::routes]
+mod stock_pages {
+    #[route("/shelf/{shelf}", get = stock_page)]
+    pub struct ShelfPage {
+        pub shelf: u32,
+    }
+}
+
+async fn stock_page(req: Req, crate::Params(at): crate::Params<stock_pages::ShelfPage>) -> HtmlResult {
+    req.test_page("Shelf", html! { <p>{at.shelf}</p> })
+}
+
+/// A path or query parameter that does not fit is named in the 400's `fields`, as the address
+/// writes it, with what was expected of it and never the value sent: the first one that does not
+/// fit, as for a body. The words are Corten's and serde's; what an app's type expects is its own.
+#[tokio::test]
+async fn a_parameter_that_does_not_fit_is_named_in_the_problem_s_fields() {
+    let router = App::new(Routes::new()).api(stock_api::api).router();
+    let (status, _, body) =
+        call_with(router.clone(), "GET", "/stock/shelves/7/a?count=1&state=new&sku=SKU-1&grade=A&dim.size=9&page=2", None, None)
+            .await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, r#"7 a 1 None ["new"] Some("SKU-1")"#));
+    for (what, uri, fields) in [
+        ("a path parameter", "/stock/shelves/hush/a?count=1", r#"{"shelf":"invalid value, expected u32"}"#),
+        ("one that is not UTF-8", "/stock/shelves/7/%FF?count=1", r#"{"name":"invalid UTF-8"}"#),
+        ("one followed by text", "/stock/files/hush.xml", r#"{"number":"invalid value, expected u32"}"#),
+        ("a query parameter", "/stock/shelves/7/a?count=hush", r#"{"count":"invalid value, expected u32"}"#),
+        ("a missing one", "/stock/shelves/7/a", r#"{"count":"missing field `count`"}"#),
+        (
+            "one sent twice",
+            "/stock/shelves/7/a?count=1&count=2",
+            r#"{"count":"sent 2 times; a field that takes several values is a Vec"}"#,
+        ),
+        ("a renamed one", "/stock/shelves/7/a?count=1&perPage=hush", r#"{"perPage":"invalid value, expected u32"}"#),
+        ("a set's", "/stock/shelves/7/a?count=1&page=hush", r#"{"page":"invalid value, expected u32"}"#),
+        ("a prefix's", "/stock/shelves/7/a?count=1&dim.size=hush", r#"{"dim.size":"invalid value, expected u32"}"#),
+        ("a word in a list", "/stock/shelves/7/a?count=1&state=hush", r#"{"state":"unknown variant, expected `new` or `used`"}"#),
+        // The app's own words repeat the value, so they stay in `detail`.
+        ("the app's own type", "/stock/shelves/7/a?count=1&sku=hush", r#"{"sku":"invalid value"}"#),
+        ("several, the path's first", "/stock/shelves/hush/a?count=hush&page=hush", r#"{"shelf":"invalid value, expected u32"}"#),
+        ("several, the route's order", "/stock/shelves/7/a?page=hush&count=hush", r#"{"count":"invalid value, expected u32"}"#),
+        // A value that looks like the end of serde's message.
+        (
+            "a value with the words in it",
+            "/stock/shelves/7/a?count=1,%20expected%20hush",
+            r#"{"count":"invalid value, expected u32"}"#,
+        ),
+        // What the app's type expects may hold them too.
+        (
+            "words with the words in them",
+            "/stock/shelves/7/a?count=1&grade=x,%20expected%20hush",
+            r#"{"grade":"invalid value, expected a grade, expected A or B"}"#,
+        ),
+    ] {
+        let (status, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{what}");
+        assert!(body.starts_with(r#"{"title":"Bad Request","status":400,"detail":""#), "{what}: {body}");
+        assert!(body.ends_with(&format!(r#","fields":{fields}}}"#)), "{what}: {body}");
+    }
+    // A set that refuses names no parameter, so there is none to give.
+    let (status, _, body) = call_with(router, "GET", "/stock/shelves/7/a?count=1&choice=9", None, None).await;
+    assert_eq!(
+        (status, &body[..]),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"title":"Bad Request","status":400,"detail":"Failed to deserialize query string: no such choice"}"#
+        )
+    );
+}
+
+/// Only Corten's own JSON failure has the `fields`: a page route's too, for a request for data.
+#[tokio::test]
+async fn a_page_s_parameter_is_named_to_a_request_for_data_alone() {
+    let router = App::new(stock_pages::router()).error_page(test_error_page, ()).dev(false).router();
+    let get = |mode, accept| call_with(router.clone(), "GET", "/shelf/hush", mode, accept);
+    let (status, headers, body) = get(None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert_eq!(
+        body,
+        r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `hush` to a `u32`","fields":{"shelf":"invalid value, expected u32"}}"#
+    );
+    let (status, _, body) = get(None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("<html") && !body.contains("expected u32"), "{body}");
+    let (status, _, body) = get(None, None).await;
+    assert_eq!((status, &body[..]), (StatusCode::BAD_REQUEST, "Invalid URL: Cannot parse `hush` to a `u32`"));
+}
+
+/// Answers in the place of the response it is given.
+struct Instead(fn(StatusCode, Body) -> (StatusCode, Body));
+
+impl crate::Middleware for Instead {
+    async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+        let (mut parts, body) = next.run(req).await.into_parts();
+        let (status, body) = self.0(parts.status, body);
+        parts.status = status;
+        crate::response::Response::from_parts(parts, body)
+    }
+}
+
+/// The `fields` are the refusal's: an answer a middleware writes over it, by its text or its status,
+/// has none, and a refusal a middleware passes on keeps them.
+#[tokio::test]
+async fn an_answer_written_over_a_refusal_names_no_field_of_it() {
+    let parameter = |instead| async move {
+        let router = App::new(Routes::new()).api(stock_api::api).middleware(Instead(instead)).router();
+        let (_, _, body) = call_with(router, "GET", "/stock/files/hush.xml", None, None).await;
+        body
+    };
+    let kept = parameter(|status, body| (status, body)).await;
+    assert!(kept.ends_with(r#","fields":{"number":"invalid value, expected u32"}}"#), "{kept}");
+    let gone = r#"{"title":"Not Found","status":404,"detail":"No such page."}"#;
+    assert_eq!(parameter(|_, _| (StatusCode::NOT_FOUND, Body::from("No such page."))).await, gone);
+    let text = r#"{"title":"Bad Request","status":400,"detail":"No such page."}"#;
+    assert_eq!(parameter(|status, _| (status, Body::from("No such page."))).await, text);
+    let status = parameter(|_, body| (StatusCode::NOT_FOUND, body)).await;
+    assert!(status.starts_with(r#"{"title":"Not Found","status":404,"detail":"Invalid URL: "#), "{status}");
+    assert!(!status.contains("fields"), "{status}");
+}
+
+#[cfg(feature = "json")]
+#[derive(crate::FromJson)]
+pub struct StockLine {
+    qty: u32,
+}
+
+#[cfg(feature = "json")]
+#[crate::routes(api = StockInApi)]
+mod stock_in_api {
+    #[route("/stock-in")]
+    pub struct StockInApi;
+
+    #[route("/stock-in/lines", post = stock_in)]
+    pub struct Lines;
+}
+
+#[cfg(feature = "json")]
+async fn stock_in(crate::Json(line): crate::Json<StockLine>) -> String {
+    line.qty.to_string()
+}
+
+/// So are those of a JSON body.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_answer_written_over_a_refused_body_names_no_field_of_it() {
+    let sent = |instead| async move {
+        let router = App::new(Routes::new()).api(stock_in_api::api).middleware(Instead(instead)).router();
+        let req = Request::post("/stock-in/lines").header("content-type", "application/json");
+        let res = router.oneshot(req.body(Body::from(r#"{"qty":"x"}"#)).unwrap()).await.unwrap();
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+    let kept = sent(|status, body| (status, body)).await;
+    assert!(
+        kept.starts_with(r#"{"title":"Unprocessable Entity","status":422,"#) && kept.contains(r#","fields":{"qty":""#),
+        "{kept}"
+    );
+    let gone = r#"{"title":"Not Found","status":404,"detail":"No such order."}"#;
+    assert_eq!(sent(|_, _| (StatusCode::NOT_FOUND, Body::from("No such order."))).await, gone);
+}
 #[tokio::test]
 async fn an_allowed_origin_may_call_the_api_from_the_browser_but_not_post_the_pages() {
     let router = api_app(|api| api.allow_origin("https://partner.example/"));

@@ -510,17 +510,24 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// request itself went through:
 ///
 /// - A rate limit of each client's requests, whatever their route (the app's, or an area's around
-///   both the endpoint and the route), may skip counting a marked request, so a tool call spends
-///   what its MCP request spent and no more. A limit of a route's or a method's requests never
-///   counted the MCP request, which went to the endpoint's path as a `POST`: it must count and
-///   limit the call, or an agent gets past it without end.
+///   both the endpoint and the route), may skip counting a marked request only where it counted
+///   that MCP request against the same client (a limit by caller may find another there, or none),
+///   so a tool call spends what its MCP request spent and no more. A limit of a route's or a
+///   method's requests never counted the MCP request, which went to the endpoint's path as a
+///   `POST`: it must count and limit the call, or an agent gets past it without end.
 /// - A concurrency limit should not take a second place for a marked request where the MCP
-///   request holds one of the same places: it holds it while its call is answered, and with no
-///   place left the call would wait for one until the request's deadline ends it. A limit of one
-///   route's places, which the MCP request holds none of, takes one for the call.
+///   request holds one of the same places until it is answered, as in the sample below (a permit
+///   kept in the request's extensions is released before the call): with no place left the call
+///   would wait for one until the request's deadline ends it. A limit of one route's places, which
+///   the MCP request holds none of, takes one for the call.
 /// - An authorization check must not take the mark as authorization. It says what the request
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
+/// - A count of each client's requests kept in a caller's lookup ([`Identify`](crate::Identify))
+///   must count the call. Often nothing else looks that caller up for the MCP request (an endpoint
+///   whose tools take no caller, or a caller found another way), so a lookup that skipped a marked
+///   request would let an agent past the limit without end. Where the endpoint or a middleware does
+///   look it up, one client request counts twice: allow for it in the limit.
 ///
 /// A middleware that only adds headers to its answer (caching headers, a request id) may pass a
 /// marked request on at once: a tool's result takes nothing of them. Of its route's answer a call
@@ -545,7 +552,7 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// impl Middleware for Limits {
 ///     async fn call(&self, req: Request, next: impl Next) -> Response {
 ///         if req.extensions().get::<ToolCall>().is_some() {
-///             // Counted, and holding its place, as the MCP request that asked for it.
+///             // Given to the app, so the MCP request was counted here and holds its place.
 ///             return next.run(req).await;
 ///         }
 ///         self.counted.fetch_add(1, Ordering::Relaxed);
@@ -3805,6 +3812,43 @@ mod tests {
         assert_eq!(order["result"]["structuredContent"]["value"], format!("a {key}"), "{order}");
     }
 
+    async fn derived_page(crate::Params(at): crate::Params<numbered_api::Numbered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?}", at.shelf, at.limit) }))
+    }
+
+    /// A route tool whose parameters are not text.
+    #[crate::routes(api = NumberedApi)]
+    mod numbered_api {
+        #[route("/numbered")]
+        pub struct NumberedApi;
+
+        /// Reads a shelf.
+        #[route("/numbered/{shelf}", get = derived_page, tool = "numbered.get", tool_output = DerivedValue)]
+        pub struct Numbered {
+            pub shelf: u32,
+            pub limit: Option<u8>,
+        }
+    }
+
+    /// A route tool's failure is one text, the `detail` of its route's 400: the `fields` a client of
+    /// the route gets beside it say the same, and a tool's failure has no place for them.
+    #[tokio::test]
+    async fn a_route_tool_s_wrong_argument_is_the_detail_of_its_route_s_failure() {
+        let tools = Tools::<()>::new("numbered", "1.0").from_route::<numbered_api::Numbered>();
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)));
+        let router = app.api(numbered_api::api).router();
+        let fits = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 5 })), &[]).await;
+        assert_eq!(fits["result"]["structuredContent"]["value"], "7 Some(5)", "{fits}");
+        let wrong = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 300 })), &[]).await;
+        assert_eq!(wrong["result"]["isError"], true, "{wrong}");
+        assert_eq!(
+            wrong["result"]["content"][0]["text"],
+            "invalid arguments: Failed to deserialize query string: limit: invalid value: string \"300\", expected u8",
+            "{wrong}"
+        );
+        assert!(!wrong.to_string().contains("fields"), "{wrong}");
+    }
+
     /// The endpoint's route in an API inside the routes' area, for
     /// [`every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`].
     #[derive(crate::Route)]
@@ -4476,6 +4520,88 @@ mod tests {
         }
     }
 
+    /// A route's 403 is the endpoint's where its `Bearer` challenge says a scope is missing: naming the
+    /// endpoint's metadata, and the scope only when the route's can be sent. Another scheme's
+    /// challenge that says so is the tool's failure.
+    #[tokio::test]
+    async fn a_route_s_403_is_the_endpoint_s_for_a_bearer_scope_alone() {
+        /// Refuses each request of the area with the challenge its `x-challenge` says.
+        struct Refuses;
+        impl crate::Middleware for Refuses {
+            async fn call(&self, req: Request<Body>, _: impl crate::Next) -> crate::response::Response {
+                let mut res = crate::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+                res.headers_mut().insert(header::WWW_AUTHENTICATE, req.headers()["x-challenge"].clone());
+                res
+            }
+        }
+        let tools = Tools::<()>::new("derived", "1.0")
+            .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
+            .from_route::<derived_routes::DerivedItem>();
+        let router = crate::App::new(crate::Routes::new())
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()))
+            .area(|area| derived_routes::area(area, DerivedState("kept")).middleware(Refuses))
+            .router();
+        let unnamed = r#"Bearer error="insufficient_scope", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp""#;
+        for (sent, answered) in [
+            (r#"Bearer error="insufficient_scope""#, Some(unnamed)),
+            (r#"Bearer error="insufficient_scope", scope="items:read  items:write""#, Some(unnamed)),
+            (r#"Basic error="insufficient_scope", scope="items:write""#, None),
+        ] {
+            let req = Request::post("/mcp").header("content-type", "application/json").header("x-challenge", sent);
+            let body = call("derived.get", json!({ "id": "1" })).to_string();
+            let (status, headers, body) = send(&router, req.body(Body::from(body)).unwrap()).await;
+            let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap());
+            let expected = if answered.is_some() { StatusCode::FORBIDDEN } else { StatusCode::OK };
+            assert_eq!((status, challenge), (expected, answered), "{sent}: {body}");
+        }
+    }
+
+    /// An argument sent as `null` is one left out, and a value the router reads only with the text
+    /// after it in its segment (`{name}.xml`) may be a `.`, which alone a client resolves away.
+    #[tokio::test]
+    async fn a_null_argument_is_left_out_and_a_dot_before_text_is_a_value() {
+        let (router, _, area_seen) = derived_app(true);
+        for (name, arguments, value) in [
+            ("derived.get", json!({ "id": "1", "rev": null, "section": null }), "ada kept 1 "),
+            ("derived.feed", json!({ "name": "." }), "."),
+        ] {
+            let res = derived_rpc(&router, call(name, arguments), &[("authorization", "Bearer ada")]).await;
+            assert_eq!(res["result"]["structuredContent"]["value"], value, "{name}: {res}");
+        }
+        assert_eq!(*area_seen.lock().unwrap(), ["/derived/items/1", "/derived/feeds/..xml"]);
+    }
+
+    /// Arguments that are there are an object: a list, a text or `null` is refused.
+    #[tokio::test]
+    async fn a_call_s_arguments_are_an_object() {
+        for arguments in [json!([]), json!("x"), json!(null)] {
+            let (status, res) = rpc(call("ping", arguments.clone()), true).await;
+            let said = (status, &res["error"]["code"], &res["error"]["message"]);
+            assert_eq!(said, (StatusCode::OK, &json!(-32602), &json!("arguments must be an object")), "{arguments}");
+        }
+    }
+
+    /// An answer's type is JSON in any case and with any parameters, and only by its whole name.
+    #[test]
+    fn a_media_type_is_read_by_its_name_alone() {
+        for (sent, json) in [
+            ("application/json", true),
+            ("Application/JSON ; charset=utf-8", true),
+            ("application/json-seq", false),
+            ("text/plain; a=application/json", false),
+        ] {
+            let headers = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(sent))]);
+            assert_eq!(is_media(&headers, crate::api::JSON), json, "{sent}");
+        }
+    }
+
+    /// An output that says it is well formed, so is not parsed, is still looked at at both ends.
+    #[test]
+    fn an_output_that_is_not_parsed_starts_and_ends_as_an_object() {
+        assert_eq!(not_one_object(" {\"a\":1}\n", false), None);
+        assert!(not_one_object("{\"a\":1} x", false).is_some());
+    }
+
     /// A route's 401 that sends several challenges is the endpoint's 401 with its `Bearer` one,
     /// the scheme an MCP client's token has, naming the bearer token sent invalid, on an endpoint
     /// that found no caller. On one whose own `Identify` found a caller for a request that sent a
@@ -4901,8 +5027,8 @@ mod tests {
 
     /// A route tool's call forwards the MCP request's headers but those that frame, code or
     /// describe that request's own body (a digest, language or range of the JSON-RPC message
-    /// would be wrong of the route's body), negotiate or condition its answer, or are MCP's or
-    /// Corten's runtime's own.
+    /// would be wrong of the route's body), negotiate or condition its answer, resume a stream,
+    /// manage its connection, or are MCP's or Corten's runtime's own.
     #[test]
     fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
         let mut req = Request::post("/mcp").body(Body::empty()).unwrap();
@@ -4922,8 +5048,24 @@ mod tests {
             ("content-type", "application/json"),
             ("content-length", "2"),
             ("if-none-match", "\"1\""),
+            ("if-match", "\"1\""),
+            ("if-modified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-unmodified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-range", "\"1\""),
+            ("expect", "100-continue"),
+            ("prefer", "respond-async"),
+            ("last-event-id", "4"),
+            ("connection", "keep-alive"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
             ("mcp-session-id", "s"),
+            ("mcp-protocol-version", "2025-06-18"),
             ("corten-mode", "data"),
+            ("corten-target", "main"),
         ] {
             req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
@@ -6499,6 +6641,52 @@ mod tests {
         assert!(!resource_path("/mcp/") && !resource_path("/mcp/{id}") && !resource_path("mcp"));
     }
 
+    /// Every loopback host takes plain http, as a browser takes one for a secure context, and each
+    /// number of an address before its last is one byte.
+    #[test]
+    fn every_loopback_host_takes_plain_http_and_an_address_s_numbers_are_bytes() {
+        for (given, origin) in [
+            ("http://[::1]:3000", Some("http://[::1]:3000")),
+            ("http://localhost:80", Some("http://localhost")),
+            ("http://shop.localhost:3000", Some("http://shop.localhost:3000")),
+            ("http://notlocalhost", None),
+            ("https://255.255.255.255", Some("https://255.255.255.255")),
+            ("https://256.0.0.1", None),
+            ("https://1.256.1", None),
+        ] {
+            assert_eq!(web_origin(given).as_deref(), origin, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_scope_is_printable_ascii_without_a_space_a_quote_or_a_backslash() {
+        for scope in ["read", "orders:write", "https://cards.example/scope", "!#[]~"] {
+            assert!(scope_token(scope), "{scope}");
+        }
+        for scope in ["", "a b", "a\"b", "a\\b", "a\tb", "caf\u{e9}"] {
+            assert!(!scope_token(scope), "{scope:?}");
+        }
+    }
+
+    /// An issuer may have a path (RFC 8414 2), and no query or fragment.
+    #[test]
+    #[should_panic(expected = "an authorization server is its issuer URL")]
+    fn an_issuer_with_a_query_is_refused_at_startup() {
+        let _ = Authorization::new::<Mcp>("https://cards.example", "https://auth.example/tenant?x=1");
+    }
+
+    /// The metadata of an endpoint at `/` is at the well-known path alone (RFC 9728 3.1: the
+    /// resource's lone `/` is left out).
+    #[test]
+    fn an_endpoint_at_the_root_has_its_metadata_at_the_bare_well_known_path() {
+        let authorization = Authorization::new::<Root>("https://cards.example", "https://auth.example/tenant");
+        assert_eq!(authorization.resource(), "https://cards.example/");
+        assert_eq!(authorization.servers, ["https://auth.example/tenant"]);
+        let challenge = OnceLock::new();
+        assert_eq!(authorization.serve("/", &challenge).0, "/.well-known/oauth-protected-resource");
+        assert_eq!(challenge.get().unwrap().metadata, "https://cards.example/.well-known/oauth-protected-resource");
+    }
+
     #[test]
     #[should_panic(expected = "an authorization server is its issuer URL")]
     fn an_issuer_on_plain_http_is_refused_at_startup() {
@@ -7076,5 +7264,184 @@ mod tests {
     #[should_panic(expected = "a view's Ui::base takes an origin")]
     fn a_base_off_https_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).base("http://cards.example");
+    }
+
+    std::thread_local! {
+        /// On this test's thread: the lookups of a [`Metered`] or a [`MeteredMate`], and those of
+        /// them for a request that is no route tool's call.
+        static METERED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        /// What [`ReadsMate`] found for each request: whether it was a route tool's call, and
+        /// whether the caller was found.
+        static MATE_READS: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Notes a lookup, and whether a lookup that skipped a route tool's call would have counted it.
+    fn metered(parts: &http::request::Parts) {
+        let (all, unmarked) = METERED.get();
+        let call = parts.extensions.get::<ToolCall>().is_some();
+        METERED.set((all + 1, unmarked + usize::from(!call)));
+    }
+
+    /// An [`Agent`] whose lookup notes each time it runs.
+    #[derive(Clone, Hash)]
+    struct Metered(Agent);
+
+    impl<S: Sync> crate::Identify<S> for Metered {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            metered(parts);
+            <Agent as crate::Identify<S>>::identify(parts, state).await.map(Metered)
+        }
+    }
+
+    /// A caller whose lookup finds a [`Metered`].
+    #[derive(Clone, Hash)]
+    struct MeteredOwner(String);
+
+    impl<S: Sync> crate::Identify<S> for MeteredOwner {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Caller(Metered(agent)) = crate::Caller::<Metered>::find(parts, state).await?;
+            Ok(MeteredOwner(agent.0))
+        }
+    }
+
+    /// A caller found by its route's address, whose lookup notes each time it finds the address.
+    #[derive(Clone, Hash)]
+    struct MeteredMate(String);
+
+    impl<S: Sync> crate::Identify<S> for MeteredMate {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Params(at) = crate::Params::<metered_routes::MeteredTeam>::of(parts)?;
+            metered(parts);
+            let agent = <Agent as crate::Identify<S>>::identify(parts, state).await?;
+            Ok(MeteredMate(format!("{} of {}", agent.0, at.team)))
+        }
+    }
+
+    async fn metered_get(crate::Caller(Metered(agent)): crate::Caller<Metered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: agent.0 }))
+    }
+
+    async fn metered_team(
+        crate::Caller(MeteredMate(mate)): crate::Caller<MeteredMate>,
+        _: crate::Params<metered_routes::MeteredTeam>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: mate }))
+    }
+
+    #[crate::routes]
+    mod metered_routes {
+        /// Says who asks.
+        #[route("/metered", get = metered_get, tool = "metered.get", tool_output = DerivedValue)]
+        pub struct MeteredGet;
+
+        /// Says who asks, of which team.
+        #[route("/metered/{team}", get = metered_team, tool = "metered.team", tool_output = DerivedValue)]
+        pub struct MeteredTeam {
+            pub team: String,
+        }
+    }
+
+    /// Reads a [`Metered`] for every request, as a middleware that needs the caller does.
+    struct ReadsMetered;
+
+    impl crate::Middleware for ReadsMetered {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let (parts, body) = req.into_parts();
+            let _ = crate::Caller::<Metered>::find(&parts, &()).await;
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    /// Reads a [`MeteredMate`] for every request, and notes what it found.
+    struct ReadsMate;
+
+    impl crate::Middleware for ReadsMate {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let (parts, body) = req.into_parts();
+            let found = crate::Caller::<MeteredMate>::find(&parts, &()).await.is_ok();
+            MATE_READS.with_borrow_mut(|mates| mates.push((parts.extensions.get::<ToolCall>().is_some(), found)));
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    /// A count of each client's requests kept in a caller's lookup must count a route tool's call.
+    /// For an endpoint whose tools take no caller the call is the only time the lookup runs, and a
+    /// caller found by its route's address is found for the call alone, whatever reads it around
+    /// the endpoint: a lookup that skipped the marked request would count nothing. Where the
+    /// endpoint's caller runs the lookup (the same caller, or one that finds it), or a middleware
+    /// reads it, the call is its second run.
+    #[tokio::test]
+    async fn a_count_kept_in_a_lookup_must_count_a_route_tool_s_call() {
+        fn endpoint(kind: usize) -> crate::Methods<()> {
+            let tools = || {
+                Tools::<()>::new("metered", "1.0")
+                    .from_route::<metered_routes::MeteredGet>()
+                    .from_route::<metered_routes::MeteredTeam>()
+            };
+            match kind {
+                0 | 3 => tools().route(),
+                1 => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(Metered(agent)): crate::Caller<Metered>, _: Nothing| async move {
+                            Ok(DerivedValue { value: agent.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+                _ => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(owner): crate::Caller<MeteredOwner>, _: Nothing| async move {
+                            Ok(DerivedValue { value: owner.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+            }
+        }
+        let app = |kind: usize| crate::App::new(metered_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(endpoint(kind)));
+        let ada = [("authorization", "Bearer ada")];
+        let taken = || METERED.replace((0, 0));
+        // Each endpoint, with how often the lookup runs for a route tool's call and how often of
+        // those for a request that is no call.
+        let endpoints = [
+            ("tools for anyone", (1, 0)),
+            ("tools for the route's caller", (2, 1)),
+            ("tools for a caller that finds the route's", (2, 1)),
+            ("tools for anyone, in a middleware that reads the route's caller", (2, 1)),
+        ];
+        for (kind, (what, call_lookups)) in endpoints.into_iter().enumerate() {
+            let router = if kind == 3 { app(kind).middleware(ReadsMetered).router() } else { app(kind).router() };
+            taken();
+            let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
+            assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+            assert_eq!(taken(), call_lookups, "{what}: a route tool's call");
+            if kind == 1 || kind == 2 {
+                let got = derived_rpc(&router, call("who", json!({})), &ada).await;
+                assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+                assert_eq!(taken(), (1, 1), "{what}: a closure tool's call");
+            }
+            let plain = Request::get("/metered").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+            let (status, _, body) = send(&router, plain).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada"}"#), "{what}");
+            assert_eq!(taken(), (1, 1), "{what}: the route's own request");
+        }
+
+        // A caller found by its route's address has no address at the endpoint's: a middleware
+        // around both does not find it for the MCP request, and finds it for the call.
+        let router = app(0).middleware(ReadsMate).router();
+        taken();
+        MATE_READS.take();
+        let got = derived_rpc(&router, call("metered.team", json!({ "team": "red" })), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada of red", "{got}");
+        assert_eq!(MATE_READS.take(), [(false, false), (true, true)], "not found for the MCP request, found for the call");
+        assert_eq!(taken(), (1, 0), "the lookup reaches its count for the call alone");
+        let plain = Request::get("/metered/red").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+        let (status, _, body) = send(&router, plain).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada of red"}"#));
+        assert_eq!((MATE_READS.take(), taken()), (vec![(false, true)], (1, 1)), "the route's own request");
     }
 }

@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux, for a server with 16 or more CPUs whose handlers never block a thread ([one event loop per core](#one-event-loop-per-core)); a runtime of your own, for 24 or more CPUs without it ([many CPUs without per_core](#many-cpus-without-per_core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -58,7 +58,9 @@ answered `501 Not Implemented` unless the app registers a [CONNECT handler](#con
 A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
 All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
-second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
+second, so a connection closes within a tenth of the timeout of it (at most a second either way),
+and up to 50 ms after that if part of a head, or a next request, has arrived and the client keeps
+its side open. It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
 comes after: a write that finds the connection's send buffer full may wait that long for room,
 or the connection closes, so a client that sends requests and stops reading cannot hold its
@@ -487,10 +489,14 @@ limits and [host checks](#host-names) apply. The details are:
    behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
    is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
    returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
-   server has flushed its output.
-   It need not wait for the next event or keep-alive. A client that still wants events must
-   leave its sending side open. Other responses, including live fragments, ordinary relayed
-   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   server has flushed its output. A body an app marks with
+   [`Body::ends_with_client`](https://docs.rs/corten-run/latest/corten/http/struct.Body.html#method.ends_with_client)
+   follows the same rule; mark an open stream, relayed or the app's own, that ends only when its
+   client leaves. It need not wait for the next event or keep-alive. A client that still
+   wants events must leave its sending side open. Other responses, including live fragments,
+   ordinary relayed event streams and a feed's finite resync reply, keep the ordinary half-close
+   rule unless their body is marked. The mark does not change an answer with a declared
+   length, compressed or not.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
@@ -764,6 +770,144 @@ is still read, for the `400` above. The check reads one header and compares it w
 list; what it does not find there as written (a subdomain's own part, another host's name, any
 name when the app answers to any) is also checked, and is taken only when every byte of it
 passes; a name with a byte that does not is refused.
+
+### A site for each customer's name
+
+The app reads the name a request asks for twice: a middleware refuses a name that is no customer's,
+which `any_host` leaves to the app, and an extractor gives a handler the customer whose name it is.
+Both read it with one function, by the rule above: the target's own host first, then `Host`:
+
+```rust
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use corten::{
+    answer::Anonymous,
+    extract::FromRequestParts,
+    http::{header::HOST, request::Parts, uri::Authority, HeaderMap, IntoResponse, Request, Response, StatusCode, Uri},
+    prelude::*,
+    security::Policy,
+    Error,
+};
+
+#[derive(Clone)]
+struct Customer { title: String }
+
+/// Each customer by the name of their site, in lowercase. A real app fills it from its store.
+#[derive(Clone)]
+struct Sites(Arc<HashMap<String, Customer>>);
+
+/// The name a request asks for, in lowercase, without a port or a last dot; `None` when it names
+/// none. A `Host` this cannot read is an empty name, which no customer has, and not `None`.
+fn asked(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    let at = match uri.authority() {
+        Some(target) => Some(target.clone()),
+        None => headers.get(HOST)?.to_str().ok().and_then(|host| host.parse::<Authority>().ok()),
+    };
+    let name = at.map_or_else(String::new, |at| at.host().to_ascii_lowercase());
+    Some(name.strip_suffix('.').unwrap_or(&name).to_owned())
+}
+
+/// Refuses a name that is no customer's. Like Corten's own check, it lets through `localhost` and
+/// the names under it, an IP address (a health check's) and a request that names no host.
+struct KnownNames(Sites);
+
+impl Middleware for KnownNames {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let known = asked(req.uri(), req.headers()).is_none_or(|name| {
+            let local = name == "localhost" || name.ends_with(".localhost");
+            local || name.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() || self.0.0.contains_key(&name)
+        });
+        if !known {
+            return Error::status(StatusCode::MISDIRECTED_REQUEST).into_response();
+        }
+        next.run(req).await
+    }
+}
+
+/// The customer whose name the request asks for; a 404 where it is no customer's.
+struct Site(Customer);
+
+impl FromRequestParts<Sites> for Site {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, sites: &Sites) -> Result<Self, Error> {
+        let name = asked(&parts.uri, &parts.headers).ok_or_else(Error::not_found)?;
+        sites.0.get(&name).cloned().map(Site).ok_or_else(Error::not_found)
+    }
+}
+
+// It reads which site is asked for and nothing of who asks, so a `Public` handler may take it.
+impl Anonymous for Site {}
+
+#[corten::routes(state = Sites)]
+mod url {
+    #[route("/", get = home)]
+    pub struct Home;
+}
+
+async fn home(Site(customer): Site) -> Public<String> {
+    Public::new(Duration::from_secs(60), format!("{} status", customer.title))
+}
+
+fn app(sites: Sites) -> App<impl Middleware> {
+    App::new(url::router(sites.clone())).policy(Policy::new().any_host()).middleware(KnownNames(sites))
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     let sites = ["status.acme.example", "status.globex.example"].map(|name| {
+#         (name.to_string(), Customer { title: name.split('.').nth(1).unwrap().to_string() })
+#     });
+#     let app = app(Sites(Arc::new(HashMap::from(sites)))).test();
+#     let get = |path: &str, name: &str| {
+#         let ask = app.get(&corten::Local::parse(path).unwrap());
+#         if name.is_empty() { ask } else { ask.header(HOST, name) }
+#     };
+#     for (name, text) in [
+#         ("status.acme.example", "acme status"),
+#         ("status.globex.example", "globex status"),
+#         ("Status.Globex.Example.:8443", "globex status"),
+#     ] {
+#         let page = get("/", name).await;
+#         assert_eq!((page.status(), page.text()), (StatusCode::OK, text), "{name}");
+#         assert!(page.headers()["cache-control"].to_str().unwrap().starts_with("public"), "{name}");
+#     }
+#     // No customer's name, at any address, one Corten's check takes and this cannot read included.
+#     for name in ["evil.example", "status.acme.example.evil.example", "status.acme.example,evil.example", "acme%2eexample"] {
+#         for path in ["/", "/nope", "/health/live"] {
+#             assert_eq!(get(path, name).await.status(), StatusCode::MISDIRECTED_REQUEST, "{path} at {name}");
+#         }
+#     }
+#     for name in ["", "localhost:3000", "acme.localhost:3000", "10.0.0.7:3000", "[::1]:3000"] {
+#         assert_eq!(get("/health/live", name).await.status(), StatusCode::OK, "{name}");
+#         assert_eq!(get("/", name).await.status(), StatusCode::NOT_FOUND, "{name}");
+#     }
+# }
+```
+
+1. The check is a middleware and not left to the handlers, so a route added later has it too. What
+   goes through no middleware is answered at every name: a route that says `unstaged`
+   ([below](#a-route-outside-the-stages)), so use that word only for an answer any site may read,
+   an API's answer to a preflight, the `403` for a write another site sent, and what a layer around
+   the app (`App::layer`) answers itself. In an app that serves [tunnels](#connect-tunnels) the
+   check has to let `CONNECT` through, whose target is where the tunnel goes and not a name of the
+   app's.
+2. The name says which customer's page is asked for, never who asks: any client can send any name.
+   What is private to a customer takes a `Caller` too, found to belong to that customer.
+   `Policy::allow_origin` holds for the whole app, so an origin it lists may write to every
+   customer's site. Where customers' sites share a parent domain, name session cookies `__Host-..`,
+   or one site can set another's.
+3. The name is the one that reaches the app. Behind a proxy that puts one name of its own in
+   `Host`, every customer's request asks for that one, so have the proxy pass on the name it was
+   asked for ([deploy](deploy.md#what-the-proxy-must-do)). Corten does not read
+   `X-Forwarded-Host`, which any client can write: read it only in an app that no client reaches
+   but through a proxy that replaces it.
+4. A shared cache in front must have in its key the same name the app reads (what it is sent as
+   `Host`, or the header of item 3), or it gives one customer's page to another's visitors. nginx's
+   default key does not: it has the upstream's name. Where nginx sends `Host $http_host`, a location
+   that caches pages takes `proxy_cache_key $scheme://$http_host$request_uri`; `$host` there can be
+   another name than the one sent, in a request whose target names a host too.
+5. An error page's request has no `Host`, so an error page that takes `Site` fails, and the visitor
+   gets plain text. Give it the customer from the middleware, with `signal.provide`
+   ([Error pages](#error-pages)); it is `None` where the name was refused, or the write was.
 
 ## The client's address
 
@@ -1578,7 +1722,8 @@ and closes without dispatching. Shutdown grace covers calls and writes already i
 further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
 admission into `503`s at idle expiry or shutdown.
 
-A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock,
+and so does any orderly close once it begins to shut the write side.
 On an admission `503`, the server also drops the service clone before flushing or draining.
 Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
 unread input.
@@ -1606,12 +1751,24 @@ sends an empty `500` and closes instead. Protocol handoff is available only when
 
 ## One event loop per core
 
-On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
-wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
-Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
-per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. With fewer than 32
-workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
+On Linux, `corten::serve(App::new(url::router()).per_core()).await` gives each available CPU a
+single-threaded Tokio runtime with its own timers and I/O driver, called a worker below. Without
+it, `serve` uses the runtime you called it on. Off Linux the setting does nothing.
+
+Try it on a server with 16 or more CPUs whose handlers never block a thread, when it answers many
+short requests, opens many connections that each send few, or has many requests waiting on timers
+or I/O at once. One runtime shared by that many CPUs spends more CPU on each request, and on 24 it
+left some CPUs idle. In a loopback test of small answers over 512 open connections, `per_core()`
+served 9 to 15% more requests a second than the default on 2 to 8 CPUs, 30% more on 16 and 75%
+more on 24. Handlers that each waited 10 ms gained nothing up to 16 CPUs, 15% on 24 and 65% on 32.
+With a new connection every ten requests it served 12 to 63% more, but on 4 and 8 CPUs its p99 was
+almost twice the default's. On few CPUs keep the default unless your own measurement says
+otherwise: the gain is small, and one handler that blocks stops a larger share of the server
+([design Choice 79](../design.md#choice-per-core) has the runs).
+
+Budget about four runtime file descriptors per worker, plus one per worker per listening address
+for TCP. If a worker runtime or thread cannot start, Corten logs a warning and serves on the
+calling runtime. With fewer than 32 workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
 them. With 32 or more, each accepts from a socket of its own on each address
 ([below](#a-listening-socket-for-each-worker)). With a Unix
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
@@ -1622,8 +1779,7 @@ consecutive accepts without waiting (64 from a socket of its own), giving connec
 on the worker a chance to run.
 Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
 for the client does not pause accepts. The OS schedules the threads; the option
-does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
-runtime you called it on.
+does not pin them to CPUs.
 
 It is still one app. The workers share its handlers, state, stages, cached answers, connection
 limit, timeouts and shutdown. Each worker has its own copy of the route table: each route's
@@ -1746,6 +1902,28 @@ It is still the one for what `corten::time` does not have: pausing and advancing
 tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
 `DelayQueue` in `tokio-util`).
+
+### Many CPUs without per_core
+
+If you have 24 or more CPUs and cannot use `per_core()`, because a handler blocks its thread or a
+dependency calls `block_in_place`, build the shared runtime yourself and have it look for new I/O
+more often. This `main` replaces the one with `#[tokio::main]`:
+
+```rust,ignore
+fn main() -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().event_interval(7).build()?;
+    runtime.block_on(corten::serve(App::new(url::router())))
+}
+```
+
+A busy Tokio worker looks for new I/O once every 61 tasks it runs. With a few hundred open
+connections over many CPUs that is late: other workers sleep while requests wait. In the loopback
+test of small answers over 512 connections, `event_interval(7)` served 41% more requests a second
+on 24 CPUs and 28% more on 32. Below 24 CPUs keep Tokio's own interval unless your measurement says
+otherwise, because the shorter one can make answers later: on 16 it served 9% more with a p99 16%
+longer, and on 8 with 4,096 connections it served no more and the p99 tripled. Handlers that wait on
+timers gained nothing on 24. Measure it with your own traffic
+([design Choice 79](../design.md#choice-per-core) has the runs).
 
 ### A listening socket for each worker
 
@@ -2720,6 +2898,9 @@ async fn home(req: Req) -> Public<HtmlResult> {
     Public::new(Duration::from_secs(60), page).stale_while_revalidate(Duration::from_secs(600))
 }
 ```
+
+The app itself may give that page until it is 11 minutes old, its 60 seconds and the 600 more, while
+the handler makes it again ([Past its lifetime](#past-its-lifetime)).
 
 Its handler may only take inputs that cannot tell who is asking (`Params`, `Form`,
 `State`, `Req`, `Signal`, `Json`, ..., marked `Anonymous`), so a `Caller`, a `HeaderMap` or a
@@ -3767,8 +3948,12 @@ Under the prefix:
    `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
    written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
    left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
-   unreadable. Its `FromJsonSchema` answers `T`'s. A body that does not parse (400) has no
-   `fields`, nor does an API that answers with its own `Api::errors` shape.
+   unreadable. Its `FromJsonSchema` answers `T`'s. The 400 for a path or query parameter that does not
+   fit has `fields` too: the first one, by the name the URL uses, and what was expected
+   (`"fields": {"limit": "invalid value, expected u32"}`), in words that leave out the value sent
+   (what a type of the app's own expects is said in its words). A body that does not parse (400) has no
+   `fields`, nor does a set whose `FromQuery` refuses, an answer a middleware writes over the refusal,
+   or an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
@@ -4353,10 +4538,15 @@ long relayed stream holds no compression context: the encoding is the upstream's
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
 and `zstd` features off). When the connection drops the body, it also drops the upstream request.
-A clean close can look like a half-close. `send_timeout` (60 seconds when it
-is `None`) bounds a quiet relay after a known FIN or when an abandoned upload reaches its
-discard limit. Otherwise a hidden EOF can leave it waiting ([connection behavior](#cortens-own-connection)). The route decides what else to drop
-(such as `Set-Cookie`).
+A client's clean close looks the same as one that only finished sending and still reads its answer,
+so an ordinary relay is kept for a while after it. A relayed stream that ends only when its client leaves, such as
+an event stream, is passed as `Body::from_stream(upstream.bytes_stream()).ends_with_client()`: the
+connection drops it, and the upstream request, once it has read the client's close and written what
+was produced. Do not mark a file or another answer that ends by itself. `send_timeout`
+(60 seconds when it is `None`) bounds a quiet relay after a known FIN or when an abandoned upload
+reaches its discard limit. Otherwise a hidden EOF can leave it waiting
+([connection behavior](#cortens-own-connection)). The route decides what else to drop (such as
+`Set-Cookie`).
 
 A route that answers some requests itself and passes the rest on (by method, body or tenant,
 while it moves off another service; a cache in front of an upstream) names one answer for both.
@@ -5415,7 +5605,9 @@ named variants in one arm with `failure.default_text()` to use the default page'
 title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
 
 Its extractors see the request's URL, `Cookie`, `Authorization`, `Accept-Language` and mode,
-not its body (a body extractor does not compile). The caller is looked up only when the error
+not its body (a body extractor does not compile). A `HeaderMap` compiles there and holds those
+headers alone: any other, one the client sent (`Host`) or one a layer or a middleware added to the
+request (`X-Request-Id`), is missing from it, and nothing says so. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed

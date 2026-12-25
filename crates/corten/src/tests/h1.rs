@@ -15,20 +15,20 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// How long a client waits for a server that should answer, or close, at once.
-const SOON: Duration = Duration::from_secs(5);
+pub(super) const SOON: Duration = Duration::from_secs(5);
 
 const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD, closes: false };
 
 /// hyper's connection, then Corten's own.
-const BOTH: [bool; 2] = [false, true];
+pub(super) const BOTH: [bool; 2] = [false, true];
 /// `(own, strict)`: hyper, native batching, and native strict order.
 const CONNECTION_MODES: [(bool, bool); 3] = [(false, false), (true, false), (true, true)];
 
 /// A server for `app` on a free port, with hyper's connection or Corten's own (`own`).
-struct Served {
-    addr: std::net::SocketAddr,
-    stop: tokio::sync::oneshot::Sender<()>,
-    server: tokio::task::JoinHandle<std::io::Result<()>>,
+pub(super) struct Served {
+    pub(super) addr: std::net::SocketAddr,
+    pub(super) stop: tokio::sync::oneshot::Sender<()>,
+    pub(super) server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl Served {
@@ -42,7 +42,7 @@ impl Served {
         Served { addr, stop, server }
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         let _ = self.stop.send(());
         tokio::time::timeout(Duration::from_secs(10), self.server).await.expect("shutdown ends").unwrap().unwrap();
     }
@@ -1514,7 +1514,7 @@ async fn planned_text_write_wire_matches_the_layered_service() {
         let refused = |status: u16| {
             match status {
                 413 => r#"{"title":"Payload Too Large","status":413,"detail":"Failed to buffer the request body: length limit exceeded"}"#,
-                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`"}"#,
+                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`","fields":{"id":"invalid value, expected u32"}}"#,
                 503 => r#"{"title":"Service Unavailable","status":503}"#,
                 500 => r#"{"title":"Internal Server Error","status":500}"#,
                 403 => r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#,
@@ -2593,7 +2593,7 @@ fn routes() -> Routes {
 
 const HOST: &str = "host: localhost\r\n";
 
-const GET: &str = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+pub(super) const GET: &str = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
 
 /// A request that ends its connection: the last of a case, so the case ends when the server has
 /// sent all it will.
@@ -2922,6 +2922,9 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
             assert_eq!(statuses(&served.closed(head(len)).await), [status], "{len}");
         }
     }
+    // The next head has the whole limit again, however many came before it behind empty lines.
+    let got = own.closed(format!("{}{}", format!("\r\n\r\n{GET}").repeat(5), head(296))).await;
+    assert_eq!(statuses(&got), [200; 6], "{got}");
     // Sent a byte at a time, the empty lines to the cap are dropped as they come, and the request
     // behind them is answered.
     let mut client = TcpStream::connect(own.addr).await.unwrap();
@@ -8549,6 +8552,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
 
     enum Source {
         Ordinary,
+        Marked,
         #[cfg(feature = "feed")]
         ReplacesFeed,
         #[cfg(feature = "feed")]
@@ -8559,6 +8563,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
             ("text/event-stream", None, Source::Ordinary),
             ("text/plain", None, Source::Ordinary),
             ("text/event-stream", Some("25"), Source::Ordinary),
+            ("text/event-stream", Some("25"), Source::Marked),
             #[cfg(feature = "feed")]
             ("text/event-stream", None, Source::ReplacesFeed),
             #[cfg(feature = "feed")]
@@ -8578,9 +8583,10 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
                             Ok(Bytes::from_static(b"data: last\n\n"))
                         }),
                     ));
+                let body = if matches!(_kind, Source::Marked) { body.ends_with_client() } else { body };
                 let mut response = Response::new(body);
                 #[cfg(feature = "feed")]
-                if !matches!(_kind, Source::Ordinary) {
+                if !matches!(_kind, Source::Ordinary | Source::Marked) {
                     let feed = subscription_feed().live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))));
                     response = if matches!(_kind, Source::ReplacesFeed) {
                         let mut feed = feed.into_response();
@@ -8596,7 +8602,7 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
                             })
                         })
                     };
-                    assert_eq!(response.body().is_live_feed(), matches!(_kind, Source::MarkedFeed));
+                    assert_eq!(response.body().is_ends_with_client(), matches!(_kind, Source::MarkedFeed));
                 }
                 response.headers_mut().insert("content-type", content_type.parse().unwrap());
                 if let Some(content_length) = content_length {
@@ -8623,6 +8629,122 @@ async fn a_finite_event_stream_delivers_its_tail_after_fin() {
             );
         }
     }
+}
+
+/// A marked stream does not discard bytes that were already produced before the client FIN.
+#[tokio::test(start_paused = true)]
+async fn a_marked_stream_delivers_produced_bytes_after_fin() {
+    use futures_util::{stream, StreamExt};
+
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let event = Bytes::from(vec![b'x'; 32 * 1024]);
+    let service = Does({
+        let event = event.clone();
+        move |_| {
+            Response::new(
+                Body::from_stream(stream::iter([Ok::<_, std::io::Error>(event.clone())]).chain(stream::pending()))
+                    .ends_with_client(),
+            )
+        }
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    client.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    let (ended, result) = tokio::join!(serving.as_mut(), tokio::time::timeout(SOON, client.read_to_end(&mut reply)));
+    assert!(ended.is_none());
+    result.unwrap().unwrap();
+    assert!(reply.windows(event.len()).any(|window| window == event.as_ref()), "the produced body was cut");
+}
+
+/// Compression takes a declared length off the answer. A marked stream that had one still
+/// delivers its tail to a client that closed its sending side, and one that had none still ends
+/// with its client, as both do uncoded.
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn a_marked_streams_declared_length_outlives_its_compression() {
+    use futures_util::{stream, StreamExt};
+
+    for (sized, coding) in [(true, "identity"), (true, "gzip"), (false, "identity"), (false, "gzip")] {
+        let handler = move || async move {
+            let first = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: first\n\n"))]);
+            let body = if sized {
+                Body::from_stream(first.chain(stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok(Bytes::from_static(b"data: last\n\n"))
+                })))
+            } else {
+                Body::from_stream(first.chain(stream::pending()))
+            };
+            let mut response = Response::new(body.ends_with_client());
+            response.headers_mut().insert("content-type", "text/event-stream".parse().unwrap());
+            if sized {
+                response.headers_mut().insert("content-length", "25".parse().unwrap());
+            }
+            response
+        };
+        let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: {coding}\r\n\r\n").as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let (got, closed) = read_bytes(&mut client, SOON).await;
+        let coded = String::from_utf8_lossy(&got).to_ascii_lowercase().contains("content-encoding: gzip");
+        assert!(closed && coded == (coding == "gzip"), "sized {sized}, {coding}: closed {closed}, coded {coded}");
+        let whole = got.ends_with(if coded { b"0\r\n\r\n".as_slice() } else { b"data: last\n\n" });
+        assert_eq!(whole, sized, "sized {sized}, {coding}: the whole answer is sent only when its length was declared");
+        served.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_marked_quiet_stream_ends_with_client_promptly() {
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, SeqCst);
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let stream = {
+        let dropped = Arc::clone(&dropped);
+        move || {
+            let guard = Dropped(Arc::clone(&dropped));
+            let stream = futures_util::stream::poll_fn(move |_| {
+                let _guard = &guard;
+                std::task::Poll::<Option<Result<Bytes, std::io::Error>>>::Pending
+            });
+            async move { crate::Relay::new(StatusCode::OK, HeaderMap::new(), Body::from_stream(stream).ends_with_client()) }
+        }
+    };
+    let table = Table::new().route("/stream", get(stream));
+    let app = App::new(Routes::from(table));
+    let served = Served::start(app, true).await;
+    let mut client = TcpStream::connect(served.addr).await.unwrap();
+    client.write_all(format!("GET /stream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    tokio::time::timeout(SOON, async {
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(client.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    client.shutdown().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !dropped.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .is_ok(),
+        "the marked stream did not end with its client"
+    );
+    served.stop().await;
 }
 
 /// FIN must not discard output when the peer is still reading it. Exercise both ways the
@@ -10256,7 +10378,8 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
 }
 
 /// An IO that buffers writes until flush preserves answer bytes and order, even across request
-/// versions and fixed-length bodies. This is a stand-in for TLS, not a TLS implementation.
+/// versions and fixed-length bodies. This is a stand-in for TLS, not a TLS implementation; `h1_tls`
+/// runs a real one.
 #[tokio::test]
 async fn a_connection_over_a_wrapped_io_answers_as_a_plain_one_does() {
     let post = format!("POST /read HTTP/1.1\r\n{HOST}content-length: 5\r\n\r\nhello");

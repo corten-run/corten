@@ -38,9 +38,12 @@ streams, and leave capacity for ordinary requests and health probes. See
 An app that ends TLS itself can pass a verified client certificate from the handshake to
 every request on that connection. Use `serve_wrapped_with` instead of `serve_wrapped`:
 the step returns `(io, value)`, with `value: Clone + Send + Sync + 'static`. This example
-uses `tokio-rustls` 0.26 and rustls 0.23. `client_roots` is the app's trust store of client
-certificate authorities, not a store populated from what a client sends; `server_chain`
-and `server_key` are the app's own certificate chain and private key.
+uses `tokio-rustls` 0.26 and rustls 0.23, with aws-lc-rs for the cryptography: their
+`aws_lc_rs` feature, on by default, whose build needs a C compiler
+([requirements](https://aws.github.io/aws-lc-rs/requirements/index.html)). `client_roots` is
+the app's trust store of client certificate authorities, not a store populated from what a
+client sends; `server_chain` and `server_key` are the app's own certificate chain and private
+key.
 
 ```rust,ignore
 use std::sync::Arc;
@@ -50,8 +53,11 @@ use tokio_rustls::{rustls, TlsAcceptor};
 #[derive(Clone)]
 struct ClientCertificate(Arc<[u8]>); // leaf certificate, DER; cheap to clone
 
-let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(client_roots)).build()?;
-let mut config = rustls::ServerConfig::builder()
+let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(client_roots), provider.clone())
+    .build()?;
+let mut config = rustls::ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()?
     .with_client_cert_verifier(verifier) // requires and verifies a client certificate
     .with_single_cert(server_chain, server_key)?;
 config.alpn_protocols = vec![b"http/1.1".to_vec()]; // Corten speaks HTTP/1.1
@@ -69,6 +75,9 @@ corten::serve_wrapped_with(corten::listeners(3000).await?, move |tcp| {
     }
 }, app).await?;
 ```
+
+An app that also connects `corten-cluster` to NATS over TLS must first choose the cryptography
+for that connection, or it panics ([Live data](live-data.md#nats-crypto-provider)).
 
 A handler takes `ConnectionInfo<ClientCertificate>`. An `Identify` implementation borrows
 the same value with `ConnectionInfo::<ClientCertificate>::of(parts)` and maps the certificate
@@ -140,8 +149,9 @@ client still reading gets its answer. That needs the proxy to speak HTTP/1.1 to 
 before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to
 close its own socket: a TCP relay that passes the FIN on as a half-close, such as Docker's
 userland port proxy or a load balancer in TCP mode, takes the reset itself, and the handler
-waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds) is cut
-once EOF is known, the producer waits, and its output has flushed. Other responses keep the ordinary
+waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds), or a stream
+the app marked with `Body::ends_with_client` ([Relays](app.md#relays)), is cut once EOF is known, the
+producer waits, and its output has flushed. Other responses keep the ordinary
 half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
 When a read finds a TCP reset, the server offers already-complete answers once and does not wait
 for the peer. Unread input can hide a reset.
@@ -157,6 +167,7 @@ check negotiated `h2` and streamed events a second apart. In front of `examples/
 runs each over HTTP/1.1 and HTTPS `h2` gave the same result: nginx passed a private page's tag to the
 app and returned its `304` without a cache lookup. For a versioned stylesheet it returned
 `200 MISS`, then `200 HIT`, then `304 HIT` without asking the app on the hits ([Caching](#caching)).
+Those runs had `$scheme$host$request_uri` as the cache key.
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -171,7 +182,7 @@ upstream app {
 }
 
 proxy_cache_path /var/cache/nginx/app keys_zone=app:10m;
-proxy_cache_key $scheme$host$request_uri;   # the browser's host, not the upstream's name
+proxy_cache_key $scheme://$http_host$request_uri;   # the name the app is sent, not the upstream's
 
 server {
     listen 443 ssl;
@@ -203,6 +214,14 @@ server {
 }
 ```
 
+The key has the name the app is sent. `$host` in it can be another one: for a request whose target
+names one host and whose `Host` names another, nginx would keep one name's page under the other.
+Over HTTP/3 `$http_host` is [empty](https://trac.nginx.org/nginx/ticket/2659) when the client names
+the host in `:authority` alone; from nginx 1.29.3, `$host$is_request_port$request_port` in each
+`Host` line and in the key avoids that, by
+[nginx's documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#var_host) (not run
+here).
+
 Leave `proxy_cache` off `location /` so conditional requests for private pages reach the app:
 where a location caches, nginx does not pass `If-None-Match`, `Range` or `If-Range` to the app
 ([proxy_set_header](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)),
@@ -210,7 +229,7 @@ so a private page answers a reload with its whole body and a download cannot res
 prefixes reserved for public content, such as the app's versioned files under `/assets/`.
 
 The cost is that other public answers outside `/assets/` are not stored by nginx: Corten's runtime
-and part modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
+and its modules under `/corten/`, the favicon, the PWA manifest, and an app's `Public` pages and
 files (such as a `robots.txt`). Each still carries its `Cache-Control`, so a browser keeps it as
 before. A prefix that serves only public answers can get a `location` of its own with
 `proxy_cache app;`, as `/assets/` has.
