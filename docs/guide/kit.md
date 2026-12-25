@@ -63,8 +63,8 @@ fails, naming the file and property, if a component reads one the theme lacks. T
 look is warm grays with a weathering-steel orange as `--primary` and `--ring`. Its text meets
 WCAG AA contrast in both themes, which a test of `corten ui` checks: each `-foreground` on its
 color, each tone on a card (an alert's text), the page's text and the muted text on the page and
-on a card and the chosen tab's text on the page 4.5:1, and `--input` (a field's border) 3:1 on the
-page and on a card.
+on a card and the chosen tab's text on the page 4.5:1, and `--input` (a field's border) and
+`--primary` (a chosen radio's dot) 3:1 on the page and on a card.
 `--tab-selected-color`, the text of the chosen tab or segmented choice (a `TabGroup` tab, a
 `ChoiceGroup` option in a `Segmented`, a `SegmentedLinks` link, a `SegmentedRadio`), is a
 reference rather than a value, `"{foreground}"` in both themes, so it follows the theme's text. A
@@ -74,9 +74,10 @@ surface stays `--background`, and under forced colors the chosen one is outlined
 
 A bordered control (an `Outline` `Button`, every field, a menu button, an unchecked checkbox or
 radio, the current page in `Pagination`, a step's number) has no fill of its own, so it stands on
-the page, a card or a dialog in that surface's color. Its text is `--foreground` and its border
-`--input`, so a theme keeps both readable on `--card` too, and a surface of the app's that turns
-the page's colors around (a dark card on a light page) sets those two on itself. Over a picture,
+the page, a card or a dialog in that surface's color. Its text is `--foreground`, its border
+`--input` (a step's, `--border`) and a chosen radio's dot `--primary`, so a theme keeps them
+readable on `--card` too, and a surface of the app's that turns the page's colors around (a dark
+card on a light page) sets them on itself. Over a picture,
 give the control a class of the app's with a `background`. The parts drawn as raised, a chosen tab
 and the thumb of a slider or switch, keep `--background`.
 
