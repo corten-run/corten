@@ -1245,7 +1245,7 @@ async function apply(html, signal, sent, took, own, asked, within, gone) {
       // Read from the attribute, as `target.id` is a control named id when the target is a form.
       const id = idOf(el) ?? "";
       const target = id && document.getElementById(id);
-      if (gone && target) unstored |= closestOf(target, "main") ? 1 : 2;
+      if (gone && target) unstored |= closestOf(target, "main, [data-corten-page]") ? 1 : 2;
       if (hasAttr(el, "data-corten-read-again")) again = el;
       else if (el instanceof HTMLTemplateElement && hasAttr(el, "data-remove")) {
         if (target) {
@@ -1765,7 +1765,8 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     }
   }
   const draw = () => {
-    unstored = (unstored & 2) | (gone ? (parts.length || layout?.fresh.length ? 3 : 1) : 0);
+    // The layout's elements that are the page's count with it: the next page brings its own.
+    unstored = (unstored & 2) | (gone ? (layout?.fresh.some((el) => !hasAttr(el, "data-corten-page")) ? 3 : 1) : 0);
     const title = content.querySelector("title");
     if (title) {
       document.title = textOf(title) ?? "";
@@ -3794,8 +3795,9 @@ function reload(notice = null) {
 }
 /**
  * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
- * drew: 1 in `<main>`, until the next page takes its place, 2 beside it, for good. The browser asks
- * only the answer it loaded the document from whether its back/forward cache may keep it.
+ * drew: 1 in `<main>` or a layout's element that is the page's (`page` in `html!`), until the next
+ * page takes its place, 2 elsewhere beside it, for good. The browser asks only the answer it loaded
+ * the document from whether its back/forward cache may keep it.
  */
 let unstored = 0;
 /**

@@ -1185,12 +1185,16 @@ struct StatementId;
 #[derive(Id)]
 struct BesideId;
 
+#[derive(Id)]
+struct KeptNavId;
+
 /// The guest's statement, or that there is none to show.
 fn statement_of(guest: Option<&Guest>) -> String {
     guest.map_or_else(|| "No one's statement".to_string(), |Guest(name)| format!("Balance of {name}: 1,234.56"))
 }
 
-/// The page, with `head` in its `<head>`, `beside` beside `<main>` and a live region where `live`.
+/// The page, with `head` in its `<head>`, `beside` beside `<main>`, its name in an element of the
+/// layout that is the page's, and a live region where `live`.
 #[component]
 fn KeptLayout(title: &str, head: impl Render, beside: &str, live: bool, children: impl Render) -> impl Document {
     html! {
@@ -1204,6 +1208,7 @@ fn KeptLayout(title: &str, head: impl Render, beside: &str, live: bool, children
             <body>
                 <header>
                     <p id={BesideId}>{beside}</p>
+                    <nav page id={KeptNavId}>{title}</nav>
                     <form method="post" action={url::KeptOut}><button id="out">"Sign out"</button></form>
                 </header>
                 if live {
