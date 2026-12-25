@@ -345,26 +345,12 @@ impl std::str::FromStr for LocalDateTime {
     /// `2026-11-13T14:05`, a space for the `T`, `:09` seconds, `.5` to `.125` of a second. Nothing
     /// else (an offset, `14:5`, spaces around it, a fourth digit of a second).
     fn from_str(text: &str) -> Result<Self, InvalidLocalDateTime> {
-        let b = text.as_bytes();
-        if b.len() < 16 || !matches!(b[10], b'T' | b' ') || b[13] != b':' {
-            return Err(InvalidLocalDateTime);
-        }
-        let day: Day = text.get(..10).and_then(|day| day.parse().ok()).ok_or(InvalidLocalDateTime)?;
-        let digits = |at: &[u8]| at.iter().try_fold(0u32, |n, &c| c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0')));
-        let (hour, minute) = (digits(&b[11..13]), digits(&b[14..16]));
-        let (second, fraction) = match &b[16..] {
-            [] => (Some(0), Some(0)),
-            [b':', s @ ..] if s.len() == 2 => (digits(s), Some(0)),
-            [b':', s0, s1, b'.', f @ ..] if (1..=3).contains(&f.len()) => {
-                (digits(&[*s0, *s1]), digits(f).map(|n| n * 10u32.pow(3 - f.len() as u32)))
-            }
-            _ => (None, None),
-        };
-        let (Some(hour), Some(minute), Some(second), Some(fraction)) = (hour, minute, second, fraction) else {
+        let (Some(day), Some(b'T' | b' '), Some(time)) = (text.get(..10), text.as_bytes().get(10), text.get(11..)) else {
             return Err(InvalidLocalDateTime);
         };
-        let read = LocalDateTime::new(day, hour, minute, second).ok_or(InvalidLocalDateTime)?;
-        Ok(LocalDateTime { millis: read.millis + fraction, ..read })
+        let day: Day = day.parse().map_err(|_| InvalidLocalDateTime)?;
+        let time: TimeOfDay = time.parse().map_err(|_| InvalidLocalDateTime)?;
+        Ok(LocalDateTime { day, millis: time.millis })
     }
 }
 
@@ -671,6 +657,8 @@ mod tests {
         ] {
             assert_eq!(read(text).to_string(), written, "{text}");
             assert_eq!(read(written), read(text), "{written} reads back");
+            let date: LocalDateTime = format!("2026-11-13T{text}").parse().unwrap();
+            assert_eq!(date.time(), read(text), "{text} after a day");
         }
         for text in [
             "",
@@ -689,6 +677,7 @@ mod tests {
             " 14:05",
         ] {
             assert_eq!(text.parse::<TimeOfDay>(), Err(InvalidTimeOfDay), "{text:?}");
+            assert!(format!("2026-11-13T{text}").parse::<LocalDateTime>().is_err(), "{text:?} after a day");
         }
         let t = read("14:05:09.125");
         assert_eq!((t.hour(), t.minute(), t.second()), (14, 5, 9));
