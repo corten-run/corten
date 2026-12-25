@@ -5,6 +5,27 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Laravel and Phoenix security refresh, 2026-12-25
+
+`composer audit --locked` reported 44 advisories for the Live Laravel lock and 33 for the
+Fullstack one, most from Symfony's releases of 2026-12-16; it now reports none for either.
+Both locks take the same versions:
+
+- the `symfony/*` packages the fixes name at 8.2.2 (2026-12-14 to 2026-12-16 UTC), and the
+  rest of the family with them at its newest compatible release;
+- `guzzlehttp/guzzle` 8.8.1 (2026-12-17T00:46:46Z), `psr7` 3.7.0 and `promises` 3.2.0.
+  Fullstack crosses a major version in all three (from 7.18.0, 2.13.7 and 2.6.2), to the
+  ones Live had;
+- `laminas/laminas-diactoros` 3.10.2, `laravel/octane` 2.28.0 and `vlucas/phpdotenv` 5.8.1;
+- `nesbot/carbon` 3.16.1 (2026-12-21T21:25:25Z) and `league/commonmark` 2.11.1
+  (2026-12-22T01:44:06Z). 2.11.2 was still inside the wait.
+
+Both Phoenix locks move `plug` from 1.20.6 to 1.21.0 (2026-12-22T10:02:59Z) for
+[CVE-2026-155471](https://cna.erlef.org/cves/CVE-2026-155471.html), and nothing else moves.
+1.21.0 lowers the default JSON body limit to 1 MB. The suites send at most 122 KB in a body,
+so the endpoints keep the defaults. Earlier results keep their measured inputs; these
+are future build inputs only.
+
 ## Weekly refresh, 2026-12-22
 
 This weekly batch takes only versions and image indexes that cleared the
