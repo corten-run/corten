@@ -247,6 +247,48 @@ const choiceTargetsFit = (t) =>
   t.dense.every((h) => Math.abs(h - 1.25) < 0.02) &&
   t.leftover.every((l) => Math.abs(l.height - 2.25) < 0.02 && Math.abs(l.off) <= 0.5);
 
+/**
+ * A list of choices on one line (tabs, links, radios) on a phone, with names too long for one line,
+ * then with a word wider than the list: put in for the measure and taken out after.
+ * @param {import("@playwright/test").Page} page @param {import("@playwright/test").Locator} list
+ */
+const narrowList = async (page, list) => {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.waitForFunction(() => innerWidth === 320);
+  const at = await list.evaluate((el) => {
+    const items = /** @type {HTMLElement[]} */ ([...el.children]);
+    const were = items.map((item) => [...item.childNodes]);
+    /** @param {string[]} names */
+    const measure = (names) => {
+      items.forEach((item, i) => item.replaceChildren(names[i % names.length]));
+      const box = el.getBoundingClientRect();
+      const room = document.createElement("div");
+      el.before(room);
+      const wide = room.getBoundingClientRect().width;
+      room.remove();
+      const parts = items.map((item) => item.getBoundingClientRect());
+      return {
+        fits: box.width <= wide + 0.5 && el.scrollWidth <= el.clientWidth + 1,
+        inside: parts.every((p, i) => p.left >= box.left - 0.5 && p.right <= box.right + 0.5 && items[i].scrollWidth <= items[i].clientWidth + 1),
+        lines: new Set(parts.map((p) => Math.round(p.top))).size,
+        tallest: Math.round(Math.max(...parts.map((p) => p.height))),
+        width: Math.round(box.width),
+        room: Math.round(wide),
+      };
+    };
+    const names = measure(["Shipping addresses", "Notifications", "Security"]);
+    const word = measure(["InternationalizationPreferencesAndNotificationSettings", "Two"]);
+    items.forEach((item, i) => item.replaceChildren(...were[i]));
+    return { names, word };
+  });
+  if (size) await page.setViewportSize(size);
+  return at;
+};
+/** @param {Awaited<ReturnType<typeof narrowList>>} at */
+const listWraps = ({ names, word }) =>
+  names.fits && names.inside && names.lines > 1 && word.fits && word.inside && word.tallest > names.tallest;
+
 /** A failed assertion with its own diagnostic, not an unexpected browser failure. */
 export class ReportedSmokeFailure extends Error {}
 
@@ -275,4 +317,4 @@ export async function runSmoke(run) {
   console.log("\nall passed");
 }
 
-export { base, draftPost, saveAt, renameAt, swapped, engine, skip, check, lanBase, besideText, spacedLikeButton, tabType, chosenUnderPointer, tabTypeIsTheThemes, choiceTargets, choiceTargetsFit };
+export { base, draftPost, saveAt, renameAt, swapped, engine, skip, check, lanBase, besideText, spacedLikeButton, tabType, chosenUnderPointer, tabTypeIsTheThemes, choiceTargets, choiceTargetsFit, narrowList, listWraps };
