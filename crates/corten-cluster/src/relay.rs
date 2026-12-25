@@ -64,6 +64,13 @@ struct Held {
     term: String,
     renewed: Instant,
     stale: Duration,
+    /// The longest wait for a query on `conn`: the pool's for a connection.
+    wait: Duration,
+}
+
+/// `query`, or an error after `wait`. A connection that no longer answers must not stop the relay.
+async fn within<T>(wait: Duration, query: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(wait, query).await.map_err(|_| "a query on the relay lease's connection timed out")?
 }
 
 impl Held {
@@ -100,19 +107,21 @@ async fn lead(
 ) -> Result<(), Error> {
     // A dedicated connection outside the pool: the lease names its backend pid.
     let mut conn = pool.acquire().await?.detach();
+    // An attempt that fails from here on starts over under a new term.
+    let last_release = last.take();
     let term = loop {
-        if let Some(term) = store::lease(&mut conn, &options.instance, options.lease, last.as_ref()).await? {
+        if let Some(term) = store::lease(&mut conn, &options.instance, options.lease, last_release.as_ref()).await? {
             break term;
         }
         tokio::time::sleep(options.lease / 4).await;
     };
-    *last = None;
-    let mut held = Held { conn, term, renewed: Instant::now(), stale: options.lease * 3 / 4 };
+    let wait = pool.options().get_acquire_timeout();
+    let mut held = Held { conn, term, renewed: Instant::now(), stale: options.lease * 3 / 4, wait };
     active.store(true, Ordering::Relaxed);
     tracing::info!(target: "corten::feed", instance = %options.instance, "relay active");
     let result = publish(pool, publisher, options, &mut held).await;
     active.store(false, Ordering::Relaxed);
-    *last = store::release(&mut held.conn, &held.term).await.ok().flatten();
+    *last = within(options.lease, store::release(&mut held.conn, &held.term)).await.ok().flatten();
     result
 }
 
@@ -141,7 +150,7 @@ async fn drain(publisher: &Publisher, options: &Options, held: &mut Held, inbox:
         if held.renewed.elapsed() >= options.lease / 4 {
             held.renew(options).await?;
         }
-        let rows = store::pending(&mut held.conn, BATCH).await?;
+        let rows = within(held.wait, store::pending(&mut held.conn, BATCH)).await?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -155,7 +164,7 @@ async fn drain(publisher: &Publisher, options: &Options, held: &mut Held, inbox:
                 held.check()?;
                 if let Err(error) = result {
                     if !sent.is_empty() {
-                        store::mark_published(&mut held.conn, &sent).await?;
+                        within(held.wait, store::mark_published(&mut held.conn, &sent)).await?;
                     }
                     // End leadership and close the inbox; the unacknowledged row and any
                     // refusals stay pending with the rest of the unprocessed rows.
@@ -199,7 +208,7 @@ async fn drain(publisher: &Publisher, options: &Options, held: &mut Held, inbox:
             }
         }
         if refused.is_empty() {
-            store::mark_published(&mut held.conn, &sent).await?;
+            within(held.wait, store::mark_published(&mut held.conn, &sent)).await?;
         } else {
             finish_refusals(publisher, options, held, &mut sent, refused, inbox).await?;
         }
@@ -586,7 +595,7 @@ async fn finish_refusals(
         return if abandoned { replies.abandon().await } else { Ok(()) };
     }
     held.check()?;
-    let mut retired = store::mark_published_returning(&mut held.conn, sent).await?;
+    let mut retired = within(held.wait, store::mark_published_returning(&mut held.conn, sent)).await?;
     retired.sort_unstable();
     for (row, refusal, duplicate) in completed {
         if retired.binary_search(&row.id).is_err() {

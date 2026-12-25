@@ -570,6 +570,10 @@ measurement of the current prompt retry.
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
 async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
+The pool given to `Cluster::start` connects to Postgres directly or through a pooler in session
+mode: the relay keeps session state (`LISTEN`, which 0.7.0 used too, and a lock), so behind one in
+transaction mode, such as PgBouncer's, it loses its lease again and again and patches arrive late.
+A lost lease can also leave a lock on one of the pooler's server connections until that closes.
 An app upgrading `corten-cluster` must set async-nats 0.53 in its own `Cargo.toml` too, since
 `Cluster::start` takes its `async_nats::Client`. Take the features the cluster takes, not
 async-nats's defaults, which Cargo would otherwise turn back on for the whole build:
@@ -602,16 +606,18 @@ one relay publishes for all of them, so stop them all to change these on a runni
 
 A follower applies only the patches that its own database's relay sent, so deployments that share a
 stream by mistake do not show each other's rows, also when one database is a restored copy of the
-other. It logs `another database's patches are on this stream` at warn level on `corten::feed`:
-treat that as an error in the setup. The patches still pass through both apps' servers, and the
-stream's limits and its outages are shared. Nothing has to be set for this. Each time a relay takes
+other. An instance logs `another database's patches are on this stream` at warn level on
+`corten::feed` only when such a patch is for a feed it serves, so a quiet log does not prove that
+the stream is not shared. Treat the warning as an error in the setup: the patches still pass through
+both apps' servers, and the stream's limits and its outages are shared. Nothing has to be set for this. Each time a relay takes
 the lease, it takes a Postgres lock on a new random term and marks its messages with it. A follower
 applies the patches of a term that is locked in its own database, which a copy's never is, and
 answers any other message for a feed it serves by comparing the feed with Postgres
 ([Choice 97](../design.md#choice-cluster-relay-terms)). An instance of `corten-cluster` 0.7.0 or
 older marks nothing and takes every message. While one of them holds a deployment's relay lease, as
-in a rolling deploy, that deployment's newer instances take unmarked messages too, so separation
-starts once both deployments are upgraded.
+in a rolling deploy, that deployment's newer instances take unmarked messages too. A deployment
+is separate once all its own instances are upgraded: one still on 0.7.0 goes on showing the
+upgraded one's rows until it is upgraded too.
 
 **Restart the instances when the database goes back in time:** after a restore in place, and after a
 failover that lost commits. Until then they serve rows the database no longer has, and skip new

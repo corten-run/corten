@@ -16854,9 +16854,9 @@ rules something out.
     A relay that fails an attempt gives the lease up and may take it again. It keeps its term, so
     that JetStream still drops the retry's copies, only if the lease row is exactly as its own
     release left it. Another relay, a release that failed, a restore, or a failover that lost the
-    release makes a new term. The relay also reads and retires outbox rows on the connection that
-    holds the lease and the lock, so it cannot send a new primary's rows under the term it had on the
-    old one. One message ID therefore never names two rows.
+    release makes a new term. So does a lock that another session still holds, for which the relay
+    does not wait. The relay also reads and retires outbox rows on the connection that holds the
+    lease and the lock, so it cannot send a new primary's rows under the term it had on the old one. One message ID therefore never names two rows.
 
     A relay of 0.7.0 or older sends no term and writes its name alone. A follower takes unmarked
     messages while the lease is such a relay's and has been seen renewed, which a copied one is not.
@@ -16878,9 +16878,12 @@ rules something out.
     a message that is not applied); measured (the crate's tests; dumps and base backups loaded into
     new and into running deployments; a rolling deploy from 0.7.0 and back, with writes throughout;
     `relay_throughput` takes as many user instructions as before terms, medians of 13 alternated
-    runs of each build); platform (Postgres advisory locks end with their session, are local to one database and
-    are not in dumps, backups or replicas; JetStream deduplicates by message ID across a whole
-    stream; `gen_random_uuid()` is in every supported Postgres); value (correctness first and
+    runs of each build); platform (Postgres advisory locks end with their session, are local to one
+    database and are not in dumps, backups or replicas. The session is the relay's own only on a
+    direct connection or behind a pooler in session mode, which `LISTEN` needed before terms too: in
+    transaction mode a lock can stay on a server connection the relay does not get again, and the
+    lease moves on without it. JetStream deduplicates by message ID across a whole stream;
+    `gen_random_uuid()` is in every supported Postgres); value (correctness first and
     nothing to configure: README Values 4 and 6).
 
     Revisit when: relays of 0.7.0 or older no longer need to work beside new ones (unmarked messages

@@ -285,14 +285,17 @@ pub(crate) struct Released {
 /// Then the relay keeps its term, so its retries keep their message ids. Whatever it published
 /// was committed before that release, so a database that has the release has those rows too: after
 /// a failover that lost a commit, or a restore, the term is new and no id is used for two rows.
+///
+/// The statement that takes the row also takes the term's lock, on the same server connection, and
+/// never waits for it. An error means that another session has it: the row is given up again.
 pub(crate) async fn lease(
     conn: &mut PgConnection,
     holder: &str,
     lease: Duration,
     last: Option<&Released>,
 ) -> Result<Option<String>, Error> {
-    let term: Option<String> = sqlx::query_scalar(
-        "UPDATE corten_relay_lease
+    let taken: Option<(String, bool)> = sqlx::query_as(&format!(
+        "WITH taken AS (UPDATE corten_relay_lease
             SET holder = $1 || '#' || CASE
                     WHEN holder = $1 || '#' || $3 AND holder_pid IS NULL AND extract(epoch FROM expires_at)::float8 = $4
                     THEN $3 ELSE left(replace(gen_random_uuid()::text, '-', ''), 16) END,
@@ -301,19 +304,24 @@ pub(crate) async fn lease(
                 holder_pid = pg_backend_pid()
              OR expires_at < clock_timestamp()
              OR NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = corten_relay_lease.holder_pid))
-          RETURNING right(holder, 16)",
-    )
+          RETURNING right(holder, 16) AS term)
+         SELECT term, pg_try_advisory_lock({}) FROM taken",
+        TERM_LOCK.replace("$1", "('x' || term)::bit(64)")
+    ))
     .bind(holder)
     .bind(lease.as_secs_f64())
     .bind(last.map(|last| &*last.term))
     .bind(last.map(|last| last.at))
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some(term) = &term {
-        // Before anything is sent under the term. Only a follower's question can hold it up.
-        sqlx::query(&format!("SELECT pg_advisory_lock({TERM_LOCK})")).bind(term_number(term)).execute(conn).await?;
+    match taken {
+        Some((term, false)) => {
+            // If this fails too, the row expires as a crashed relay's does.
+            let _ = tokio::time::timeout(lease, release(conn, &term)).await;
+            Err("another session holds the lock of this relay's term".into())
+        }
+        taken => Ok(taken.map(|(term, _)| term)),
     }
-    Ok(term)
 }
 
 /// The advisory lock of a term: the term and the lease table's OID, because a schema can be copied
@@ -349,18 +357,21 @@ pub(crate) async fn renew(conn: &mut PgConnection, term: &str, lease: Duration) 
     Ok(renewed == 1)
 }
 
-/// Releases the lease if `conn` holds it under `term`, so a clean shutdown hands over at once.
+/// Releases the lease if it is held under `term`, so a clean shutdown hands over at once. `None`
+/// when it was not, or when this session did not have the term's lock: behind a pooler that shares
+/// server connections the lock can stay on another one, and the term cannot be taken again.
 pub(crate) async fn release(conn: &mut PgConnection, term: &str) -> Result<Option<Released>, Error> {
     let at: Option<f64> = sqlx::query_scalar(
         "UPDATE corten_relay_lease SET expires_at = clock_timestamp(), holder_pid = NULL
-          WHERE id = 1 AND holder_pid = pg_backend_pid() AND right(holder, 17) = '#' || $1
+          WHERE id = 1 AND right(holder, 17) = '#' || $1
           RETURNING extract(epoch FROM expires_at)::float8",
     )
     .bind(term)
     .fetch_optional(&mut *conn)
     .await?;
-    sqlx::query(&format!("SELECT pg_advisory_unlock({TERM_LOCK})")).bind(term_number(term)).execute(conn).await?;
-    Ok(at.map(|at| Released { term: term.into(), at }))
+    let unlocked: bool =
+        sqlx::query_scalar(&format!("SELECT pg_advisory_unlock({TERM_LOCK})")).bind(term_number(term)).fetch_one(conn).await?;
+    Ok(at.filter(|_| unlocked).map(|at| Released { term: term.into(), at }))
 }
 
 /// The lease while a relay of 0.7.0 or older holds it: such a relay writes its name without a term.

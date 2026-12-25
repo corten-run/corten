@@ -180,8 +180,8 @@ pub trait Source: Send + Sync + 'static {
 ///
 /// Give each deployment (staging and production, or two apps) its own NATS account, or its own
 /// [`stream`](Self::stream) and [`subject_prefix`](Self::subject_prefix): the defaults are the same
-/// for every app. Followers ignore the patches of another database that share their stream, and
-/// say so in the log, but they still receive them.
+/// for every app. Followers ignore the patches of another database that share their stream, but
+/// they still receive them, and log only those for a feed they serve.
 ///
 /// ```
 /// let options = corten_cluster::Options {
@@ -251,6 +251,10 @@ impl<S: Source> Cluster<S> {
     /// loads, so no patch falls between a load and the stream) and its relay candidate.
     /// Refuses an invalid subject prefix or a reply inbox that exceeds [`Options::max_control_line`]'s
     /// budget before touching Postgres.
+    ///
+    /// `pool` connects to Postgres directly or through a pooler in session mode, because the relay
+    /// keeps session state (`LISTEN`, and the lock of its term). In transaction mode it loses its
+    /// lease again and again, and patches arrive late.
     pub async fn start(pool: PgPool, nats: async_nats::Client, source: S, options: Options) -> Result<Self, Error> {
         if !literal(&options.subject_prefix, MAX_PREFIX_BYTES) {
             return Err(format!(

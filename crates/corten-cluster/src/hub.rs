@@ -381,7 +381,10 @@ impl<S: Source> Hub<S> {
                 std::mem::take(&mut hints.feeds)
             };
             let keys: Vec<String> = hinted.keys().cloned().collect();
-            let here = store::positions(&self.pool, &keys).await;
+            // A query that hangs must not hold up every later hint.
+            let wait = self.pool.options().get_acquire_timeout();
+            let here =
+                tokio::time::timeout(wait, store::positions(&self.pool, &keys)).await.unwrap_or_else(|late| Err(late.into()));
             if let Ok(here) = &here {
                 for (key, hint) in &hinted {
                     let committed = here.get(key).is_some_and(|(generation, seq)| {

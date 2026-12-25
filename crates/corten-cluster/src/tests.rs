@@ -1890,6 +1890,66 @@ async fn a_term_lasts_while_nothing_else_happens_to_the_lease() {
     drop_schemas(&db, &[&a.schema, &copy.schema]).await;
 }
 
+/// Behind a pooler in transaction mode a lock can stay on a server connection that the relay does
+/// not get again. The relay waits for it neither with its old term nor with the row held.
+#[tokio::test]
+async fn a_term_whose_lock_is_left_on_another_session_is_given_up() {
+    let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let a = Deployment::new(&db, "left_").await;
+    let long = Duration::from_secs(30);
+    let mut x = a.pool.acquire().await.unwrap().detach();
+    let mut y = a.pool.acquire().await.unwrap().detach();
+
+    // The unlock ran on another connection than the lock.
+    let first = store::lease(&mut x, "x", long, None).await.unwrap().unwrap();
+    assert!(store::release(&mut y, &first).await.unwrap().is_none(), "the lock is still held");
+    assert!(store::holds(&a.pool, &first).await.unwrap());
+    // The row is free all the same.
+    let second = store::lease(&mut y, "x", long, None).await.unwrap().unwrap();
+    assert_ne!(second, first);
+
+    // The lock is on another session when the relay takes its term again.
+    let released = store::release(&mut y, &second).await.unwrap().unwrap();
+    hold_term(&mut x, &second).await;
+    let taken = tokio::time::timeout(Duration::from_secs(10), store::lease(&mut y, "x", long, Some(&released))).await;
+    let error = taken.expect("no wait for a lock that nobody releases").unwrap_err();
+    assert_eq!(error.to_string(), "another session holds the lock of this relay's term");
+    let third = store::lease(&mut x, "another", long, None).await.unwrap().expect("the row is not held");
+    assert_ne!(third, second);
+    drop_schemas(&db, &[&a.schema]).await;
+}
+
+/// The same for a relay that runs: it says so and leads again under a new term.
+#[tokio::test]
+async fn a_relay_that_cannot_lock_its_term_leads_under_a_new_one() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let logs = Capture::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let stream = key("relock_");
+    let a = Deployment::new(&db, "relock_db_").await;
+    new_feed(&a.pool, "feed").await;
+    // A broker that never answers makes the relay give the lease up and take it again.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nowhere = async_nats::ConnectOptions::new().retry_on_initial_connect().connect(silent.local_addr().unwrap().to_string());
+    let publisher = relay::Publisher::new(jetstream::new(nowhere.await.unwrap())).with_timeout(Duration::from_millis(100));
+    let options = Arc::new(Options { stream: stream.to_uppercase(), subject_prefix: stream.clone(), ..Options::default() });
+    let relay = tokio::spawn(relay::run(a.pool.clone(), publisher, options, Arc::default()));
+    let first = relay_term(&a.pool).await;
+    set(&a.pool, "feed", 1, None).await;
+    // Takes the lock between the relay's release and its next lease.
+    let mut other = a.pool.acquire().await.unwrap().detach();
+    hold_term(&mut other, &first).await;
+    eventually("the relay to give its term up", || {
+        logs.0.lock().unwrap().iter().any(|l| l.contains("relay standing by") && l.contains("another session holds the lock"))
+    })
+    .await;
+    assert_ne!(relay_term(&a.pool).await, first);
+    relay.abort();
+    assert!(relay.await.unwrap_err().is_cancelled());
+    drop((other, nats));
+    drop_schemas(&db, &[&a.schema]).await;
+}
+
 /// Holds `term` as a relay of this database does, without its lease.
 async fn hold_term(conn: &mut PgConnection, term: &str) {
     sqlx::query("SELECT pg_advisory_lock($1 # 'corten_relay_lease'::regclass::oid::bigint)")
@@ -2800,6 +2860,16 @@ async fn unmarked_messages_of_another_database_cost_a_bounded_number_of_queries(
         .await
         .unwrap()
     };
+    // What the sessions that set the feed up have counted belongs in the first number.
+    sqlx::query("SELECT pg_stat_force_next_flush()").execute(&mut relay).await.unwrap();
+    let mut setup = Vec::new();
+    for _ in 0..a.pool.size() {
+        setup.push(a.pool.acquire().await.unwrap());
+    }
+    for conn in &mut setup {
+        sqlx::query("SELECT pg_stat_force_next_flush()").execute(&mut **conn).await.unwrap();
+    }
+    drop(setup);
     let (before, started) = (scans().await, Instant::now());
     for n in 1..=2000 {
         let mut headers = async_nats::HeaderMap::new();
