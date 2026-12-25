@@ -1123,9 +1123,11 @@ rules something out.
    which would put back the scroll of the page left and, in Firefox, what was typed in it (measured
    in three engines); any other full load of the page at the address is a reload, which keeps the
    visitor's place, and one of a page at another address is the browser's own navigation, before the
-   address changes ([Choice 15](#choice-corten-answer-headers)); the page left by that one after such a
-   write is taken off its document as it is left and read again if the browser shows it again, as one
-   that holds a `NoStore` answer is ([Choice 91](#choice-no-page-snapshot)). While it is
+   address changes ([Choice 15](#choice-corten-answer-headers)); the page left by that one is
+   taken off its document as it is left and read again if the browser shows it again, as one that
+   holds a `NoStore` answer is ([Choice 91](#choice-no-page-snapshot)), after a write that changed a
+   cookie, or may have, since the layout on screen was asked for, in any layout, streaming or not: a
+   patch, or a page drawn into `<main>`, leaves what the layout drew for the last visitor. While it is
    on its way no page reads itself again, since WebKit drops the load for that navigation. The wait
    ends when the browser says the load was given up or another navigation takes its place (an address
    a script changes does not), and after 5 minutes at the latest. After 30 seconds it ends for a load

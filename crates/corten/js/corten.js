@@ -3050,12 +3050,20 @@ function streams() {
  */
 const cookied = new Set();
 /**
+ * The number the last write that may have changed who is asking has or would get next
+ * ({@link changedCookie}), and the last write the layout on screen was drawn after ({@link drew}):
+ * while the first is the higher, the page shown may be the last visitor's, whatever it holds.
+ */
+let asker = 0;
+let layoutAfter = 0;
+/**
  * Who is asking may have changed: a form's answer changed a cookie, or may have (one a navigation
  * cut off, one `fetch` refused, one that came by a redirect it followed), or a page drawn under the
  * user names someone else. While the layout {@link streams}, that is one more undrawn write, so the
  * next page is read whole and loads in full.
  */
 function changedCookie() {
+  asker = writesIn + 1;
   if (!streams()) return;
   undrawn.add(++writesIn);
   cookied.add(writesIn);
@@ -3101,6 +3109,7 @@ function failedWrite(n = ++writesIn) {
  * @param {Covers} covers
  */
 function drew({ through, write }) {
+  layoutAfter = through;
   for (const n of undrawn) if (n <= through || n === write) undrawn.delete(n);
   for (let n = through + 1; n <= writesIn; n++) if (n !== write) undrawn.add(n);
 }
@@ -3454,7 +3463,7 @@ function go(url, options) {
  */
 function fullNavigation(url, history, notice, source) {
   // A page that may be the last visitor's is asked for again by Back, as in the document it was in.
-  if (saveReload(notice, new URL(url, location.href).pathname)) unstored = 2;
+  if (saveReload(notice, new URL(url, location.href).pathname) || asker > layoutAfter) unstored = 2;
   leaveTo(url, history, source);
 }
 

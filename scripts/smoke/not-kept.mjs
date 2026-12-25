@@ -238,6 +238,7 @@ async function cases(browser, chromium) {
   // To a page of another layout, which the browser opens in a document of its own.
   for (const [what, path, signsOut] of /** @type {const} */ ([
     ["a sign-out where the layout streams for the visitor", "/smoke/kept?live=true", true],
+    ["a sign-out where the layout streams nothing", "/smoke/kept", true],
     ["a link", "/smoke/kept", false],
   ])) {
     await tab(`not kept: ${what} to a page in another layout`, path, async (tab) => {
@@ -254,6 +255,33 @@ async function cases(browser, chromium) {
       const left = since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
       check(`Back after ${what} to a page in another layout ${signsOut ? "asks the server for the page left" : "shows the page as it was left"}`,
         last?.path === "/smoke/kept" && (signsOut ? loaded && !left : (kept(since) || !chromium) && last.draft === "a draft"), events(since));
+    });
+  }
+
+  // By a link, from a page drawn after such a write: beside what the last visitor's layout drew,
+  // after a patch, or with its own layout, after a redirect.
+  const around = "/smoke/guest/in/who-still";
+  for (const [what, press, asks] of /** @type {const} */ ([
+    ["a patch that changed a cookie", "roll-in-place", true],
+    ["a redirect that changed a cookie", "roll", false],
+  ])) {
+    await tab(`not kept: another page after ${what}, then a page in another layout`, around, async (tab) => {
+      const drawn = async (/** @type {() => Promise<void>} */ act) => {
+        await tab.page.evaluate(() => void (/** @type {any} */ (document.querySelector("main > *")).left = true));
+        await act();
+        await tab.page.waitForFunction(() => !(/** @type {any} */ (document.querySelector("main > *")).left) && !document.querySelector("[aria-busy]"), null, { timeout: 8000 });
+      };
+      if (asks) {
+        await tab.press(press);
+        await tab.page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Kept in place", null, { timeout: 8000 });
+        await drawn(() => tab.page.click(`main a[href="${around}"]`));
+      } else await drawn(() => tab.press(press));
+      await tab.page.evaluate(() => void (/** @type {HTMLAnchorElement} */ (document.querySelector('main a[href="/smoke/guest"]')).href = "/smoke/kept"));
+      await tab.page.fill("textarea", "a draft");
+      const since = await tab.shown(await tab.leaveAndBack('main a[href="/smoke/kept"]'), asks || !chromium ? "loaded" : "kept");
+      const left = since.some((one) => (one.event === "visible" || one.event === "kept") && one.draft);
+      check(`Back to a page drawn after ${what}, from a page in another layout, ${asks ? "asks the server for it" : "shows it as it was left"}`,
+        since.at(-1)?.path === around && (asks ? !left && since.some((one) => one.event === "new") : !chromium || (kept(since) && since.at(-1)?.draft === "a draft")), events(since));
     });
   }
 

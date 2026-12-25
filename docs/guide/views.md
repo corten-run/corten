@@ -489,8 +489,7 @@ the next page, and so does a stream it opened for whoever was asking. So where t
 changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens
 at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
 So does the page Back returns to first after a form answered with a patch that changed a cookie,
-where the browser would otherwise restore the place it was left at. Back to the page the form was on
-asks the server for it. When the user keeps the page from being left (a `beforeunload` prompt),
+where the browser would otherwise restore the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
 the page and its stream stay, under the new address (in Firefox without its `#id`) or, where the next
 page has another key, under their own, and the next navigation loads in full. With such a prompt, a load that takes over 30 seconds may be given up for
 a read of a page that [reads itself again](requests-and-forms.md#a-read-that-has-not-caught-up-yet).
@@ -503,6 +502,11 @@ the value while the visitor is the same, or those elements out of the layout. Th
 draws the notice of the write that led to it ([Saying what a write
 did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in a cookie of its own
 and removes as it reads it is not shown, since the page was read once before it.
+
+A page in another layout, or with another key, opens in a document of its own. After a link, Back
+shows the page left as it was. After a form that changed a cookie, or may have, Back asks the server
+for it, whether or not its layout has a stream, and what was typed there is gone. That ends once a
+later page is drawn with its own layout, as the page a redirect leads to is.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So
