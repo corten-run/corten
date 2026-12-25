@@ -2892,10 +2892,10 @@ cannot mark an answer public any other way: a response it builds by hand is not 
 can name, and if anything read a caller the answer is private whatever its header says.
 
 <a id="cache-control-by-hand"></a>A `Cache-Control` written by hand counts for what it plainly says:
-a `no-store` on any of its lines, and a `private` only when the header is one line of plain text with no quoted value (with
-more lines, a quoted value or a byte that is not text, a cache could read it another way) and no
-`no-store` (`no-store=1` too) sits beside `must-understand` (a browser that knows the status
-could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
+a `no-store` on any of its lines, and a `private` only when the header is one line of plain text
+with no quoted value (with more lines, a quoted value or a byte that is not text, a cache could read
+it another way) and no `no-store` (`no-store=1` too) sits beside `must-understand` (a browser that
+knows the status could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
@@ -3282,6 +3282,7 @@ and `Content-Location` its `200` would have had
 ([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)). Corten takes
 one that leaves out a `public` for an answer that says nothing, so it goes out `private` with its
 cookie, and a cache adds that `304`, its cookie included, to the copy it holds under the tag.
+
 A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
 or a `Cache-Control` it adds to an answer everyone shares.
 
