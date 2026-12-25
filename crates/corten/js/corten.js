@@ -1233,7 +1233,7 @@ async function apply(html, signal, sent, took, own, asked, within, gone) {
   // the next patch that links it tries again.
   await Promise.all([modulesOf(content), stylesOf(content)]);
   if (signal?.aborted) return;
-  if (gone && gone()) return reload();
+  if (gone && gone()) return opening() ? undefined : reload();
   /** The elements this patch puts on the page. @type {Element[]} */
   const put = [];
   let again;
@@ -1731,7 +1731,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     return false;
   }
   if (gone && gone()) {
-    reload();
+    if (!opening()) reload();
     return false;
   }
   const main = document.querySelector("main");
@@ -2955,15 +2955,18 @@ function readAgainLater() {
 /**
  * Calls `read` after `seconds` while `wanted()`, once the tab is visible and no form's answer or
  * navigation is on its way (it will change the page: read after it), nor a full load: WebKit drops
- * that for a page's read of itself, which navigates. One the user kept from happening (an app's
- * `beforeunload` prompt, Stop) is not told of, so a page still here after 30 s reads again.
+ * that for a page's read of itself, which navigates. One that opens the page anew is on its way until
+ * the browser says it was given up ({@link reload}); one that ends without that (a `204`, a download)
+ * has ended after 5 minutes, as long as a browser waits for an answer. A plain reload, and one an
+ * app's `beforeunload` may prompt about, may be given up with no word of it, so a page still here
+ * after 30 s reads again.
  * @param {number} seconds @param {() => boolean} wanted @param {() => unknown} read
  */
 function readLater(seconds, wanted, read) {
   const wait = () => {
     if (!wanted()) return;
     if (document.hidden) document.addEventListener("visibilitychange", wait, { once: true });
-    else if (submits.size || navigation?.transition || performance.now() - reloaded < 30_000) setTimeout(wait, seconds * 1000);
+    else if (submits.size || navigation?.transition || performance.now() < leaving.until) setTimeout(wait, seconds * 1000);
     else read();
   };
   setTimeout(wait, seconds * 1000);
@@ -2971,7 +2974,7 @@ function readLater(seconds, wanted, read) {
 
 /**
  * What the runtime's own navigations carry in `info` ({@link go}), under keys only this module has.
- * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean, [ANEW]?: boolean }} Info
+ * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean, [ANEW]?: () => void }} Info
  * @typedef {Omit<NavigateEvent, "info"> & { readonly info: Info | undefined }} RuntimeNavigateEvent
  */
 // The Navigation API, where the browser has it (and the build handles navigations).
@@ -2985,7 +2988,7 @@ const KEEP_PLACE = Symbol("corten.keepPlace");
  * when only the `#id` differs from the address, since the write may have changed the page.
  */
 const LOAD = Symbol("corten.load");
-/** Key of a page the browser loads itself, in place of the document ({@link reload}). */
+/** Key of a page the browser loads itself, in place of the document: what to do if it does not ({@link reload}). */
 const ANEW = Symbol("corten.anew");
 /** What started a navigation the server redirected, or a write's answer sent on: still marked busy. */
 const SOURCE = Symbol("corten.source");
@@ -3235,6 +3238,8 @@ const places = new WeakMap();
 
 // Only this module has these symbol keys; another script's info has none of them.
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
+  navigates += 1;
+  if (event.info?.[ANEW]) event.signal.addEventListener("abort", event.info[ANEW]);
   // A script's history.pushState or replaceState (a tab that puts itself in the address) is the
   // page's own: nothing to fetch. Back and forward between pages this runtime swapped are
   // same-document traversals too, and do need the page.
@@ -3727,8 +3732,17 @@ function named(el, name) {
  * `beforeunload` prompt) drops only the submits waiting then, not every later one.
  */
 let left = 0;
-/** When the runtime last asked for a full load ({@link readLater}). */
-let reloaded = -30_000;
+/**
+ * The full load the runtime asked for: until when it counts as on its way ({@link readLater}), and
+ * for one that opens the page anew ({@link reload}) the address it is `to`, and the one its history
+ * entry has until the page comes.
+ * @type {{ until: number, to?: string, at?: string }}
+ */
+let leaving = { until: 0 };
+/** Whether the page is on its way to be opened anew: a reload in its place would bring back the scroll of this one. */
+const opening = () => !!leaving.to && performance.now() < leaving.until;
+/** How many navigations began here, an address a script changed included. */
+let navigates = 0;
 /**
  * Loads the page again from the server, with the notice of the answer it takes the place of: kept
  * for that page's load, for as long as its cookie would have lasted (not one a read again sent
@@ -3738,13 +3752,12 @@ let reloaded = -30_000;
  * layout may stream for the last visitor ({@link changedCookie}) the page may be another's, so it is
  * opened anew instead: a navigation in the entry's place, which starts at the top or at the
  * address's `#id`, with the fields as sent. With an `#id` that would only scroll, so the entry has
- * another query until the page comes. A notice the page drew goes back in
+ * another query until the page comes, or the user keeps this one. A notice the page drew goes back in
  * the cookie its answer removed (`Notice::of` in `page.rs`), so the page loaded in its place draws it too.
  * @param {Notice} [notice]
  */
 function reload(notice = null) {
   left += 1;
-  reloaded = performance.now();
   const anew = FULL && [...undrawn].some((n) => cookied.has(n)) && streams();
   try {
     if (FULL && written) sessionStorage.setItem(WROTE, "");
@@ -3754,12 +3767,30 @@ function reload(notice = null) {
   } catch {
     // No session storage (a sandboxed frame): the page loads without them.
   }
-  if (!anew) return location.reload();
-  const to = location.href;
+  if (!anew) {
+    leaving = { until: performance.now() + 30_000 };
+    return location.reload();
+  }
+  // One on its way already is asked for again.
+  const { href } = location;
+  const to = (leaving.at === href && leaving.to) || href;
   const [page = "", id] = to.split("#");
-  if (id !== undefined) history.replaceState(history.state, "", `${page}${page.includes("?") ? "&" : "?"}`);
-  if (navigation) go(to, { history: "replace", info: { [ANEW]: true } });
-  else location.replace(to);
+  const at = id === undefined ? to : `${page}${page.includes("?") ? "&" : "?"}`;
+  if (at !== href) history.replaceState(history.state, "", at);
+  const mine = (leaving = { until: performance.now() + 300_000, to, at });
+  if (!navigation) return location.replace(to);
+  // Firefox does not say that the user stayed at an app's prompt.
+  addEventListener("beforeunload", (event) => {
+    if (event.defaultPrevented || event.returnValue) mine.until = performance.now() + 30_000;
+  }, { once: true });
+  const since = navigates + 1;
+  const stay = () => {
+    if (leaving !== mine) return;
+    leaving = { until: 0 };
+    // Not under another navigation, which this would stop: what gave this one up may be that.
+    if (at !== to) setTimeout(() => since === navigates && location.href === at && history.replaceState(history.state, "", to));
+  };
+  go(to, { history: "replace", info: { [ANEW]: stay } }).catch(() => {});
 }
 /**
  * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)

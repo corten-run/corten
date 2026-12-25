@@ -235,6 +235,21 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
     });
   }
 
+  // Firefox does not say that the user stayed at a `beforeunload` prompt.
+  const silent = browser.browserType().name() === "firefox";
+  const stayed = "a page that stays, as the user kept it from loading in full at a place, has that place's address (in Firefox without its place)";
+  if (!swaps) skip(stayed, noSwaps);
+  else await tab(stayed, "/smoke/guest", signsIn ? "ann" : null, async ({ page }) => {
+    const asked = page.waitForEvent("dialog", { timeout: 8000 });
+    await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
+    const pressed = page.click('main button:text-is("to-place")', { noWaitAfter: true });
+    await (await asked).dismiss();
+    await pressed;
+    const at = () => page.url().slice(base.length);
+    for (let n = 0; n < 20 && !at().includes("#"); n++) await page.waitForTimeout(100);
+    check(stayed, (await kept(page)) && at() === `/smoke/guest${silent ? "?" : "#guest-foot"}`, at());
+  });
+
   // The fetch before the full load has the page drawn once, notice and all: the page loaded in its
   // place draws it too, once, and says it in no event.
   /** @type {[string, string, string, string, (tab: { page: import("@playwright/test").Page, press: (what: string) => Promise<void>, follow: (path: string) => Promise<void> }) => Promise<unknown>][]} */
@@ -275,21 +290,32 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
 
   // A page that reads itself again navigates, for which WebKit drops a full load on its way.
   const pending = "a page that reads itself again waits for the full load a sign-out asked for";
-  const refused = "a page that stays, as the user kept that load from happening, reads itself again 30 s later";
+  const refused = "a page that stays, as the user kept that load from happening, reads itself again, in Firefox 30 s later";
   if (!swaps) skip(pending, noSwaps), skip(refused, noSwaps);
   else {
     const path = "/smoke/guest/in/none-again";
     const guest = signsIn ? "ann" : null;
     await tab(pending, path, guest, async ({ page, line }) => {
       let loads = 0;
+      /** @type {(value?: unknown) => void} */
+      let send = () => {};
+      const held = new Promise((resolve) => (send = resolve));
       await page.route(`**${path}`, async (route) => {
         if (route.request().headers().corten) return route.continue();
         loads += 1;
-        // Longer than the second after which the page reads itself again.
-        await page.waitForTimeout(2500);
+        await held;
         await route.continue().catch(() => {});
       });
-      await page.click('main button:text-is("none-again")');
+      // Once the load is asked for, a minute passes by the page's clock.
+      await page.evaluate(() => addEventListener("beforeunload", () => {
+        const later = performance.now() + 60_000;
+        performance.now = () => later;
+      }));
+      await page.click('main button:text-is("none-again")', { noWaitAfter: true });
+      for (let n = 0; n < 80 && !loads; n++) await page.waitForTimeout(100);
+      // Longer than the second after which the page reads itself again.
+      await page.waitForTimeout(2500);
+      send();
       const loaded = await page.waitForFunction(() => /** @type {any} */ (window).__marker !== 1 && document.readyState === "complete", null, { timeout: 10_000 }).then(() => true, () => false);
       const after = await line("no one");
       check(pending, loaded && loads === 1 && after.endsWith("for no one"), JSON.stringify({ loaded, loads, after }));
@@ -303,16 +329,20 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
       });
       let asked = 0;
       page.on("dialog", (dialog) => ((asked += 1), dialog.dismiss()));
+      /** @type {string[]} */
+      const thrown = [];
+      page.on("pageerror", (error) => thrown.push(String(error)));
       await page.evaluate(() => addEventListener("beforeunload", (event) => event.preventDefault()));
       await page.click('main button:text-is("none-again")');
       for (let n = 0; n < 50 && !asked; n++) await page.waitForTimeout(100);
       // The form's own read of the page it leads to has been.
       reads = 0;
-      await page.waitForTimeout(2500);
-      const waited = reads;
-      await page.clock.fastForward(30_000);
       for (let n = 0; n < 50 && !reads; n++) await page.waitForTimeout(100);
-      check(refused, asked === 1 && waited === 0 && reads > 0, JSON.stringify({ asked, waited, reads }));
+      const soon = reads > 0;
+      if (silent) await page.clock.fastForward(30_000);
+      for (let n = 0; n < 50 && !reads; n++) await page.waitForTimeout(100);
+      const now = { asked, soon, reads, thrown, at: page.url().slice(base.length) };
+      check(refused, asked === 1 && soon !== silent && reads > 0 && !thrown.length && now.at === path, JSON.stringify(now));
     });
   }
 
@@ -505,6 +535,8 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
       });
       // Reached by a write, so each read is of the whole page.
       await press("save");
+      // A read of the page before it may have been drawn first.
+      await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Saved", null, { timeout: 10_000 });
       await page.fill("textarea", "a draft");
       // The next read is sent once the last is drawn, and one may be on its way.
       const more = async () => {

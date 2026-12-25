@@ -424,7 +424,9 @@ changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes th
 at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
 So does a page Back returns to first after such a patch, where the browser would otherwise restore
 the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
-the page and its stream stay under the new address, and the next navigation loads in full.
+the page and its stream stay under the new address (in Firefox without its `#id`), and the next
+navigation loads in full. With such a prompt, a load that takes over 30 seconds may be given up for
+a read of a page that [reads itself again](requests-and-forms.md#a-read-that-has-not-caught-up-yet).
 A cookie set to the value it has, and a notice, change nothing; an expiry the server cannot read
 counts as a change, and so does a redirect `fetch` follows (`req.resend_to`, or one the handler
 makes itself, not with `req.redirect`), since the browser hides what it said, and a form whose
