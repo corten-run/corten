@@ -296,7 +296,7 @@ export async function responsiveTables(browser, orders) {
     const heads = await table.evaluate((t) => {
       const head = /** @type {HTMLTableSectionElement} */ (t.tHead);
       const label = /** @type {Element} */ (t.querySelector("tbody [class*='table__label']"));
-      const was = head.innerHTML;
+      const was = head.cloneNode(true);
       /** The head's height, how many of its cells are drawn, and each control not on top at its own centre. */
       const read = () => ({
         height: Math.round(head.getBoundingClientRect().height),
@@ -321,7 +321,7 @@ export async function responsiveTables(browser, orders) {
       const hidden = read();
       box.remove();
       const none = read();
-      head.innerHTML = was;
+      head.replaceWith(was);
       return { sortable, both, checkbox, beside, hidden, none };
     });
     check(
