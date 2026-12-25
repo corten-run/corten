@@ -1061,10 +1061,11 @@ has reported its zone, and without JavaScript; draw a date the first page shows 
 server's own format, so it is right on the first page too. A date in an attribute
 (`title={..}`) has no element to write again and stays in UTC on that page. A live part's
 fragments, rendered as the stream is read, are in the zone too, as is a patch or a deferred part
-the first page asks for: a date that page draws without `LocalTime` stays in UTC beside them, and
-near midnight the two name different days. For the same reason an app that keeps a zone for the
-account passes it to `.zone(..)` on the page and on every part of it, or on neither, not only while
-the browser's is unknown. A value that names a day rather
+the first page asks for (a `Public` one is in UTC, as below). So draw such a date in `LocalTime` on
+the page and in its parts alike. One drawn without it can stay in UTC beside another in the
+browser's zone, and near midnight the two name different days. For the same reason an app that
+keeps a zone for the account passes it to `.zone(..)` on the page and on every part of it, or on
+neither, not only while the browser's is unknown. A value that names a day rather
 than an instant (a report's window, a week's start, a due date, an API's `"2026-09-02"`) is a
 `corten::i18n::Day`, which `t.date(day, style)` writes as that day in every zone; it has no
 `.zone(..)` and no time, so the compiler keeps it from being written as an instant. `Day` parses
