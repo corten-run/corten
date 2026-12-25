@@ -633,6 +633,32 @@ mod tests {
         }
     }
 
+    /// Only a stream's own size limit makes a patch a reload marker: any other refusal ends the
+    /// pass, so the row stays pending and is published once the broker takes it.
+    #[test]
+    fn only_a_streams_size_limit_is_a_size_refusal() {
+        for (code, err_code, size) in [(400, 10054, true), (503, 10077, false), (503, 10008, false), (400, 10071, false)] {
+            let payload = format!(r#"{{"error":{{"code":{code},"err_code":{err_code},"description":"refused"}}}}"#);
+            let refused = decode_ack(payload.as_bytes()).unwrap_err();
+            assert_eq!(stream_size_refusal(&refused), size, "{payload}");
+        }
+    }
+
+    /// With no stream on the subject the server answers with a status and an empty body.
+    #[test]
+    fn a_publish_nobody_answers_says_no_stream_took_it() {
+        let reply = Message {
+            subject: "_INBOX.test.0".into(),
+            reply: None,
+            payload: Default::default(),
+            headers: None,
+            status: Some(StatusCode::NO_RESPONDERS),
+            description: None,
+            length: 0,
+        };
+        assert_eq!(acknowledgement(reply).unwrap_err().kind(), PublishErrorKind::StreamNotFound);
+    }
+
     #[test]
     fn a_reused_inbox_distinguishes_batches_by_slot() {
         assert_eq!(reply_slot(256, "_INBOX.test.255"), None);

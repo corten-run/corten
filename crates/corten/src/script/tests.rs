@@ -168,7 +168,7 @@ fn LineItem<'a>(name: &'a str, quantity: u32) -> impl Render {
 #[component]
 fn Count(t: Msg) -> impl Render {
     let out = refs();
-    let counted = shared::Counted { entity: "Levels", label: t.js().selected() };
+    let counted = shared::Counted { entity: "Levels: all", label: t.js().selected() };
     html! {
         <p>
             <output ref={out} on:connect={shared::say(out, t.js().item_listing_count())}></output>
@@ -1489,11 +1489,17 @@ fn Tally() -> impl Render {
     html! { <button type="button" on:click={js::bump(target)}>"0"</button> }
 }
 
-/// A scoped child that renders a parent's handler and the markup it is given.
+/// A scoped child that renders a parent's handler, with one of its own after it, and the markup it
+/// is given.
 #[component]
 fn Labeled<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let input = refs();
-    html! { <label><input ref={input} on:change={on_change}>{children}</label> }
+    html! {
+        <label>
+            <input ref={input} on:change={on_change} on:input={shared::log("typed", 1, false)}>
+            {children}
+        </label>
+    }
 }
 
 /// A parent whose state-keeping handler a scoped child renders, as a prop and in its children.
@@ -1601,7 +1607,7 @@ fn a_script_that_keeps_state_scopes_its_component_and_a_childs_element_names_its
         Tallies {}.to_html(),
         concat!(
             r#"<div data-scope="tallies"><label data-scope="labeled"><input data-ref="input" "#,
-            r#"data-on='change:tallies.bump($t)/tallies'><button type="button" "#,
+            r#"data-on='change:tallies.bump($t)/tallies input:shared.log("typed",1,false)'><button type="button" "#,
             r#"data-on='click:tallies.bump($t)/tallies'>0</button></label></div>"#,
         )
     );
@@ -3359,6 +3365,8 @@ fn handlers_write_the_shared_wire_vectors() {
                 <p on:click={shared::log("", f64::NAN, true)}></p>
                 <p on:connect={shared::watch(signal, Options { id: "a}", tags: ["x,y", "]"] })}></p>
                 <p on:connect={shared::listed(target, ["It's \"<b>\" & more"])}></p>
+                <p on:connect={shared::listed(target, serde_json::json!({}))}></p>
+                <p on:click={feed::follow()}></p>
                 <p on:document:keydown={shared::key(event, target)}></p>
                 <form on:corten:error={shared::failed(event, target)} on:document:corten:notice={shared::said(event)}></form>
             }

@@ -4513,6 +4513,88 @@ mod tests {
         }
     }
 
+    /// A route's 403 is the endpoint's where its `Bearer` challenge says a scope is missing: naming the
+    /// endpoint's metadata, and the scope only when the route's can be sent. Another scheme's
+    /// challenge that says so is the tool's failure.
+    #[tokio::test]
+    async fn a_route_s_403_is_the_endpoint_s_for_a_bearer_scope_alone() {
+        /// Refuses each request of the area with the challenge its `x-challenge` says.
+        struct Refuses;
+        impl crate::Middleware for Refuses {
+            async fn call(&self, req: Request<Body>, _: impl crate::Next) -> crate::response::Response {
+                let mut res = crate::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+                res.headers_mut().insert(header::WWW_AUTHENTICATE, req.headers()["x-challenge"].clone());
+                res
+            }
+        }
+        let tools = Tools::<()>::new("derived", "1.0")
+            .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
+            .from_route::<derived_routes::DerivedItem>();
+        let router = crate::App::new(crate::Routes::new())
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()))
+            .area(|area| derived_routes::area(area, DerivedState("kept")).middleware(Refuses))
+            .router();
+        let unnamed = r#"Bearer error="insufficient_scope", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp""#;
+        for (sent, answered) in [
+            (r#"Bearer error="insufficient_scope""#, Some(unnamed)),
+            (r#"Bearer error="insufficient_scope", scope="items:read  items:write""#, Some(unnamed)),
+            (r#"Basic error="insufficient_scope", scope="items:write""#, None),
+        ] {
+            let req = Request::post("/mcp").header("content-type", "application/json").header("x-challenge", sent);
+            let body = call("derived.get", json!({ "id": "1" })).to_string();
+            let (status, headers, body) = send(&router, req.body(Body::from(body)).unwrap()).await;
+            let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap());
+            let expected = if answered.is_some() { StatusCode::FORBIDDEN } else { StatusCode::OK };
+            assert_eq!((status, challenge), (expected, answered), "{sent}: {body}");
+        }
+    }
+
+    /// An argument sent as `null` is one left out, and a value the router reads only with the text
+    /// after it in its segment (`{name}.xml`) may be a `.`, which alone a client resolves away.
+    #[tokio::test]
+    async fn a_null_argument_is_left_out_and_a_dot_before_text_is_a_value() {
+        let (router, _, area_seen) = derived_app(true);
+        for (name, arguments, value) in [
+            ("derived.get", json!({ "id": "1", "rev": null, "section": null }), "ada kept 1 "),
+            ("derived.feed", json!({ "name": "." }), "."),
+        ] {
+            let res = derived_rpc(&router, call(name, arguments), &[("authorization", "Bearer ada")]).await;
+            assert_eq!(res["result"]["structuredContent"]["value"], value, "{name}: {res}");
+        }
+        assert_eq!(*area_seen.lock().unwrap(), ["/derived/items/1", "/derived/feeds/..xml"]);
+    }
+
+    /// Arguments that are there are an object: a list, a text or `null` is refused.
+    #[tokio::test]
+    async fn a_call_s_arguments_are_an_object() {
+        for arguments in [json!([]), json!("x"), json!(null)] {
+            let (status, res) = rpc(call("ping", arguments.clone()), true).await;
+            let said = (status, &res["error"]["code"], &res["error"]["message"]);
+            assert_eq!(said, (StatusCode::OK, &json!(-32602), &json!("arguments must be an object")), "{arguments}");
+        }
+    }
+
+    /// An answer's type is JSON in any case and with any parameters, and only by its whole name.
+    #[test]
+    fn a_media_type_is_read_by_its_name_alone() {
+        for (sent, json) in [
+            ("application/json", true),
+            ("Application/JSON ; charset=utf-8", true),
+            ("application/json-seq", false),
+            ("text/plain; a=application/json", false),
+        ] {
+            let headers = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(sent))]);
+            assert_eq!(is_media(&headers, crate::api::JSON), json, "{sent}");
+        }
+    }
+
+    /// An output that says it is well formed, so is not parsed, is still looked at at both ends.
+    #[test]
+    fn an_output_that_is_not_parsed_starts_and_ends_as_an_object() {
+        assert_eq!(not_one_object(" {\"a\":1}\n", false), None);
+        assert!(not_one_object("{\"a\":1} x", false).is_some());
+    }
+
     /// A route's 401 that sends several challenges is the endpoint's 401 with its `Bearer` one,
     /// the scheme an MCP client's token has, naming the bearer token sent invalid, on an endpoint
     /// that found no caller. On one whose own `Identify` found a caller for a request that sent a
@@ -4938,8 +5020,8 @@ mod tests {
 
     /// A route tool's call forwards the MCP request's headers but those that frame, code or
     /// describe that request's own body (a digest, language or range of the JSON-RPC message
-    /// would be wrong of the route's body), negotiate or condition its answer, or are MCP's or
-    /// Corten's runtime's own.
+    /// would be wrong of the route's body), negotiate or condition its answer, resume a stream,
+    /// manage its connection, or are MCP's or Corten's runtime's own.
     #[test]
     fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
         let mut req = Request::post("/mcp").body(Body::empty()).unwrap();
@@ -4959,8 +5041,24 @@ mod tests {
             ("content-type", "application/json"),
             ("content-length", "2"),
             ("if-none-match", "\"1\""),
+            ("if-match", "\"1\""),
+            ("if-modified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-unmodified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-range", "\"1\""),
+            ("expect", "100-continue"),
+            ("prefer", "respond-async"),
+            ("last-event-id", "4"),
+            ("connection", "keep-alive"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
             ("mcp-session-id", "s"),
+            ("mcp-protocol-version", "2025-06-18"),
             ("corten-mode", "data"),
+            ("corten-target", "main"),
         ] {
             req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
@@ -6534,6 +6632,52 @@ mod tests {
         }
         assert!(resource_path("/mcp") && resource_path("/") && resource_path("/api/mcp"));
         assert!(!resource_path("/mcp/") && !resource_path("/mcp/{id}") && !resource_path("mcp"));
+    }
+
+    /// Every loopback host takes plain http, as a browser takes one for a secure context, and each
+    /// number of an address before its last is one byte.
+    #[test]
+    fn every_loopback_host_takes_plain_http_and_an_address_s_numbers_are_bytes() {
+        for (given, origin) in [
+            ("http://[::1]:3000", Some("http://[::1]:3000")),
+            ("http://localhost:80", Some("http://localhost")),
+            ("http://shop.localhost:3000", Some("http://shop.localhost:3000")),
+            ("http://notlocalhost", None),
+            ("https://255.255.255.255", Some("https://255.255.255.255")),
+            ("https://256.0.0.1", None),
+            ("https://1.256.1", None),
+        ] {
+            assert_eq!(web_origin(given).as_deref(), origin, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_scope_is_printable_ascii_without_a_space_a_quote_or_a_backslash() {
+        for scope in ["read", "orders:write", "https://cards.example/scope", "!#[]~"] {
+            assert!(scope_token(scope), "{scope}");
+        }
+        for scope in ["", "a b", "a\"b", "a\\b", "a\tb", "caf\u{e9}"] {
+            assert!(!scope_token(scope), "{scope:?}");
+        }
+    }
+
+    /// An issuer may have a path (RFC 8414 2), and no query or fragment.
+    #[test]
+    #[should_panic(expected = "an authorization server is its issuer URL")]
+    fn an_issuer_with_a_query_is_refused_at_startup() {
+        let _ = Authorization::new::<Mcp>("https://cards.example", "https://auth.example/tenant?x=1");
+    }
+
+    /// The metadata of an endpoint at `/` is at the well-known path alone (RFC 9728 3.1: the
+    /// resource's lone `/` is left out).
+    #[test]
+    fn an_endpoint_at_the_root_has_its_metadata_at_the_bare_well_known_path() {
+        let authorization = Authorization::new::<Root>("https://cards.example", "https://auth.example/tenant");
+        assert_eq!(authorization.resource(), "https://cards.example/");
+        assert_eq!(authorization.servers, ["https://auth.example/tenant"]);
+        let challenge = OnceLock::new();
+        assert_eq!(authorization.serve("/", &challenge).0, "/.well-known/oauth-protected-resource");
+        assert_eq!(challenge.get().unwrap().metadata, "https://cards.example/.well-known/oauth-protected-resource");
     }
 
     #[test]
