@@ -709,11 +709,12 @@ impl StartHere {
     }
 
     /// As the PWA's offline page is drawn, for no one: a read started already (by a middleware that
-    /// takes [`crate::Req`]) that has looked up who is asking draws nothing there, nor does a value
-    /// the page it replaces gave. The others stay: a lookup they make, or are in, finds no one.
+    /// takes [`crate::Req`]) has the request's own headers, so none is drawn there, as none is
+    /// without such a middleware ([`StartHere::at_error_page`]), nor is a value the page it
+    /// replaces gave.
     pub(crate) fn for_no_one(&self) {
         let mut here = self.lock();
-        here.reads.0.retain(|read| !read.asked.load(Ordering::Relaxed));
+        here.reads.0.clear();
         here.given.clear();
     }
 

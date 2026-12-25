@@ -148,7 +148,9 @@ pub trait Identify<S>: Clone + Hash + Send + Sync + 'static {
     /// On the PWA's offline page ([`crate::Failure::Offline`]) `parts` is a request without headers or
     /// extensions, only its method and URL: one copy is kept for whoever uses the browser, so it is
     /// drawn for no one. A lookup that needs what is not there refuses, as for any request without
-    /// it. One that panics is logged, and an optional caller is none there.
+    /// it. One that panics is logged, and an optional caller is none there, unless an extractor
+    /// before it took the request's [`Signal`] away: such a panic is not caught, as on any error
+    /// page.
     fn identify(parts: &Parts, state: &S) -> impl Future<Output = Result<Self, Refused>> + Send;
 }
 

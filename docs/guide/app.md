@@ -5091,12 +5091,14 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Failed { status, detail }` | the handler returned an `Error`, or the deadline passed while it waited for the client to send the body | 500, or its status; 408 for the body |
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
-| `Offline` | the PWA's offline page | 200, so the worker keeps it |
+| `Offline` | the PWA's offline page | 200, so the worker keeps it; its own failure's where the page cannot be drawn |
 
 The service worker asks for the offline page without cookies or HTTP credentials, since it shows
 the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
-the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page, its layout and a
-layout read, whoever a middleware found before. The request still passes the app's middleware, and
+the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page and its layout,
+whoever a middleware found before, and no layout read is drawn. One that must have a caller cannot
+be drawn there and goes out with the refusal's status, which the worker does not keep: take
+`Option<Caller<..>>`. The request still passes the app's middleware, and
 what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do not draw a visitor's
 name or address from either on that page. A route of your own at the page's path is drawn as any
 page is. Behind a login proxy, or a bot check
@@ -5229,8 +5231,8 @@ its page should say instead of silently drawing a catch-all page for a new statu
 named variants in one arm with `failure.default_text()` to use the default page's English
 title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
 
-Its extractors see the request's URL, `Cookie`, `Authorization`, `Accept-Language` and mode,
-not its body (a body extractor does not compile). The caller is looked up only when the error
+Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offline`, which has
+neither), `Accept-Language` and mode, not its body (a body extractor does not compile). The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed

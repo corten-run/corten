@@ -1314,7 +1314,7 @@ fn startup_warns_about_a_module_that_still_names_corten_after_linking() {
 }
 
 /// The PWA's offline page is one copy for whoever uses the browser next, so it is drawn for no one,
-/// whoever a middleware found: in the page, by a caller type over another, and in a layout read.
+/// whoever a middleware found: in the page, by a caller type over another, and with no layout read.
 mod offline_page {
     use super::*;
     use crate::{extract::FromRequestParts, http::request::Parts, later, Caller, Identify, LayoutRead, Refused, Signal};
@@ -1468,9 +1468,9 @@ mod offline_page {
             let at = format!("waits: {waits}, yields: {yields}");
             let (page, key) = drawn(waits, yields, "/offline", Some("ann")).await;
             assert!(page.contains("viewer=no one;named=no one;visitor=a guest;"), "{at}: {page}");
-            assert!(!page.contains("read=ann"), "{at}: {page}");
-            // What a middleware provides is still drawn, and so is a read that asks for no one.
-            assert!(page.contains("provided=ann;") && page.contains("motto=open late;"), "{at}: {page}");
+            // No read is, one that looks no one up included; what a middleware provides still is.
+            assert!(!page.contains("read=") && !page.contains("motto="), "{at}: {page}");
+            assert!(page.contains("provided=ann;"), "{at}: {page}");
             // The page's key is the same whoever was found, and not that of a page drawn for them.
             assert_eq!(key, drawn(waits, yields, "/offline", Some("bob")).await.1, "{at}");
             assert_eq!(key, drawn(waits, yields, "/offline", None).await.1, "{at}");
@@ -1546,10 +1546,76 @@ mod offline_page {
                 "{logged}"
             );
         }
-        // One that must have a caller cannot be drawn there: plain text in its place, as for a refusal.
-        let (_, headers, body) = call_with(app().error_page(required, ()), "GET", "/offline", None, Some("text/html")).await;
-        assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
-        assert!(body.starts_with("The page could not be shown."), "{body}");
+        // One that must have a caller cannot be drawn there: plain text in its place, with a status
+        // the service worker does not keep, the failed lookup's or the refusal's.
+        async fn refused(_: Failure, req: Req, Caller(Named(name)): Caller<Named>) -> HtmlResult {
+            req.test_page("Not available", html! { <p>{name.as_str()}</p> })
+        }
+        let (panics, refuses) = (app().error_page(required, ()), app().error_page(refused, ()));
+        for (app, expected) in [(panics, StatusCode::SERVICE_UNAVAILABLE), (refuses, StatusCode::FORBIDDEN)] {
+            let (status, headers, body) = call_with(app, "GET", "/offline", None, Some("text/html")).await;
+            assert_eq!(status, expected, "{body}");
+            assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
+            assert!(body.starts_with("The page could not be shown."), "{body}");
+        }
+    }
+
+    /// Draws the request's own headers.
+    struct Headers;
+
+    impl LayoutRead for Headers {
+        type Value = String;
+
+        fn start(&self, parts: &Parts) -> Option<impl std::future::Future<Output = String> + Send + 'static> {
+            let named = ["cookie", "authorization", "x-forwarded-user"];
+            let seen: Vec<_> = named.iter().filter_map(|name| parts.headers.get(*name)?.to_str().ok()).collect();
+            let seen = seen.join(",");
+            Some(async move {
+                tokio::task::yield_now().await;
+                seen
+            })
+        }
+
+        fn view(seen: &Self::Value) -> impl Render + '_ {
+            html! { "saw="{seen.as_str()}";" }
+        }
+    }
+
+    /// A layout read that reads the headers itself is not drawn on the offline page, whether or not a
+    /// middleware that takes `Req` started it before the page began.
+    #[tokio::test]
+    async fn no_layout_read_is_drawn_on_the_offline_page() {
+        async fn page(_: Failure, req: Req) -> HtmlResult {
+            req.page(html! {
+                <html>
+                    <head>
+                        <title>"Not available"</title>
+                        <Corten />
+                    </head>
+                    <body>
+                        <header>{later::<Headers>()}</header>
+                        <main>"drawn"</main>
+                    </body>
+                </html>
+            })
+        }
+        for (early, waits) in [(false, false), (true, false), (true, true)] {
+            for path in ["/offline", "/nope"] {
+                let app = app().layout_read(Headers).error_page(page, ());
+                let router = if early { app.middleware(Finds { waits }).router() } else { app.router() };
+                let req = Request::get(path).header("accept", "text/html").header("cookie", "viewer=ann");
+                let req = req.header("authorization", "Bearer x").header("x-forwarded-user", "ann");
+                let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                let at = format!("{path}, started by a middleware: {early}, waits: {waits}");
+                assert!(body.contains("drawn"), "{at}: {body}");
+                if path == "/offline" {
+                    assert!(!body.contains("saw=") && !body.contains("ann"), "{at}: {body}");
+                } else if early {
+                    assert!(body.contains("saw=viewer=ann,Bearer x,ann;"), "{at}: {body}");
+                }
+            }
+        }
     }
 
     /// The offline page's own request holds neither `Cookie` nor `Authorization`, so a lookup after an

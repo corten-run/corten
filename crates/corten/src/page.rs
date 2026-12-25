@@ -1369,8 +1369,9 @@ pub enum Failure {
     /// for the client's body (that is [`Failure::Failed`] with 408).
     TimedOut,
     /// The PWA's offline page, which the service worker shows when the network is down (sent
-    /// with 200 so the worker keeps it). A [`crate::Caller`] lookup finds no one on it; what a
-    /// middleware provides ([`crate::Signal::provide`]) is drawn as on any page.
+    /// with 200 so the worker keeps it, or the page's own failure where it cannot be drawn). A
+    /// [`crate::Caller`] lookup finds no one on it, and no layout read is drawn; what a middleware
+    /// provides ([`crate::Signal::provide`]) is drawn as on any page.
     Offline,
 }
 
@@ -1692,6 +1693,8 @@ pub(crate) async fn error_page(shared: &Shared, mut asked: Asked<'_>, failure: F
         // plain text, so a broken error page cannot fail again, kept from a CDN as the failed page
         // was (an extractor's rejection is).
         tracing::error!(status = res.status().as_u16(), "corten: the error page failed");
+        // The service worker would keep this text as the offline page if it were sent with its `200`.
+        let status = if for_no_one { res.status() } else { status };
         let plain = match detail {
             Some(detail) => (status, format!("The page could not be shown.\n\n{detail}")).into_response(),
             None => (status, "The page could not be shown.").into_response(),
