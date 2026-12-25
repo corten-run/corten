@@ -169,8 +169,8 @@ keeps open within the same cap, each holding what its route keeps for it (a WebS
 library's read and write buffers, which these floods did not measure), so it sizes the cap
 from that too. A feed's live stream that resumes from an old cursor holds its own copy of the
 patches it missed, up to 8 MiB, until its client reads them or `send_timeout` ends it: count that
-for each stream of a feed whose replay log can fill, or cap a user's streams with a `Limiter`
-([Live data](live-data.md)). Leave room
+for each stream of a feed whose replay log can fill, and cap how many of them one user opens on an
+instance with `corten::feed::Limiter`, whose permit `Feed::live_with` holds for the stream. Leave room
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
@@ -5046,9 +5046,11 @@ its upstream sent, as it keeps its CSP; one that brought none gets Corten's. A l
 middleware or a handler sets goes after Corten's, and the browser reads the lines as one list in which a
 feature's last entry counts, so the middleware denies more than `Feature` names
 (`fullscreen=()`); one that names a feature Corten denies (`camera=(self)`) allows it there, so
-allow a feature with `allow_feature` instead. A line that only some pages send counts when one of
-them is loaded in full, not when the runtime follows a link to it, so mark links to those pages
-`data-reload`. A line must be valid structured-field syntax
+allow a feature with `allow_feature` instead. The browser holds a document to the line it was loaded
+with. So a line that only some pages send does not count for one the runtime draws after a followed
+link or a form's redirect, and one it was loaded with still counts for the pages drawn next: mark the
+links to such pages and the links on them `data-reload`, and do not rely on the line after a form's
+redirect. A line must be valid structured-field syntax
 (`feature=()` or `feature=(self "https://a.example")`): Chromium drops the whole header when one
 line does not parse (the old `Feature-Policy` form `fullscreen 'none'`, say), every denial with
 it, and logs "Parse of permissions policy failed".
