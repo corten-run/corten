@@ -941,8 +941,11 @@ struct GuestSaidId;
 #[derive(Id)]
 struct GuestLinesId;
 
+#[derive(Id)]
+struct GuestFootId;
+
 /// What the guest pages' buttons do ([`guest_write`]).
-const GUEST_WRITES: [&str; 16] = [
+const GUEST_WRITES: [&str; 17] = [
     "ann",
     "bob",
     "out",
@@ -951,6 +954,7 @@ const GUEST_WRITES: [&str; 16] = [
     "out-with-page",
     "out-resent",
     "out-said",
+    "to-place",
     "save-resent",
     "theme",
     "theme-in-place",
@@ -1052,6 +1056,7 @@ fn GuestLayout<'a>(
                     for what in GUEST_WRITES {
                         <form method="post" action={url::GuestWrites { what, around }} data-patch><button>{what}</button></form>
                     }
+                    <p id={GuestFootId}>"The foot"</p>
                 </main>
             </body>
         </html>
@@ -1121,6 +1126,10 @@ async fn guest_write(req: Req, headers: corten::http::HeaderMap, Params(at): Par
         }
         "to-everyone" => req.redirect(&url::EveryonePage),
         "to-again" => req.redirect(&url::AgainPage),
+        "to-place" => match &at.around {
+            Some(around) => Ok(req.redirect(&url::GuestIn { around }.at(GuestFootId))?.with_cookie(theme)),
+            None => Ok(req.redirect(&url::GuestPage.at(GuestFootId))?.with_cookie(theme)),
+        },
         "save" => back_saying("Saved"),
         "save-resent" => req.resend_to(&url::GuestWrites { what: "save", around: at.around.as_deref() }),
         "out-said" => Ok(back_saying("Signed out")?.with_cookie(out)),

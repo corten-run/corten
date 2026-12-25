@@ -420,18 +420,20 @@ An element around `<main>` that is the same for everyone stays as it is when a f
 the next page, and so does a stream it opened for whoever was asking. So where the layout has a
 `<corten-live>`, or any `on:connect` of the app's or a library's, whether or not it holds a stream
 (corten-ui's do not count, nor does anything inside `<main>` or a frame), the page after a form that
-changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens at
-its top with its fields as sent, as a page a link leads to does, at the address without its `#id`. When
-the user keeps the page from being left (a `beforeunload` prompt), the page and its stream stay under
-the new address, and the next navigation loads in full. A cookie set to the value it
-has, and a notice, change nothing; an expiry the server cannot read counts as a change, and so does
-a redirect `fetch` follows (`req.resend_to`, or one the handler makes itself, not with
-`req.redirect`), since the browser hides what it said, and a form whose answer did not come, a `GET`
-one too (a search sent offline): a redirect to another site looks the same. An app that gives its session a new value on
-every write loads a page in full after each: keep the value while the visitor is the same, or those
-elements out of the layout. The page that loads draws the notice of the write that led to it ([Saying
-what a write did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in a cookie
-of its own and removes as it reads it is not shown, since the page was read once before it.
+changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens
+at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
+So does a page Back returns to first after such a patch, where the browser would otherwise restore
+the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
+the page and its stream stay under the new address, and the next navigation loads in full.
+A cookie set to the value it has, and a notice, change nothing; an expiry the server cannot read
+counts as a change, and so does a redirect `fetch` follows (`req.resend_to`, or one the handler
+makes itself, not with `req.redirect`), since the browser hides what it said, and a form whose
+answer did not come, a `GET` one too (a search sent offline): a redirect to another site looks the
+same. An app that gives its session a new value on every write loads a page in full after each: keep
+the value while the visitor is the same, or those elements out of the layout. The page that loads
+draws the notice of the write that led to it ([Saying what a write
+did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in a cookie of its own
+and removes as it reads it is not shown, since the page was read once before it.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So

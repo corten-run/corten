@@ -2069,8 +2069,8 @@ function layoutChanges(doc, notice, covers, stays) {
   const named = callersOf(doc);
   const unsure = [...undrawn].filter((n) => cookied.has(n) && n <= covers.through);
   const others = !!named && !!callers && named !== callers && streams();
-  if ((others || unsure.length) && !stays) return null;
   if (others && !unsure.length) changedCookie();
+  if ((others || unsure.length) && !stays) return null;
   if (frame.sent === null ? !parts.every((part) => frame.parts.has(part)) : sent !== frame.sent) return null;
   /** @type {[Element, Element, string | Patched | undefined][]} */
   const changed = [];
@@ -2227,7 +2227,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   const main = doc.querySelector("main");
   const layout = main && layoutChanges(doc, again ? null : notice, covers, again || own);
   if (!main || (!layout && !own)) {
-    reload(notice, !again);
+    reload(notice);
     return false;
   }
   preload(doc.head);
@@ -3309,9 +3309,9 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     // navigation ends, so its `finished` sees the page as it stays. The browser's own `scroll()`
     // does it for an entry left before this document loaded, and for one the page's code keeps the
     // scroll of (`history.scrollRestoration`). A page loaded in full instead is the browser's own
-    // load to restore, and that document's to focus the link of. No link takes focus once anything
-    // took it since back or forward began (the user in the page still shown, the page's own code),
-    // even an element the swap removed.
+    // load to restore, unless it opens anew ({@link reload}), and that document's to focus the link
+    // of. No link takes focus once anything took it since back or forward began (the user in the page
+    // still shown, the page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
       let moved = false;
       const move = () => (moved = true);
@@ -3732,26 +3732,32 @@ let reloaded = -30_000;
 /**
  * Loads the page again from the server, with the notice of the answer it takes the place of: kept
  * for that page's load, for as long as its cookie would have lasted (not one a read again sent
- * back, which the user has seen). A reload puts back the scroll of the page left, and in Firefox
- * what was typed in it: with `anew`, for a page that may be another visitor's, it is a navigation in
- * the entry's place, which starts at the top with the fields as sent. It goes to the address without
- * its `#id`, with which it would only scroll. A notice the page drew goes back in the cookie its
- * answer removed (`Notice::of` in `page.rs`), so the page loaded in its place draws it too.
- * @param {Notice} [notice] @param {boolean} [anew]
+ * back, which the user has seen).
+ *
+ * A reload puts back the scroll of the page left, and in Firefox what was typed in it. Where the
+ * layout may stream for the last visitor ({@link changedCookie}) the page may be another's, so it is
+ * opened anew instead: a navigation in the entry's place, which starts at the top or at the
+ * address's `#id`, with the fields as sent. With an `#id` that would only scroll, so the entry has
+ * another query until the page comes. A notice the page drew goes back in
+ * the cookie its answer removed (`Notice::of` in `page.rs`), so the page loaded in its place draws it too.
+ * @param {Notice} [notice]
  */
-function reload(notice = null, anew) {
+function reload(notice = null) {
   left += 1;
   reloaded = performance.now();
+  const anew = FULL && [...undrawn].some((n) => cookied.has(n)) && streams();
   try {
     if (FULL && written) sessionStorage.setItem(WROTE, "");
     const m = notice?.get("m") ?? "";
-    if (FULL && anew && notice?.has("d")) document.cookie = `${isSecureContext ? "__Host-" : ""}${NOTICE}=${new URLSearchParams({ p: location.pathname, m })};path=/;max-age=60;samesite=lax${isSecureContext ? ";secure" : ""}`;
+    if (anew && notice?.has("d")) document.cookie = `${isSecureContext ? "__Host-" : ""}${NOTICE}=${new URLSearchParams({ p: location.pathname, m })};path=/;max-age=60;samesite=lax${isSecureContext ? ";secure" : ""}`;
     else if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, m, Date.now() + 60000]));
   } catch {
     // No session storage (a sandboxed frame): the page loads without them.
   }
-  if (!FULL || !anew) return location.reload();
-  const to = location.href.split("#")[0] ?? "";
+  if (!anew) return location.reload();
+  const to = location.href;
+  const [page = "", id] = to.split("#");
+  if (id !== undefined) history.replaceState(history.state, "", `${page}${page.includes("?") ? "&" : "?"}`);
   if (navigation) go(to, { history: "replace", info: { [ANEW]: true } });
   else location.replace(to);
 }
@@ -3995,7 +4001,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
       renew();
       submits.delete(form);
       history[res.url === location.href ? "replaceState" : "pushState"](null, "", res.url);
-      reload(noticeOf(res), true);
+      reload(noticeOf(res));
     } else if (fromHere(res.url) && res.headers.has("corten-shell") && shellChanged(res)) {
       renew();
       reload(noticeOf(res));

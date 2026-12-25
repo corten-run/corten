@@ -174,6 +174,67 @@ export async function layoutCallers(browser, signsIn, swaps, noSwaps) {
     });
   }
 
+  // Scrolls to the bottom, types a draft and presses `what` by script, which a click would scroll to.
+  /** @param {import("@playwright/test").Page} page @param {string} what */
+  const pressBelow = async (page, what) => {
+    await page.setViewportSize({ width: 600, height: 200 });
+    await page.fill("textarea", "ann's draft");
+    await page.waitForFunction(() => (scrollTo(0, document.documentElement.scrollHeight), scrollY > 100));
+    const from = await page.evaluate(() => ({ y: scrollY, entries: history.length }));
+    await drawn(page, () => page.evaluate((what) => void [...document.querySelectorAll("main button")].find((b) => b.textContent === what)?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })), what));
+    await page.waitForTimeout(400);
+    const now = await page.evaluate(() => {
+      const foot = document.querySelector("#guest-foot");
+      // In view, or lower by the stream's line, which comes above it once the page has opened.
+      const { top = -1, bottom = 0 } = foot?.getBoundingClientRect() ?? {};
+      return { y: scrollY, at: location.href.slice(location.origin.length), seen: top >= 0 && bottom <= innerHeight + 60, target: foot?.matches(":target"), typed: document.querySelector("textarea")?.value, theme: document.documentElement.dataset.theme, entries: history.length };
+    });
+    return { ...now, from: from.y, added: now.entries - from.entries, stays: await kept(page) };
+  };
+  const place = "a place on a page a changed cookie loads in full is where that page opens, with none of what was typed";
+  if (!swaps) skip(place, noSwaps);
+  else await tab(place, "/smoke/guest", signsIn ? "ann" : null, async ({ page }) => {
+    const now = await pressBelow(page, "to-place");
+    check(place, !now.stays && now.at === "/smoke/guest#guest-foot" && now.seen && now.target === true && now.typed === "" && now.added === 1, JSON.stringify(now));
+  });
+
+  const returned = "the page Back returns to first after a patch that changed a cookie opens at its top, with none of what was typed";
+  if (!signsIn || !swaps) skip(returned, signsIn ? noSwaps : cookies);
+  else await tab(returned, "/smoke/guest", "ann", async ({ page, press, line }) => {
+    await page.setViewportSize({ width: 600, height: 200 });
+    await page.fill("textarea", "ann's draft");
+    await page.waitForFunction(() => (scrollTo(0, document.documentElement.scrollHeight), scrollY > 100));
+    // Followed by script, where the page is.
+    await drawn(page, () => page.evaluate(() => /** @type {HTMLElement | null} */ (document.querySelector('main a[href="/smoke/guest/everyone"]'))?.click()));
+    await press("out-in-place");
+    const stayed = await kept(page);
+    await drawn(page, () => page.evaluate(() => history.back()));
+    await page.waitForTimeout(400);
+    const now = { stayed, stays: await kept(page), at: new URL(page.url()).pathname, y: await page.evaluate(() => scrollY), typed: await page.inputValue("textarea"), after: await line("no one") };
+    check(returned, stayed && !now.stays && now.at === "/smoke/guest" && now.y === 0 && now.typed === "" && now.after.endsWith("for no one"), JSON.stringify(now));
+  });
+
+  // Where nothing beside `<main>` streams, whoever asks: a page that loads in full as another
+  // attribute is on `<html>` keeps the visitor's place, as a reload does (WebKit's starts at the top
+  // where the write led to the page's own address).
+  for (const [how, what, at] of [["to the same page", "theme", ""], ["to a place on it", "to-place", "#guest-foot"]]) {
+    const keeps = `a write ${how} whose <html> differs loads it in full where the visitor was, in a layout with no stream`;
+    const top = !at && browser.browserType().name() === "webkit";
+    if (!swaps) {
+      skip(keeps, noSwaps);
+      continue;
+    }
+    const path = "/smoke/guest/in/none-still";
+    await tab(keeps, path, signsIn ? "ann" : null, async ({ page }) => {
+      await page.route(`**${path}`, async (route) => {
+        const response = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+        await route.fulfill({ response, body: (await response.text()).replace("<html ", '<html data-theme="dark" ') });
+      });
+      const now = await pressBelow(page, what);
+      check(keeps, !now.stays && now.theme === "dark" && now.at === path + at && Math.abs(now.y - (top ? 0 : now.from)) < 2 && now.target === !!at, JSON.stringify(now));
+    });
+  }
+
   // The fetch before the full load has the page drawn once, notice and all: the page loaded in its
   // place draws it too, once, and says it in no event.
   /** @type {[string, string, string, string, (tab: { page: import("@playwright/test").Page, press: (what: string) => Promise<void>, follow: (path: string) => Promise<void> }) => Promise<unknown>][]} */

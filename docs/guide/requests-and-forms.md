@@ -2761,8 +2761,9 @@ nor removes it, and the answer of the page it was for removes it, so it is said 
 request leaves it for the `GET`. That answer is private, as one for a signed-in caller is. A
 notice is text, escaped where it renders, cut at 500 bytes. A page the browser restores from its
 back-forward cache is the page as it was left, toaster and all; Corten does not ask the server for
-it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app: a route, a place on one, a checked `Local` or a
-`#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
+it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app:
+a route, a place on one, a checked `Local` or a `#[derive(Href)]` enum of those (`OnSite`); a URL of
+another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the
 layout holds is not drawn there; the navigation a write's redirect starts is the exception, which
@@ -2773,11 +2774,11 @@ its answer hands it to the runtime, which dispatches `corten:notice` on the docu
 a component's markup hears it with `on:document:corten:notice={..}`. A page that
 renders it itself (a status line in the form it sent the user back to) is not sent it twice. When
 the navigation has to load the page in full instead, for [who may be asking
-now](views.md#the-document) or another layout around `<main>`, the page loaded draws the notice as the
-one read before it did. Any other full load (the page's `corten-shell` changed) does not, since the
-fetch before it read the notice: the runtime keeps it for that load in session storage and dispatches
-the event once the page's modules have connected, so a page whose status line would have said it
-shows it through `corten:notice` alone. So does one that did not draw it.
+now](views.md#the-document), the page loaded draws the notice as the one read before it did. Any
+other full load (another layout around `<main>`, a changed `corten-shell`) does not, since the fetch
+before it read the notice: the runtime keeps it for that load in session storage and dispatches the
+event once the page's modules have connected, so a page whose status line would have said it shows
+it through `corten:notice` alone. So does one that did not draw it.
 
 A browser refuses a `Secure` cookie, and so a `__Host-` one, from a plain `http://` origin other
 than loopback: a tool served on the LAN as `http://automation.lan:3001` or `http://192.168.1.5`.
