@@ -532,12 +532,16 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
-    /// Mark this body as ending when its client's input ends.
+    /// Mark this body as ending when its client closes its side of the connection.
     ///
-    /// This is for a producer that has nothing owed to a client after the client closes, such as
-    /// an upstream event stream passed through a [`crate::Relay`]. Corten drops the producer once
-    /// the response has started, the producer is pending, the output has flushed, and the client
-    /// FIN is known.
+    /// It is for a stream that ends only when someone leaves, such as an upstream's event stream
+    /// passed through a [`crate::Relay`]. A client that closes looks the same as one that only
+    /// finished sending and still reads, so Corten keeps an unmarked body for the second. It drops
+    /// a marked one, and with it the upstream request, once the client's FIN is known, everything
+    /// produced has been written and the stream has nothing more ready.
+    ///
+    /// Do not mark a body that ends by itself: the client may still be reading the rest. A body
+    /// whose length is known is returned as it is.
     ///
     /// ```
     /// use corten::http::Body;

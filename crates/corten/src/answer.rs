@@ -1733,15 +1733,17 @@ impl Answer for StatusCode {
 /// have the upstream compress, with an HTTP client that does not decode the body: for reqwest,
 /// without its `gzip`, `brotli` and `zstd` features). When the client leaves, a body marked with
 /// [`Body::ends_with_client`] is dropped once its output has flushed, and with it the upstream
-/// request; an unmarked body keeps the ordinary half-close rule. What else to drop (`Set-Cookie`,
-/// say) is the route's to decide before it builds the answer.
+/// request; an unmarked body keeps the ordinary half-close rule. Mark an open stream, such as an
+/// event stream, and not a file or another answer that ends by itself, which a client may still be
+/// reading after it closes its sending side. What else to drop (`Set-Cookie`, say) is the route's
+/// to decide before it builds the answer.
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};
 ///
 /// async fn models() -> corten::Result<Relay> {
 ///     // The upstream's answer, from the app's HTTP client: for reqwest,
-///     // `Relay::new(res.status(), res.headers().clone(), Body::from_stream(res.bytes_stream()).ends_with_client())`.
+///     // `Relay::new(res.status(), res.headers().clone(), Body::from_stream(res.bytes_stream()))`.
 ///     let (status, headers, body) = (StatusCode::BAD_GATEWAY, HeaderMap::new(), Body::from("upstream down"));
 ///     Ok(Relay::new(status, headers, body))
 /// }
