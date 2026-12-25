@@ -1190,6 +1190,40 @@ mod tests {
         assert_eq!(wakes.register(&watch), 2, "woken again to expire");
     }
 
+    /// An answer whose body is let go of after the next request's head arrived leaves that request
+    /// its connection: the header timeout starts at the end of the last one's answer.
+    #[test]
+    fn an_answer_let_go_after_the_next_head_does_not_start_the_header_timeout() {
+        let clock = still(Some(Duration::from_secs(30)));
+        let watch = clock.watch();
+        let (first, second) = (watch.busy(), watch.busy());
+        watch.idle(first);
+        watch.flushed();
+        clock.tick_at(60_000, 1_000);
+        assert!(!watch.expired(), "the second request is being answered");
+        watch.idle(second);
+        watch.flushed();
+        clock.tick_at(120_000, 1_000);
+        assert!(watch.expired());
+    }
+
+    /// An expiry whose wake comes as a read finds nothing, before it leaves its waker, wakes
+    /// nobody: that read looks again and ends at it, rather than wait for a wake that has passed.
+    #[test]
+    fn an_expiry_while_a_read_leaves_its_waker_ends_that_read() {
+        struct Expires(Arc<Clock>);
+        impl AsyncRead for Expires {
+            fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+                self.0.tick_at(30_000, 1_000);
+                Poll::Pending
+            }
+        }
+        let clock = still(Some(Duration::from_secs(30)));
+        let mut io = Watched { io: Expires(clock.clone()), watch: Some(clock.watch()), _open: None };
+        let read = Pin::new(&mut io).poll_read(&mut Context::from_waker(Waker::noop()), &mut ReadBuf::new(&mut [0; 8]));
+        assert!(matches!(read, Poll::Ready(Err(error)) if header_timed_out(&error)));
+    }
+
     /// The header timeout does not cut the closing drain, whichever way the connection came to it: a
     /// refused head, an answer that closes, or a head the timeout itself ended. The drain goes on
     /// reading past the timeout, and ends by its own bound though the client never closes.
