@@ -18,6 +18,12 @@ only and make no performance claim.
   among them ntex-h2 4.10.0, fearless_simd 1.4.0 and Tokio 1.55.0.
 - Astro moves from 7.5.2 to 7.5.3 (2026-12-21T21:27Z) and `@astrojs/node` from
   11.2.1 to 11.2.2 (2026-12-21T21:26Z).
+- Nuxt moves from 4.6.4 to 4.7.1 (2026-11-30T16:09Z). It was held for packages in its
+  graph, Vite 8.4.5 and Nuxt devtools among them, that have now cleared the wait.
+- SvelteKit's app moves Kit from 3.5.3 to 3.7.0 (2026-12-22T22:26:47Z), the Node adapter
+  from 6.0.7 to 6.0.8, the Vite plugin from 7.3.3 to 7.4.0 and Svelte from 5.62.0 to
+  5.63.0 (2026-12-20T17:11Z).
+- Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router and SvelteKit.
 - FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
 - ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
   parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
@@ -27,6 +33,10 @@ only and make no performance claim.
 - `npm audit` still lists css-what and domutils under Astro. They come with svgo
   4.1.0, the newest release, whose own ranges keep the fixed versions out. The app
   has no SVG for it to optimize.
+- Under Nuxt it still lists tar 7 and minimatch 10
+  ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686),
+  [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
+  the newest node-pre-gyp and archiver still ask for them.
 
 ## Laravel and Phoenix security refresh, 2026-12-25
 
