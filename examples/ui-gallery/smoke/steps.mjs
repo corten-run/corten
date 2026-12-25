@@ -102,6 +102,66 @@ export async function steps(orders) {
     [phoneNotes[1], phoneNotes[2]].every((n) => n && !n.shown && n.text),
     JSON.stringify(phoneNotes),
   );
+  const mobileRows = await draft.evaluate(() => {
+    const flow = /** @type {HTMLElement} */ (document.querySelector("nav[class*='steps__steps']"));
+    const list = /** @type {HTMLElement} */ (flow.querySelector("ol"));
+    const line = (li) => {
+      const style = getComputedStyle(li, "::after");
+      if (style.display === "none" || style.content === "none" || parseFloat(style.width) <= 0) return null;
+      const box = li.getBoundingClientRect();
+      const width = parseFloat(style.width);
+      const left = parseFloat(style.left);
+      const right = parseFloat(style.right);
+      const start = Number.isFinite(left) ? box.left + left : box.right - right - width;
+      return { start, end: start + width };
+    };
+    const read = (root) => [...root.querySelectorAll(":scope > li")].map((li) => ({
+      box: li.getBoundingClientRect(),
+      mark: li.firstElementChild.getBoundingClientRect(),
+      line: line(li),
+    }));
+    const four = read(list);
+    const extra = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const extraList = /** @type {HTMLElement} */ (extra.querySelector("ol"));
+    const originals = [...extraList.children];
+    for (let i = 0; extraList.children.length < 7; i++) extraList.append(originals[i % originals.length].cloneNode(true));
+    extra.style.position = "absolute";
+    extra.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+    extra.style.visibility = "hidden";
+    document.body.append(extra);
+    const seven = read(extraList);
+    const rows = (items) => {
+      const grouped = [];
+      for (const item of items) {
+        const row = grouped.find((same) => Math.abs(same[0].box.top - item.box.top) <= 1);
+        if (row) row.push(item);
+        else grouped.push([item]);
+      }
+      return grouped;
+    };
+    const rowItems = rows(seven);
+    const direction = getComputedStyle(list).direction;
+    const extraBounds = extraList.getBoundingClientRect();
+    const noLooseEnds = rowItems.every((row) => {
+      const first = row[0];
+      const last = row[row.length - 1];
+      const firstHasNoLine = first.line === null;
+      const lastHasNoTail = last.line === null || (direction === "rtl" ? last.line.start >= last.mark.right - 1 : last.line.end <= last.mark.left + 1);
+      return firstHasNoLine && lastHasNoTail && row.every((item) => !item.line || (item.line.start >= extraBounds.left - 1 && item.line.end <= extraBounds.right + 1));
+    });
+    extra.remove();
+    const centers = four.map((item) => (item.mark.left + item.mark.right) / 2);
+    const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 2);
+    const first = rowItems[0] ?? [];
+    const second = rowItems[1] ?? [];
+    const aligned = second.length === 3 && second.every((item, i) => Math.abs((item.mark.left + item.mark.right) / 2 - (first[i].mark.left + first[i].mark.right) / 2) <= 1);
+    return { fourRows: new Set(four.map((item) => Math.round(item.box.top))).size, even, aligned, noLooseEnds, rowLengths: rowItems.map((row) => row.length), pageWidth: document.documentElement.scrollWidth <= innerWidth };
+  });
+  check(
+    "Steps: on a 320px phone four marks share an even line, seven marks align their second row, connectors have no loose ends, and the page does not scroll sideways",
+    mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth,
+    JSON.stringify(mobileRows),
+  );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
   // description shown beside its mark, the line from each mark down to the next, and a failed step
   // drawn with a cross in a color of its own, its words read and not shown.

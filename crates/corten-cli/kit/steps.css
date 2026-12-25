@@ -4,7 +4,7 @@
   counter-reset: kit-step; font-size: var(--control-font-size);
 }
 /* A step, then the line to the next, which grows to share the row, and its description under its
-   name. A row that wraps can end with a line, which then leads to the next row's first step. */
+   name. */
 .steps li {
   display: grid; grid-template-columns: auto minmax(1rem, 1fr); align-items: center; gap: .25rem .5rem;
   flex: 1 1 auto; counter-increment: kit-step;
@@ -61,12 +61,37 @@
 /* A reference with no place to break wraps anywhere rather than widening a phone's page. */
 .timeline .description { grid-column: 1; max-inline-size: none; overflow-wrap: anywhere; }
 @media not (--wide) {
+  /* Four equal columns keep marks together on a phone; the cap keeps the row at four columns so
+     a wrapped row can hide its first connector without knowing the viewport in script. */
+  .steps:not(.timeline) > ol {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(4.5rem, 25%), 1fr));
+    column-gap: 0; row-gap: .75rem; max-inline-size: 20rem; margin-inline: auto; overflow-x: clip;
+  }
+  .steps:not(.timeline) li {
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0;
+    flex: none;
+  }
+  .steps:not(.timeline) li:last-child { grid-template-columns: minmax(0, 1fr); }
+  /* The connector belongs to the mark it reaches, so a row's first mark has no loose line and a
+     row's last mark has no line past it. */
+  .steps:not(.timeline) li:not(:nth-child(4n + 1))::after {
+    content: ""; position: absolute; inset-block-start: .875rem; inset-inline-start: calc(-50% + .875rem);
+    width: calc(100% - 1.75rem); height: 1px; z-index: 0;
+  }
+  .steps:not(.timeline) li > :is(a, span) {
+    position: relative; z-index: 1; display: inline-flex; min-inline-size: 0; flex-direction: column;
+    align-items: center; gap: .25rem; white-space: normal; text-align: center; overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+  .steps:not(.timeline) li > a:focus-visible { outline-offset: -2px; }
+  .steps:not(.timeline) .done + li::after { background: var(--success); }
   .steps:not(.timeline) .description { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Forced colors drop the fills: the lines keep the text's color, and the current step's mark is
    drawn in the system's highlight. */
 @media (forced-colors: active) {
-  .steps li:not(:last-child)::after, .steps .done:not(:last-child)::after { forced-color-adjust: none; background: CanvasText; }
+  .steps li:not(:last-child)::after, .steps:not(.timeline) li:not(:nth-child(4n + 1))::after,
+  .steps .done:not(:last-child)::after { forced-color-adjust: none; background: CanvasText; }
   .steps [aria-current="step"]::before { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
 }

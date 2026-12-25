@@ -38,6 +38,14 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
+## Steps in the kit
+
+The kit's `StepsLayout::Row` is one wrapping workflow row. Under the theme's `wide` breakpoint,
+its equal grid columns keep marks aligned when the row wraps, names break inside their columns,
+and each connector runs from a mark back to the preceding mark, with no loose connector at a row
+edge. `StepsLayout::Timeline` remains one step per row with its descriptions shown. See the [UI
+kit guide](kit.md#components) for the full `Steps` and `Step` API.
+
 On a stepped field, Arrow Up and Down and the buttons move one step. Page Up
 and Down move ten. From between steps the next step in that direction counts
 as the first. Home goes to the minimum and End to the last step the handler
