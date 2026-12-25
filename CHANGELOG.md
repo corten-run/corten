@@ -44,18 +44,20 @@ does not point at the changes to what an existing app does:
   it stale, and with `.shared(..)` the app gives it as fresh for all of `s-maxage`. Leave the directives
   out, or set `App::kept_answers(0)`, which keeps nothing in the whole app
   ([Past its lifetime](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#past-its-lifetime)).
-- **Clients that ask for JSON.** One whose `Accept` starts with `application/json` and admits no HTML
-  (`application/json, */*` admits it) no longer gets a page without data: it gets a `406`, or Problem
-  Details at the page's own `4xx` or `5xx`. Corten's default log leaves the `406` out, and
-  `App::access_log(true)` shows it. Have such clients accept `text/html`, or answer with `req.screen`.
+- **Clients that ask for JSON.** A `GET` or `HEAD` whose `Accept` starts with `application/json` and
+  admits no HTML (`application/json, */*` admits it) no longer gets a page without data: it gets a
+  `406`, or Problem Details at the page's own `4xx` or `5xx`. Corten's default log leaves the `406`
+  out, and `App::access_log(true)` shows it. Have such clients accept `text/html`, or answer with
+  `req.screen`.
 - **`Vary`.** More failures outside an `Api`, and the redirect to sign in, now name `corten, accept`.
   Update tests that compare the whole header.
 - **Scrolling.** A page opened from a link starts at its top in Chromium before 149 too, and Back and
   forward return to the place left in more cases. `navigatesuccess` now follows that scroll; in
   Chromium 148, the one browser measured, it came before. Remove code of yours that made up for these.
 - **MCP hosts.** `agent::Authorization::new` and `::server` now panic at startup for a host that ends in
-  a number and is no IPv4 address (`https://cards.123`), and `resource()` writes `https://10.1` as
-  `https://10.0.0.1`. Check that your tokens' audience is what `resource()` gives.
+  a number and is no IPv4 address (`https://cards.123`), and both write `https://10.1` as
+  `https://10.0.0.1`, in `resource()` and in the issuers the metadata names. Check that your tokens'
+  audience and issuer match.
 - **MCP output.** A release build now refuses a tool's output whose flattened, hand-written
   `ToJsonMembers` writes broken JSON, as a debug build did. Call such tools in a test.
 
@@ -92,7 +94,7 @@ does not point at the changes to what an existing app does:
   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520),
   [#3538 Ui::view checks the app's origin with its own parser, so a plain-HTTP public origin or a port past 65535 starts, and the view's links then open over HTTP or throw](https://github.com/corten-run/corten/issues/3538)
 
-- `Authorization::new` and `::server` refuse a host ending in a number that is no IPv4 address (`https://cards.123`), and write IPv4 as browsers do: `http://127.1:8080` becomes `http://127.0.0.1:8080` in `resource()`.
+- `Authorization::new` and `::server` refuse a host ending in a number that is no IPv4 address (`https://cards.123`), and write IPv4 as browsers do: `https://10.1` becomes `https://10.0.0.1` in `resource()`.
   [#3538 Ui::view checks the app's origin with its own parser, so a plain-HTTP public origin or a port past 65535 starts, and the view's links then open over HTTP or throw](https://github.com/corten-run/corten/issues/3538)
 
 - Back and forward return to where each page was left when the page between was shorter (Firefox) or had been scrolled (Chromium), as full page loads do. [#3577 Back in Firefox returns to the wrong place after a link to a shorter page](https://github.com/corten-run/corten/issues/3577)
