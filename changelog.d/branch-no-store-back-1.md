@@ -1,0 +1,1 @@
+- Back now asks the server again for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part); before, the browser could show it as it was left. Other pages keep the browser's back/forward cache ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching)).

@@ -58,7 +58,7 @@ const HELD: [(&str, &str, &str, &str); 14] = [
         README,
         "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN",
     ),
-    (SURFACE, "runtime, 18.9 KB gzipped", README, "An 18.9 KB (gzip) runtime"),
+    (SURFACE, "runtime, 19.8 KB gzipped", README, "A 19.8 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
     (

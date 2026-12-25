@@ -18,7 +18,7 @@ import { tabs } from "./smoke/tabs.mjs";
 import { sortTable } from "./smoke/sort-table.mjs";
 import { choiceGroup } from "./smoke/choice-group.mjs";
 import { menuButton, rowMenus } from "./smoke/menu-button.mjs";
-import { toaster } from "./smoke/toaster.mjs";
+import { toaster, toasterIsNoStream } from "./smoke/toaster.mjs";
 import { copyButton } from "./smoke/copy-button.mjs";
 import { printButton } from "./smoke/print-button.mjs";
 import { tooltip } from "./smoke/tooltip.mjs";
@@ -67,6 +67,7 @@ await runSmoke(async (browser) => {
   await choiceGroup(page, period, showing, tab);
   await menuButton(page, errors);
   await toaster(page, errors);
+  await toasterIsNoStream(browser);
   await modalDialogs(browser, errors, page);
   await copyButton(browser, bug, errors);
   await printButton(browser, errors);
