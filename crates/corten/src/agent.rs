@@ -521,6 +521,13 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// - An authorization check must not take the mark as authorization. It says what the request
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
+/// - A count of each client's requests kept in a caller's lookup ([`Identify`](crate::Identify))
+///   counts the call. For an endpoint whose tools take no caller, or another one, the call is the
+///   only time the route's lookup runs, so a lookup that skipped a marked request would let an
+///   agent past the limit without end. Where the endpoint's caller runs the same lookup for the MCP
+///   request (its tools take that caller, or one whose lookup finds it), the call is counted a
+///   second time: to count a client's request once wherever its endpoint is, keep the count in a
+///   middleware around both, as below.
 ///
 /// A middleware that only adds headers to its answer (caching headers, a request id) may pass a
 /// marked request on at once: a tool's result takes nothing of them. Of its route's answer a call
@@ -7113,5 +7120,155 @@ mod tests {
     #[should_panic(expected = "a view's Ui::base takes an origin")]
     fn a_base_off_https_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).base("http://cards.example");
+    }
+
+    std::thread_local! {
+        /// On this test's thread: the lookups of a [`Metered`], those of them for a request that
+        /// is no route tool's call, and the requests [`CountsCallers`] counted.
+        static METERED: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+
+    /// An [`Agent`] whose lookup notes each time it runs, and each time it would count had it
+    /// skipped a route tool's call.
+    #[derive(Clone, Hash)]
+    struct Metered(Agent);
+
+    impl<S: Sync> crate::Identify<S> for Metered {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let (all, unmarked, counted) = METERED.get();
+            let call = parts.extensions.get::<ToolCall>().is_some();
+            METERED.set((all + 1, unmarked + usize::from(!call), counted));
+            <Agent as crate::Identify<S>>::identify(parts, state).await.map(Metered)
+        }
+    }
+
+    /// A caller whose lookup finds a [`Metered`].
+    #[derive(Clone, Hash)]
+    struct MeteredOwner(String);
+
+    impl<S: Sync> crate::Identify<S> for MeteredOwner {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Caller(Metered(agent)) = crate::Caller::<Metered>::find(parts, state).await?;
+            Ok(MeteredOwner(agent.0))
+        }
+    }
+
+    async fn metered_get(crate::Caller(Metered(agent)): crate::Caller<Metered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: agent.0 }))
+    }
+
+    #[crate::routes]
+    mod metered_routes {
+        /// Says who asks.
+        #[route("/metered", get = metered_get, tool = "metered.get", tool_output = DerivedValue)]
+        pub struct MeteredGet;
+    }
+
+    /// Counts each client request of a known caller once, around the endpoint and the routes: a
+    /// route tool's call was counted as the MCP request that asked for it.
+    struct CountsCallers;
+
+    impl crate::Middleware for CountsCallers {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            if req.extensions().get::<ToolCall>().is_some() {
+                return next.run(req).await;
+            }
+            let (parts, body) = req.into_parts();
+            if crate::Caller::<Metered>::find(&parts, &()).await.is_ok() {
+                let (all, unmarked, counted) = METERED.get();
+                METERED.set((all, unmarked, counted + 1));
+            }
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    /// A count of each client's requests kept in a caller's lookup counts a route tool's call: for
+    /// an endpoint whose tools take no caller the call is the only time the lookup runs, so one
+    /// that skipped the marked request would count nothing. Where the endpoint's caller runs the
+    /// lookup too (the same caller, or one that finds it), the call is its second run. A
+    /// middleware around the endpoint and the routes that passes a marked request on counts one
+    /// client request once, whichever endpoint it came to.
+    #[tokio::test]
+    async fn a_count_in_a_lookup_counts_a_route_tool_s_call_and_a_middleware_counts_it_once() {
+        fn endpoint(kind: usize) -> crate::Methods<()> {
+            match kind {
+                0 => Tools::<()>::new("metered", "1.0").from_route::<metered_routes::MeteredGet>().route(),
+                1 => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(Metered(agent)): crate::Caller<Metered>, _: Nothing| async move {
+                            Ok(DerivedValue { value: agent.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+                _ => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(owner): crate::Caller<MeteredOwner>, _: Nothing| async move {
+                            Ok(DerivedValue { value: owner.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+            }
+        }
+        // Each endpoint, with how often the lookup runs for a route tool's call and how often of
+        // those for a request that is no call.
+        let endpoints = [
+            ("tools for anyone", (1, 0)),
+            ("tools for the route's caller", (2, 1)),
+            ("tools for a caller that finds the route's", (2, 1)),
+        ];
+        let ada = [("authorization", "Bearer ada")];
+        let taken = || METERED.replace((0, 0, 0));
+        for (kind, (what, call_lookups)) in endpoints.into_iter().enumerate() {
+            let app = |endpoint: crate::Methods<()>| {
+                crate::App::new(metered_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(endpoint))
+            };
+            let plain = || Request::get("/metered").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+            let closure = kind != 0;
+
+            // The lookup alone: how often it runs, and how often for a request that is no call.
+            let router = app(endpoint(kind)).router();
+            taken();
+            let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
+            assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+            let (all, unmarked, _) = taken();
+            assert_eq!((all, unmarked), call_lookups, "{what}: a route tool's call");
+            if closure {
+                let got = derived_rpc(&router, call("who", json!({})), &ada).await;
+                assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+                let (all, unmarked, _) = taken();
+                assert_eq!((all, unmarked), (1, 1), "{what}: a closure tool's call");
+            }
+            let (status, _, body) = send(&router, plain()).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada"}"#), "{what}");
+            let (all, unmarked, _) = taken();
+            assert_eq!((all, unmarked), (1, 1), "{what}: the route's own request");
+
+            // The middleware around both: one client request, one count.
+            let router = app(endpoint(kind)).middleware(CountsCallers).router();
+            taken();
+            let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
+            assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+            assert_eq!(taken().2, 1, "{what}: a route tool's call, in the middleware");
+            if closure {
+                let got = derived_rpc(&router, call("who", json!({})), &ada).await;
+                assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+                assert_eq!(taken().2, 1, "{what}: a closure tool's call, in the middleware");
+            }
+            let got = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &ada).await;
+            assert!(got["result"]["tools"].is_array(), "{what}: {got}");
+            assert_eq!(taken().2, 1, "{what}: a message that is no call, in the middleware");
+            let (status, _, _) = send(&router, plain()).await;
+            assert_eq!((status, taken().2), (StatusCode::OK, 1), "{what}: the route's own request, in the middleware");
+            // A client cannot make the mark: a header of its name is a header.
+            let marked = Request::get("/metered").header("authorization", "Bearer ada").header("toolcall", "1");
+            let (status, _, _) = send(&router, marked.body(Body::empty()).unwrap()).await;
+            assert_eq!((status, taken().2), (StatusCode::OK, 1), "{what}: a header is no mark");
+        }
     }
 }

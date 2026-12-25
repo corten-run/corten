@@ -442,6 +442,14 @@ through too:
    places, which the MCP request holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+4. A count of each client's requests kept in a caller's lookup (`Identify`) counts the call. For
+   an endpoint whose tools take no caller (`Tools<()>`), or another one, the call is the only
+   time the route's lookup runs, so a lookup that skipped a marked request would let an agent past
+   the limit without end. Where the endpoint's own caller runs the same lookup for the MCP request
+   (its tools take that caller, or one whose `Identify` finds it with `Caller::find`), the call
+   is counted a second time. To count a client's request once wherever its endpoint is, keep the
+   count in a middleware around both the endpoint and the routes, which finds the caller itself
+   and passes a marked request on, as below.
 
 A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
 request on at once, which saves the call that work: a tool's result takes nothing of them. Of its

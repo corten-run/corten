@@ -1,0 +1,1 @@
+- The guide and `ToolCall`'s documentation say how a count of each client's requests kept in a caller's lookup meets a route tool's call: it counts the call, twice where the endpoint's caller runs the same lookup, and a middleware around both counts once.
