@@ -583,6 +583,10 @@ test("required rust includes the long release gate unless verified scope account
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
   assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  // The job's profile overrides stop at its own build: a test that runs cargo sees none of them.
+  const overrides = Object.keys(release.env).filter(name => name.startsWith("CARGO_PROFILE_"));
+  assert.equal(release.steps[index - 1].env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER,
+    ["env", ...overrides.map(name => `-u ${name}`)].join(" "));
   const step = release.steps[index];
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
@@ -783,6 +787,7 @@ test("the layout summary binds one passing size report to the checked tree", {
   writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
   const job = rustWorkflow()["rust-release"], step = job.steps.find(step => step.name === layoutStepName);
   assert.equal(job.env?.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "32");
+  assert.equal(job.env?.CARGO_PROFILE_RELEASE_LTO, "off");
   const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
   const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
   const summary = join(cwd, "summary.md");
@@ -808,7 +813,7 @@ test("the layout summary binds one passing size report to the checked tree", {
       continue;
     }
     for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features",
-      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test"]) {
+      "CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test"]) {
       assert.ok(saved.includes(value), value);
     }
     assert.equal(saved.includes(pr), PR_HEAD !== "");
