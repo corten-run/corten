@@ -19,9 +19,10 @@
 //! A marker, gap or consumer restart reloads the feed from Postgres. Measured with two instances, kills
 //! on a schedule and 200 clients: see `examples/listings-feed` and its `results/`.
 //!
-//! Each relay marks its messages with the term it holds the lease under, and a follower takes only
-//! terms it sees held in its own database, so deployments that share a stream by mistake do not
-//! apply each other's patches. Give each its own all the same ([`Options`]).
+//! Each relay marks its messages with a term that it holds a Postgres lock on, and a follower applies
+//! only patches whose term was locked in its own database. Any other message makes it compare the
+//! feed with Postgres. So deployments that share a stream by mistake do not apply each other's
+//! patches. Give each its own all the same ([`Options`]).
 //!
 //! The app provides its rows through [`Source`] and writes through [`begin`] / [`Write::commit`],
 //! with an optional idempotency key so a retried request commits once.
@@ -59,9 +60,6 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// An empty JetStream message carrying the refused patch's feed sequence in this header.
 const RELOAD_HEADER: &str = "Corten-Reload";
-
-/// The sending relay's term, when its message ids end with an earlier one ([`term::Mark`]).
-const TERM_HEADER: &str = "Corten-Term";
 
 /// The longest feed key, in bytes. Leaves room for the prefix, reply inbox and publish framing
 /// in NATS's default 4 KB control line, and fits Postgres's B-tree indexes without compression

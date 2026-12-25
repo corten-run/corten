@@ -8351,7 +8351,7 @@ rules something out.
     deadline of half the lease from its last renewal, leaving time to retire acknowledged rows.
     The failed row stays pending and takes one slot on a retry; a full batch with nothing to
     retire can stall the queue. The broker and stream limits must fit the longest key plus up
-    to 183 bytes of marker headers, the relay's term
+    to 152 bytes of marker headers, the relay's term
     ([Choice 97](#choice-cluster-relay-terms)) among them. Within JetStream's configured
     deduplication window from first acceptance, the shared ID deduplicates retries of either the original patch or its
     marker. A duplicate acknowledgement retires the row but does not identify which
@@ -16832,59 +16832,62 @@ rules something out.
     state races in Chromium 160.0.8195.19, Firefox 162.0 and WebKit 27.2, as recorded on
     [#1406 A GET data-patch form redraws the page's part for a new address but leaves the old address, so a filter is lost on reload and the page's other links keep the old one](https://github.com/corten-run/corten/issues/1406).
 
-97. <a id="choice-cluster-relay-terms"></a>**A cluster follower takes a message only under a relay term its own database holds.**
+97. <a id="choice-cluster-relay-terms"></a>**A cluster follower applies a patch only when its own database shows that its relay sent it.**
     Two deployments can meet on one JetStream stream, since every app starts with the same stream
     and prefix, and one's database can be a restored copy of the other's, with the same feed keys,
-    generations and sequences. Each time a relay takes the lease, Postgres makes a random term and
-    puts it at the front of `corten_relay_terms`. The relay ends its message IDs with it, so two
-    databases' patches are never duplicates of each other to JetStream. A follower that meets a new
-    term reads the lease: it takes the term if the relay holding the lease has it and the database
-    made or renewed it since the follower first looked. A copy has the old terms, but a lapsed term
-    is never renewed, so it is refused there within `Options::lease`. A term the database once had
-    but no longer holds may be its own relay's last messages: for one more lease the follower asks
-    Postgres whether it has each message's sequence. A row is committed before it is sent, so if
-    Postgres lacks it the term is another database's; if it has it, a feed that lacks it reloads
-    from Postgres. After that the term is refused. A term is asked about once or twice, so an
-    ordinary patch costs 17 bytes and a string comparison. An instance that starts while a relay
-    leads waits for its next renewal before it applies its first patch, up to a quarter of the
-    lease.
+    generations and sequences. Each time a relay takes the lease, Postgres makes a random term. The
+    relay writes it after its name in the lease row, holds a session advisory lock on it while it
+    leads, and ends its message IDs with it, so two databases' patches are never duplicates of each
+    other to JetStream. A follower that meets a new term asks its database whether that lock is
+    held. A lock belongs to a session, so no copy has it, however the copy was made and also when it
+    is loaded under a running app. A follower remembers a proven term, so an ordinary patch costs
+    17 bytes and a string comparison.
 
-    A relay that fails an attempt gives the lease up and may take it again. If no other held it in
-    between, its message IDs keep the earlier term, so JetStream still drops the retry's copies, and
-    the `Corten-Term` header carries the new one. NATS has no header for a publisher's lease. A
-    relay retires a row only while its term holds the lease, so a row it sent too late is sent again
-    by the next one.
+    A message under any other term is not applied, because its rows may be another database's, and
+    not just dropped, because it may be this one's: a relay's last messages can arrive after it gave
+    the lease up, and Postgres can be slow to answer. A row is committed before it is sent, so the
+    follower compares the feed with Postgres instead. A task beside the consumer asks about all such
+    feeds in one query, at most once per quarter of `Options::lease`, and a feed that a quarter
+    later still lacks what Postgres had then reloads. Another database's messages thus cost a
+    bounded number of queries, and no reload.
 
-    A relay from before terms sends none and renews `corten_relay_lease` alone. The two tables'
-    expiries then differ, which tells a follower that the lease is such a relay's. Once it sees that
-    lease renewed, which a copy's is not, it takes unmarked messages while the relay leads. This is
-    why the terms have a table of their own, which also needs no lock on the lease table when the
-    first new instance starts.
+    A relay that fails an attempt gives the lease up and may take it again. It keeps its term, so
+    that JetStream still drops the retry's copies, only if the lease row is exactly as its own
+    release left it. Another relay, a release that failed, a restore, or a failover that lost the
+    release makes a new term. The relay also reads and retires outbox rows on the connection that
+    holds the lease and the lock, so it cannot send a new primary's rows under the term it had on the
+    old one. One message ID therefore never names two rows.
+
+    A relay of 0.7.0 or older sends no term and writes its name alone. A follower takes unmarked
+    messages while the lease is such a relay's and has been seen renewed, which a copied one is not.
+
+    Not covered: an old primary that lives on after a failover, with its relay connected. Followers
+    that already knew its term go on taking its patches, as they did before terms.
 
     Not chosen: an owner written in the stream's metadata and checked at startup, or a stored
     database ID on each message. Whatever a database stores is in its copy, and what it does not
     store (system identifier, OID, timeline, address) is either equal in a snapshot or changed by an
     upgrade, a restore or a failover. So a start check either admits the copy or locks out a
-    database that moved. Nor new default names: in a rolling deploy one relay would publish to one
-    of the two streams, and the followers on the other would miss every patch. Refusing to start
-    when another database's patches arrive would let one deployment stop another; a warning names
-    the stream instead.
+    database that moved. Nor a term proven by the lease row alone: a copy has the row, and to wait
+    for a renewal delays every relay change. Nor new default names: in a rolling deploy one relay
+    would publish to one of the two streams, and the followers on the other would miss every patch.
+    Refusing to start when another database's patches arrive would let one deployment stop another;
+    a warning names the stream instead.
 
-    Stands on: reasoned (a running database renews its lease and a copy's lapses, however the copy
-    was made; a row is committed before it is sent, so a reload covers a refused term); measured
-    (the crate's tests; a rolling deploy from 0.7.0 and back, with writes throughout;
-    `relay_throughput` takes about 3% more user instructions in the relay's process, medians of four
-    runs before and three after, with no difference in its time above the host's noise); platform
-    (JetStream deduplicates by message ID across a whole stream; `gen_random_uuid()` is in every
-    supported Postgres); bet (a copy is started later than one lease after it was taken, or its
-    lease lapses unrenewed); value (correctness first and nothing to configure: README Values 4 and
-    6).
+    Stands on: reasoned (a row is committed before it is sent, so a comparison with Postgres covers
+    a message that is not applied); measured (the crate's tests; dumps and base backups loaded into
+    new and into running deployments; a rolling deploy from 0.7.0 and back, with writes throughout;
+    `relay_throughput` takes as many user instructions as before terms, medians of 13 alternated
+    runs of each build); platform (Postgres advisory locks end with their session, are local to one database and
+    are not in dumps, backups or replicas; JetStream deduplicates by message ID across a whole
+    stream; `gen_random_uuid()` is in every supported Postgres); value (correctness first and
+    nothing to configure: README Values 4 and 6).
 
-    Revisit when: relays from 0.7.0 or older no longer need to work beside new ones (unmarked
-    messages can then be refused outright), the cluster's defaults change in a release that already
-    breaks rolling deploys, or JetStream offers a publisher identity that followers can check.
+    Revisit when: relays of 0.7.0 or older no longer need to work beside new ones (unmarked messages
+    then need no rule of their own), the cluster's defaults change in a release that already breaks
+    rolling deploys, or JetStream offers a publisher identity that followers can check.
 
-    Last checked: 2026-12-24, the `corten-cluster` integration tests on PostgreSQL 19 and NATS
+    Last checked: 2026-12-25, the `corten-cluster` integration tests on PostgreSQL 19 and NATS
     2.15.3.
 
 ## Rules

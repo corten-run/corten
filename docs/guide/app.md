@@ -165,10 +165,7 @@ room to spare and measures peak memory under its own traffic, not just the first
 Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
 keeps open within the same cap, each holding what its route keeps for it (a WebSocket
 library's read and write buffers, which these floods did not measure), so it sizes the cap
-from that too. A feed's live stream that resumes from an old cursor holds its own copy of the
-patches it missed, up to 8 MiB, until its client reads them or `send_timeout` ends it: count
-that for each stream of a feed whose replay log can fill, or cap a user's streams with a
-`Limiter` ([Live data](live-data.md)). Leave room
+from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each

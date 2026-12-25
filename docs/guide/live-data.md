@@ -217,9 +217,7 @@ back only 32 KB, so most of the one before is out of its reach). A stream is nev
 that decodes to more than 16 KiB only when more of the stream arrives, so the last change before a
 quiet spell would show late ([design Choice 32](../design.md#choice-stream-coding)). Each open
 stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MiB for all of them
-(about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. Since later events are
-compressed against earlier ones, their sizes depend on both: do not send a secret on a compressed
-stream that also carries text another party chooses. An app in less memory
+(about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. An app in less memory
 sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)). A
 build with `compress-rust` alone has no zstd, so every browser that accepts gzip gets gzip, Chromium
 and Firefox included ([deploy guide](deploy.md#response-compression)).
@@ -602,17 +600,24 @@ Set both: JetStream refuses a second stream on the same subjects, and a stream t
 keeps the subjects it was made with. Every instance on one database must use the same two, since
 one relay publishes for all of them, so stop them all to change these on a running deployment.
 
-A follower takes only the patches its own database committed, so deployments that share a stream by
-mistake do not show each other's rows, also when one database is a restored copy of the other. It
-logs `another database's patches are on this stream` at warn level on `corten::feed`: treat that as
-an error in the setup. The patches still pass through both apps' servers, and the stream's limits
-and its outages are shared. Nothing has to be set for this, and a database can be restored, moved,
-renamed, upgraded or failed over without a step for it. Each time a relay takes the lease it gets a
-new term from Postgres and marks its messages with it, and a follower takes a term it sees held in
-its own database ([Choice 97](../design.md#choice-cluster-relay-terms)). An instance of
-`corten-cluster` 0.7.0 or older marks nothing and takes every message. While one of them holds a
-deployment's relay lease, as in a rolling deploy, that deployment's newer instances take unmarked
-messages too, so separation starts once both deployments are upgraded.
+A follower applies only the patches that its own database's relay sent, so deployments that share a
+stream by mistake do not show each other's rows, also when one database is a restored copy of the
+other. It logs `another database's patches are on this stream` at warn level on `corten::feed`:
+treat that as an error in the setup. The patches still pass through both apps' servers, and the
+stream's limits and its outages are shared. Nothing has to be set for this. Each time a relay takes
+the lease, it takes a Postgres lock on a new random term and marks its messages with it. A follower
+applies the patches of a term that is locked in its own database, which a copy's never is, and
+answers any other message for a feed it serves by comparing the feed with Postgres
+([Choice 97](../design.md#choice-cluster-relay-terms)). An instance of `corten-cluster` 0.7.0 or
+older marks nothing and takes every message. While one of them holds a deployment's relay lease, as
+in a rolling deploy, that deployment's newer instances take unmarked messages too, so separation
+starts once both deployments are upgraded.
+
+**Restart the instances when the database goes back in time:** after a restore in place, and after a
+failover that lost commits. Until then they serve rows the database no longer has, and skip new
+patches up to the sequence they had reached. A move, a rename, an upgrade or a failover that lost
+nothing needs no step. Stop the old primary in a failover: a relay still connected to it goes on
+publishing, and followers that already knew its term take those patches.
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
@@ -683,10 +688,9 @@ Size the JetStream stream's `MaxMsgSize` and every eligible NATS broker's
 including NATS headers. Leave `MaxMsgSize` unlimited or set it to at least that size; keep
 the same broker limit on all servers the relay can connect to. Both limits must at least
 fit a reload marker for the longest feed key you use: the key's length in bytes plus up to
-183 bytes of header overhead (1,207 bytes for a 1,024-byte key). The overhead is 65 fixed
-bytes, two copies each of the generation and sequence, and 17 bytes for the relay's term, or
-48 after a relay takes the lease again following a failed attempt. Look on `corten::feed` for
-these cases:
+152 bytes of header overhead (1,176 bytes for a 1,024-byte key). The overhead is 65 fixed
+bytes, 17 for the relay's term, and two copies each of the generation and sequence. Look on
+`corten::feed` for these cases:
 
 - JetStream's per-publish `10054` acknowledgement logs `published reload marker: JetStream
   size refusal (10054); patch kept for inspection` at error level after a new marker is
@@ -715,9 +719,9 @@ a late reply to an abandoned attempt cannot retire a row. At a tiny client
 `subscription_capacity`, a pipelined burst can fill the queue and the client drops
 replies. If some patch replies arrive but others time out, the whole selection is retried,
 including rows JetStream already stored. This adds broker work even when JetStream
-deduplicates by message ID within its configured window. (A relay keeps its message IDs while no
-other holds the lease in between; another relay has its own, so JetStream can store a batch
-twice when the lease moves, and followers ignore the copies.) The relay publisher then keeps
+deduplicates by message ID within its configured window. (A relay that takes the lease
+again keeps its message IDs if nothing else happened to the lease; another relay has its own, so
+JetStream can store a batch twice when the lease moves, and followers ignore the copies.) The relay publisher then keeps
 one patch reply outstanding at a time for its remaining lifetime, without opening more
 subscriptions. It bounds each serial pass by the lease, retires acknowledged rows while
 still holding it, and continues pending rows on later passes. No minimum
