@@ -1,1 +1,1 @@
-- An MCP endpoint writes its list of tools once, when its route is made, and answers each `tools/list` with that text: the same bytes as before, without building every tool's schema again for each request.
+- An MCP endpoint answers `tools/list` with less work: the list is written once, when the endpoint is made, and the answer is the same ([#3692 Write tools/list once, when the MCP endpoint is made](https://github.com/corten-run/corten/pull/3692)).

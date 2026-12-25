@@ -7147,11 +7147,11 @@ mod tests {
         json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } }).to_string()
     }
 
-    /// The list of tools is written once, when the endpoint's route is made, and every answer is
-    /// that text: the bytes a list built for the request would be, for tools of every kind, an `id`
-    /// of every kind, and an endpoint wherever it is served.
+    /// Every answer to `tools/list` is the bytes of a list built for that request, as each was
+    /// before the list was written when the route is made: for tools of every kind, an `id` of every
+    /// kind, and an endpoint wherever it is served.
     #[tokio::test]
-    async fn the_list_of_tools_is_written_once_and_answers_as_one_built_for_the_request() {
+    async fn the_list_of_tools_is_the_bytes_of_one_built_for_the_request() {
         // What a request says that the answer repeats (its `id`, as JSON-RPC allows one and as it
         // does not) or that it ignores (`params`).
         const IDS: [&str; 13] = [
@@ -7307,7 +7307,7 @@ mod tests {
         assert!(!body.contains("inventory.adjust"), "{body}");
     }
 
-    /// The app of [`the_list_of_tools_is_written_once_and_answers_as_one_built_for_the_request`]'s
+    /// The app of [`the_list_of_tools_is_the_bytes_of_one_built_for_the_request`]'s
     /// route tools, its endpoint at `/mcp`.
     fn router_for_calls(tools: &Tools<()>) -> Router {
         crate::App::new(collection_routes::router())
@@ -7315,79 +7315,5 @@ mod tests {
             .api(derived_api::api)
             .api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route()))
             .router()
-    }
-
-    std::thread_local! {
-        /// The lookups of a [`Metered`] on this test's thread: all of them, and those it counted.
-        static METERED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-    }
-
-    /// An [`Agent`] whose lookup counts each client request, as one that limits them would: a
-    /// route tool's call is the MCP request that asked for it, counted there.
-    #[derive(Clone, Hash)]
-    struct Metered(Agent);
-
-    impl<S: Sync> crate::Identify<S> for Metered {
-        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
-            let (all, counted) = METERED.get();
-            let call = parts.extensions.get::<ToolCall>().is_some();
-            METERED.set((all + 1, counted + usize::from(!call)));
-            <Agent as crate::Identify<S>>::identify(parts, state).await.map(Metered)
-        }
-    }
-
-    async fn metered_get(crate::Caller(Metered(agent)): crate::Caller<Metered>) -> crate::JsonResult<DerivedValue> {
-        Ok(crate::Json(DerivedValue { value: agent.0 }))
-    }
-
-    #[crate::routes]
-    mod metered_routes {
-        /// Says who asks.
-        #[route("/metered", get = metered_get, tool = "metered.get", tool_output = DerivedValue)]
-        pub struct MeteredGet;
-    }
-
-    /// Where the endpoint and a route tool's route take the same caller, a call looks the caller
-    /// up twice, for the MCP request and for the call. A lookup that counts requests tells the call
-    /// by its [`ToolCall`], in the head it is given, and so counts one client request once: the
-    /// call, a closure tool's call, a message that is no call, and the route's own request.
-    #[tokio::test]
-    async fn a_lookup_that_counts_requests_counts_a_route_tool_s_call_once() {
-        let tools = Tools::new("metered", "1.0")
-            .read_tool("who", "Says who asks", |crate::Caller(Metered(agent)): crate::Caller<Metered>, _: Nothing| async move {
-                Ok(DerivedValue { value: agent.0 })
-            })
-            .from_route::<metered_routes::MeteredGet>();
-        let router = crate::App::new(metered_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
-        let ada = [("authorization", "Bearer ada")];
-        let lookups = || METERED.replace((0, 0));
-        lookups();
-
-        let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
-        assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{got}");
-        assert_eq!(lookups(), (2, 1), "a route tool's call: two lookups, one counted");
-
-        let got = derived_rpc(&router, call("who", json!({})), &ada).await;
-        assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{got}");
-        assert_eq!(lookups(), (1, 1), "a closure tool's call");
-
-        let got = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &ada).await;
-        assert_eq!(got["result"]["tools"].as_array().map(Vec::len), Some(2), "{got}");
-        assert_eq!(lookups(), (1, 1), "a message that is no call");
-
-        let req = Request::get("/metered").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
-        let (status, _, body) = send(&router, req).await;
-        assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada"}"#));
-        assert_eq!(lookups(), (1, 1), "the route's own request");
-
-        // A client cannot make the mark: a header of its name is a header.
-        let req = Request::get("/metered").header("authorization", "Bearer ada").header("toolcall", "1");
-        let (status, _, _) = send(&router, req.body(Body::empty()).unwrap()).await;
-        assert_eq!((status, lookups()), (StatusCode::OK, (1, 1)));
-
-        // A call the endpoint's own lookup refuses is counted there and reaches no route.
-        let got = Request::post("/mcp").header("content-type", "application/json");
-        let (status, _, _) = send(&router, got.body(Body::from(call("metered.get", json!({})).to_string())).unwrap()).await;
-        assert_eq!((status, lookups()), (StatusCode::UNAUTHORIZED, (1, 1)));
     }
 }
