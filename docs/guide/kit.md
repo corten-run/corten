@@ -363,7 +363,7 @@ would then win over it, those included.
 
 The kit's CSS goes into `components.css` with the app's own, one cached file, compressed once with
 brotli at level 11 and gzip at level 9. An app that lists every component and the theme's tokens,
-nothing of its own, serves 61,448 bytes, 8,826 with brotli and 10,014 with gzip, what `corten ui add
+nothing of its own, serves 63,283 bytes, 9,116 with brotli and 10,347 with gzip, what `corten ui add
 --all` adds. The starter's counter adds about 140 bytes more. A test in the ui-gallery example
 (`the_kit_guide_states_what_every_component_costs`) serves it and fails when a number here is more
 than 3 percent off, naming the new ones. An app pays for the components it adds, and `corten ui add`
