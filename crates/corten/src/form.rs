@@ -1826,7 +1826,26 @@ impl Errors {
         Errors { fields: Vec::new(), form: None, rows: None, refusal: Refusal::Invalid }
     }
 
-    /// Records `message` for `field`, unless the field already has one.
+    /// Records `message` for `field`, unless the field already has one: text, or a message of the
+    /// app's catalog ([`messages!`](crate::i18n::messages!)), with arguments or without.
+    ///
+    /// ```
+    /// use corten::{prelude::*, Refusal};
+    ///
+    /// corten::i18n::messages! { struct Msg { "en" => "src/i18n/en.json" } }
+    ///
+    /// #[derive(Fields)]
+    /// struct Picks { cards: u32, title: String }
+    ///
+    /// let (t, f, mut errors) = (Msg::for_locale("en"), Picks::FIELDS, Errors::new());
+    /// errors.add(f.cards, t.selected(3));
+    /// errors.add(f.title, t.item_image(msg::ItemImage { title: "<Pika>", n: 2 }));
+    /// assert_eq!((errors.get(f.cards), errors.get(f.title)), (Some("3 selected"), Some("<Pika> image 2")));
+    /// errors.add_form(t.item_listing_count(1));
+    /// assert_eq!(errors.form(), Some("1 listing"));
+    /// errors.refuse(Refusal::Conflict, t.item_listing_count(2));
+    /// assert_eq!(errors.form(), Some("2 listings"));
+    /// ```
     pub fn add<P: Place, T>(&mut self, field: FieldName<T, P>, message: impl Into<String>) {
         // The type is for the caller: one copy of the work per place, not per field type.
         self.add_untyped(field.untyped(), message.into())
