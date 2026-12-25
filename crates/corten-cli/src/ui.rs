@@ -3559,8 +3559,9 @@ mod tests {
     }
 
     /// A filled segmented control is a grid of equal parts across its box, and its rules are one class
-    /// more than the track's and the choices', so they win wherever the stylesheets are linked; its
-    /// choices may wrap, at least a control's height (#1060).
+    /// more than the track's and the choices', so they win wherever the stylesheets are linked (#1060).
+    /// Every track wraps its choices inside its box, each at least a control's height, its label
+    /// wrapping (#3716).
     #[test]
     fn a_filled_segmented_control_outranks_its_track() {
         let css = include_str!("../kit/segmented.css");
@@ -3573,25 +3574,27 @@ mod tests {
             "display: grid;",
             "grid-auto-flow: column;",
             "grid-auto-columns: minmax(0, 1fr);",
-            "box-sizing: border-box; width: 100%;",
+            "width: 100%;",
         ] {
             assert!(track.contains(part), "the filled track: {part}");
         }
-        let choice = block(".segmented.fill [role=\"radio\"], .links.fill > a, .radios.fill .choice {");
-        for part in [
-            "min-width: 0; height: auto; min-height: var(--control-height-sm);",
-            "white-space: normal;",
-            "overflow-wrap: anywhere;",
-        ] {
-            assert!(choice.contains(part), "a filled choice: {part}");
+        let any_track = block(".segmented [role=\"radiogroup\"], .links, .track {");
+        for part in ["flex-wrap: wrap;", "box-sizing: border-box;", "max-width: 100%;"] {
+            assert!(any_track.contains(part), "the track the fill outranks: {part}");
         }
+        let any_choice = block(".segmented [role=\"radio\"], .links > a, .choice {");
+        for part in ["min-height: var(--control-height-sm);", "overflow-wrap: anywhere;"] {
+            assert!(any_choice.contains(part), "a choice: {part}");
+        }
+        assert!(!any_choice.contains("nowrap"), "a choice's label wraps");
+        let choice = block(".segmented.fill [role=\"radio\"], .links.fill > a, .radios.fill .choice {");
+        assert!(choice.contains("min-width: 0;"), "a filled choice shrinks");
         assert!(
             css.contains(
                 ".segmented.fill [role=\"radio\"] > *, .links.fill > a > *, .radios.fill .choice > span { min-width: 0; }"
             ),
             "a choice's text shrinks"
         );
-        assert!(css.contains(".segmented [role=\"radiogroup\"], .links, .track {"), "the track the fill outranks");
         let fieldset = css
             .find(".radios.fill { box-sizing: border-box; width: 100%; justify-items: stretch; }")
             .expect("the fieldset fills");
