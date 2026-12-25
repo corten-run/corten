@@ -1,1 +1,1 @@
-- The guide and `ToolCall`'s documentation say how a count of each client's requests kept in a caller's lookup meets a route tool's call: it counts the call, twice where the endpoint's caller runs the same lookup, and a middleware around both counts once.
+- A count of each client's requests kept in a caller's lookup (`Identify`) must count a route tool's call, never skip it by its `ToolCall` mark; the guide and `ToolCall`'s documentation now say so ([#3693 Say how a count kept in a caller's lookup meets a route tool's call](https://github.com/corten-run/corten/pull/3693)).
