@@ -2818,7 +2818,7 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
 holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
-off the document as the visitor leaves it, so what they typed there is gone. For a page the browser
+off the document as the visitor leaves it, so what they typed there and the place they had scrolled to are gone. For a page the browser
 loaded in full itself, the browser's back/forward cache decides: Firefox asks again, and Chromium
 may show the page as it was left until a cookie changes, so a sign-out changes one. It goes out `private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
