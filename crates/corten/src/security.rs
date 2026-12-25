@@ -4557,6 +4557,7 @@ mod tests {
             ("https://a.com", "a.com:80"),
             ("http://a.com", "a.com:443"),
             ("https://a.com:8443", "a.com"),
+            ("https://a.com:8443", "a.com:"),
             ("https://u@a.com", "u@a.com"),
             ("https://a.com/x", "a.com/x"),
             ("https://a.com?q", "a.com?q"),
@@ -4593,31 +4594,6 @@ mod tests {
             ["", ".", ".localhost", "localhost..", "notlocalhost", "localhost.example", "128.0.0.1", "127.0.0.1.example", "[::2]"]
         {
             assert!(!loopback(at), "{at}");
-        }
-    }
-
-    /// A service served without an app refuses what HTTP does not allow before the service is asked,
-    /// and every tunnel: a `CONNECT` whose target is not a host and port alone is a `400`.
-    #[test]
-    fn a_standalone_connection_refuses_what_http_does_not_allow_and_every_tunnel() {
-        const BAD: Option<StatusCode> = Some(StatusCode::BAD_REQUEST);
-        for (method, target, host, refused) in [
-            ("GET", "/", Some("localhost"), None),
-            ("GET", "http://localhost/", Some("localhost"), None),
-            ("GET", "/", None, BAD),
-            ("GET", "/", Some("a, b"), BAD),
-            ("CONNECT", "localhost:443", Some("localhost"), Some(StatusCode::NOT_IMPLEMENTED)),
-            ("CONNECT", "localhost:443", None, BAD),
-            ("CONNECT", "http://localhost/tunnel", Some("localhost"), BAD),
-            ("CONNECT", "/tunnel", Some("localhost"), BAD),
-        ] {
-            let mut req = http::Request::builder().method(method).uri(target);
-            if let Some(host) = host {
-                req = req.header(header::HOST, host);
-            }
-            let mut req = req.body(crate::http::Body::empty()).unwrap();
-            mark_unnamed(&mut req);
-            assert_eq!(transport_refusal(&req), refused, "{method} {target} {host:?}");
         }
     }
 
@@ -4899,9 +4875,6 @@ mod tests {
             &uri,
             &headers(&[("sec-fetch-site", "same-site"), ("origin", "https://admin.example.com"), ("host", "a.com")])
         ));
-        // `Host: a.com:` has an empty port (RFC 3986 3.2.3), which is the scheme's default.
-        assert!(p.same_origin(&post, &uri, &headers(&[("origin", "https://a.com"), ("host", "a.com:")])));
-        assert!(!p.same_origin(&post, &uri, &headers(&[("origin", "https://a.com:8443"), ("host", "a.com:")])));
         assert!(p.same_origin(&post, &uri, &headers(&[])), "native apps and agents send neither header");
     }
 

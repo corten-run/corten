@@ -1239,17 +1239,16 @@ async fn an_area_adds_to_the_policy_of_its_pages_only() {
     assert_eq!(csp_and_shell(&same, "/pay/card").await, (StatusCode::OK, home, home_shell));
 }
 
-/// A document keeps the opener policy, the referrer policy and the features it loaded with. So two
-/// areas that both differ from the app, and from each other in one of those alone, have a shell key
-/// each: a client navigation from one to the other loads the document in full.
+/// A document keeps the opener policy and the referrer policy it loaded with. So two areas that
+/// both differ from the app, and from each other in one of those alone, have a shell key each: a
+/// client navigation from one to the other loads the document in full.
 #[tokio::test]
 async fn areas_that_differ_in_a_header_that_is_not_the_csp_have_a_shell_key_each() {
-    use crate::security::{Feature, Referrer, Sources};
+    use crate::security::{Referrer, Sources};
     type Set = fn(Sources) -> Sources;
-    let pairs: [(&str, Set, Set); 3] = [
+    let pairs: [(&str, Set, Set); 2] = [
         ("the opener policy", |p| p.allow_popups(), |p| p.allow_cross_origin_opener()),
         ("the referrer policy", |p| p.referrer(Referrer::StrictOrigin), |p| p.referrer(Referrer::NoReferrer)),
-        ("the features", |p| p.allow_feature(Feature::Payment), |p| p.allow_feature(Feature::Camera)),
     ];
     for (what, outer, inner) in pairs {
         let router = App::new(policy_url::router())

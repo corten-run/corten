@@ -286,11 +286,11 @@ fn a_word_named_by_hand_outside_its_scope_does_not_start() {
     let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
 }
 
-/// Only the four words exist: a bit that is none of them is refused where the route is made.
+/// A bit that is no word's is refused where the route is made.
 #[test]
 #[should_panic(expected = "names a stage that has no word")]
 fn a_word_that_does_not_exist_is_refused() {
-    let _: crate::Methods = crate::Methods::reads(get(|| async { "ok" })).__without(16);
+    let _: crate::Methods = crate::Methods::reads(get(|| async { "ok" })).__without(1 << 7);
 }
 
 /// A startup refusal quotes a route's words as its author wrote them.
@@ -305,7 +305,8 @@ fn a_routes_words_are_written_as_the_route_says_them() {
     ] {
         assert_eq!(Words::of(word).written(), format!("without({name})"));
     }
-    assert_eq!(Words::of(0b1111).written(), "without(deadline, error_pages, compression, allowed_origins)");
+    let all = Words::DEADLINE | Words::ERROR_PAGES | Words::COMPRESSION | Words::ALLOWED_ORIGINS;
+    assert_eq!(Words::of(all).written(), "without(deadline, error_pages, compression, allowed_origins)");
 }
 
 #[crate::routes(area = WordsShop)]

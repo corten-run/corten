@@ -2183,27 +2183,38 @@ mod tests {
         assert_eq!(Refusal::Bad.after_taken_head(b" PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), Refusal::Bad);
     }
 
-    /// An answer that says `close` itself is not given a second one, and the `500` an interim
-    /// status becomes has none of the answer's lines, its page's policy among them.
-    #[test]
-    fn a_closing_answer_says_so_once_and_a_replaced_one_keeps_no_line() {
+    /// The head `write` makes of an answer with no body, on an HTTP/1.1 connection that closes after it.
+    fn wrote_last(
+        status: StatusCode,
+        lines: &[(HeaderName, &'static str)],
+        policy: Option<&crate::security::DeferredPolicy>,
+    ) -> String {
+        let mut headers = HeaderMap::new();
+        for (name, value) in lines {
+            headers.append(name.clone(), HeaderValue::from_static(value));
+        }
         let asked = Asked { head: false, http11: true, keep_alive: false };
-        let wrote = |status, lines: &[(HeaderName, &'static str)], policy: Option<&crate::security::DeferredPolicy>| {
-            let mut headers = HeaderMap::new();
-            for (name, value) in lines {
-                headers.append(name.clone(), HeaderValue::from_static(value));
-            }
-            let mut out = Vec::new();
-            write(&mut out, status, Version::HTTP_11, &mut headers, Known::Nothing, asked, policy).unwrap();
-            String::from_utf8(out).unwrap()
-        };
+        let mut out = Vec::new();
+        write(&mut out, status, Version::HTTP_11, &mut headers, Known::Nothing, asked, policy).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// An answer that says `close` itself is not given a second one.
+    #[test]
+    fn a_closing_answer_says_so_once() {
         for said in [&[][..], &[(header::CONNECTION, "close")], &[(header::CONNECTION, "x-hop, Close")]] {
-            let head = wrote(StatusCode::OK, said, None);
+            let head = wrote_last(StatusCode::OK, said, None);
             assert_eq!(head.to_ascii_lowercase().matches("close").count(), 1, "{said:?}: {head}");
         }
+    }
+
+    /// The `500` an interim status becomes has none of the answer's lines, its page's policy among
+    /// them.
+    #[test]
+    fn a_replaced_answer_keeps_no_line() {
         let policy = crate::security::DeferredPolicy::new(b"x-policy: 1\r\n".to_vec(), false);
-        assert!(wrote(StatusCode::OK, &[], Some(&policy)).contains("\r\nx-policy: 1\r\n"));
-        let head = wrote(StatusCode::CONTINUE, &[(header::LINK, "</a.css>")], Some(&policy));
+        assert!(wrote_last(StatusCode::OK, &[], Some(&policy)).contains("\r\nx-policy: 1\r\n"));
+        let head = wrote_last(StatusCode::CONTINUE, &[(header::LINK, "</a.css>")], Some(&policy));
         assert!(head.starts_with("HTTP/1.1 500 ") && !head.contains("x-policy") && !head.contains("link"), "{head}");
     }
 }

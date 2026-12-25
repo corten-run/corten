@@ -3812,11 +3812,11 @@ mod tests {
         }
     }
 
-    /// An answer whose body is shorter than its `Content-Length` is its connection's last, whether its
-    /// last piece says it is or the body ends behind it: the client would read the next answer as the
-    /// rest of this one.
+    /// [`Conn::piece`] and [`Conn::end`] say of an answer's body whether the connection can go on:
+    /// not where it is shorter than its `Content-Length`, whether its last piece says it is the last
+    /// or the body ends behind it, and so where it is as long.
     #[tokio::test]
-    async fn a_body_shorter_than_its_length_ends_the_connection() {
+    async fn a_body_shorter_than_its_length_is_told_from_a_whole_one() {
         let mut conn = Conn::new(tokio::io::duplex(64).0, 32 * 1024, None, true);
         let piece = || Bytes::from_static(b"hi");
         assert_eq!(conn.piece(piece(), true, &mut Coding::Length(5)), Some(false));
