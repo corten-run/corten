@@ -2434,6 +2434,9 @@ pub struct Tools<A = ()> {
     /// The views as the endpoint serves them, written once when the route is made; `None` for an
     /// endpoint without one, which answers as if MCP Apps did not exist.
     served: Option<Arc<Served>>,
+    /// `tools/list`'s result, written once when the route is made, after which no tool is added
+    /// (the tools are shared by then); empty until then.
+    listed: Arc<str>,
     /// The app's routes, for an endpoint with a route tool ([`Tools::from_route`]), whose call takes
     /// what the request forwards ([`Forward`]) through them and answers for the request's sender
     /// alone. Given once the routes are made, each per-core worker's to its own copy of the
@@ -2453,6 +2456,7 @@ impl<A> Clone for Tools<A> {
             named: self.named.clone(),
             uis: self.uis.clone(),
             served: self.served.clone(),
+            listed: self.listed.clone(),
             routes: self.routes.clone(),
         }
     }
@@ -2474,6 +2478,7 @@ impl<A> Tools<A> {
             challenge: Arc::default(),
             uis: Vec::new(),
             served: None,
+            listed: Arc::from(""),
             routes: None,
         }
     }
@@ -2753,6 +2758,8 @@ impl<A: Send + 'static> Tools<A> {
         if !tools.uis.is_empty() {
             tools.served = Some(Arc::new(Served::new(&tools.name, &std::mem::take(&mut tools.uis), &tools.tools)));
         }
+        // The list of tools too, which no request changes: each answer copies the text.
+        tools.listed = json!({ "tools": tools.list() }).to_string().into();
         let companion = tools.authorization.clone().map(|authorization| {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
@@ -2886,7 +2893,7 @@ impl<A: Send + 'static> Tools<A> {
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": self.list() }),
+            "tools/list" => return answer(reply_raw(&id, &self.listed)),
             "resources/list" | "resources/read" | "resources/templates/list" if self.served.is_some() => {
                 let served = self.served.as_deref().expect("an endpoint with views");
                 let result = match method {
@@ -3045,6 +3052,7 @@ impl<A: Send + 'static> Tools<A> {
         value.value().clone()
     }
 
+    /// Each tool as `tools/list` names it, in the order of their names, for [`Tools::route`].
     fn list(&self) -> Vec<Value> {
         self.tools
             .iter()
@@ -7113,5 +7121,273 @@ mod tests {
     #[should_panic(expected = "a view's Ui::base takes an origin")]
     fn a_base_off_https_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).base("http://cards.example");
+    }
+
+    /// `tools/list`'s answer as it was made for each request before the list was written once: every
+    /// tool's entry built from its schemas, then the whole message written.
+    fn listed_for_each_request<A>(tools: &Tools<A>, id: &Value) -> String {
+        let served = (!tools.uis.is_empty()).then(|| Served::new(&tools.name, &tools.uis, &tools.tools));
+        let list: Vec<Value> = tools
+            .tools
+            .iter()
+            .map(|(name, tool)| {
+                let mut listed = json!({
+                    "name": name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                    "outputSchema": tool.output_schema,
+                    "annotations": { "readOnlyHint": tool.read_only, "idempotentHint": tool.idempotent },
+                });
+                if let Some(meta) = served.as_ref().and_then(|served| served.meta.get(name)) {
+                    listed["_meta"] = meta.clone();
+                }
+                listed
+            })
+            .collect();
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } }).to_string()
+    }
+
+    /// The list of tools is written once, when the endpoint's route is made, and every answer is
+    /// that text: the bytes a list built for the request would be, for tools of every kind, an `id`
+    /// of every kind, and an endpoint wherever it is served.
+    #[tokio::test]
+    async fn the_list_of_tools_is_written_once_and_answers_as_one_built_for_the_request() {
+        // What a request says that the answer repeats (its `id`, as JSON-RPC allows one and as it
+        // does not) or that it ignores (`params`).
+        const IDS: [&str; 13] = [
+            "1",
+            "0",
+            "-7",
+            "1.5",
+            "1.0",
+            "1e2",
+            "18446744073709551615",
+            r#""abc""#,
+            r#""""#,
+            r#""a\"b\u00e9 c""#,
+            "null",
+            "[1]",
+            r#"{"b":1,"a":2}"#,
+        ];
+        async fn same<A>(what: &str, tools: &Tools<A>, router: &Router, path: &str, token: Option<&str>) -> usize {
+            let mut size = 0;
+            for id in IDS {
+                let want = listed_for_each_request(tools, &serde_json::from_str(id).unwrap());
+                for params in ["", r#","params":{}"#, r#","params":{"cursor":"next"}"#, r#","params":null"#] {
+                    let message = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"{params}}}"#);
+                    // Twice: the second answer is the first's text.
+                    for _ in 0..2 {
+                        let mut req = Request::post(path).header("content-type", "application/json");
+                        if let Some(token) = token {
+                            req = req.header("authorization", format!("Bearer {token}"));
+                        }
+                        let res = router.clone().oneshot(req.body(Body::from(message.clone())).unwrap()).await.unwrap();
+                        let personal = res.extensions().get::<crate::cache::Personal>().is_some();
+                        let (parts, body) = res.into_parts();
+                        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                        assert_eq!(parts.status, StatusCode::OK, "{what}, id {id}: {body}");
+                        assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json", "{what}, id {id}");
+                        assert_eq!(personal, token.is_some(), "{what}, id {id}: only a caller's list is personal");
+                        assert_eq!(body, want, "{what}, id {id}, params {params:?}");
+                        size = body.len();
+                    }
+                }
+            }
+            // A batch was never answered, and is not now.
+            let req = Request::post(path).header("content-type", "application/json");
+            let req = match token {
+                Some(token) => req.header("authorization", format!("Bearer {token}")),
+                None => req,
+            };
+            let batch = r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#;
+            let (status, _, body) = send(router, req.body(Body::from(batch)).unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            assert!(body.contains("-32600") && !body.contains("result"), "{what}: {body}");
+            size
+        }
+        let table =
+            |route: crate::Methods<()>| crate::App::new(crate::Routes::from(Table::new().route("/mcp", route.0))).router();
+
+        // No tool at all.
+        let tools = Tools::<()>::new("empty", "1.0");
+        let size = same("no tools", &tools, &table(tools.clone().route()), "/mcp", None).await;
+        assert_eq!(size, r#"{"id":{"b":1,"a":2},"jsonrpc":"2.0","result":{"tools":[]}}"#.len());
+
+        // Closure tools of each kind: a write, a keyed write, an idempotent write and a read, with
+        // inputs and outputs of several shapes.
+        let closures = || {
+            Tools::new("closures", "1.0")
+                .tool("inventory.adjust", "Adjust quantity", |(), input: Adjust| async move {
+                    let _ = input.note;
+                    Ok(Adjusted { id: input.id, quantity: input.delta })
+                })
+                .tool("orders.place", "Place an order", |(), order: Order| async move {
+                    let _ = order.sku;
+                    Ok(Placed { key: order.submit.as_str().to_string() })
+                })
+                .tool("orders.maybe", "Place an order \"now\"\n\u{e9}", |(), order: MaybeKeyed| async move {
+                    Ok(Placed { key: order.submit.map_or(order.sku, |key| key.as_str().to_string()) })
+                })
+                .idempotent_tool("stock.set", "Set the quantity", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .read_tool("ping", "Answers pong", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+        };
+        let tools = closures();
+        same("closure tools", &tools, &table(tools.clone().route()), "/mcp", None).await;
+
+        // Views: a tool a view shows, one it owns (app-only), one with a view that declares
+        // nothing, and one with none.
+        let viewed = || {
+            closures()
+                .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .ui(Ui::new("item", CARD)
+                    .title("Item card")
+                    .description("An item, as a card")
+                    .shows("item.get")
+                    .owns("item.refresh"))
+                .ui(Ui::new("plain", "<!doctype html><title>Plain</title>").shows("ping"))
+        };
+        let tools = viewed();
+        let router = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        same("tools with views", &tools, &router, "/mcp", None).await;
+
+        // Route tools (reads, writes, a form, a keyed write, a read beside a write) with closure
+        // tools and a view of a route tool, on an endpoint in an API, in an API inside an area, and
+        // in an app served under another's prefix.
+        let routed = || {
+            viewed()
+                .from_route::<derived_routes::DerivedItem>()
+                .from_route::<derived_routes::DerivedSave>()
+                .from_route::<derived_routes::DerivedForm>()
+                .from_route::<derived_routes::DerivedFeed>()
+                .from_route::<derived_routes::DerivedRemove>()
+                .from_route::<derived_routes::DerivedOrder>()
+                .from_route::<derived_routes::DerivedVisit>()
+                .from_route::<derived_api::Thing>()
+                .from_route::<collection_routes::Collection>()
+                .from_route::<collection_routes::Member>()
+                .ui(Ui::new("customer", CARD).shows("customers.get").owns("customers.search"))
+        };
+        let app = || {
+            crate::App::new(collection_routes::router())
+                .area(|area| derived_routes::area(area, DerivedState("kept")))
+                .api(derived_api::api)
+        };
+        let tools = routed();
+        assert_eq!(tools.tools.len(), 18);
+        let router = app().api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        same("route tools", &tools, &router, "/mcp", None).await;
+        let router = app().api::<AreaMcp>(|api| api.route::<AreaMcp>(tools.clone().route())).router();
+        same("an endpoint in an area", &tools, &router, "/derived/mcp", None).await;
+        let inner = app().api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        let mounted = inner.layer(tower::util::MapRequestLayer::new(|mut req: crate::http::Request| {
+            let inner = req.uri().path().strip_prefix("/outer").expect("under the prefix").to_string();
+            *req.uri_mut() = inner.parse().unwrap();
+            req
+        }));
+        same("an endpoint in a mounted app", &tools, &mounted, "/outer/mcp", None).await;
+        // A call still reaches a route tool's route, and a closure tool, on that endpoint.
+        let ada = [("authorization", "Bearer ada")];
+        let got = derived_rpc(&router_for_calls(&tools), call("customers.get", json!({ "id": "7" })), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "get 7", "{got}");
+
+        // An endpoint whose tools take a caller: the caller's list, and no list without one.
+        let tools = Tools::new("checked", "1.0")
+            .tool("inventory.adjust", "Adjust quantity", |_: crate::Caller<Agent>, input: Adjust| async move {
+                let _ = input.note;
+                Ok(Adjusted { id: input.id, quantity: input.delta })
+            })
+            .read_tool("ping", "Answers pong", |_: crate::Caller<Agent>, _: Nothing| async { Ok(Pong { pong: true }) });
+        let router = table(tools.clone().route());
+        same("a caller's tools", &tools, &router, "/mcp", Some("ada")).await;
+        let list = Request::post("/mcp").header("content-type", "application/json");
+        let list = list.body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).unwrap();
+        let (status, _, body) = send(&router, list).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(!body.contains("inventory.adjust"), "{body}");
+    }
+
+    /// The app of [`the_list_of_tools_is_written_once_and_answers_as_one_built_for_the_request`]'s
+    /// route tools, its endpoint at `/mcp`.
+    fn router_for_calls(tools: &Tools<()>) -> Router {
+        crate::App::new(collection_routes::router())
+            .area(|area| derived_routes::area(area, DerivedState("kept")))
+            .api(derived_api::api)
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route()))
+            .router()
+    }
+
+    std::thread_local! {
+        /// The lookups of a [`Metered`] on this test's thread: all of them, and those it counted.
+        static METERED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    /// An [`Agent`] whose lookup counts each client request, as one that limits them would: a
+    /// route tool's call is the MCP request that asked for it, counted there.
+    #[derive(Clone, Hash)]
+    struct Metered(Agent);
+
+    impl<S: Sync> crate::Identify<S> for Metered {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let (all, counted) = METERED.get();
+            let call = parts.extensions.get::<ToolCall>().is_some();
+            METERED.set((all + 1, counted + usize::from(!call)));
+            <Agent as crate::Identify<S>>::identify(parts, state).await.map(Metered)
+        }
+    }
+
+    async fn metered_get(crate::Caller(Metered(agent)): crate::Caller<Metered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: agent.0 }))
+    }
+
+    #[crate::routes]
+    mod metered_routes {
+        /// Says who asks.
+        #[route("/metered", get = metered_get, tool = "metered.get", tool_output = DerivedValue)]
+        pub struct MeteredGet;
+    }
+
+    /// Where the endpoint and a route tool's route take the same caller, a call looks the caller
+    /// up twice, for the MCP request and for the call. A lookup that counts requests tells the call
+    /// by its [`ToolCall`], in the head it is given, and so counts one client request once: the
+    /// call, a closure tool's call, a message that is no call, and the route's own request.
+    #[tokio::test]
+    async fn a_lookup_that_counts_requests_counts_a_route_tool_s_call_once() {
+        let tools = Tools::new("metered", "1.0")
+            .read_tool("who", "Says who asks", |crate::Caller(Metered(agent)): crate::Caller<Metered>, _: Nothing| async move {
+                Ok(DerivedValue { value: agent.0 })
+            })
+            .from_route::<metered_routes::MeteredGet>();
+        let router = crate::App::new(metered_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let ada = [("authorization", "Bearer ada")];
+        let lookups = || METERED.replace((0, 0));
+        lookups();
+
+        let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{got}");
+        assert_eq!(lookups(), (2, 1), "a route tool's call: two lookups, one counted");
+
+        let got = derived_rpc(&router, call("who", json!({})), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{got}");
+        assert_eq!(lookups(), (1, 1), "a closure tool's call");
+
+        let got = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &ada).await;
+        assert_eq!(got["result"]["tools"].as_array().map(Vec::len), Some(2), "{got}");
+        assert_eq!(lookups(), (1, 1), "a message that is no call");
+
+        let req = Request::get("/metered").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+        let (status, _, body) = send(&router, req).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada"}"#));
+        assert_eq!(lookups(), (1, 1), "the route's own request");
+
+        // A client cannot make the mark: a header of its name is a header.
+        let req = Request::get("/metered").header("authorization", "Bearer ada").header("toolcall", "1");
+        let (status, _, _) = send(&router, req.body(Body::empty()).unwrap()).await;
+        assert_eq!((status, lookups()), (StatusCode::OK, (1, 1)));
+
+        // A call the endpoint's own lookup refuses is counted there and reaches no route.
+        let got = Request::post("/mcp").header("content-type", "application/json");
+        let (status, _, _) = send(&router, got.body(Body::from(call("metered.get", json!({})).to_string())).unwrap()).await;
+        assert_eq!((status, lookups()), (StatusCode::UNAUTHORIZED, (1, 1)));
     }
 }

@@ -442,6 +442,10 @@ through too:
    places, which the MCP request holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+4. A count kept in a caller's lookup follows the first rule. Where the endpoint's tools and a
+   route tool's route take the same caller, a call runs its `Identify` twice, once for the MCP
+   request and once for the call, so a lookup that counts each client's requests skips one whose
+   `parts.extensions` hold a `ToolCall`: it was counted as the MCP request.
 
 A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
 request on at once, which saves the call that work: a tool's result takes nothing of them. Of its

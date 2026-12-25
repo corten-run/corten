@@ -1,0 +1,1 @@
+- An MCP endpoint writes its list of tools once, when its route is made, and answers each `tools/list` with that text: the same bytes as before, without building every tool's schema again for each request.
