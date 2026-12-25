@@ -108,7 +108,6 @@ impl Module {
                     format!("[package.metadata.corten] scripts = \"{prefix}\": a prefix is letters, digits, _ and -"),
                 )
             }
-
             Some(prefix) => format!("{prefix}.{stem}"),
             None => stem,
         };

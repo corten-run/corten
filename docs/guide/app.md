@@ -2818,9 +2818,12 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
 holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
-off the document as the visitor leaves it, so what they typed there and the place they had scrolled to are gone. For a page the browser
-loaded in full itself, the browser's back/forward cache decides: Firefox asks again, and Chromium
-may show the page as it was left until a cookie changes, so a sign-out changes one. It goes out `private, no-store` (`private`
+off the document as the visitor leaves it, so what they typed there and the place they had scrolled
+to are gone. For a page the browser loaded in full itself, the browser's back/forward cache decides:
+Firefox asks again, and Chromium may show the page as it was left until a cookie of the site
+changes, `HttpOnly` or not. So have a sign-out change one: after a sign-out that changes no cookie in
+this browser (a session ended on the server alone), such a page may be shown again. It goes out
+`private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
 staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
 line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
@@ -2836,7 +2839,8 @@ and so is a request its extractors refuse before the handler runs (a path that d
 `Caller` that is not signed in). A route whose page is ordinary and whose write's answer
 carries the secret (a new key shown once) names the methods instead,
 `#[route("/account/key", get = page, post = rotate, no_store(post))]`: only `rotate`'s answers
-and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward cache, until it shows one of those answers).
+and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward
+cache, until it shows one of those answers).
 Use `no_store` in a routes module and `NoStore<..>` for a handler added by hand (`Api::route`,
 `Area::route`). Some failures never reach either: a handler that panics, one past its deadline,
 and, for `NoStore<..>`, a request refused before the handler runs. Each sends the app's error page,

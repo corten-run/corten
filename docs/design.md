@@ -868,8 +868,9 @@ rules something out.
    (`req.resend_to`, or one the handler makes itself), since what the redirect said is lost. Where that
    redirect led to a page of a `GET` (`corten-page: 1`), its error page too, that page itself loads in
    full. A form sent on is answered as the write it is, and the page after it does; its error page says
-   `corten-page: write`, since it is no page at an address. The header takes about 450
-   to 750 more instructions, by the build, for a small patch or a write's own page. A cookie set by a
+   `corten-page: write`, since it is no page at an address. The header takes about 300 more
+   instructions (1.7%) for a small patch or a write's own page, and 2,400 to 2,800 more (11% to 13%)
+   for a patch that sets a cookie, whose value it compares. A cookie set by a
    Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
    API's answer is made without the mode, so none of the three is seen.
 
@@ -879,8 +880,9 @@ rules something out.
    mode header, and a media type parameter would mix into content negotiation, as in
    [Choice 11](#choice-corten-request-header)); platform (`fetch` gives a script no `Set-Cookie`,
    and the Cookie Store API's `change` event says nothing of an `HttpOnly` cookie); measured
-   (callgrind, release with 16 codegen units and no LTO, two rounds: `corten-cookies` takes a small
-   patch from 22.9k to 23.6k instructions).
+   (callgrind, the shipped release profile, one round: a small patch goes from 18,725 to 19,037
+   instructions, a write's own page from 20,301 to 20,635, a patch that changes a cookie from 21,672
+   to 24,436 and one that sets it to the value it has to 24,113).
 
    Revisit when: `fetch` in a browser can read a redirect's target without following it, when the
    three cases that use `corten-location` move to `Location`; or a browser tells a page that a
@@ -891,8 +893,8 @@ rules something out.
 
    Last checked: 2026-12-23, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), an answer that set an `HttpOnly` cookie and one a script may read: `fetch` showed no
-   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-24, the 22.9k count, on
-   `7b9cb39905`, and the 23.6k one, with the header added to it; 2026-12-14, in Chromium 160,
+   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the counts, on
+   `7b9cb39905` and with the header added to it; 2026-12-14, in Chromium 160,
    Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
@@ -1107,13 +1109,16 @@ rules something out.
    stream: a script's `EventSource` or WebSocket cannot be seen. corten-ui's handlers open none, so
    those do not count: the macro ends each script of that crate with an export that says so
    (`$opensNoStream`), and one without it, of another library or an older corten-ui, counts, which costs
-   a full load too many at worst. That load is a navigation in the entry's place, not a reload, which
-   would put back the scroll of the page left and, in Firefox, what was typed in it (measured in three
-   engines). While it is on its way no page reads itself again, since WebKit drops the load for that
-   navigation; for 30 seconds, as nothing says that the user kept it from happening. The runtime cannot tell a
-   theme, or the same visitor's session with a new value, from a sign-out, and a full load that was
-   not needed is the safe side. Where none of these is, a cookie decides nothing; a stream a script
-   opened as its module loaded or on a click is then kept, which the guide says.
+   a full load too many at worst. That load is a navigation in the entry's place, not a reload,
+   which would put back the scroll of the page left and, in Firefox, what was typed in it (measured
+   in three engines); any other full load is a reload, which keeps the visitor's place. While it is
+   on its way no page reads itself again, since WebKit drops the load for that navigation: until the
+   browser says the load was given up, or for 5 minutes. That is 30 seconds
+   where the app's `beforeunload` may prompt, since Firefox does not say that the user stayed. The
+   runtime cannot tell a theme, or the same visitor's session with a new value, from a sign-out, and
+   a full load that was not needed is the safe side. Where none of these is, a cookie decides
+   nothing; a stream a script opened as its module loaded or on a click is then kept, which the
+   guide says.
 
    For a sign-in or a sign-out that changes no cookie, a filled page also names who its reads looked
    up in its head (`<meta name="corten-callers">`, mixed from the hashes the key is mixed from; one
@@ -1136,12 +1141,12 @@ rules something out.
    page itself where a cookie decides already, which spares the page read, dropped and drawn again:
    tried, it took 114 more bytes of runtime and failed a browser check.
 
-   A name costs a page with places 55 bytes before compression, and about 1,470 instructions (2.6%)
-   on a full load of a small page with two reads. A full load after a write costs far more than
-   that: the runtime has read the page whole to compare it, so the server draws it a second time
-   (58.1k instructions there), and the browser starts the page's scripts and streams again. An app
-   that gives its session a new value on every write pays that after each, in a layout with one of
-   those elements.
+   A name costs a page with places 55 bytes before compression, and about 760 instructions (2.0%)
+   and one allocation on a full load of a small page with two reads. A full load after a write costs
+   far more than that: the runtime has read the page whole to compare it, so the server draws it a
+   second time (39.6k instructions there), and the browser starts the page's scripts and streams
+   again. An app that gives its session a new value on every write pays that after each, in a layout
+   with one of those elements.
 
    An app without layout reads pays a few extension lookups
    and a larger request future, 0.3% to 0.9% of the item page's instructions per request (callgrind,
@@ -1173,8 +1178,8 @@ rules something out.
    page 56.2 ms, medians of 12, debug build, so awaiting the read before the handler could add up to
    as much again to a full load); measured (callgrind, release, three alternating pairs of runs: an
    app without layout reads pays 0.3% to 0.9% of the item page's instructions); measured (callgrind,
-   release with 16 codegen units and no LTO, two rounds: naming who the reads looked up takes a full
-   load from 56.6k to 58.1k instructions); reasoned (markup
+   the shipped release profile, one round: naming who the reads looked up takes a full load from
+   38,876 to 39,635 instructions); reasoned (markup
    renders synchronously, so a value must be awaited before the page is built); platform (a script
    reads no header of the answer its document came with but `Server-Timing`, and nothing else in the
    browser says a stream's session ended); bet (few apps with a `<corten-live>` or an `on:connect` of
@@ -1191,7 +1196,7 @@ rules something out.
    server time, when awaiting it before
    the handler would cost little and end the error-page cases.
 
-   Last checked: 2026-12-24, the 56.6k count, on `7b9cb39905`, and the 58.1k one, with the name
+   Last checked: 2026-12-25, the 38,876 count, on `7b9cb39905`, and the 39,635 one, with the name
    added to it; 2026-11-04, the 42.5k and 28.8k counts, on `a398ea95`; 2026-11-04, the callgrind
    pairs, `efa7503b` against `2293663a`; 2026-11-01, the pilot's read and page times, as reported in
    [#534 A layout value read the way the guide shows starts after the page's own reads, so a full load waits for both, and an extractor cannot read Mode to start it early](https://github.com/corten-run/corten/issues/534)
