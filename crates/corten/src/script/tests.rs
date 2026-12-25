@@ -691,15 +691,15 @@ mod deferred_scope {
 
     #[test]
     fn ref_qualification_compares_names_not_just_addresses() {
-        use script::__private::{new_ref, scoped_into, RefAttr};
+        use script::__private::{new_ref, ref_attr, scoped_into};
 
         const BOTH: &str = "xx";
         const FIRST: &str = BOTH.split_at(1).0;
         let second: script::Ref = new_ref(BOTH.split_at(1).1, "same");
         let longer: script::Ref = new_ref(BOTH, "other");
         scoped_into(&Some(FIRST), &mut String::new(), |out| {
-            second.write_ref(out);
-            longer.write_ref(out);
+            ref_attr::<script::el::HTMLElement, script::NoRows, script::NoKey>(&second, out);
+            ref_attr::<script::el::HTMLElement, script::NoRows, script::NoKey>(&longer, out);
             assert_eq!(out, r#" data-ref="same" data-ref="xx/other""#);
         });
     }
