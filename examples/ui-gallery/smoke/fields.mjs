@@ -1,10 +1,36 @@
-import { base, check } from "./helpers.mjs";
+import { base, check, skip } from "./helpers.mjs";
 
 export async function fields(orders) {
   // One width rule: in a Field the control fills the field's row, a select as an input does; a
   // ControlWidth holds there (the price, on the home page).
   const fills = await orders.getByLabel("Ship from", { exact: true }).evaluate((s) => [s.getBoundingClientRect().width, /** @type {Element} */ (s.parentElement).getBoundingClientRect().width].map(Math.round));
   check("Select: in a Field, fills the field's row", fills[0] === fills[1] && fills[0] > 200, JSON.stringify(fills));
+  // Where the page draws the select, the arrow is the kit's chevron, not the browser's glyph, and a
+  // choice wider than the column wraps inside a taller control. The copy leaves the page as it was.
+  const drawn = await orders.getByLabel("Ship from", { exact: true }).evaluate((select) => {
+    if (!CSS.supports("appearance", "base-select")) return null;
+    const column = document.createElement("div");
+    column.style.cssText = "display: grid; grid-template-columns: 8rem";
+    const copy = /** @type {HTMLSelectElement} */ (select.cloneNode(false));
+    copy.removeAttribute("id");
+    copy.append(new Option("A warehouse with a long name"));
+    column.append(copy);
+    document.body.append(column);
+    const { content, width, height, borderBottomWidth, transform } = getComputedStyle(copy, "::picker-icon");
+    const { clientHeight, scrollHeight } = copy;
+    const one = select.getBoundingClientRect().height;
+    column.remove();
+    return { content, width, height, borderBottomWidth, transform, clientHeight, scrollHeight, one };
+  });
+  const arrow = "Select: its arrow is the kit's chevron, whole beside a choice that wraps inside the control";
+  if (drawn) {
+    check(
+      arrow,
+      drawn.content === '""' && drawn.width === drawn.height && parseFloat(drawn.width) > 5 && drawn.borderBottomWidth !== "0px" && drawn.transform !== "none" &&
+        drawn.clientHeight > drawn.one && drawn.scrollHeight <= drawn.clientHeight,
+      JSON.stringify(drawn),
+    );
+  } else skip(arrow, "the browser draws its own select");
   const home = await orders.context().newPage();
   await home.goto(`${base}/`);
   const priced = await home.getByLabel("Price (USD)", { exact: true }).evaluate((i) => {
