@@ -716,7 +716,7 @@ keeps the defaults publishes on the stream `CORTEN_FEEDS` under the subject pref
 `corten.feeds`, so two deployments on one account (staging beside production, or two apps)
 share a stream. Where they must share an account, give each its own stream and its own prefix:
 
-```rust
+```rust,ignore
 let options = corten_cluster::Options {
     stream: "SHOP_STAGING_FEEDS".into(),
     subject_prefix: "shop-staging.feeds".into(),
