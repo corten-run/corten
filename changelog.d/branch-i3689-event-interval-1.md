@@ -1,3 +1,2 @@
-- The guide says what to do on a server with 24 or more CPUs that cannot use `App::per_core()`: build
-  the Tokio runtime with a shorter event interval, so that requests do not wait while CPUs are idle
-  ([many CPUs without per_core](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#many-cpus-without-per_core)).
+- The guide says what to do on 24 or more CPUs without `App::per_core()`: shorten Tokio's event interval
+  ([#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689)).

@@ -1765,7 +1765,7 @@ the rest of Tokio's time module (its `Sleep` where a library names that type, `e
 
 If you have 24 or more CPUs and cannot use `per_core()`, because a handler blocks its thread or a
 dependency calls `block_in_place`, build the shared runtime yourself and have it look for new I/O
-more often:
+more often. This `main` replaces the one with `#[tokio::main]`:
 
 ```rust,ignore
 fn main() -> std::io::Result<()> {
@@ -1777,9 +1777,10 @@ fn main() -> std::io::Result<()> {
 A busy Tokio worker looks for new I/O once every 61 tasks it runs. With a few hundred open
 connections over many CPUs that is late: other workers sleep while requests wait. In the loopback
 test of small answers over 512 connections, `event_interval(7)` served 41% more requests a second
-on 24 CPUs and 28% more on 32. Do not set it on few CPUs. On 16 it served 9% more with a p99 16%
-longer. On 8 CPUs with 4,096 connections it served no more, and the p99 tripled. Handlers that wait
-on timers gained nothing. Measure it with your own traffic
+on 24 CPUs and 28% more on 32. Below 24 CPUs keep Tokio's own interval unless your measurement says
+otherwise, because the shorter one can make answers later: on 16 it served 9% more with a p99 16%
+longer, and on 8 with 4,096 connections it served no more and the p99 tripled. Handlers that wait on
+timers gained nothing on 24. Measure it with your own traffic
 ([design Choice 79](../design.md#choice-per-core) has the runs).
 
 ### A listening socket for each worker

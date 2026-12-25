@@ -14252,13 +14252,15 @@ rules something out.
     shared I/O driver, and hyper escapes part of it by accident. A busy worker polls the driver
     once every 61 tasks (`event_interval`), and otherwise the driver waits for a worker with
     nothing to run. With 512 connections over 24 workers, ready requests sit in the kernel while
-    other workers sleep. hyper gives a request's body to its handler through a channel, so on a
-    POST its connection wakes itself and is polled again: Tokio counted 1.89 polls a request
-    against Corten's 0.98, and those extra tasks bring the next look sooner and keep workers
-    awake. `baseline` is two thirds POSTs. On GETs alone hyper is polled 0.98 times and
-    leaves the same CPUs idle. Same VM type, requests and rounds as above, at `220f962366`, both
-    built with Tokio's counters on; medians in thousands of requests a second, busy CPUs in
-    brackets, on 24 CPUs at 512 connections:
+    other workers sleep. hyper runs the handler in the connection's own task and gives it a
+    request's body through a channel, so on a POST that task wakes itself and is polled again:
+    Tokio counted 1.89 polls a request against Corten's 0.98. That the extra polls bring the next
+    look sooner and keep workers awake is inferred from two readings: a shorter interval lifts
+    both servers to about the same rate, and on GETs alone, where hyper is polled 0.98 times too,
+    it keeps 18.3 of the 24 CPUs busy against Corten's 16.9. `baseline` is two thirds POSTs. Same
+    VM type, requests and rounds as above, at `220f962366`, both built with Tokio's counters on;
+    medians in thousands of requests a second, busy CPUs in brackets, on 24 CPUs at 512
+    connections:
 
     | Load | Default | hyper, one shared runtime | Default, `event_interval(7)` | hyper, `event_interval(7)` |
     |---|---:|---:|---:|---:|
@@ -14327,9 +14329,9 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-24, the default and hyper with Tokio's event interval at 61 and less, on
-    8 to 32 CPUs at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on 2 to 32
-    CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
+    Last checked: 2026-12-24, Tokio's event interval at 61 and less, for the default on 8 to 32 CPUs
+    and for hyper on 24, at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on
+    2 to 32 CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
     another thread writes to the driver only when the worker is parked, for two atomic swaps on the
     worker's own runtime at each park that may block. It adds no worker, changes no socket
     registration and leaves the shared runtime's timer lock in place;
