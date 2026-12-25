@@ -60,7 +60,7 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
    need neither: an app has no JavaScript build step.
 4. **Platforms.** The prebuilt `corten` command is released for Linux (x86-64, Arm64), macOS
    (Intel, Apple silicon) and Windows (x86-64); `cargo install` builds it from source. CI runs
-   on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
+   on Linux and compiles the framework for Windows and macOS. `corten build --profile-from` (a profile-guided build) needs a Unix system.
 5. **Browsers.** The runtime and `corten-ui` are tested in Chromium, Firefox and WebKit. Pages swap
    without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+,
    Safari 26.2+); elsewhere each link is a full page load, and forms, patches, handlers and the

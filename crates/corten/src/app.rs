@@ -2905,6 +2905,7 @@ pub(crate) fn backlog(workers: usize) -> u32 {
 
 /// Requested depth for workers that share one listening queue, including on Linux from
 /// [`OWN_SOCKETS_FROM`] where [`backlog`] describes a socket of a worker's own instead.
+#[cfg(target_os = "linux")]
 pub(crate) fn shared_backlog(workers: usize) -> u32 {
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
 }
@@ -3441,6 +3442,8 @@ where
             own,
         };
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = queues;
     WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
 }
 
