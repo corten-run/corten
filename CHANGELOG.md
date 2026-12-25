@@ -19,7 +19,7 @@ write to an `Api` route; a page route's failure takes a few hundred more, for a 
 send before. 0.7.0 includes the security fix in
 [0.6.1](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.6.1.md), for
 [GHSA-h2xw-h585-w2gh An error page could let a shared cache keep one visitor's failure](https://github.com/corten-run/corten/security/advisories/GHSA-h2xw-h585-w2gh). The one breaking
-note comes first.
+note comes first under All changes.
 
 ### Upgrading from 0.6
 
@@ -28,33 +28,36 @@ Set `version = "0.7"` for `corten-run` and every other Corten crate in `Cargo.to
 matching command with `cargo install corten-cli --version 0.7.0 --locked`, also where a Dockerfile
 or CI job pins it, then run `corten check`.
 
-The public API of `corten-run` lost nothing: in the reference generated for 0.6.1 and 0.7.0 with all
-features, no item is gone and no signature takes less than it did. 0.6.1's Card Market and Watchlist
-examples build and pass their tests on 0.7.0 with only the version and `Cargo.lock` changed. So the
-compiler does not point at these changes to what an app sends or shows:
+Nothing in the public API of `corten-run` is gone, and every signature still accepts what it
+accepted (the generated references of 0.6.1 and 0.7.0, with all features, compared). So the compiler
+does not point at the changes to what an existing app does:
 
-- A `Public` answer with `.stale_while_revalidate(..)` can now be that much older than its lifetime
-  when the app itself gives it, not only a CDN: with 60 seconds and 600 more, up to 11 minutes old.
-  The handler's run in the background does not pass your middleware, so a handler that needs a
-  task-local set there should not use the directive.
-- Within `.stale_if_error(..)`, a page whose handler fails is now answered `200` with the kept page,
-  where 0.6 sent the `500`. An uptime check that reads the status does not see that failure; watch
-  the log, which names it.
-- To have the app give neither, leave the directive out, or set `App::kept_answers(0)`, which turns
-  off keeping for the whole app. `Public` has no setting that keeps the app's answer fresh while a
-  CDN may serve it stale: `.shared(..)` stops the app, and any CDN that follows the standard too
+- **Older answers.** The app itself now follows `.stale_while_revalidate(..)` for the `Public` answers
+  it keeps: with a lifetime of 60 seconds and 600 more, one can be 11 minutes old. Shorten the
+  directive where that is too old.
+- **Hidden failures.** Within `.stale_while_revalidate(..)` or `.stale_if_error(..)`, the kept answer
+  goes out where the handler's `500`, `502`, `503` or `504`, panic or passed deadline did. Watch the
+  log for these failures, not only the status.
+- **Background runs.** The run that makes a kept answer again does not pass your middleware. Leave
+  `.stale_while_revalidate(..)` out where the handler reads a task-local set there.
+- **Turning this off.** `Public` has no setting that keeps the app's answer fresh while a CDN may serve
+  it stale, and with `.shared(..)` the app gives it as fresh for all of `s-maxage`. Leave the directives
+  out, or set `App::kept_answers(0)`, which keeps nothing in the whole app
   ([Past its lifetime](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#past-its-lifetime)).
-- A client that sends `Accept: application/json` alone to a page without data gets the `406` below,
-  and nothing is logged. A header with `*/*` in it still gets the page. Check scripts, uptime checks
-  and agents: have them accept `text/html`, or answer them with `req.screen`.
-- The Problem Details a data client gets for a page route's failure, or at an address no route has,
-  and the redirect to sign in now name `corten, accept` in `Vary`. Update a test that compares the
-  whole header.
-- In Chromium 148, a page opened from a link now starts at its top, where it stayed scrolled as far
-  as the page before, and on Back and forward `navigatesuccess` now comes after the scroll is
-  restored, not before. Remove a `scrollTo(0, 0)` or a timer that made up for either.
-- `Authorization::new` and `::server` now panic at startup for a host like `https://cards.123`, which
-  ends in a number and is no IPv4 address. Give the host's real name or address.
+- **Clients that ask for JSON.** One whose `Accept` starts with `application/json` and admits no HTML
+  (`application/json, */*` admits it) no longer gets a page without data: it gets a `406`, or Problem
+  Details at the page's own `4xx` or `5xx`. Corten's default log leaves the `406` out, and
+  `App::access_log(true)` shows it. Have such clients accept `text/html`, or answer with `req.screen`.
+- **`Vary`.** More failures outside an `Api`, and the redirect to sign in, now name `corten, accept`.
+  Update tests that compare the whole header.
+- **Scrolling.** A page opened from a link starts at its top in Chromium before 149 too, and Back and
+  forward return to the place left in more cases. `navigatesuccess` now follows that scroll; in
+  Chromium 148, the one browser measured, it came before. Remove code of yours that made up for these.
+- **MCP hosts.** `agent::Authorization::new` and `::server` now panic at startup for a host that ends in
+  a number and is no IPv4 address (`https://cards.123`), and `resource()` writes `https://10.1` as
+  `https://10.0.0.1`. Check that your tokens' audience is what `resource()` gives.
+- **MCP output.** A release build now refuses a tool's output whose flattened, hand-written
+  `ToJsonMembers` writes broken JSON, as a debug build did. Call such tools in a test.
 
 ### All changes
 
@@ -103,7 +106,7 @@ compiler does not point at these changes to what an app sends or shows:
   `stale_if_error`. Answers with `shared` are never given stale
   ([#1796 `stale-while-revalidate` and `stale-if-error` are not served from the kept page](https://github.com/corten-run/corten/issues/1796)).
 
-- A page route's failure, and one at an address no route has, names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
+- A page route's failure, and one at an address no route has outside an `Api`, names `corten, accept` in `Vary` wherever they chose it: a data client's Problem Details (a `406` included) and what others get in their place (an error page's redirect included), on a route `without(error_pages)` too; a relayed or as-is failure names neither. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)
 
 - An answer to a request that accepts compression, as nearly every browser's does, now takes its fixed security and `Cache-Control` lines as one block made at startup. So does one read from who asks: by `Caller`, `ClientIp`, `ConnectionInfo`, the visitor's zone, `req.provided()`, `req.notice()` or a layout read. What is sent is the same; `Policy::without_default_cache_control` apps are unchanged. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
 
