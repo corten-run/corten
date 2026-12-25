@@ -140,7 +140,6 @@ pub mod url {
         pub of: &'a str,
     }
 
-
     /// A page whose write is sent on (`Req::resend_to`) to one that refuses it, with the app's error
     /// page, in the same layout and for the same viewer.
     #[route("/smoke/refused", get = refused_page, post = refused)]
@@ -1077,7 +1076,6 @@ fn count(req: &Req) {
 async fn asked(Params(at): Params<url::Asked<'_>>) -> Json<u64> {
     Json(ASKED.lock().unwrap().get(&at.of).copied().unwrap_or(0))
 }
-
 
 async fn guest_page(req: Req) -> HtmlResult {
     count(&req);
