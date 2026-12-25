@@ -1112,9 +1112,11 @@ rules something out.
    a full load too many at worst. That load is a navigation in the entry's place, not a reload,
    which would put back the scroll of the page left and, in Firefox, what was typed in it (measured
    in three engines); any other full load is a reload, which keeps the visitor's place. While it is
-   on its way no page reads itself again, since WebKit drops the load for that navigation: until the
-   browser says the load was given up, or for 5 minutes. That is 30 seconds
-   where the app's `beforeunload` may prompt, since Firefox does not say that the user stayed. The
+   on its way no page reads itself again, since WebKit drops the load for that navigation. The wait
+   ends when the browser says the load was given up or another navigation takes its place (an address
+   a script changes does not), and after 5 minutes at the latest. After 30 seconds it ends for a load
+   nothing may say was given up: a plain reload, any load without the Navigation API, and one an
+   app's `beforeunload` may prompt about, since Firefox does not say that the user stayed. The
    runtime cannot tell a theme, or the same visitor's session with a new value, from a sign-out, and
    a full load that was not needed is the safe side. Where none of these is, a cookie decides
    nothing; a stream a script opened as its module loaded or on a click is then kept, which the

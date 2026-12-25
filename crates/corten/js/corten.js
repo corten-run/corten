@@ -2957,10 +2957,11 @@ function readAgainLater() {
  * Calls `read` after `seconds` while `wanted()`, once the tab is visible and no form's answer or
  * navigation is on its way (it will change the page: read after it), nor a full load: WebKit drops
  * that for a page's read of itself, which navigates. One that opens the page anew is on its way until
- * the browser says it was given up ({@link reload}); one that ends without that (a `204`, a download)
- * has ended after 5 minutes, as long as a browser waits for an answer. A plain reload, and one an
- * app's `beforeunload` may prompt about, may be given up with no word of it, so a page still here
- * after 30 s reads again.
+ * the browser says it was given up ({@link reload}) or another navigation takes its place; one that
+ * ends without that (a `204`, a download, a stop after a script changed the address) has ended after
+ * 5 minutes, as long as a browser waits for an answer. A plain reload, one an app's `beforeunload`
+ * may prompt about, and any without the Navigation API, may be given up with no word of it, so a page
+ * still here after 30 s reads again.
  * @param {number} seconds @param {() => boolean} wanted @param {() => unknown} read
  */
 function readLater(seconds, wanted, read) {
@@ -3241,6 +3242,9 @@ const places = new WeakMap();
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
   navigates += 1;
   if (event.info?.[ANEW]) event.signal.addEventListener("abort", event.info[ANEW]);
+  // Another navigation takes the place of a full load on its way; an address a script changed, or a
+  // link to a place on the page, does not, though the browser aborts the load's signal for it.
+  else if (!event.destination.sameDocument || event.navigationType === "traverse") leaving = { until: event.navigationType === "reload" ? performance.now() + 30_000 : 0 };
   // A script's history.pushState or replaceState (a tab that puts itself in the address) is the
   // page's own: nothing to fetch. Back and forward between pages this runtime swapped are
   // same-document traversals too, and do need the page.
@@ -3778,19 +3782,22 @@ function reload(notice = null) {
   const [page = "", id] = to.split("#");
   const at = id === undefined ? to : `${page}${page.includes("?") ? "&" : "?"}`;
   if (at !== href) history.replaceState(history.state, "", at);
-  const mine = (leaving = { until: performance.now() + 300_000, to, at });
+  // Nothing says that the user stayed without the Navigation API.
+  const mine = (leaving = { until: performance.now() + (navigation ? 300_000 : 30_000), to, at });
   if (!navigation) return location.replace(to);
   // Firefox does not say that the user stayed at an app's prompt.
   addEventListener("beforeunload", (event) => {
     if (event.defaultPrevented || event.returnValue) mine.until = performance.now() + 30_000;
   }, { once: true });
   const since = navigates + 1;
-  const stay = () => {
-    if (leaving !== mine) return;
-    leaving = { until: 0 };
-    // Not under another navigation, which this would stop: what gave this one up may be that.
-    if (at !== to) setTimeout(() => since === navigates && location.href === at && history.replaceState(history.state, "", to));
-  };
+  // Not for a navigation that began meanwhile, which aborts the signal too: it takes this one's place
+  // or leaves it on its way (the `navigate` listener), and another address would stop it.
+  const stay = () =>
+    setTimeout(() => {
+      if (leaving !== mine || since !== navigates) return;
+      leaving = { until: 0 };
+      if (at !== to) history.replaceState(history.state, "", to);
+    });
   go(to, { history: "replace", info: { [ANEW]: stay } });
 }
 /**
