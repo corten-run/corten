@@ -8650,7 +8650,9 @@ async fn a_marked_stream_delivers_produced_bytes_after_fin() {
     assert!(poll_once(serving.as_mut()).await.is_pending());
     client.shutdown().await.unwrap();
     let mut reply = Vec::new();
-    tokio::time::timeout(SOON, client.read_to_end(&mut reply)).await.unwrap().unwrap();
+    let (ended, result) = tokio::join!(serving.as_mut(), tokio::time::timeout(SOON, client.read_to_end(&mut reply)));
+    assert!(ended.is_none());
+    result.unwrap().unwrap();
     assert!(reply.windows(event.len()).any(|window| window == event.as_ref()), "the produced body was cut");
 }
 
