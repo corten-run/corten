@@ -6339,9 +6339,9 @@ rules something out.
     shipped in 0.9.1); measured (a program apart from Corten: SQLx 0.8.6, two connections, 64 tasks
     taking and returning them on 24 worker threads and 3 CPUs for 5 s, then 2 s idle. With a sweep
     asked for every 50 µs, in place of the default 10 minutes, one core stayed busy after the load in
-    9 of 9 runs on SQLite in memory and 1 of 6 on PostgreSQL 19. With both limits off, none did in 14
-    and 6 runs; with them off and the guide's check, none did in 8 and 6. The count still wrapped in
-    those SQLite runs, and nothing looped on it);
+    9 of 9 runs on SQLite in memory and 1 of 6 on PostgreSQL 19. With both limits off, none did in 6
+    runs on each, nor in 8 and 6 with a check like the guide's. The count still wrapped in those
+    SQLite runs, and nothing looped on it);
     value (small surface and deliberate dependencies, verified rather than assumed: Values 6
     and 9).
 
