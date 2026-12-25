@@ -1,0 +1,1 @@
+- **Kit `Tabs` and `Segmented` wrap onto another line** when their choices do not fit on one, so a phone's page no longer scrolls sideways; run `corten ui add tabs segmented` to get the update ([#3716 Kit Tabs neither wrap nor scroll on a phone, so the last tabs stand past the screen's edge and the whole page scrolls sideways](https://github.com/corten-run/corten/issues/3716)).
