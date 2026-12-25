@@ -316,6 +316,11 @@ impl Policy {
     /// ```should_panic
     /// corten::security::Policy::new().allow_origin("https://*.example.com");
     /// ```
+    ///
+    /// It opens every write of the app to that site. For one form post from a site that is not known
+    /// in advance (a sign-in provider's), the route says `without(same_origin)`
+    /// ([`crate::stage::WithoutSameOrigin`]); for an API other sites call with a token, it is
+    /// [`crate::Api::allow_origin`] or [`crate::Api::allow_any_origin`].
     pub fn allow_origin(mut self, origin: &str) -> Self {
         self.allowed_origins.push(allowed_origin("Policy::allow_origin", origin));
         self
@@ -2173,18 +2178,6 @@ fn stricter_referrer(mut entry: http::header::OccupiedEntry<'_, HeaderValue>, ou
     entry.insert(theirs.map_or(ours, |theirs| ours.and(theirs)).header());
 }
 
-/// True when the request's `Origin` is one of `origins` and it carries no cookies: a site allowed
-/// for an API authenticates with a token, so a write it sends with the user's cookies (a
-/// `SameSite=None` session and `credentials: "include"`) is refused like any cross-site write.
-pub(crate) fn allowed(headers: &HeaderMap, origins: &[String]) -> bool {
-    !origins.is_empty()
-        && !headers.contains_key(header::COOKIE)
-        && headers
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|origin| origins.iter().any(|o| o.eq_ignore_ascii_case(origin.trim_end_matches('/'))))
-}
-
 impl Policy {
     /// CSRF check for writes. Every current browser sends `Sec-Fetch-Site`, which page script
     /// cannot set: `same-origin` is accepted as is (so a proxy that rewrites `Host` cannot break
@@ -2196,7 +2189,8 @@ impl Policy {
     /// ([`Policy::hsts`]). A request with neither header is not from a browser (a native app, an
     /// agent, a webhook); those authenticate with tokens, not ambient cookies, so it passes.
     /// Pass the request's URI as received: a path-only URI compares `Origin` with `Host`
-    /// even if the original target had an authority.
+    /// even if the original target had an authority. It knows of no route, so it also refuses a post
+    /// that one saying `without(same_origin)` takes ([`crate::stage::WithoutSameOrigin`]).
     pub fn same_origin(&self, method: &Method, uri: &http::Uri, headers: &HeaderMap) -> bool {
         if !Origin::checks(method) {
             return true;

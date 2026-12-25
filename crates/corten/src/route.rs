@@ -4368,6 +4368,11 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
     #[doc(hidden)]
     pub fn __without(mut self, words: u8) -> Self {
         self.0.words = crate::stage::Words::of(words);
+        // Held here too: the check's word is for a form's post, whoever wrote the call.
+        assert!(
+            !self.0.words.has(crate::stage::Words::SAME_ORIGIN) || self.0.posts_alone(),
+            "corten: a route says without(same_origin), which lets a form on any site post to it, so post is its only handler"
+        );
         self
     }
 }
@@ -5366,19 +5371,20 @@ pub mod __private {
     }
 
     /// `without(..)`: a handler of the route takes only what a route without those stages may
-    /// read (`DEADLINE`, `ERROR_PAGES`: [`crate::stage::WithoutDeadline`],
-    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body where the deadline
-    /// is gone, and does not answer what keeps them
+    /// read (`DEADLINE`, `ERROR_PAGES`, `SAME_ORIGIN`: [`crate::stage::WithoutDeadline`],
+    /// [`crate::stage::WithoutErrorPages`], [`crate::stage::WithoutSameOrigin`]) beside its route's
+    /// `P`, reads no body where the deadline is gone, and does not answer what keeps the first two
     /// ([`crate::Answer::KEEPS_STAGES`]). A `const` that runs nothing but its assertion: the
     /// bounds are the check, at the handler's name in `#[route(..)]`, and the answer's when the
     /// const is evaluated, which `cargo check` does too.
     #[inline]
-    pub const fn without<H, T, S, P, J, const DEADLINE: bool, const ERROR_PAGES: bool>(_: &H)
+    pub const fn without<H, T, S, P, J, const DEADLINE: bool, const ERROR_PAGES: bool, const SAME_ORIGIN: bool>(_: &H)
     where
         H: RouteHandler<T, S> + crate::answer::Signature<T>,
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
-        <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
+        <H as crate::answer::Signature<T>>::Args:
+            crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::stage::AllCross<SAME_ORIGIN> + crate::answer::Holds<P, J>,
         (S, T): crate::stage::ReadsNoBody<DEADLINE>,
     {
         assert!(

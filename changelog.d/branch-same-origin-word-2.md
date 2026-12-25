@@ -1,0 +1,1 @@
+- `Api::allow_any_origin()` lets every site's pages call an API's routes. A write from another site that carries cookies is still refused, and no answer allows credentials ([#3673 A route cannot take a form post from another site whose origin is not known in advance (sign-in form_post, SAML), nor can an API allow every origin](https://github.com/corten-run/corten/issues/3673)).

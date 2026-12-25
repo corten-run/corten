@@ -110,7 +110,7 @@ struct CacheRule;
 /// line is made with its fields, from its media type ([`super::ReadFields`]).
 struct Compression;
 
-/// The allowed origins layer: whether the API names an origin.
+/// The allowed origins layer: whether the API names an origin, or allows any.
 struct AllowedOrigins {
     named: bool,
 }
@@ -221,7 +221,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             "corten: a route names a word its scope does not have: error_pages in an API, or allowed_origins outside one"
         );
         let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
-            .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_empty()) });
+            .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_none()) });
         // The API's allowed origins add their lines per request, so its answers have no fixed
         // block; a route that goes without them has.
         let named = allowed_origins.as_ref().is_some_and(|origins| origins.named);
@@ -263,15 +263,19 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// allow them ([`Stack::plans`]).
     pub(super) fn staged(self) -> (Arc<dyn crate::router::Stages>, Option<ReadPlans>) {
         // The middleware, security headers and cache rule layers have no word, and each word
-        // empties its own slot alone: the stage future skips what `without` names.
+        // empties its own slot alone: the stage future skips what `without` names. `same_origin`
+        // names no layer but a check of the floor's, so it empties none.
         let unnamed = [self.middleware.is_some(), self.security_headers.is_some(), self.cache_rule.is_some()];
         assert!(
-            unnamed == [true; 3] && self.kept() == 7 - self.without.count(),
+            unnamed == [true; 3] && self.kept() == 7 - self.without.layers(),
             "corten: a stack keeps every layer its route does not name"
         );
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
+        if without.has(crate::stage::Words::SAME_ORIGIN) {
+            return (Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
+        }
         let plans = self.plans(wire.as_ref());
         (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }
@@ -281,8 +285,9 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// then be nothing: no middleware step, a failure that is the floor's JSON, the security and
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows, or a route that goes without them. A write is planned only where the app
-    /// counts none; its host and same-origin checks are the floor's, which have no word, so it
-    /// makes both. The deadline and compression slots say what the plan does of each: a route without
+    /// counts none, and it makes the floor's host and same-origin checks both: a route that goes
+    /// without the second has no plan ([`Stack::staged`]), so no plan knows of one that skips it.
+    /// The deadline and compression slots say what the plan does of each: a route without
     /// them has no deadline and no coding. `wire` is the stage future's block: a request the plan
     /// declines takes that future with the same scope and words.
     fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {

@@ -2,8 +2,9 @@
 //! `#[route("/api/figure", get = figure, without(compression))]` (docs/router-layers.md).
 //!
 //! A route keeps every stage of the fixed order (docs/design.md#choice-fixed-stages) unless it
-//! names the ones it goes without, and only these four have a word, each kept because a route
-//! that names it alone measured fewer cycles a request than the same route keeping it:
+//! names the ones it goes without, and only these have a word: four stages, each kept because a
+//! route that names it alone measured fewer cycles a request than the same route keeping it, and
+//! one check of the floor's, which some posts have to go without:
 //!
 //! 1. `deadline`: no deadline ends the handler. For a handler that answers at once, or one in
 //!    an API whose clients keep their own timeout.
@@ -22,11 +23,17 @@
 //!    no preflight for it (the `OPTIONS` gets the route's `405`, or runs its `any` or `options`
 //!    handler), adds no `Access-Control-Allow-Origin`, and refuses a write from one of them as it
 //!    refuses any other site's. In an API's module only.
+//! 5. `same_origin`: any site can have a visitor's browser post a form to this route, as a sign-in
+//!    provider returns the visitor (OAuth 2.0's `form_post`, SAML's POST binding) from an address
+//!    that is not known in advance. On a route whose one handler is `post = ..`, and the handler
+//!    never learns whose browser it was ([`WithoutSameOrigin`]). It saves nothing and is no
+//!    shortcut: the handler has to check what it was sent, the provider's signature and the
+//!    `state` ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-form-post-from-a-site-not-known-in-advance)).
 //!
 //! The rest of the stages (the middleware, the security headers, the cache rule) have no word:
 //! a route that went without them measured no saving, so every route that names words keeps
-//! them, as it keeps the floor (the host check, the same-origin check on a write, a panic's
-//! `500`, `nosniff` and `sandbox`, an API's JSON for a failure, `Strict-Transport-Security`).
+//! them, as it keeps the rest of the floor (the host check, a panic's `500`, `nosniff` and
+//! `sandbox`, an API's JSON for a failure, `Strict-Transport-Security`).
 //!
 //! What a word takes away is held where it can be seen:
 //!
@@ -34,7 +41,8 @@
 //!    that implement [`WithoutDeadline`], and one that names `error_pages` only those that
 //!    implement [`WithoutErrorPages`]. Each is an allow list an app adds its own extractor to.
 //!    A body is read under the deadline and the scope's body limit, so no route that names
-//!    `deadline` reads one.
+//!    `deadline` reads one. One that names `same_origin` takes only those that implement
+//!    [`WithoutSameOrigin`], which cannot tell who is asking.
 //! 2. An answer that needs them keeps them: a document, a live stream, a feed, a relay or a
 //!    protocol switch ([`crate::Answer::KEEPS_STAGES`]) is not the answer of a route that
 //!    names `deadline` or `error_pages`.
@@ -42,14 +50,18 @@
 //!    is a document drawn for who is asking, and it would answer a deadline with no deadline
 //!    stage around it.
 //! 4. The words are the route's, so each of its handlers is held to them, a write's and an
-//!    action's as a read's. A write keeps the same-origin check, which has no word; an `unstaged`
-//!    route has no such check, so it answers reads only.
+//!    action's as a read's. A write keeps the same-origin check unless its route is one post that
+//!    names it; an `unstaged` route has no such check, so it answers reads only.
 //! 5. When the app starts: a route that names `deadline` does not run in a scope with
 //!    middleware (the app's, an area's or an API's around it), which may read what the deadline
 //!    guards; a route that names `allowed_origins` is not in an API that allows no other origin,
 //!    where it has none to go without (an app whose API takes its origins from configuration stops
 //!    where that configuration names none); and a route that names a word is held to the limits an
 //!    `unstaged` route has (docs/design.md#limit-fixed-stages).
+//! 6. While it runs: a post to a route that names `same_origin` has its `Cookie` and
+//!    `Authorization` lines taken off before any of the app's code sees it, whichever site sent it,
+//!    so a middleware, what it provides ([`crate::Signal::provide`]), a layout's reads and the error
+//!    page find no one either.
 //!
 //! The words are named once and checked when the crate compiles:
 //!
@@ -73,7 +85,7 @@
 //!
 //! A word the route's stack does not have is the macro's error: one that is not a word
 //! (`middleware`, `security_headers` and `cache_rule` saved nothing measured, and the floor's
-//! `host` and `same_origin` have none), a word twice, or none at all:
+//! `host` has none), a word twice, or none at all:
 //!
 //! ```compile_fail
 //! #[corten::routes]
@@ -118,19 +130,6 @@
 //! #[corten::routes]
 //! mod url {
 //!     #[route("/figure", get = figure, without(host))]
-//!     pub struct Figure;
-//! }
-//!
-//! async fn figure() -> &'static str {
-//!     "42"
-//! }
-//! # fn main() {}
-//! ```
-//!
-//! ```compile_fail
-//! #[corten::routes]
-//! mod url {
-//!     #[route("/figure", get = figure, without(same_origin))]
 //!     pub struct Figure;
 //! }
 //!
@@ -355,6 +354,113 @@
 //!     "0"
 //! }
 //! # fn main() { let _ = App::new(url::router()).router(); }
+//! ```
+//!
+//! `same_origin` goes with one `post` and nothing else, in an API's module or outside one:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", post = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned(_: Req, body: String) -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() { let _ = App::new(url::router()).router(); }
+//! ```
+//!
+//! Not on a read, which never meets the check, nor beside one:
+//!
+//! ```compile_fail
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", get = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", get = returned, post = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! Nor on a write no form sends, or on every method:
+//!
+//! ```compile_fail
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", put = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", any = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! Nor in a module that holds every route to its caller, nor on an agent's tool:
+//!
+//! ```compile_fail
+//! # use corten::{http::request::Parts, prelude::*};
+//! # #[derive(Clone, Hash)]
+//! # struct Staff;
+//! # impl<S: Sync> Identify<S> for Staff {
+//! #     async fn identify(_parts: &Parts, _state: &S) -> Result<Self, Refused> { Err(Refused::forbidden()) }
+//! # }
+//! #[corten::routes(caller = Staff)]
+//! mod url {
+//!     #[route("/sign-in/return", post = returned, without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned(_: Caller<Staff>) -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! ```compile_fail
+//! #[corten::routes]
+//! mod url {
+//!     #[route("/sign-in/return", post = returned, tool = "return", without(same_origin))]
+//!     pub struct Return;
+//! }
+//!
+//! async fn returned() -> &'static str {
+//!     "checked"
+//! }
+//! # fn main() {}
 //! ```
 //!
 //! `unstaged` beside the words is the macro's error:
@@ -631,6 +737,111 @@ pub trait WithoutDeadline {}
 )]
 pub trait WithoutErrorPages {}
 
+/// A reader a route that says `without(same_origin)` may take: one that cannot tell who is asking.
+/// Any site can make a visitor's browser post to such a route, so a handler that acted for the
+/// visitor would act for that site. Corten implements it for the readers of the request line
+/// ([`crate::Params`], `Method`, `Uri`, `Version`), of the app's `State`, of the body
+/// ([`crate::Form`], [`crate::Json`], [`crate::Upload`], `Bytes`, `String`, `Body`,
+/// `Violations`), for [`crate::Signal`], `Nonce` and [`crate::Req`], which the handler redirects
+/// with, and for `Option` or `Result` of one of them. Not for [`crate::Caller`], `HeaderMap` or the
+/// whole `Request` (the cookies, `Authorization`, and an identity a proxy adds),
+/// [`crate::ConnectionInfo`] (a client's certificate), [`crate::ClientIp`],
+/// [`crate::ClientZone`], a protocol switch, or a live stream's or a feed's place.
+///
+/// An app implements it for an extractor of its own that never reads who is asking, from the
+/// request, the connection or a value a middleware provided; one it implements it for nothing
+/// keeps the check. As a second hold, a request to such a route has lost its `Cookie` and
+/// `Authorization` before any of the app's code runs, so an extractor that reads them by mistake
+/// finds none; what a proxy in front of the app adds stays, since Corten cannot tell it apart.
+///
+/// ```compile_fail,E0277
+/// use corten::{http::request::Parts, prelude::*};
+///
+/// #[derive(Clone, Hash)]
+/// struct Viewer;
+///
+/// impl<S: Sync> Identify<S> for Viewer {
+///     async fn identify(_parts: &Parts, _state: &S) -> Result<Self, Refused> {
+///         Err(Refused::forbidden())
+///     }
+/// }
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/sign-in/return", post = returned, without(same_origin))]
+///     pub struct Return;
+/// }
+///
+/// async fn returned(_: Option<corten::Caller<Viewer>>) -> &'static str {
+///     "checked"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/sign-in/return", post = returned, without(same_origin))]
+///     pub struct Return;
+/// }
+///
+/// async fn returned(_: corten::http::HeaderMap, body: String) -> &'static str {
+///     "checked"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/sign-in/return", post = returned, without(same_origin))]
+///     pub struct Return;
+/// }
+///
+/// async fn returned(_: corten::http::Request) -> &'static str {
+///     "checked"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// An extractor of the app's own, which may find a caller itself, is on no list until the app puts
+/// it there:
+///
+/// ```compile_fail,E0277
+/// use corten::{extract::FromRequestParts, http::request::Parts, prelude::*};
+///
+/// struct Session(Option<String>);
+///
+/// impl<S: Send + Sync> FromRequestParts<S> for Session {
+///     type Rejection = std::convert::Infallible;
+///
+///     async fn from_request_parts(parts: &mut Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+///         Ok(Session(corten::security::cookie::get(&parts.headers, "session").map(str::to_owned)))
+///     }
+/// }
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/sign-in/return", post = returned, without(same_origin))]
+///     pub struct Return;
+/// }
+///
+/// async fn returned(_: Session) -> &'static str {
+///     "checked"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "a route that says `without(same_origin)` takes a post from any site, so its handler cannot take `{Self}`",
+    label = "`{Self}` may tell who is asking, whose browser another site can make post here",
+    note = "check what was posted (its signature and `state`), then redirect to a `get` route that reads who is asking, or leave same_origin out of without(..); an extractor of the app's own that never reads who is asking implements `corten::stage::WithoutSameOrigin`"
+)]
+pub trait WithoutSameOrigin {}
+
 /// Used by `#[corten::routes]`: an argument a route that goes without the deadline
 /// (`DEADLINE`) or the error pages (`ERROR_PAGES`) may take. Not a public API.
 #[doc(hidden)]
@@ -644,6 +855,18 @@ impl<T: WithoutDeadline + WithoutErrorPages> Reads<true, true> for T {}
 #[doc(hidden)]
 pub trait AllRead<const DEADLINE: bool, const ERROR_PAGES: bool> {}
 impl<const DEADLINE: bool, const ERROR_PAGES: bool> AllRead<DEADLINE, ERROR_PAGES> for () {}
+
+/// Used by `#[corten::routes]`: an argument a route that goes without the same-origin check
+/// (`SAME_ORIGIN`) may take. Not a public API.
+#[doc(hidden)]
+pub trait Crosses<const SAME_ORIGIN: bool> {}
+impl<T> Crosses<false> for T {}
+impl<T: WithoutSameOrigin> Crosses<true> for T {}
+
+/// Used by `#[corten::routes]`: every argument [`Crosses`]. Not a public API.
+#[doc(hidden)]
+pub trait AllCross<const SAME_ORIGIN: bool> {}
+impl<const SAME_ORIGIN: bool> AllCross<SAME_ORIGIN> for () {}
 
 /// Used by `#[corten::routes]`: a handler that may read a body only where its route keeps the
 /// deadline that ends the read. Without it (`DEADLINE`) its last argument is read from the
@@ -782,6 +1005,26 @@ impl WithoutErrorPages for crate::security::Nonce {}
 impl<T: WithoutErrorPages> WithoutErrorPages for Option<T> {}
 impl<T: WithoutErrorPages, E> WithoutErrorPages for Result<T, E> {}
 
+impl<R: crate::route::FromUrl + ?Sized> WithoutSameOrigin for crate::route::Params<R> {}
+impl<T> WithoutSameOrigin for crate::extract::State<T> {}
+impl WithoutSameOrigin for http::Method {}
+impl WithoutSameOrigin for http::Uri {}
+impl WithoutSameOrigin for http::Version {}
+impl WithoutSameOrigin for crate::Signal {}
+impl WithoutSameOrigin for bytes::Bytes {}
+impl WithoutSameOrigin for String {}
+impl WithoutSameOrigin for crate::http::Body {}
+#[cfg(feature = "json")]
+impl<T> WithoutSameOrigin for crate::Json<T> {}
+impl<T> WithoutSameOrigin for crate::Form<T> {}
+impl<T> WithoutSameOrigin for crate::Upload<T> {}
+#[cfg(feature = "json")]
+impl WithoutSameOrigin for crate::security::Violations {}
+impl WithoutSameOrigin for crate::security::Nonce {}
+impl WithoutSameOrigin for crate::Req {}
+impl<T: WithoutSameOrigin> WithoutSameOrigin for Option<T> {}
+impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
+
 /// The stages a route goes without, a bit each: what `#[corten::routes]` gives
 /// [`crate::Methods::__without`] and what the route's stack is resolved from
 /// (`app::stack::Stack::of`).
@@ -794,10 +1037,13 @@ impl Words {
     pub(crate) const ERROR_PAGES: u8 = 2;
     pub(crate) const COMPRESSION: u8 = 4;
     pub(crate) const ALLOWED_ORIGINS: u8 = 8;
+    /// The floor's same-origin check: the one word that names no layer, so it empties no slot of
+    /// the route's stack.
+    pub(crate) const SAME_ORIGIN: u8 = 16;
 
     /// The words `bits` names: any other bit is refused, since no other word exists.
     pub(crate) fn of(bits: u8) -> Self {
-        assert!(bits & !0b1111 == 0, "corten: {bits:#b} names a stage that has no word");
+        assert!(bits & !0b1_1111 == 0, "corten: {bits:#b} names a stage that has no word");
         Words(bits)
     }
 
@@ -810,9 +1056,10 @@ impl Words {
         self.0 == 0
     }
 
-    /// How many words it names.
-    pub(crate) fn count(self) -> usize {
-        self.0.count_ones() as usize
+    /// How many layers it names, each of which empties its slot: every word but
+    /// [`Words::SAME_ORIGIN`], the floor's.
+    pub(crate) fn layers(self) -> usize {
+        (self.0 & !Self::SAME_ORIGIN).count_ones() as usize
     }
 
     /// As a route writes them, `without(deadline, compression)`.
@@ -822,6 +1069,7 @@ impl Words {
             (Self::ERROR_PAGES, "error_pages"),
             (Self::COMPRESSION, "compression"),
             (Self::ALLOWED_ORIGINS, "allowed_origins"),
+            (Self::SAME_ORIGIN, "same_origin"),
         ];
         let named: Vec<&str> = names.iter().filter(|(bit, _)| self.has(*bit)).map(|(_, name)| *name).collect();
         format!("without({})", named.join(", "))
