@@ -62,7 +62,7 @@ in its result, or `TRAILING` where another app now does better than Corten.
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
 | client-heavy | Mounting and updating interactive browser screens | `cf73f7e97ea5` | 2026-12-24 | [Report](client-heavy/report.md) |
-| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `cf73f7e97ea5` | 2026-12-24 | [Report](live-delivery/report.md) |
+| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `59e7abfc65a6` | 2026-12-26 | [Report](live-delivery/report.md) |
 | recoverable-live | Missed updates, expired history and slow readers in a browser, pass or fail | `ba28a7d6c1c4` | 2026-12-22 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->
