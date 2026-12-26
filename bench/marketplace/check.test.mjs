@@ -90,6 +90,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
     page.on("request", (req) => { if (req.method() === "POST") posts++; });
     await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/fr-FR/item_1`);
     await page.waitForFunction(() => document.querySelector('[data-phx-session]').classList.contains('phx-connected'));
+    navigations = 0; // goto may have navigated twice: steady retries it when the machine's network changes
     if (unrelated) await assert.rejects(submitAlert(page, page.locator("form"), true), (error) => {
       assert.match(error.cause.message, /LiveView alert phx_reply: Timeout 15000ms exceeded/);
       assert.match(error.message, /Alert LiveView .*fields=.*native@example.test.*matching phx_reply not received/);
@@ -97,7 +98,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
     });
     else for (let i = 0; i < 2; i++) await submitAlert(page, page.locator("form"), true);
     assert.equal(await page.locator(".marketplace__message").textContent(), "saved");
-    assert.equal(navigations, 1); assert.equal(posts, 0);
+    assert.equal(navigations, 0); assert.equal(posts, 0);
   } finally {
     await browser.close();
     for (const socket of sockets.clients) socket.terminate();

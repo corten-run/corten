@@ -269,9 +269,10 @@ impl From<LateForm> for crate::Fragment {
 /// key in one cannot make the stream private as it makes a page. Under `corten dev` a stream whose
 /// headers, as sent, let a shared cache keep it (no plain `private`, which its default `no-cache`
 /// lacks, or a CDN's own header beside one) is logged when a fragment it gives draws one, in the
-/// stream or when the item becomes a fragment. A stream sent private (one whose middleware says so,
-/// a `Public` one asked with a cookie), one whose fragments draw no key, and a key drawn by a
-/// stream that then ends without a fragment are not logged.
+/// stream or when the item becomes a fragment, one marked to end with its client too. A stream
+/// sent private (one whose middleware says so, a `Public` one asked with a cookie), one whose
+/// fragments draw no key, and a key drawn by a stream that then ends without a fragment are not
+/// logged.
 #[cfg(all(debug_assertions, feature = "log"))]
 #[tokio::test]
 async fn a_shared_live_stream_that_draws_a_submit_key_is_logged_under_corten_dev() {
@@ -300,6 +301,7 @@ async fn a_shared_live_stream_that_draws_a_submit_key_is_logged_under_corten_dev
     let routes = Table::new()
         .route("/shared", get(move || async move { Public::new(minute, crate::live(form(true))) }))
         .route("/own", get(move || async move { crate::live(form(true)) }))
+        .route("/marked", get(move || async move { crate::live(form(true)).ends_with_client() }))
         .route("/private", get(move || async move { crate::live(form(true)) }))
         .route("/private-cdn", get(move || async move { crate::live(form(true)) }))
         .route("/plain", get(move || async move { Public::new(minute, crate::live(form(false))) }))
@@ -345,6 +347,9 @@ async fn a_shared_live_stream_that_draws_a_submit_key_is_logged_under_corten_dev
     let (cache, _, text) = logged("/own", false).await;
     assert_eq!(cache, "no-cache");
     assert!(warned(&text, "/own"), "some CDNs keep an answer that says only no-cache: {text}");
+    let (_, body, text) = logged("/marked", false).await;
+    assert!(body.starts_with("event: patch\ndata: <form id=") && body.ends_with("event: end\ndata: end\n\n"), "{body}");
+    assert!(warned(&text, "/marked"), "a stream marked to end with its client keeps the check: {text}");
     let (cache, _, text) = logged("/private", false).await;
     assert_eq!(cache, "private, no-cache");
     assert!(!text.contains("submit key"), "{text}");

@@ -1360,8 +1360,8 @@ impl<M: Middleware> App<M> {
     /// the app's `/api`) keeps its own routes and settings, takes those it leaves unset
     /// ([`Api::deadline`], [`Api::errors`]) from the API around it, and meets that API's
     /// middleware before its own. One it gives replaces the outer's; it cannot go back to Problem
-    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites are its own
-    /// alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
+    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites, or every site
+    /// ([`Api::allow_any_origin`]), are its own alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
     /// serve is named in both. No parameter or catch-all route outside an API (the outer `/api/{*rest}`, a
     /// page's `/{*rest}`) answers a path under its prefix: the API's 404 does, and a route the
     /// outer API writes under the inner prefix does not start. An API that sets no deadline, in
@@ -1846,10 +1846,10 @@ impl<M: Middleware> App<M> {
     /// that closed its sending side, or one that closed its socket where no reset to the
     /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
     /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
-    /// abandoned upload. A started live feed subscription, and a stream marked with
-    /// [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut on EOF once its
-    /// producer waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
-    /// start the timer. When
+    /// abandoned upload. A started live feed subscription, a [`crate::live_watch`] stream, and
+    /// one marked with [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut
+    /// on EOF once its producer waits and its output has flushed. Unread bytes can hide EOF, but
+    /// do not otherwise start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
@@ -2261,7 +2261,7 @@ impl<M: Middleware> App<M> {
                 get(move || {
                     let first = Event::new().retry(Duration::from_millis(250)).data(&boot);
                     let events = stream::once(async move { first }).chain(stream::pending());
-                    async move { crate::sse::response(events) }
+                    async move { crate::sse::response(events).map(crate::body::Body::ends_with_client) }
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
@@ -5436,8 +5436,9 @@ impl PlannedWrite {
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
-    /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
-    /// headers and settled private. The request and its unread body are dropped there too.
+    /// origins, or a route that goes without them (`Layer::secure`), the 403 as the API shapes its
+    /// failures, with the policy's headers and settled private. The request and its unread body
+    /// are dropped there too.
     pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
@@ -5455,8 +5456,8 @@ impl PlannedWrite {
     /// the same-origin check reads.
     /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
     /// `Authorization`, and no stage before or after this handler shape answers differently for them:
-    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
-    /// answer carries no `Cache` mark, so
+    /// with no CORS origins, or on a route that goes without them, the same-origin check does not
+    /// read them, a buffered `Json<T>` or text answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
@@ -5806,6 +5807,27 @@ where
     }
 }
 
+/// The stages of a route that says `without(same_origin)`: any site can have the visitor's browser
+/// post to it, so its post runs without what a browser sends to say whose it is, `Cookie` and
+/// `Authorization`, whichever site it came from. They go before anything of the app's sees the
+/// request, so a middleware and what it provides, a layout's reads, the error page and an
+/// extractor of the app's own find no one, as the handler's arguments are held to
+/// ([`crate::stage::WithoutSameOrigin`]). Apart from [`At`], which every other route runs as it
+/// is: chosen when the router is built, for the routes that name the word alone.
+struct FromAnySite<S>(Arc<At<S, false>>);
+
+impl<S: Steps> crate::router::Stages for FromAnySite<S> {
+    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
+        // Another method's request at the path (its `405`) meets the check, and is anyone's.
+        if *req.method() == http::Method::POST {
+            for name in [header::COOKIE, header::AUTHORIZATION] {
+                req.headers_mut().remove(name);
+            }
+        }
+        self.0.clone().run(req, route)
+    }
+}
+
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in. `base` is
 /// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
@@ -5848,7 +5870,7 @@ fn staged<S: Steps>(
             };
             // Without the API's allowed origins is a word only where the API names one: elsewhere it
             // takes nothing away, and the route would say what it does not do.
-            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_empty()) {
+            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_none()) {
                 panic!("corten: the route {:?} says without(allowed_origins) in an API that allows no other origin; it has none to go without, so remove the word", routes());
             }
             if words.has(Words::DEADLINE) && !steps.is_empty() {
@@ -6086,8 +6108,7 @@ impl<S: Steps> Layer<S> {
         // preflight and sends no `Access-Control-Allow-Origin`.
         let cors = {
             let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
-            let cors =
-                crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
+            let cors = crossing.filter(|mount| !mount.origins().is_none()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
                 if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
                     let vary = res.headers().contains_key(header::VARY);
@@ -6103,7 +6124,11 @@ impl<S: Steps> Layer<S> {
         let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
+        // A form's post to a route that says `without(same_origin)` is let through, from any site
+        // ([`FromAnySite`]). Asked only of a write the check refused, so no other request reads the
+        // word.
+        let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
+        if let Some(refused) = refused.filter(|_| !(said.has(Words::SAME_ORIGIN) && *req.method() == http::Method::POST)) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());

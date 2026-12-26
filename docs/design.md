@@ -877,8 +877,12 @@ rules something out.
    `corten-page: write`, since it is no page at an address. The header takes about 300 more
    instructions (1.7%) for a small patch or a write's own page, and 2,400 to 2,800 more (11% to 13%)
    for a patch that sets a cookie, whose value it compares. A cookie set by a
-   Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
-   API's answer is made without the mode, so none of the three is seen.
+   Tower layer around the app (`App::layer`) or by the error page itself is added after this, an
+   API's answer is made without the mode, and the answer of a route that says `without(error_pages)`
+   goes out as it was made, so none of the four is seen. Such a route's handler takes no `Req`, so
+   it draws nothing for a form of the runtime's: a cookie there is a middleware's or a JSON answer's.
+   Nor is a cookie seen that the answer of a `without(same_origin)` route removes, since the route
+   gets the request without its cookies; one it sets always counts as changed.
 
    Stands on: platform (`fetch` follows a 303 itself, drops the fragment from `response.url` and
    refuses another origin the CSP's `connect-src` or CORS does not allow, and `redirect: "manual"`
@@ -2883,24 +2887,54 @@ rules something out.
 
 28. <a id="choice-fixed-stages"></a>**A request uses one fixed stage order. An app's own steps are one
     `Middleware` tuple in that order. A route may keep every stage, name which of four it goes
-    without, or use `unstaged`.** The stages are `corten::middleware`'s and are resolved at
-    compile time. `Server` does not choose or reorder `App` stages ([Choice 25](#choice-axum-router)).
-    The page-tag stage may skip a `GET` hash, but not an otherwise taggable `HEAD`, because a
-    same-length older page must not be freshened ([Limit 21](#limit-etag)).
+    without, or use `unstaged`; one `post` outside an API may also go without the same-origin
+    check.** The stages
+    are `corten::middleware`'s and are resolved at compile time. `Server` does not choose or reorder
+    `App` stages ([Choice 25](#choice-axum-router)). The page-tag stage may skip a `GET` hash, but
+    not an otherwise taggable `HEAD`, because a same-length older page must not be freshened
+    ([Limit 21](#limit-etag)).
 
     A route's stack is built once. Every route keeps the safety floor: the host check, same-origin
-    check for writes, panic response, response security headers, API JSON failures and HSTS where
-    configured. `without(deadline, error_pages, compression, allowed_origins)` is the only
-    partial form. It is a typed read-only route form. `unstaged` is the only all-stage omission.
-    A route that names a stage it cannot safely omit is rejected at compile time or app startup.
-    A route without `deadline` cannot read request, page, caller, nonce, client-IP, client-zone,
+    check for writes (but for `same_origin`, below), panic response, response security headers, API
+    JSON failures and HSTS where configured.
+    `without(deadline, error_pages, compression, allowed_origins)` is the only partial form of the
+    stages. It is a typed route form: each of the route's handlers, a write's as a read's, is held
+    to the words. `unstaged` is the only all-stage omission, and answers reads only. A route that
+    names a stage it cannot safely omit is rejected at compile time or app startup. A route without
+    `deadline` cannot read a body, which that stage ends ([Choice 30](#choice-deadline-body)), by
+    Corten's readers or an extractor of the app's, nor request, page, nonce, client-IP, client-zone,
     upgrade or live context, cannot answer a document, feed, relay or switch, and is refused when
     middleware would run without a deadline. Outside an API it also omits `error_pages`. A route
-    without `allowed_origins` is allowed only where an API has origins to omit; it sends no CORS
-    header and answers no preflight. A route without `compression` never codes its answer and
+    without `allowed_origins` is allowed only where an API has origins to omit; Corten adds no CORS
+    header to its answers, leaves a preflight to the route (its 405, or its `any` or `options`
+    handler) and refuses a write from one of them, since they no longer widen
+    its same-origin check. A route without `compression` never codes its answer and
     does not send `Vary: accept-encoding`. These rules and the reader and answer tables live in
     [Router layers](router-layers.md); the implementation is in `App::build_router`, `Stack`,
     `Layer` and `Applied`.
+
+    `without(same_origin)` lets a form on any site post to one route, for a sign-in provider that
+    returns the visitor by a form (OAuth 2.0's `form_post`, SAML's POST binding) from an origin the
+    app cannot name in advance. The check stops another site from acting as the visitor, so the
+    route may not know the visitor: `post` is its only handler, it is no tool, its module is no
+    API's and names no caller, its readers are held by an allow list (`stage::WithoutSameOrigin`:
+    no `Caller`,
+    `HeaderMap`, whole `Request`, connection, address or live context), and every `POST` to it
+    loses `Cookie` and `Authorization` before the app's middleware, so what no bound sees (a
+    middleware, what it provides, a layout's reads, the error page) finds no one. It has no planned
+    write, which always makes the check. The app must check what was posted; the guide shows
+    the word only with the provider's signature, a `state` and `nonce` the app kept and takes once,
+    and the browser that began the sign-in, compared on a second request
+    ([A form post from a site not known in advance](guide/app.md#a-form-post-from-a-site-not-known-in-advance)),
+    which names what stays uncovered: identity a proxy adds, a middleware's reading of the
+    connection, a tower layer's work and a network the visitor is on. An API may allow any origin
+    (`Api::allow_any_origin`) under the rule its named ones have: a cross-site write that carries
+    cookies is refused and no answer allows credentials. Its answers say `*` and do not vary on
+    `Origin`. Not chosen: the word beside a reader of who is asking, which is the forgery itself; the
+    word in an API's module, since a protection goes by name only where a real case needs it, none
+    is named for an API, whose sites are its own to allow, and allowing it later breaks no app;
+    an origin the app decides per request, which would be decided by what another site sent; and
+    taking the credentials off every cross-site write of every route in place of refusing it.
 
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox
@@ -2935,7 +2969,9 @@ rules something out.
     sees a refused write. A planned answer takes the negotiated coding and compiled policy fields;
     a declined answer uses the ordinary stages without negotiating the offer twice. A `String`
     body that is not UTF-8 gets the stages' 400; `Bytes` takes the body as bytes. A planned
-    handler is compiled only when its own binding constants permit it.
+    handler is compiled only when its own binding constants permit it. A route that names words
+    takes either plan on the same terms, with what it names left out of the plan: without
+    `allowed_origins` its API may name origins, and without `compression` its answer is not coded.
 
     The native plan is an optimization, not a new policy. It must be byte-equivalent to the staged
     service apart from the documented dynamic fields, and it must leave public routers, outer
@@ -3534,10 +3570,27 @@ rules something out.
     vector search, and requires the connection's scan (httparse 1.10.1) to accept the head
     exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
     reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
-    rather than drop the line unseen); value
-    (one way to do each thing, Value 5, and good defaults with easy overrides,
-    Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
-    for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
+    rather than drop the line unseen); measured (a write that names words, `bench/request-cost`
+    at `90e7ad2517` against `18247eb5ea`, the median of three windows of 1,000 requests a case:
+    `words-write`, a text `POST` without `allowed_origins`,
+    16,686 to 9,866 instructions a request and 10 allocations to 5, `post` 9,865 to 9,864, and
+    four cases over the budget by up to 1.719%, which rose by at most 6.5 instructions (0.015%)
+    when read again in six rounds of three windows a build, in
+    [Router layers](router-layers.md#the-order-it-is-built-in), step 6); reasoned (`same_origin`
+    costs a route that names nothing no step: the word is read only of a write the check has
+    already refused, and the credentials are taken off by a `Stages` value of its own, which
+    `Stack::staged` gives a route that names the word); platform (a browser sends no
+    `SameSite=Lax` cookie on another site's `POST`, and sends it on the top-level `GET` a redirect
+    makes of it, draft-ietf-httpbis-rfc6265bis-20, 5.6.7, which the guide's second request rests on;
+    a browser gives a script no answer that says `*` to a request with credentials, by the Fetch
+    standard); reasoned (the guide's checks follow OpenID Connect Core 1.0, 3.2.2.11 and
+    15.5.2, the `nonce` compared and bound to the browser; RFC 9700, 2.1, a `state` used once and bound to
+    the browser, and 4.4.2, the provider asked kept with it); bet (an app that names `same_origin` makes
+    the checks the guide shows, which Corten cannot see);
+    value (one way to do each thing, Value 5, and good defaults with easy
+    overrides, Value 7; one place that says what goes around a route, the stages or an unstaged
+    route's lane, for 71 to 86 instructions that keep the route inside the bound below, Value 5
+    within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
     Corten's own failure), a write stage other than the host and same-origin checks comes to run
@@ -3546,15 +3599,20 @@ rules something out.
     rule or a `Vary` on credentials), another reader or answer enters the fixed response path (last
     met when `String` and `Bytes` joined the write plan and a planned write came to answer text,
     2026-12-16), its scope's
-    lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
-    planned writer already applies) starts to affect a stage, or a different answer class wins a
-    byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
-    layer around the app cannot serve it; or a stage with no word (the middleware, the security
-    headers, the cache rule) saves cycles a request under load beyond the spread of alternated
-    rounds when a route goes without it, after taking out the work the request or the route's
-    declaration already shows the answer cannot use, without taking away a document's security
-    headers, or a word's saving falls inside that spread (`compression` and `error_pages`, whose
-    upper bounds did not clear 1%, are read again with the next change to their stage); or a
+    lines change, an admitted field other than `Accept-Encoding` (whose one
+    negotiation the planned writer already applies) starts to affect a stage, or a different answer
+    class wins a byte-identical comparison; an app must have another site's post and the visitor in
+    one request, which `same_origin` refuses, or finds the visitor on such a route by a way the guide
+    does not name; an API has a post that only a form on a site not known in advance can send, and
+    that `Api::allow_any_origin` cannot let in; a browser keeps something to identify its visitor by,
+    other than a cookie, that an API open to any origin takes for a caller;
+    an app needs a step at a stage the tuple's place cannot
+    reach and a tower layer around the app cannot serve it; or a stage with no word (the middleware,
+    the security headers, the cache rule) saves cycles a request under load beyond the spread of
+    alternated rounds when a route goes without it, after taking out the work the request or the
+    route's declaration already shows the answer cannot use, without taking away a document's
+    security headers, or a word's saving falls inside that spread (`compression` and `error_pages`,
+    whose upper bounds did not clear 1%, are read again with the next change to their stage); or a
     browser the runtime supports shows a PDF sent with a sandbox differently from one sent without
     it; or no
     app but listings-feed uses `unstaged` by the next minor release; or an unstaged route costs more
@@ -3695,7 +3753,11 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
+    Last checked: 2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
+    `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
+    2026-12-24, words on a write and beside a body reader, by `tests::words` and the
+    counts at `90e7ad2517` against `18247eb5ea`;
+    2026-12-22, a page with a `Set-Cookie` given its document's block, its bytes and
     its counts at `d18f1f32ab` against `f47deb8bff`;
     2026-12-22, a coding offer's answer and one read from who asks given their scope's
     block, and what is sent with and without the blocks, at `3c31079f59` against `bc3997308a`;
@@ -11965,7 +12027,9 @@ rules something out.
     frame and a browser's `file:` page sends; keeping `ftp`, `ws` and `wss` as the tuple origins
     the URL Standard gives them, which no `Origin` ever equals, so the entry is dead and hides a
     mistyped page origin; and a scheme's own rules (a default port, a host form), which nothing
-    standard gives for these.
+    standard gives for these. `Api::allow_any_origin` reads no origin, so it takes `null` too, and
+    is a setting of its own: `allow_origin("*")` refuses to start and names it, so a value from
+    configuration cannot open an API.
 
     Stands on: platform (Capacitor on iOS serves its pages from `capacitor://localhost` by default,
     with its configured `server.hostname` in place of `localhost`; Tauri serves them from
@@ -13749,12 +13813,17 @@ rules something out.
     The gate requires no unadmitted tunnel.
 
     **Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
-    section 9.6). The ordinary rule remains for finite answers, SSE and non-feed streams. An
-    open-ended body marked with `Body::ends_with_client` may be cut only after EOF, while the
-    producer is pending and all output is flushed. Feed policy is attached by `FeedResponse` or
-    `Body::wrap_feed`; an app-created producer opts in with `Body::ends_with_client`, and a
-    generic body replacement does not inherit the mark. Declared-length, whole, empty and `HEAD`
-    bodies are unaffected. A client that closes the whole plain TCP connection on Linux
+    section 9.6). The ordinary rule remains for finite answers and unmarked streams, server-sent
+    events included. An open-ended body marked with `Body::ends_with_client` may be cut only
+    after EOF, while the producer is pending and all output is flushed. Corten marks the streams
+    of its own that wait for their client to leave: a started feed subscription (`FeedResponse`
+    or `Body::wrap_feed`), `live_watch`, whose client gives up the later values and the `end`
+    sent if the channel's sender is dropped, and `corten dev`'s reload stream. A `corten::live`
+    stream is not marked, since it may be finite (a part sent when it is ready); an app marks an
+    endless one with `LiveResponse::ends_with_client`, which keeps the response's extensions,
+    and any other body with `Body::ends_with_client`. A generic body replacement does not inherit
+    the mark. Declared-length, whole, empty and `HEAD` bodies are unaffected. A client that
+    closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
     longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
     of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
@@ -13766,8 +13835,10 @@ rules something out.
     It is fixed-test evidence, not a browser or Mixed Production result. Cancelling on every FIN,
     an app option for either rule, reading again for the reset, and waiting on an unprovided error
     event were rejected because they either violate the half-close decision or need a second
-    transport path. The opt-in body mark is not cancellation on every FIN: it uses the same
-    response-started, pending-producer, flushed-output gate as a started feed subscription.
+    transport path. The body mark is not cancellation on every FIN: every marked stream passes
+    the same response-started, pending-producer, flushed-output gate. Marking every
+    `corten::live` stream was rejected: its browser reader, an `EventSource`, never half-closes,
+    but another client that does would lose a finite stream's tail.
 
     **Answer, framing and differential rules.** The gate compares Corten with hyper on the same
     stream, including follow-up and close, masking only `Date`. Outside its listed differences,
@@ -13906,6 +13977,11 @@ rules something out.
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
     header watch; the public-server regressions cover both waits);
+    measured (a quiet `live_watch` stream over loopback at `d639d3f344`, from its client's close
+    to its drop: 29.901 s unmarked and under 1 ms with its body marked, two rounds of each);
+    reasoned (which streams Corten marks: a `live_watch` stream ends by itself only once its
+    channel's sender is dropped, where the type of a `corten::live` stream does not say whether
+    it ends);
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
     from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
@@ -13975,6 +14051,8 @@ rules something out.
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
     timer, or the bound cuts off useful half-closed answers often enough to change policy;
+    a client is found that half-closes a `live_watch` stream and still needs its later values, or
+    `corten::live` comes to know whether its stream ends (mark the endless ones there);
     a client that half-closes is found that cannot take the FIN probe's unrequested `100`, a
     common proxy or middlebox is found not to return its reset, another platform is shown to
     keep the reset in `SO_ERROR` the same way (extend the probe there), or Tokio offers a wait
@@ -14024,7 +14102,8 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
+    Last checked: 2026-12-26, how long a `live_watch` stream outlives its client, unmarked and
+    marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
@@ -17860,8 +17939,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage; with `unstaged`, none; or, with `without(..)` on a read, every stage but the
-    ones it names of `deadline`, `error_pages` (outside an API), `compression` and
+    takes every stage; with `unstaged`, none; or, with `without(..)`, on a read or a write, every
+    stage but the ones it names of `deadline`, `error_pages` (outside an API), `compression` and
     `allowed_origins` (in an API) ([Choice 28](#choice-fixed-stages)). The middleware, the security
     headers and the cache rule have no word: a route that needs a stage but not the app's
     middleware says `unstaged` and gives itself the rest, and a route without `deadline` is
@@ -17869,7 +17948,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     changes where the fixed work runs, not what a route may omit. Missing context now fails
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes. A
     route that names words is held to an unstaged route's limits on where it is declared and
-    what its path can reach ([Choice 28](#choice-fixed-stages)), answers reads only and reads no body.
+    what its path can reach ([Choice 28](#choice-fixed-stages)). Its handlers may read a body only
+    while it keeps `deadline`. The same-origin check on a write goes only from a route outside an API
+    whose one handler is a `post` that cannot learn who is asking (`without(same_origin)`), so no
+    route
+    takes a post from any site and knows its visitor in the same request.
     An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,

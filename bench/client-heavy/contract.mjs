@@ -25,6 +25,33 @@ export const candidateDependencies = Object.freeze(Object.fromEntries(Object.ent
   solid: ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"],
   svelte: ["esbuild", "svelte"], remix: ["esbuild", "remix"],
 }).map(([app, roots]) => [app, Object.freeze(roots)])));
+
+/** An app's roots, each pinned to one exact version, and every package the lock gives them. */
+export function lockClosure(app, manifest, lock) {
+  const roots = candidateDependencies[app], closure = new Map();
+  for (const name of roots) {
+    const version = manifest.devDependencies?.[name];
+    if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) throw new Error(`root-not-pinned:${name}`);
+    if (lock.packages[`node_modules/${name}`]?.version !== version) throw new Error(`root-differs-from-lock:${name}`);
+  }
+  const pending = roots.map((name) => `node_modules/${name}`);
+  while (pending.length) {
+    const path = pending.pop();
+    if (closure.has(path)) continue;
+    const pkg = lock.packages[path];
+    if (!pkg.version || pkg.link) throw new Error(`not-a-published-package:${path}`);
+    closure.set(path, { path, package: path.slice(path.lastIndexOf("node_modules/") + 13), version: pkg.version });
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) {
+      // Node takes the nearest node_modules on the way up.
+      let from = path, found;
+      while (!Object.hasOwn(lock.packages, found = posix.join(from, "node_modules", name)) && from !== ".") from = posix.dirname(from);
+      if (Object.hasOwn(lock.packages, found)) pending.push(found);
+      else if (!Object.hasOwn(pkg.optionalDependencies ?? {}, name) && !pkg.peerDependenciesMeta?.[name]?.optional)
+        throw new Error(`missing-from-lock:${name}`);
+    }
+  }
+  return { roots, dependencies: [...closure.values()].sort((a, b) => a.path.localeCompare(b.path, "en")) };
+}
 export function options(args, root = localRoot) {
   const [round, profileFlag, profile, outFlag, out] = args;
   assert.ok(args.length === 5 && round === "remote" && profileFlag === "--profile" && profile === comparisonProfile

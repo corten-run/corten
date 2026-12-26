@@ -1,9 +1,9 @@
 //! Routes that name the stages they go without (`without(..)`, `crate::stage`): each word empties
-//! its own stage and no other, the readers and answers are held to the tables in
-//! docs/router-layers.md, and the startup refusals of guarantees 5 and 9.
+//! its own stage and no other, on a write as on a read, the readers and answers are held to the
+//! tables in docs/router-layers.md, and the startup refusals of guarantees 5 and 9.
 
 use super::*;
-use crate::stage::{WithoutDeadline, WithoutErrorPages};
+use crate::stage::{WithoutDeadline, WithoutErrorPages, WithoutSameOrigin};
 
 /// An API whose routes name each word, beside one that names none.
 #[crate::routes(api = WordsApi)]
@@ -182,6 +182,14 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "its OPTIONS is the route's own 405");
     let (status, headers, _) = words_call(&router, "OPTIONS", "/api/near", &preflight).await;
     assert!(status.is_success() && headers.contains_key("access-control-allow-origin"), "{status}: {headers:?}");
+    // A route that takes `OPTIONS` runs its handler, and Corten adds no origin to the answer.
+    let router = words_write_app().router();
+    for path in ["/api/any", "/api/options"] {
+        let ran = WORDS_WRITTEN.get();
+        let (status, headers, body) = words_send(&router, "OPTIONS", path, &preflight, "").await;
+        assert_eq!((status, body.as_str(), WORDS_WRITTEN.get() - ran), (StatusCode::OK, "ok", 1), "{path}");
+        assert!(!headers.contains_key("access-control-allow-origin"), "{path}: {headers:?}");
+    }
 }
 
 /// An API's WebSockets: one a site the API names may open, and one for the app's own pages.
@@ -212,26 +220,38 @@ async fn words_room(
 
 /// A WebSocket's handshake is checked where its handler takes it, after the stages: a route without
 /// the API's allowed origins switches for the app's own pages and those of the sites its policy
-/// names, not for the API's.
+/// names, not for the API's, nor for any site where the API allows every one.
 #[tokio::test]
 async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
+    words_switches(|api| api.allow_origin("https://near.example"), "403").await;
+    words_switches(|api| api.allow_any_origin(), "101").await;
+}
+
+/// Asks for each switch as a page of each site does, in an API that `allows` them; `other_near`
+/// is what a site nothing names gets where the route reads the API's origins, without cookies.
+async fn words_switches(
+    allows: fn(crate::Api<words_sockets::WordsSockets>) -> crate::Api<words_sockets::WordsSockets>,
+    other_near: &str,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let app = App::new(Routes::new())
         .policy(crate::security::Policy::new().allow_origin("https://house.example"))
-        .api(|api| words_sockets::api(api.allow_origin("https://near.example")));
+        .api(move |api| words_sockets::api(allows(api)));
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
     let near = "origin: https://near.example\r\nsec-fetch-site: cross-site\r\n";
     let house = "origin: https://house.example\r\nsec-fetch-site: cross-site\r\n";
     let other = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\n";
+    let other_known = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\ncookie: s=1\r\n";
     let same = "origin: http://localhost\r\nsec-fetch-site: same-origin\r\n";
     for (path, from, expected) in [
         ("/live/near", near, "101"),
-        ("/live/near", other, "403"),
+        ("/live/near", other, other_near),
+        ("/live/near", other_known, "403"),
         ("/live/own/7", near, "403"),
         ("/live/own/7", other, "403"),
         ("/live/own/7", house, "101"),
@@ -268,11 +288,11 @@ async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// A write the runtime sends has its page filled late where the layout has a read. A route without
-/// the error page answers reads only, and the refusal of such a write goes out as made too (a
-/// `501`: no route of this app takes a `POST`).
+/// A write the runtime sends has its page filled late where the layout has a read. On a route
+/// without the error page its failure goes out as made too: the refusal of a method no route of the
+/// app takes (a `501`), and what the route's own write answers.
 #[tokio::test]
-async fn a_write_to_a_route_without_the_error_page_is_refused_as_made_in_a_layout_with_reads() {
+async fn a_write_to_a_route_without_the_error_page_fails_as_made_in_a_layout_with_reads() {
     struct Three;
 
     impl crate::LayoutRead for Three {
@@ -291,6 +311,12 @@ async fn a_write_to_a_route_without_the_error_page_is_refused_as_made_in_a_layou
     let whole = [("accept", "text/html"), ("corten", "action"), ("prefer", "corten-draws=whole")];
     let (status, _, body) = words_call(&router, "POST", "/gone-plain", &whole).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
+    let router = App::new(words_forms::router()).error_page(test_error_page, ()).layout_read(Three).router();
+    let (status, _, body) = words_call(&router, "POST", "/note-plain?do=gone", &whole).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"));
+    let (status, _, body) = words_call(&router, "POST", "/note?do=gone", &whole).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("<h1>Not found</h1>"), "the route beside it draws the error page: {body}");
 }
 
 #[cfg(feature = "json")]
@@ -347,10 +373,22 @@ fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
 /// `Methods::__without` is public for the macro, which never names a word outside its scope; one
 /// built by hand that does is refused when the app starts, not served with an empty slot.
 #[test]
-#[should_panic(expected = "names a word its scope does not have: error_pages in an API, or allowed_origins outside one")]
+#[should_panic(
+    expected = "names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
+)]
 fn a_word_named_by_hand_outside_its_scope_does_not_start() {
     let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
     let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
+}
+
+/// So no API's write, planned or not, goes without the check.
+#[test]
+#[should_panic(
+    expected = "names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
+)]
+fn the_same_origin_word_named_by_hand_in_an_api_does_not_start() {
+    let posts = crate::Methods::writes(crate::router::post(|| async { "ok" })).__without(16);
+    let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api.route::<ApiPost>(posts)).router();
 }
 
 /// A bit that is no word's is refused where the route is made.
@@ -369,11 +407,12 @@ fn a_routes_words_are_written_as_the_route_says_them() {
         (Words::ERROR_PAGES, "error_pages"),
         (Words::COMPRESSION, "compression"),
         (Words::ALLOWED_ORIGINS, "allowed_origins"),
+        (Words::SAME_ORIGIN, "same_origin"),
     ] {
         assert_eq!(Words::of(word).written(), format!("without({name})"));
     }
-    let all = Words::DEADLINE | Words::ERROR_PAGES | Words::COMPRESSION | Words::ALLOWED_ORIGINS;
-    assert_eq!(Words::of(all).written(), "without(deadline, error_pages, compression, allowed_origins)");
+    let all = Words::DEADLINE | Words::ERROR_PAGES | Words::COMPRESSION | Words::ALLOWED_ORIGINS | Words::SAME_ORIGIN;
+    assert_eq!(Words::of(all).written(), "without(deadline, error_pages, compression, allowed_origins, same_origin)");
 }
 
 #[crate::routes(area = WordsShop)]
@@ -446,6 +485,7 @@ fn a_named_route_at_corten_s_own_paths_is_refused_at_startup() {
 trait Keeps {
     const WITHOUT_DEADLINE: bool = false;
     const WITHOUT_ERROR_PAGES: bool = false;
+    const WITHOUT_SAME_ORIGIN: bool = false;
 }
 
 struct Deadline<T: ?Sized>(std::marker::PhantomData<T>);
@@ -462,10 +502,17 @@ impl<T: ?Sized + WithoutErrorPages> Pages<T> {
 }
 impl<T: ?Sized> Keeps for Pages<T> {}
 
-/// `(WithoutDeadline, WithoutErrorPages)` for a reader.
+struct Site<T: ?Sized>(std::marker::PhantomData<T>);
+#[allow(dead_code)]
+impl<T: ?Sized + WithoutSameOrigin> Site<T> {
+    const WITHOUT_SAME_ORIGIN: bool = true;
+}
+impl<T: ?Sized> Keeps for Site<T> {}
+
+/// `(WithoutDeadline, WithoutErrorPages, WithoutSameOrigin)` for a reader.
 macro_rules! row {
     ($ty:ty) => {
-        (Deadline::<$ty>::WITHOUT_DEADLINE, Pages::<$ty>::WITHOUT_ERROR_PAGES)
+        (Deadline::<$ty>::WITHOUT_DEADLINE, Pages::<$ty>::WITHOUT_ERROR_PAGES, Site::<$ty>::WITHOUT_SAME_ORIGIN)
     };
 }
 
@@ -531,9 +578,10 @@ fn impls_of(trait_names: &[&str]) -> std::collections::BTreeSet<String> {
 
 #[test]
 fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
-    // (reader, a route without the deadline may take it, one without the error page may).
+    // (reader, a route without the deadline may take it, one without the error page may, one
+    // without the same-origin check may).
     #[cfg_attr(not(feature = "feed"), allow(unused_mut))]
-    let mut rows: Vec<(&str, (bool, bool))> = vec![
+    let mut rows: Vec<(&str, (bool, bool, bool))> = vec![
         ("Params", row!(crate::Params<ApiItem<'static>>)),
         ("State", row!(crate::extract::State<()>)),
         ("Method", row!(http::Method)),
@@ -560,7 +608,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         ("Result", row!(Result<crate::Signal, std::convert::Infallible>)),
         // A reader of the head is a reader of the whole request too (`FromRequest` for every
         // `FromRequestParts`), and its row is its own.
-        ("T", (true, true)),
+        ("T", (true, true, true)),
     ];
     #[cfg(feature = "json")]
     rows.extend([("Json", row!(crate::Json<()>)), ("Violations", row!(crate::security::Violations))]);
@@ -569,38 +617,39 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     assert_eq!(row!(Option<crate::Signal>), row!(crate::Signal));
     assert_eq!(row!(Option<crate::Req>), row!(crate::Req));
     assert_eq!(row!(Result<http::Uri, std::convert::Infallible>), row!(http::Uri));
-    let expected: Vec<(&str, (bool, bool))> = vec![
-        ("Params", (true, true)),
-        ("State", (true, true)),
-        ("Method", (true, true)),
-        ("Uri", (true, true)),
-        ("Version", (true, true)),
-        ("Signal", (false, true)),
-        ("Bytes", (false, true)),
-        ("String", (false, true)),
-        ("Body", (false, true)),
-        ("Form", (false, true)),
-        ("Upload", (false, true)),
-        ("HeaderMap", (true, true)),
-        ("Request", (false, false)),
-        ("Caller", (true, false)),
-        ("ConnectionInfo", (true, true)),
-        ("ClientIp", (false, true)),
-        ("ClientZone", (false, true)),
-        ("Nonce", (false, true)),
-        ("Req", (false, false)),
-        ("Upgrade", (false, false)),
-        ("LiveSince", (false, false)),
-        ("Option", (true, true)),
-        ("Result", (false, true)),
-        ("T", (true, true)),
-        ("Json", (false, true)),
-        ("Violations", (false, true)),
-        ("Since", (false, false)),
+    assert_eq!(row!(Option<crate::Caller<Viewer>>), row!(crate::Caller<Viewer>));
+    let expected: Vec<(&str, (bool, bool, bool))> = vec![
+        ("Params", (true, true, true)),
+        ("State", (true, true, true)),
+        ("Method", (true, true, true)),
+        ("Uri", (true, true, true)),
+        ("Version", (true, true, true)),
+        ("Signal", (false, true, true)),
+        ("Bytes", (false, true, true)),
+        ("String", (false, true, true)),
+        ("Body", (false, true, true)),
+        ("Form", (false, true, true)),
+        ("Upload", (false, true, true)),
+        ("HeaderMap", (true, true, false)),
+        ("Request", (false, false, false)),
+        ("Caller", (true, false, false)),
+        ("ConnectionInfo", (true, true, false)),
+        ("ClientIp", (false, true, false)),
+        ("ClientZone", (false, true, false)),
+        ("Nonce", (false, true, true)),
+        ("Req", (false, false, true)),
+        ("Upgrade", (false, false, false)),
+        ("LiveSince", (false, false, false)),
+        ("Option", (true, true, true)),
+        ("Result", (false, true, true)),
+        ("T", (true, true, true)),
+        ("Json", (false, true, true)),
+        ("Violations", (false, true, true)),
+        ("Since", (false, false, false)),
     ];
     for (reader, row) in &rows {
         let (_, want) = expected.iter().find(|(name, _)| name == reader).expect("every row is in the table");
-        assert_eq!(row, want, "{reader}: (without deadline, without error pages)");
+        assert_eq!(row, want, "{reader}: (without deadline, without error pages, without the same-origin check)");
     }
     let found = impls_of(&["FromRequest", "FromRequestParts", "OptionalFromRequestParts"]);
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
@@ -808,4 +857,759 @@ async fn a_cross_site_write_to_a_route_without_the_error_page_is_refused_as_made
     let (status, _, body) = words_call(&router, "POST", "/gone", &cross).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
+}
+
+// Writes and bodies on a named stack (docs/router-layers.md, step 6). Apart from `words_app`, whose
+// tests ask for a method no route has.
+
+/// An API whose writes name each word, beside one that names none.
+#[crate::routes(api = WritesApi)]
+mod words_writes {
+    #[route("/api")]
+    pub struct WritesApi;
+
+    #[route("/api/kept", post = words_echo, put = words_long_write)]
+    pub struct Kept;
+
+    #[route("/api/uncoded", post = words_echo, put = words_long_write, without(compression))]
+    pub struct Uncoded;
+
+    #[route("/api/own", post = words_echo, put = words_long_write, without(allowed_origins))]
+    pub struct Own;
+
+    #[route("/api/both", post = words_echo, without(compression, allowed_origins))]
+    pub struct Both;
+
+    /// A write that reads no body, which may go without the deadline.
+    #[route("/api/unbounded", post = words_slow_write, without(deadline))]
+    pub struct Unbounded;
+
+    #[route("/api/least", post = words_write, without(deadline, compression, allowed_origins))]
+    pub struct Least;
+
+    #[route("/api/any", any = words_write, without(allowed_origins))]
+    pub struct Any;
+
+    #[route("/api/options", options = words_write, without(allowed_origins))]
+    pub struct Options;
+}
+
+/// The app's own writes, one with a named post.
+#[crate::routes]
+mod words_forms {
+    #[route("/note", get = words_text, post = words_echo, post(gone) = words_gone)]
+    pub struct Note;
+
+    #[route("/note-plain", get = words_text, post = words_echo, post(gone) = words_gone, without(error_pages))]
+    pub struct NotePlain;
+
+    #[route("/note-least", post = words_write, without(deadline, error_pages, compression))]
+    pub struct NoteLeast;
+}
+
+std::thread_local! {
+    /// The writes whose handler ran on this thread.
+    static WORDS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+async fn words_echo(body: String) -> String {
+    WORDS_WRITTEN.set(WORDS_WRITTEN.get() + 1);
+    body
+}
+
+async fn words_long_write(body: bytes::Bytes) -> String {
+    WORDS_WRITTEN.set(WORDS_WRITTEN.get() + 1);
+    "x".repeat(2048 + body.len())
+}
+
+async fn words_write() -> &'static str {
+    WORDS_WRITTEN.set(WORDS_WRITTEN.get() + 1);
+    "ok"
+}
+
+/// Answers after the scope's deadline.
+async fn words_slow_write() -> &'static str {
+    WORDS_WRITTEN.set(WORDS_WRITTEN.get() + 1);
+    words_slow().await
+}
+
+/// The writes, whose bodies end at 16 bytes and whose deadline is 50 ms.
+pub(super) fn words_write_app() -> App {
+    App::new(words_forms::router())
+        .dev(false)
+        .error_page(test_error_page, ())
+        .policy(crate::security::Policy::new().hsts())
+        .deadline(std::time::Duration::from_millis(50))
+        .body_limit(16)
+        .api(|api| words_writes::api(api.allow_origin("https://near.example")))
+}
+
+async fn words_send(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &'static str,
+) -> (StatusCode, http::HeaderMap, String) {
+    let mut req = Request::builder().method(method).uri(uri).header("host", "localhost");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let (parts, body) = router.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap().into_parts();
+    (parts.status, parts.headers, String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned())
+}
+
+/// No other word touches the same-origin check: whatever stages a write names, one from another
+/// site's page never runs, and its refusal carries every line of its scope's that a route naming
+/// none sends.
+#[tokio::test]
+async fn a_cross_site_write_to_a_named_stack_is_refused_with_its_scope_s_full_lines() {
+    let router = words_write_app().router();
+    let same = [("sec-fetch-site", "same-origin")];
+    let sites: &[&[(&str, &str)]] = &[
+        &[("origin", "https://elsewhere.example"), ("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "cross-site"), ("cookie", "session=1")],
+        &[("origin", "null")],
+    ];
+    let api: &[&str] = &[
+        "content-security-policy",
+        "x-content-type-options",
+        "cross-origin-opener-policy",
+        "strict-transport-security",
+        "cache-control",
+    ];
+    let app: &[&str] = &[
+        "content-security-policy",
+        "x-content-type-options",
+        "cross-origin-opener-policy",
+        "strict-transport-security",
+        "cache-control",
+        "referrer-policy",
+        "x-frame-options",
+    ];
+    // What a refusal's `Vary` names, sorted.
+    let varies = |headers: &mut http::HeaderMap| {
+        let mut names: Vec<String> = headers
+            .get_all("vary")
+            .iter()
+            .flat_map(|line| line.to_str().unwrap().split(',').map(|name| name.trim().to_lowercase()))
+            .collect();
+        names.sort();
+        headers.remove("vary");
+        names
+    };
+    // Each with the names its words take out of `Vary`.
+    for (kept, named, body, lines, gone) in [
+        ("/api/kept", "/api/uncoded", "note", api, &["accept-encoding"][..]),
+        ("/api/kept", "/api/own", "note", api, &[]),
+        ("/api/kept", "/api/both", "note", api, &["accept-encoding"]),
+        ("/api/kept", "/api/unbounded", "", api, &[]),
+        ("/api/kept", "/api/least", "", api, &["accept-encoding"]),
+        ("/note", "/note-plain", "note", app, &[]),
+        ("/note", "/note-plain?do=gone", "", app, &[]),
+        ("/note", "/note-least", "", app, &["accept-encoding"]),
+    ] {
+        for site in sites {
+            let at = format!("{named} from {site:?}");
+            let ran = WORDS_WRITTEN.get();
+            // A client that asks for no page, so an app's route is refused in plain text with the
+            // error page or without it.
+            let (status, mut headers, answer) = words_send(&router, "POST", named, site, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{at}: {answer}");
+            let (_, mut full, expected) = words_send(&router, "POST", kept, site, body).await;
+            let (vary, mut full_vary) = (varies(&mut headers), varies(&mut full));
+            // A build that codes nothing names no coding.
+            #[cfg(feature = "compress-rust")]
+            for name in gone {
+                assert!(full_vary.iter().any(|each| each == name), "{at}: {kept} names no {name} to take out");
+            }
+            full_vary.retain(|name| !gone.contains(&name.as_str()));
+            assert_eq!(vary, full_vary, "{at}: what Vary names");
+            assert_eq!((&headers, &answer), (&full, &expected), "{at}: the lines a route naming no word sends");
+            for line in lines {
+                assert!(headers.contains_key(*line), "{at}: {line} in {headers:?}");
+            }
+            assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{at}: {headers:?}");
+            assert_eq!(WORDS_WRITTEN.get(), ran, "{at}: the handler ran");
+        }
+        if !named.contains("?do=") {
+            let ran = WORDS_WRITTEN.get();
+            let (status, _, answer) = words_send(&router, "POST", named, &same, body).await;
+            assert_eq!((status, WORDS_WRITTEN.get() - ran), (StatusCode::OK, 1), "{named}: the app's own page's write: {answer}");
+        }
+    }
+}
+
+/// An API's allowed origins widen the same-origin check, so on a write `without(allowed_origins)`
+/// is the narrower check: the app's own pages, and clients that are no browser.
+#[tokio::test]
+async fn a_write_without_allowed_origins_is_refused_from_one() {
+    let router = words_write_app().router();
+    let near = [("origin", "https://near.example"), ("sec-fetch-site", "cross-site")];
+    for (method, path) in [("POST", "/api/own"), ("PUT", "/api/own"), ("POST", "/api/both"), ("POST", "/api/least")] {
+        let ran = WORDS_WRITTEN.get();
+        let (status, headers, _) = words_send(&router, method, path, &near, "").await;
+        assert_eq!((status, WORDS_WRITTEN.get() - ran), (StatusCode::FORBIDDEN, 0), "{method} {path}");
+        assert!(!headers.contains_key("access-control-allow-origin"), "{method} {path}: {headers:?}");
+        let (status, _, _) = words_send(&router, method, path, &[], "").await;
+        assert_eq!(status, StatusCode::OK, "{method} {path}: a client that is no browser");
+    }
+    for path in ["/api/kept", "/api/uncoded"] {
+        let (status, headers, body) = words_send(&router, "POST", path, &near, "note").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "note"), "{path} keeps the API's origins");
+        assert_eq!(headers["access-control-allow-origin"], "https://near.example", "{path}");
+    }
+}
+
+/// Each handler of a route goes without what the route names, whatever its method.
+#[tokio::test]
+async fn every_write_of_a_route_goes_without_the_stages_it_names() {
+    let router = words_write_app().router();
+    #[cfg(feature = "compress-rust")]
+    {
+        let offer = [("accept-encoding", "gzip, br")];
+        let (status, headers, body) = words_send(&router, "PUT", "/api/uncoded", &offer, "").await;
+        assert_eq!((status, body.len()), (StatusCode::OK, 2048));
+        assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+        assert_eq!(headers["vary"], "origin", "its API's origins alone: {headers:?}");
+        let (_, headers, _) = words_send(&router, "PUT", "/api/kept", &offer, "").await;
+        assert!(headers.contains_key("content-encoding"), "the route beside it is coded: {headers:?}");
+    }
+    let (status, _, body) = words_send(&router, "POST", "/api/unbounded", &[], "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "late"), "no deadline ends it");
+    let html = [("accept", "text/html")];
+    let (status, _, body) = words_send(&router, "POST", "/note-plain?do=gone", &html, "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"), "a named post's failure as made");
+    let (status, _, body) = words_send(&router, "POST", "/note?do=gone", &html, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
+}
+
+/// A body on a named stack ends at its scope's limit, and is refused as the route's failures go.
+#[tokio::test]
+async fn a_body_on_a_named_stack_ends_at_its_scope_s_limit() {
+    let router = words_write_app().router();
+    let html = [("accept", "text/html")];
+    let (whole, over) = ("0123456789abcdef", "0123456789abcdefg");
+    for (path, kind) in [
+        ("/api/kept", "application/problem+json"),
+        ("/api/uncoded", "application/problem+json"),
+        ("/api/own", "application/problem+json"),
+        ("/api/both", "application/problem+json"),
+        ("/note", "text/html; charset=utf-8"),
+        ("/note-plain", "text/plain; charset=utf-8"),
+    ] {
+        let (status, _, body) = words_send(&router, "POST", path, &html, whole).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, whole), "{path}");
+        let ran = WORDS_WRITTEN.get();
+        let (status, headers, _) = words_send(&router, "POST", path, &html, over).await;
+        assert_eq!((status, WORDS_WRITTEN.get() - ran), (StatusCode::PAYLOAD_TOO_LARGE, 0), "{path}");
+        assert_eq!(headers["content-type"], kind, "{path}: {headers:?}");
+    }
+}
+
+/// A body that stops arriving on a named stack is the client's `408` at the scope's deadline, over
+/// a socket: the stage that ends the read is one no route with a body reader can go without.
+#[tokio::test(start_paused = true)]
+async fn a_body_that_stops_arriving_on_a_named_stack_ends_at_its_deadline() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (addr, stop, server) = super::security::on_the_wire(words_write_app()).await;
+    for path in ["/api/kept", "/api/uncoded", "/api/own", "/api/both", "/note", "/note-plain"] {
+        for (lines, sent) in [("content-length: 2\r\n", "h"), ("transfer-encoding: chunked\r\n", "")] {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let began = tokio::time::Instant::now();
+            let request = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{sent}");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut read = Vec::new();
+            // Of the paused clock, so a body nothing ends fails here and does not hang.
+            let closed = tokio::time::timeout(std::time::Duration::from_secs(600), stream.read_to_end(&mut read)).await;
+            closed.expect("a deadline ends the read").expect("the answer, then the connection closed");
+            let got = String::from_utf8_lossy(&read);
+            assert!(got.starts_with("HTTP/1.1 408"), "{path} with {lines:?}: {got}");
+            assert_eq!(began.elapsed(), std::time::Duration::from_millis(50), "{path} with {lines:?}: at the deadline");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+/// Answers for everyone the app keeps, with writes at their paths.
+#[crate::routes]
+mod words_kept {
+    #[route("/listing", get = words_listing, post = words_save, without(compression))]
+    pub struct Listing;
+
+    #[route("/figures", get = words_figures, post = words_save, without(deadline, error_pages, compression))]
+    pub struct Figures;
+}
+
+async fn words_listing(req: Req) -> crate::Public<HtmlResult> {
+    let text = "kept ".repeat(400);
+    crate::Public::new(std::time::Duration::from_secs(60), req.test_page_for("Listing", html! { <p>{text}</p> }))
+}
+
+async fn words_figures() -> crate::Public<String> {
+    crate::Public::new(std::time::Duration::from_secs(60), "42 ".repeat(800))
+}
+
+/// A write that waits for as long as its client does where it is told to.
+async fn words_save(headers: http::HeaderMap) -> StatusCode {
+    if headers.contains_key("x-wait") {
+        std::future::pending::<()>().await;
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// A write on a named stack is counted as any route's: it drops the answer kept at its path when
+/// it is answered, and when it is dropped before that. One the floor refuses is not counted.
+#[tokio::test]
+async fn a_write_on_a_named_stack_drops_what_is_kept_at_its_path_answered_or_dropped() {
+    let router = App::new(words_kept::router()).router();
+    let same = [("sec-fetch-site", "same-origin")];
+    for path in ["/listing", "/figures"] {
+        let kept = |why: &'static str| {
+            let router = router.clone();
+            async move {
+                let (status, headers, _) = words_send(&router, "GET", path, &[], "").await;
+                assert_eq!(status, StatusCode::OK, "{path}, {why}");
+                headers.contains_key("age")
+            }
+        };
+        assert!(!kept("the first").await && kept("the second").await, "{path}: the answer is kept");
+        let (status, _, _) = words_send(&router, "POST", path, &[("sec-fetch-site", "cross-site")], "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(kept("after a refused write").await, "{path}: another site's write drops nothing");
+        let (status, _, _) = words_send(&router, "POST", path, &same, "").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!kept("after a write").await, "{path}: an answered write drops it");
+        assert!(kept("made again").await, "{path}");
+        {
+            let waiting = [("sec-fetch-site", "same-origin"), ("x-wait", "1")];
+            let mut write = std::pin::pin!(words_send(&router, "POST", path, &waiting, ""));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(write.as_mut(), &mut cx).is_pending(), "{path}: the write waits in its handler");
+        }
+        assert!(!kept("after a dropped write").await, "{path}: a write dropped before its answer drops it");
+    }
+}
+
+/// A named write takes the planned write where the same route naming nothing would, and one
+/// without the API's origins where that route could not (the plan has none to add to its answer).
+#[tokio::test(flavor = "current_thread")]
+async fn a_named_write_takes_the_planned_write() {
+    let native = words_write_app().build_router(true);
+    for (path, planned) in [
+        ("/api/own", 1),
+        ("/api/both", 1),
+        // The API names an origin, so a route that reads it has no plan.
+        ("/api/kept", 0),
+        ("/api/uncoded", 0),
+    ] {
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let (status, _, body) = words_send(&native, "POST", path, &[("accept-encoding", "gzip")], "note").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "note"), "{path}");
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, planned, "{path}: planned");
+    }
+}
+
+/// Posts another site's form sends (`without(same_origin)`), each beside one that keeps the check.
+#[crate::routes]
+mod words_returns {
+    #[route("/return", post = words_returned, without(same_origin))]
+    pub struct Return;
+
+    #[route("/return-kept", post = words_returned)]
+    pub struct ReturnKept;
+
+    #[route("/return-fails", post = words_return_fails, without(same_origin))]
+    pub struct ReturnFails;
+
+    #[route("/return-fails-kept", post = words_return_fails)]
+    pub struct ReturnFailsKept;
+
+    #[route("/return-draws", post = words_return_draws, without(same_origin))]
+    pub struct ReturnDraws;
+
+    #[route("/return-draws-kept", post = words_return_draws)]
+    pub struct ReturnDrawsKept;
+
+    #[route("/return-sets", post = words_return_sets, without(same_origin))]
+    pub struct ReturnSets;
+
+    #[route("/return-sets-kept", post = words_return_sets)]
+    pub struct ReturnSetsKept;
+}
+
+/// Every word that goes with it, in an app of its own: no deadline, so no body and no middleware.
+#[crate::routes]
+mod words_returns_least {
+    #[route("/return-least", post = words_write, without(deadline, error_pages, compression, same_origin))]
+    pub struct ReturnLeast;
+}
+
+/// A route for each tenant's provider, with text of its own before the parameter and without.
+#[crate::routes]
+mod words_returns_tenant {
+    #[route("/sso/{tenant}/acs", post = words_acs, without(same_origin))]
+    pub struct Acs {
+        pub tenant: String,
+    }
+}
+
+#[crate::routes]
+mod words_returns_bare_tenant {
+    #[route("/{tenant}/saml/acs", post = words_bare_acs, without(same_origin))]
+    pub struct Acs {
+        pub tenant: String,
+    }
+}
+
+async fn words_acs(crate::Params(at): crate::Params<words_returns_tenant::Acs>) -> String {
+    at.tenant
+}
+
+async fn words_bare_acs(crate::Params(at): crate::Params<words_returns_bare_tenant::Acs>) -> String {
+    at.tenant
+}
+
+/// The `viewer` cookie and `Authorization` as an extractor of the app's own reads them, though the
+/// app says of it that it reads neither.
+struct Seen(String);
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for Seen {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+        Ok(Seen(words_who(&parts.headers)))
+    }
+}
+
+impl WithoutSameOrigin for Seen {}
+
+/// Who the head's lines say is asking.
+fn words_who(headers: &http::HeaderMap) -> String {
+    let cookies = headers.get_all("cookie").iter().count();
+    let viewer = crate::security::cookie::get(headers, "viewer").unwrap_or("no one");
+    format!("{viewer} by {cookies} cookie lines, {}", if headers.contains_key("authorization") { "a credential" } else { "none" })
+}
+
+/// What a middleware provided of who is asking ([`crate::Signal::provide`]).
+#[derive(Clone)]
+struct Provided(String);
+
+struct Providing;
+
+impl crate::Middleware for Providing {
+    async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+        let who = words_who(req.headers());
+        req.extensions().get::<crate::Signal>().expect("the request's signal").provide(Provided(who));
+        next.run(req).await
+    }
+}
+
+/// Checks nothing, and says who it could have acted for.
+async fn words_returned(req: Req, Seen(seen): Seen, body: String) -> String {
+    WORDS_WRITTEN.set(WORDS_WRITTEN.get() + 1);
+    let Provided(provided) = req.provided::<Provided>().expect("the middleware ran");
+    format!("{body}: {seen}; {provided}")
+}
+
+async fn words_return_fails(_: Req) -> Result<&'static str, crate::Error> {
+    Err(crate::Error::new("a signature that does not match").with_status(StatusCode::FORBIDDEN))
+}
+
+/// A layout's read of who is asking, on the page the post draws.
+struct WordsAsking;
+
+impl crate::LayoutRead for WordsAsking {
+    type Value = String;
+
+    fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = String> + Send + 'static> {
+        let who = words_who(&parts.headers);
+        Some(async move { who })
+    }
+
+    fn view(who: &String) -> impl Render + '_ {
+        html! { <b>{who}</b> }
+    }
+}
+
+async fn words_return_draws(req: Req) -> HtmlResult {
+    let mut errors = crate::Errors::new();
+    errors.add_form("a signature that does not match");
+    let page = || async {
+        req.page(html! {
+            <html>
+                <head>
+                    <title>"Refused"</title>
+                    <Corten />
+                </head>
+                <body>
+                    <header>{crate::later::<WordsAsking>()}</header>
+                    <main>"Refused"</main>
+                </body>
+            </html>
+        })
+    };
+    req.invalid(&errors, html! { <p id={MsgId}>"refused"</p> }, page).await
+}
+
+/// Sets the cookie `a` to the body, or removes it for an empty one.
+async fn words_return_sets(req: Req, body: String) -> HtmlResult {
+    use crate::security::cookie::SetCookie;
+    let cookie = if body.is_empty() { SetCookie::remove("a") } else { SetCookie::new("a", &body) };
+    Ok(req.redirect(&words_returns::ReturnSets)?.with_cookie(cookie))
+}
+
+fn words_returns_app() -> App<Providing> {
+    App::new(words_returns::router())
+        .dev(false)
+        .error_page(test_error_page, ())
+        .policy(crate::security::Policy::new().hsts().host("localhost"))
+        .body_limit(16)
+        .layout_read(WordsAsking)
+        .middleware(Providing)
+}
+
+/// As a browser sends a form another site's page posts, by what it says of the site.
+const WORDS_SITES: &[&[(&str, &str)]] = &[
+    &[("origin", "https://elsewhere.example"), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "navigate")],
+    // From a page that names no referrer, and from a browser that sends no fetch metadata.
+    &[("origin", "null"), ("sec-fetch-site", "cross-site")],
+    &[("origin", "https://elsewhere.example")],
+    &[("origin", "null")],
+];
+
+/// `without(same_origin)` lets a form on any site post to its route, and no other route's.
+#[tokio::test]
+async fn a_post_from_any_site_reaches_the_route_that_says_so_and_no_other() {
+    let router = App::new(words_returns::router()).dev(false).middleware(Providing).router();
+    for site in WORDS_SITES {
+        for (path, status) in [("/return", StatusCode::OK), ("/return-kept", StatusCode::FORBIDDEN)] {
+            let ran = WORDS_WRITTEN.get();
+            let (got, headers, body) = words_send(&router, "POST", path, site, "note").await;
+            assert_eq!(got, status, "{path} from {site:?}: {body}");
+            assert_eq!(WORDS_WRITTEN.get() - ran, usize::from(status == StatusCode::OK), "{path} from {site:?}: the handler");
+            assert!(!headers.contains_key("access-control-allow-origin"), "{path}: a post let in is not read out: {headers:?}");
+        }
+    }
+    let router = App::new(words_returns_least::router()).dev(false).router();
+    let (status, _, body) = words_send(&router, "POST", "/return-least", WORDS_SITES[0], "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"), "beside every other word");
+}
+
+/// Nothing on such a route finds who is asking, whatever the browser sent and whichever site the
+/// form was on: not an extractor of the app's own, a middleware or what it provides, a layout's
+/// read, nor the error page's `Caller`. The route beside it finds each.
+#[tokio::test]
+async fn a_post_any_site_may_send_is_no_one_s() {
+    let router = words_returns_app().router();
+    let who = [("cookie", "viewer=ann"), ("cookie", "more=1"), ("authorization", "Basic YTpi")];
+    let own: &[(&str, &str)] = &[("origin", "https://localhost"), ("sec-fetch-site", "same-origin")];
+    let no_one = "no one by 0 cookie lines, none";
+    for site in WORDS_SITES.iter().copied().chain([own, &[]]) {
+        let headers = [site, &who].concat();
+        let (status, _, body) = words_send(&router, "POST", "/return", &headers, "note").await;
+        assert_eq!((status, body), (StatusCode::OK, format!("note: {no_one}; {no_one}")), "{site:?}");
+        let html = [&headers[..], &[("accept", "text/html")]].concat();
+        let (status, _, body) = words_send(&router, "POST", "/return-fails", &html, "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("<html") && !body.contains("Signed in as"), "{site:?}: the error page: {body}");
+        let (_, _, body) = words_send(&router, "POST", "/return-draws", &html, "").await;
+        assert!(body.contains(&format!("<b>{no_one}</b>")), "{site:?}: the layout's read: {body}");
+    }
+    let headers = [own, &who].concat();
+    let (status, _, body) = words_send(&router, "POST", "/return-kept", &headers, "note").await;
+    let ann = "ann by 2 cookie lines, a credential";
+    assert_eq!((status, body), (StatusCode::OK, format!("note: {ann}; {ann}")), "the route that keeps the check");
+    let html = [&headers[..], &[("accept", "text/html")]].concat();
+    let (_, _, body) = words_send(&router, "POST", "/return-fails-kept", &html, "").await;
+    assert!(body.contains("Signed in as ann"), "{body}");
+    let (_, _, body) = words_send(&router, "POST", "/return-draws-kept", &html, "").await;
+    assert!(body.contains(&format!("<b>{ann}</b>")), "{body}");
+}
+
+/// The runtime is told of a changed cookie by what the request sent, which such a route does not
+/// see: one its answer sets counts as changed, whatever it was, and one it removes is not seen.
+#[tokio::test]
+async fn a_post_any_site_may_send_counts_each_cookie_it_sets_as_changed() {
+    let router = words_returns_app().router();
+    let form = [("sec-fetch-site", "same-origin"), ("corten", "action"), ("cookie", "a=1")];
+    for (path, body, says) in [
+        ("/return-sets", "1", Some("changed")),
+        ("/return-sets", "", None),
+        ("/return-sets-kept", "1", None),
+        ("/return-sets-kept", "", Some("changed")),
+    ] {
+        let (_, headers, _) = words_send(&router, "POST", path, &form, body).await;
+        assert!(headers.contains_key("set-cookie"), "{path} {body:?}: {headers:?}");
+        let said = headers.get("corten-cookies").map(|said| said.to_str().unwrap());
+        assert_eq!(said, says, "{path} {body:?}: {headers:?}");
+    }
+}
+
+/// The word takes the one check from the one method: the host check, the body limit and every line
+/// of the answer stay, another site's request of any other method is refused, and a method the
+/// route has no handler for is its `405`.
+#[tokio::test]
+async fn a_post_any_site_may_send_keeps_every_other_check() {
+    let router = words_returns_app().router();
+    let far = WORDS_SITES[0];
+    for method in ["PUT", "DELETE", "PATCH"] {
+        let (status, _, _) = words_send(&router, method, "/return", far, "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} from another site");
+    }
+    let (status, headers, _) = words_send(&router, "GET", "/return", far, "").await;
+    assert_eq!((status, &headers["allow"]), (StatusCode::METHOD_NOT_ALLOWED, &http::HeaderValue::from_static("POST")));
+    let (status, _, _) = words_send(&router, "POST", "/return", far, "0123456789abcdefg").await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let rebound = Request::post("/return").header("host", "rebound.example").body(Body::empty()).unwrap();
+    assert_eq!(router.clone().oneshot(rebound).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST);
+    let same = [("sec-fetch-site", "same-origin")];
+    let (_, crossed, _) = words_send(&router, "POST", "/return", far, "note").await;
+    let (_, kept, _) = words_send(&router, "POST", "/return-kept", &same, "note").await;
+    let but_length = |mut headers: http::HeaderMap| {
+        headers.remove("content-length");
+        headers
+    };
+    assert_eq!(but_length(crossed), but_length(kept), "the lines a route naming no word sends");
+}
+
+/// A provider's route for each tenant starts beside an area when its first segment is text.
+#[tokio::test]
+async fn a_post_any_site_may_send_can_name_its_tenant_after_a_segment_of_text() {
+    let router = App::new(words_returns_tenant::router()).dev(false).area(words_shop::area).router();
+    let (status, _, body) = words_send(&router, "POST", "/sso/acme/acs", WORDS_SITES[0], "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "acme"));
+}
+
+/// With the tenant first it starts in no app, one with neither an area nor an API among them: it
+/// could answer under Corten's own `/corten/`.
+#[test]
+#[should_panic(expected = "says without(same_origin) and can answer at \"/corten\"")]
+fn a_post_any_site_may_send_does_not_start_with_its_tenant_first() {
+    let _ = App::new(words_returns_bare_tenant::router()).router();
+}
+
+/// The macro gives the word to one `post` alone, and so does the method it writes, called by hand.
+#[test]
+#[should_panic(expected = "says without(same_origin), which lets a form on any site post to it, so post is its only handler")]
+fn the_same_origin_word_named_by_hand_on_a_read_does_not_start() {
+    let _: crate::Methods = crate::Methods::reads(get(|| async { "ok" })).__without(16);
+}
+
+/// Handlers and types named as the code the macro writes might name its own: the check and the
+/// registration of a route mean the app's handler by them.
+mod words_named {
+    use super::*;
+
+    /// A state that would serve as a handler too, one that reads the body.
+    type Taker = fn(String) -> std::future::Ready<String>;
+
+    #[crate::routes(state = Taker)]
+    mod plain {
+        #[route("/state", post = state, without(deadline, error_pages))]
+        pub struct AtState;
+
+        #[route("/routes", get = routes)]
+        pub struct AtRoutes;
+    }
+
+    #[crate::routes(api = NamedApi, state = Taker)]
+    mod api {
+        #[route("/api")]
+        pub struct NamedApi;
+
+        #[route("/api/state", post = state, without(deadline))]
+        pub struct AtState;
+
+        #[route("/api/routes", get = routes)]
+        pub struct AtRoutes;
+
+        #[route("/api/own", post = __P::HANDLER, without(deadline))]
+        pub struct AtOwn;
+    }
+
+    /// A state, an area and a handler whose types have one letter.
+    #[crate::routes(area = S, state = P)]
+    mod letters {
+        #[route("/s", get = P::answer)]
+        pub struct S;
+    }
+
+    mod inside {
+        #[derive(crate::Route)]
+        #[route("/s/inside")]
+        pub struct Inside;
+    }
+
+    /// An area inside that one, whose prefix the module brings in, and a state of the type `__P`.
+    #[crate::routes(area = Inside, state = __P)]
+    mod nested {
+        use super::inside::Inside;
+
+        #[route("/s/inside/typed", get = __P::answer)]
+        pub struct Typed;
+    }
+
+    /// A type named as a generic parameter around the registration would be.
+    #[derive(Clone)]
+    #[allow(non_camel_case_types)]
+    struct __P;
+
+    impl __P {
+        const HANDLER: fn(http::HeaderMap) -> std::future::Ready<&'static str> = |_| std::future::ready("its own");
+
+        async fn answer(crate::extract::State(_): crate::extract::State<__P>) -> &'static str {
+            "__P::answer"
+        }
+    }
+
+    /// What every type has by the name of `__P`'s handler, a generic parameter too: it reads the body.
+    trait Takes {
+        const HANDLER: Taker = |body| std::future::ready(format!("every type's read {body}"));
+    }
+
+    impl<T> Takes for T {}
+
+    #[derive(Clone)]
+    struct P;
+
+    impl P {
+        async fn answer(crate::extract::State(_): crate::extract::State<P>) -> &'static str {
+            "P::answer"
+        }
+    }
+
+    async fn state(_: http::HeaderMap) -> &'static str {
+        "the function"
+    }
+
+    async fn routes() -> &'static str {
+        "the routes"
+    }
+
+    #[tokio::test]
+    async fn a_handler_is_the_one_its_route_names_and_no_name_of_the_macros() {
+        let taker: Taker = |body| std::future::ready(format!("the state read {body}"));
+        let router = App::new(plain::router(taker))
+            .area(|area| letters::area(area, P))
+            .area(|area| nested::area(area, __P))
+            .api(|api| api::api(api, taker))
+            .router();
+        // `Takes` is one a handler could be taken from.
+        assert_eq!(<P as Takes>::HANDLER("a body".into()).await, "every type's read a body");
+        for (method, path, answer) in [
+            ("POST", "/state", "the function"),
+            ("POST", "/api/state", "the function"),
+            ("GET", "/routes", "the routes"),
+            ("GET", "/api/routes", "the routes"),
+            ("POST", "/api/own", "its own"),
+            ("GET", "/s", "P::answer"),
+            ("GET", "/s/inside/typed", "__P::answer"),
+        ] {
+            let (status, _, body) = words_send(&router, method, path, &[], if method == "POST" { "a body" } else { "" }).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, answer), "{method} {path}");
+        }
+    }
 }

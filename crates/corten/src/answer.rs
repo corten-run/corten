@@ -2263,6 +2263,28 @@ pub(crate) struct Relayed {
 /// Fragments streamed to `<corten-live>`: what [`crate::live`] gives.
 pub struct LiveResponse(pub(crate) Response);
 
+impl LiveResponse {
+    /// Marks this stream as ending when its client closes, as [`Body::ends_with_client`] does a
+    /// body: for a [`crate::live`] stream that never ends by itself, such as one of every later
+    /// message in a room. [`crate::live_watch`] marks its own.
+    ///
+    /// Do not mark a stream that ends (a part sent when it is ready, a job's progress): a client
+    /// that closed only its sending side would lose the fragments it still waits for.
+    ///
+    /// ```
+    /// use corten::LiveResponse;
+    /// use futures_util::{stream, StreamExt};
+    ///
+    /// async fn open() -> LiveResponse {
+    ///     let first = stream::iter([String::from("<p id=\"n\">1</p>")]);
+    ///     corten::live(first.chain(stream::pending())).ends_with_client()
+    /// }
+    /// ```
+    pub fn ends_with_client(self) -> Self {
+        LiveResponse(self.0.map(Body::ends_with_client))
+    }
+}
+
 impl IntoResponse for LiveResponse {
     #[inline]
     fn may_share() -> sealed::MayShare {
@@ -2978,6 +3000,7 @@ macro_rules! holds {
     ([$($before:ident)*] [] [$($at:tt)*]) => {};
     ([$($before:ident)*] [$here:ident $($after:ident)*] [$at:tt $($rest:tt)*]) => {
         impl<T, $($before,)* $($after,)*> Holds<T, At<$at>> for ($($before,)* T, $($after,)*) {}
+        impl<T, $($before,)* $($after,)*> held::Sealed<T, At<$at>> for ($($before,)* T, $($after,)*) {}
         holds!([$($before)* $here] [$($after)*] [$($rest)*]);
     };
 }
@@ -3006,8 +3029,7 @@ macro_rules! arities {
         impl<$($ty: Unstaged,)*> AllUnstaged for ($($ty,)*) {}
         impl<const DEADLINE: bool, const ERROR_PAGES: bool, $($ty: crate::stage::Reads<DEADLINE, ERROR_PAGES>,)*>
             crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
-        // A handler's `Signature` names how its last argument is read first: from the head alone.
-        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody for (M, $($ty,)*) {}
+        impl<const SAME_ORIGIN: bool, $($ty: crate::stage::Crosses<SAME_ORIGIN>,)*> crate::stage::AllCross<SAME_ORIGIN> for ($($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };
@@ -3036,19 +3058,45 @@ pub struct At<const N: usize>;
 
 /// The handler's arguments include `T` (`I` is where, found by the compiler). A routes module
 /// with `caller = Viewer` holds every handler in it to taking `Caller<Viewer>`, and a route with a
-/// parameter in its path its handlers to taking its `Params`.
+/// parameter in its path its handlers to taking its `Params`. Sealed, so an app cannot say a handler
+/// takes what it does not:
+///
+/// ```compile_fail,E0277
+/// use corten::{http::Method, prelude::*, Params};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/figure/{id}", get = figure)]
+///     pub struct Figure {
+///         pub id: u64,
+///     }
+/// }
+///
+/// struct Mine;
+/// impl corten::answer::Holds<Params<url::Figure>, Mine> for (Method,) {}
+///
+/// async fn figure(_: Method) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "this handler's route needs `{T}`, and the handler does not take it",
     label = "this handler",
     note = "add `{T}` to the handler's arguments: every route of a module with `caller = ..` takes its `Caller<..>`, and a route with a parameter in its path its own `Params<..>`"
 )]
-pub trait Holds<T, I> {}
+pub trait Holds<T, I>: held::Sealed<T, I> {}
 
 /// No requirement: `()`.
 #[doc(hidden)]
 pub struct Free;
 impl<A> Holds<(), Free> for A {}
+
+mod held {
+    pub trait Sealed<T, I> {}
+    impl<A> Sealed<(), super::Free> for A {}
+}
 
 /// On a failed response from a JSON route, before or after its handler ran (a path that does not
 /// parse too): the route answers JSON.

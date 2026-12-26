@@ -110,7 +110,7 @@ struct CacheRule;
 /// line is made with its fields, from its media type ([`super::ReadFields`]).
 struct Compression;
 
-/// The allowed origins layer: whether the API names an origin.
+/// The allowed origins layer: whether the API names an origin, or allows any.
 struct AllowedOrigins {
     named: bool,
 }
@@ -201,10 +201,10 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// The stack that keeps every layer but those `without` names, each with what `scope` sets:
     /// the one place a layer's startup half is resolved for the routes of a scope. A named word
     /// empties its slot; the words a route may name in its scope are the macro's to hold
-    /// (`error_pages` outside an API, `allowed_origins` in one). Where Corten's own connection
-    /// writes the answers ([`Base::direct`]), a line resolved here may be written from its
-    /// scope's block, which is added to `policies`. The security headers layer finishes every
-    /// answer of this stack, so its floor has no block of its own.
+    /// (`error_pages` and `same_origin` outside an API, `allowed_origins` in one). Where Corten's
+    /// own connection writes the answers ([`Base::direct`]), a line resolved here may be written
+    /// from its scope's block, which is added to `policies`. The security headers layer finishes
+    /// every answer of this stack, so its floor has no block of its own.
     pub(super) fn of(
         base: &Base,
         layer: &'a Arc<Layer<S>>,
@@ -217,11 +217,11 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         // `Methods::__without` is public for the macro, which names each word only in its scope:
         // held here too, so a stack never empties a slot its scope does not have.
         assert!(
-            !without.has(if mount.is_some() { Words::ERROR_PAGES } else { Words::ALLOWED_ORIGINS }),
-            "corten: a route names a word its scope does not have: error_pages in an API, or allowed_origins outside one"
+            !without.has(if mount.is_some() { Words::ERROR_PAGES | Words::SAME_ORIGIN } else { Words::ALLOWED_ORIGINS }),
+            "corten: a route names a word its scope does not have: error_pages or same_origin in an API, or allowed_origins outside one"
         );
         let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
-            .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_empty()) });
+            .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_none()) });
         // The API's allowed origins add their lines per request, so its answers have no fixed
         // block; a route that goes without them has.
         let named = allowed_origins.as_ref().is_some_and(|origins| origins.named);
@@ -263,15 +263,19 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// allow them ([`Stack::plans`]).
     pub(super) fn staged(self) -> (Arc<dyn crate::router::Stages>, Option<ReadPlans>) {
         // The middleware, security headers and cache rule layers have no word, and each word
-        // empties its own slot alone: the stage future skips what `without` names.
+        // empties its own slot alone: the stage future skips what `without` names. `same_origin`
+        // names no layer but a check of the floor's, so it empties none.
         let unnamed = [self.middleware.is_some(), self.security_headers.is_some(), self.cache_rule.is_some()];
         assert!(
-            unnamed == [true; 3] && self.kept() == 7 - self.without.count(),
+            unnamed == [true; 3] && self.kept() == 7 - self.without.layers(),
             "corten: a stack keeps every layer its route does not name"
         );
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
+        if without.has(crate::stage::Words::SAME_ORIGIN) {
+            return (Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
+        }
         let plans = self.plans(wire.as_ref());
         (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }
@@ -281,9 +285,10 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// then be nothing: no middleware step, a failure that is the floor's JSON, the security and
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows, or a route that goes without them. A write is planned only where the app
-    /// counts none, and on a stack that keeps every layer: a route that names words answers reads
-    /// only. The deadline and compression slots say what the plan does of each: a route without
-    /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
+    /// counts none, and it makes the floor's host and same-origin checks both: a route that goes
+    /// without the second is no API's ([`Stack::of`]), so it has no plan ([`Stack::staged`]).
+    /// The deadline and compression slots say what the plan does of each: a route without
+    /// them has no deadline and no coding. `wire` is the stage future's block: a request the plan
     /// declines takes that future with the same scope and words.
     fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
@@ -309,7 +314,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let json = plan(crate::api::JSON)?;
         let text = plan(crate::response::TEXT)?;
         let write = |read: &Arc<PlannedRead>| {
-            (!self.counts_writes && self.without.is_empty()).then(|| {
+            (!self.counts_writes).then(|| {
                 Arc::new(super::PlannedWrite {
                     read: read.clone(),
                     allowed: layer.policy.allowed_origins().into(),

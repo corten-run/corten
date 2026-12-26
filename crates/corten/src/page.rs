@@ -1933,8 +1933,9 @@ pub(crate) struct Shared {
     /// The other sites [`crate::security::Policy::allow_origin`] lets write, for a switch to a
     /// WebSocket, which [`crate::upgrade::Upgrade`] checks as a write.
     pub allowed_origins: Vec<String>,
-    /// What each area and API sets, by path: an API's `Api::allow_origin` sites may also switch
-    /// to a WebSocket under it ([`crate::upgrade::Upgrade`]). None outside an app.
+    /// What each area and API sets, by path: the sites an API allows (`Api::allow_origin`,
+    /// `Api::allow_any_origin`) may also switch to a WebSocket under it
+    /// ([`crate::upgrade::Upgrade`]). None outside an app.
     pub scopes: Option<Arc<crate::app::Scopes>>,
     /// The app's route patterns, its own and its areas', each with whether it has a `GET`
     /// handler ([`Req::serves`]).
