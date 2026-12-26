@@ -653,7 +653,7 @@ try {
     return seen;
   };
   /** The requests that reached the server while `act` ran, by path and query, after it settles. */
-  const sentBy = async (/** @type {() => Promise<unknown>} */ act) => {
+  const allSentBy = async (/** @type {() => Promise<unknown>} */ act) => {
     const before = await counted();
     await act();
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -664,6 +664,9 @@ try {
         .map(([url, n]) => [url, n - (before[url] ?? 0)]),
     );
   };
+  /** The same without the offline page, which a worker asks for whenever it installs. */
+  const sentBy = async (/** @type {() => Promise<unknown>} */ act) =>
+    Object.fromEntries(Object.entries(await allSentBy(act)).filter(([url]) => !url.startsWith("/offline")));
   const once = (/** @type {Record<string, number>} */ sent, /** @type {string[]} */ urls) =>
     Object.keys(sent).sort().join() === [...urls].sort().join() && Object.values(sent).every((n) => n === 1);
   for (const [name, type] of /** @type {const} */ ([["Chromium", chromium], ["Firefox", firefox], ["WebKit", webkit]])) {
@@ -671,8 +674,12 @@ try {
     const swContext = await (own ?? browser).newContext();
     try {
       const sw = await swContext.newPage();
-      await sw.goto(`${base}/`);
-      await sw.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 }).catch(() => {});
+      // The browser has a cookie before the worker installs, as a signed-in visitor's has.
+      await swContext.addCookies([{ name: "session", value: "ann", url: base }]);
+      const install = await allSentBy(async () => {
+        await sw.goto(`${base}/`);
+        await sw.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 }).catch(() => {});
+      });
       const worker = await sw.evaluate(async () => {
         const reg = await navigator.serviceWorker.getRegistration();
         const preload = reg?.navigationPreload ? (await reg.navigationPreload.getState()).enabled : "unsupported";
@@ -682,6 +689,13 @@ try {
       // Every engine's worker controls the page; one that does not cannot have its requests counted.
       check(`${under} a service worker controls the page`, worker.controlled, worker.controlled ? "controlled" : "no controller 10 s after loading /");
       if (!worker.controlled) continue;
+      const kept = await sw.evaluate(async () => (await caches.match("/offline"))?.status);
+      const nobody = `${under} the offline page the worker keeps was asked for with no cookie`;
+      const asked = `kept: ${kept}; ${JSON.stringify(install)}`;
+      // Playwright's WebKit on Windows was seen to send them on every such fetch, a page's too.
+      const omits = await allSentBy(() => sw.evaluate(async () => void (await fetch("/offline", { credentials: "omit", cache: "no-store" }))));
+      if (omits["/offline?cookie"]) skip(nobody, `this browser sends cookies with a fetch that leaves them out (${asked})`);
+      else check(nobody, kept === 200 && install["/offline"] === 1 && !install["/offline?cookie"], asked);
       /** @type {number | undefined} */
       let status;
       const mcp = await sentBy(async () => (status = (await sw.goto(`${base}/mcp`))?.status()));

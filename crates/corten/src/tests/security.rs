@@ -3758,7 +3758,7 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
 async fn tag_sent(res: Response, has: &[http::HeaderValue], given: Option<crate::cache::BesideATag>) -> LinesSent {
-    let (parts, body) = crate::cache::tag(res, has, given.as_ref(), crate::stage::Words::NONE).await.into_parts();
+    let (parts, body) = crate::cache::tag(res, has, given.as_ref(), crate::stage::Words::NONE, false).await.into_parts();
     (parts.status, lines_of(&parts.headers), body.collect().await.unwrap().to_bytes().to_vec())
 }
 
