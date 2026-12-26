@@ -672,7 +672,8 @@ of its own (`/watch`, `/sign-out`), and that write answers a redirect once it is
 ([Redirects](#redirects)), and draws a page only to refuse (`req.invalid`): drawn there after a
 success, the page would sit at an address with no `GET`, which answers 405 when it is reloaded
 from a bookmark or a shared link. The same holds for a post that comes from elsewhere to a path
-of its own (a payment provider's return, a sign-in provider's `form_post` callback): it
+of its own (a payment provider's return, a sign-in provider's `form_post` callback, which says
+[`without(same_origin)`](app.md#a-form-post-from-a-site-not-known-in-advance)): it
 redirects once it has what it needs. Either way, a page drawn as a post's answer is reloaded by
 posting again (the browser asks first), so a write that must not run twice carries a
 `SubmitKey` ([Forms](#forms)) or redirects too.

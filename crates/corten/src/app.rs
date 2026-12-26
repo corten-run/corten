@@ -1360,8 +1360,8 @@ impl<M: Middleware> App<M> {
     /// the app's `/api`) keeps its own routes and settings, takes those it leaves unset
     /// ([`Api::deadline`], [`Api::errors`]) from the API around it, and meets that API's
     /// middleware before its own. One it gives replaces the outer's; it cannot go back to Problem
-    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites are its own
-    /// alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
+    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites, or every site
+    /// ([`Api::allow_any_origin`]), are its own alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
     /// serve is named in both. No parameter or catch-all route outside an API (the outer `/api/{*rest}`, a
     /// page's `/{*rest}`) answers a path under its prefix: the API's 404 does, and a route the
     /// outer API writes under the inner prefix does not start. An API that sets no deadline, in
@@ -5807,6 +5807,27 @@ where
     }
 }
 
+/// The stages of a route that says `without(same_origin)`: any site can have the visitor's browser
+/// post to it, so its post runs without what a browser sends to say whose it is, `Cookie` and
+/// `Authorization`, whichever site it came from. They go before anything of the app's sees the
+/// request, so a middleware and what it provides, a layout's reads, the error page and an
+/// extractor of the app's own find no one, as the handler's arguments are held to
+/// ([`crate::stage::WithoutSameOrigin`]). Apart from [`At`], which every other route runs as it
+/// is: chosen when the router is built, for the routes that name the word alone.
+struct FromAnySite<S>(Arc<At<S, false>>);
+
+impl<S: Steps> crate::router::Stages for FromAnySite<S> {
+    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
+        // Another method's request at the path (its `405`) meets the check, and is anyone's.
+        if *req.method() == http::Method::POST {
+            for name in [header::COOKIE, header::AUTHORIZATION] {
+                req.headers_mut().remove(name);
+            }
+        }
+        self.0.clone().run(req, route)
+    }
+}
+
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in. `base` is
 /// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
@@ -5849,7 +5870,7 @@ fn staged<S: Steps>(
             };
             // Without the API's allowed origins is a word only where the API names one: elsewhere it
             // takes nothing away, and the route would say what it does not do.
-            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_empty()) {
+            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_none()) {
                 panic!("corten: the route {:?} says without(allowed_origins) in an API that allows no other origin; it has none to go without, so remove the word", routes());
             }
             if words.has(Words::DEADLINE) && !steps.is_empty() {
@@ -6087,8 +6108,7 @@ impl<S: Steps> Layer<S> {
         // preflight and sends no `Access-Control-Allow-Origin`.
         let cors = {
             let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
-            let cors =
-                crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
+            let cors = crossing.filter(|mount| !mount.origins().is_none()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
                 if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
                     let vary = res.headers().contains_key(header::VARY);
@@ -6104,7 +6124,11 @@ impl<S: Steps> Layer<S> {
         let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
+        // A form's post to a route that says `without(same_origin)` is let through, from any site
+        // ([`FromAnySite`]). Asked only of a write the check refused, so no other request reads the
+        // word.
+        let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
+        if let Some(refused) = refused.filter(|_| !(said.has(Words::SAME_ORIGIN) && *req.method() == http::Method::POST)) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
