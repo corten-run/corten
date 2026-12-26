@@ -16305,7 +16305,8 @@ rules something out.
     forward each page would look older than the mark. Where that clock is set back, the pages drawn
     until it passes the mark ask. Where a script cleared the mark, a document that saw it leaves a new
     one as it is left itself. A page with the handlers runtime does
-    the same. Before the first such write there is no mark, and pages come back as they were left.
+    the same. Before the first such write, or the first page after a write that names someone else,
+    there is no mark, and pages come back as they were left.
 
     Its limits: a document that did not send the write learns of it only as it is shown again, so a
     kept one can be on the screen for a frame in Firefox, and one made again is drawn before a module
@@ -16315,7 +16316,8 @@ rules something out.
     script's own `fetch`, leaves no mark. A page opened by a link that cuts the write off counts as
     drawn after it, since the mark is left first: always where the runtime follows the link, and in 47
     of 72 tries in Firefox where the browser does. Where local storage has no room, the session storage
-    tells the tab that wrote alone; another tab, and that one too where neither has room, asks nothing.
+    tells the tab that wrote alone and another tab asks nothing; where neither has room only the
+    document that wrote asks.
     And since the page opened is a navigation, one sent with a `max-age` of its own can still come from
     the browser's cache until that has passed. It costs the whole runtime 1,225 bytes and the handlers
     runtime 1,340 before compression.
