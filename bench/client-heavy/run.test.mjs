@@ -20,49 +20,6 @@ const sample = {
   actions: workload.operations.map(({ id, kind }) => ({ operation: id, kind, elapsedMs: 1 })),
 };
 
-for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) test(`policy failure retains every candidate before any build (${kind})`, { timeout: 15000 }, async () => {
-  const work = resolve(here, "work");
-  await mkdir(work, { recursive: true });
-  const scratch = await mkdtemp(join(work, "policy-accounting-")), out = join(scratch, "attempt");
-  const input = resolve(root, kind === "missing-manifest" ? "bench/browser/package.json" : "bench/workloads/latest-stable.json");
-  const read = fs.readFileSync;
-  let reads = 0;
-  mock.method(fs, "readFileSync", (path, ...args) => {
-    if (resolve(String(path)) !== input) return read(path, ...args);
-    reads++;
-    if (kind === "invalid-policy") return Buffer.from("{");
-    throw Object.assign(new Error("private policy input diagnostic"), { code: "ENOENT" });
-  });
-  syncBuiltinESMExports();
-  mock.method(Evidence.prototype, "source", () => "a".repeat(40));
-  try {
-    const output = await run([...argv.slice(0, -1), out]);
-    assert.equal(reads, 1);
-    assert.equal(output.failure.reason, "runner-failed");
-    assert.equal(output.passed, false);
-    assert.equal(output.collection.rankingEligible, false);
-    assert.deepEqual(output.selectedApps, selectedApps("client-heavy"));
-    for (const app of output.selectedApps) {
-      assert.equal(output.builds[app].outcome, "not-run");
-      assert.equal(output.cells[app].outcome, "not-run");
-      assert.equal(output.cells[app].qualification, null);
-      assert.deepEqual(output.cells[app].measurements, []);
-      assert.equal(output.cells[app].readyForMeasurement, false);
-      assert.deepEqual(JSON.parse(await readFile(join(out, `${app}.json`), "utf8")), output.cells[app]);
-    }
-    const saved = JSON.parse(await readFile(join(out, "result.json"), "utf8"));
-    assert.deepEqual(saved, output);
-    assert.ok(!JSON.stringify(saved).includes("private policy input diagnostic"));
-    assert.ok(output.terminal.resources.every((row) => row.state === "not-created"));
-    await assert.rejects(run([...argv.slice(0, -1), out]), { code: "EEXIST" });
-  } finally {
-    mock.restoreAll(); syncBuiltinESMExports();
-    const rel = relative(work, scratch);
-    assert.ok(rel && !rel.startsWith("..") && !isAbsolute(rel), "remove only the owned scratch directory");
-    await rm(scratch, { recursive: true });
-  }
-});
-
 test("only the fixed remote comparison, complete roster and workload are accepted", () => {
   const comparison = options(argv);
   assert.deepEqual(selectedApps("client-heavy"), ["corten", "react", "vue", "solid", "svelte", "remix"]);

@@ -5,19 +5,17 @@ import { fileURLToPath } from "node:url";
 import { selectedApps } from "../workloads/registry.mjs";
 import { Evidence, sha256, json, clock } from "./evidence.mjs";
 import { collectCompiler, withCompilerTarget, solidCompiler, solidCompilerVersion, solidRuntimeFiles, solidRuntimePrefix, matchesSolidRuntime } from "./compiler.mjs";
-import { buildOptions as fixedBuildOptions, documentMarkup } from "./contract.mjs";
-import { evaluateLatestStable, latestStableSources, unsupportedSolidReason } from "../workloads/latest-stable.mjs";
+import { buildOptions as fixedBuildOptions, documentMarkup, lockClosure } from "./contract.mjs";
 
 export const here = dirname(fileURLToPath(import.meta.url));
 export const root = resolve(here, "../..");
 const browserPackage = join(root, "bench/browser/package.json");
 const require = createRequire(browserPackage);
 export { sha256 };
-export function readLatestStable() {
-  const input = Object.fromEntries(Object.entries(latestStableSources).map(([key, path]) => [key, readFileSync(join(root, path))]));
-  const policy = evaluateLatestStable({ group: "client-heavy", ...input });
-  if (!policy.valid || !Array.isArray(policy.candidates)) throw new Error("invalid-client-candidate-policy");
-  return policy;
+export function readClientDependencies() {
+  const packageJson = JSON.parse(readFileSync(browserPackage, "utf8"));
+  const packageLock = JSON.parse(readFileSync(join(dirname(browserPackage), "package-lock.json"), "utf8"));
+  return Object.fromEntries(selectedApps("client-heavy").map((app) => [app, lockClosure(app, packageJson, packageLock)]));
 }
 export function solidBuildPlugin(entry) {
   const compiler = solidCompiler(browserPackage);
@@ -45,7 +43,7 @@ export function solidBuildPlugin(entry) {
 export const vendorConfiguration = '[source.crates-io]\nreplace-with = "client-heavy-vendor"\n[source.client-heavy-vendor]\ndirectory = "vendor"\n';
 
 export async function buildApps(workload, directory, cargo = "cargo", evidence = new Evidence(root, dirname(resolve(directory))),
-  apps = Object.fromEntries(selectedApps("client-heavy").map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])), policy = readLatestStable()) {
+  apps = Object.fromEntries(selectedApps("client-heavy").map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])), candidates = readClientDependencies()) {
   const out = resolve(directory);
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "workload.json"), json(workload));
@@ -53,12 +51,7 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
   if (process.env.ESBUILD_BINARY_PATH) throw new Error("unbound-esbuild-binary");
   const { build, version } = require("esbuild");
   for (const app of selectedApps("client-heavy")) {
-    const candidate = policy.candidates.find((row) => row.app === app);
-    if (candidate?.status === "unsupported") {
-      apps[app] = { outcome: "not-run", reason: unsupportedSolidReason };
-      writeFileSync(join(out, "build.json"), json(apps));
-      continue;
-    }
+    const candidate = candidates[app];
     const dir = join(out, app);
     mkdirSync(dir, { recursive: true });
     const startedAt = clock();
@@ -69,9 +62,14 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
       let solid, lockSha256;
       const versions = {};
       const installed = new Set();
-      for (const { path, package: name, version } of candidate.dependencies) {
+      const missingOptional = [];
+      for (const { path, package: name, version, optional } of candidate.dependencies) {
+        if (missingOptional.some((parent) => path.startsWith(parent + "/node_modules/"))) continue;
         const file = join(dirname(browserPackage), path, "package.json");
-        if (!existsSync(file)) continue; // Platform-specific optional packages.
+        if (!existsSync(file)) {
+          if (optional) { missingOptional.push(path); continue; }
+          throw new Error(candidate.roots.includes(name) && path === `node_modules/${name}` ? "missing-locked-package" : "missing-installed-package");
+        }
         const manifest = JSON.parse(readFileSync(file));
         if (manifest.name !== name || manifest.version !== version) throw new Error("installed-package-differs-from-lock");
         installed.add("bench/browser/" + path);
@@ -114,7 +112,6 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
         } });
       }
       if (app === "solid") {
-        if (!candidate?.latestStableEligible) throw new Error("solid-2-compiler-policy-not-satisfied");
         solid = solidBuildPlugin(entry); plugins.push(solid.plugin);
       }
       if (app === "svelte") plugins.push({ name: "svelte", setup(b) {

@@ -25,6 +25,65 @@ export const candidateDependencies = Object.freeze(Object.fromEntries(Object.ent
   solid: ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"],
   svelte: ["esbuild", "svelte"], remix: ["esbuild", "remix"],
 }).map(([app, roots]) => [app, Object.freeze(roots)])));
+
+const exactVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"];
+const declaredVersion = (manifest, name) => dependencyFields.map((field) => manifest?.[field]?.[name]).find((value) => value !== undefined);
+
+function resolveLockPackage(packages, from, name) {
+  for (let directory = from; ; directory = posix.dirname(directory)) {
+    const path = directory === "." ? `node_modules/${name}` : `${directory}/node_modules/${name}`;
+    if (Object.hasOwn(packages, path)) return path;
+    if (directory === ".") return null;
+  }
+}
+
+export function lockClosure(app, packageJson, packageLock) {
+  const roots = candidateDependencies[app];
+  assert.ok(roots, `unknown Client Heavy app: ${app}`);
+  const packages = packageLock?.packages;
+  assert.ok(packageLock?.lockfileVersion === 3 && packages && typeof packages === "object", "invalid browser package lock");
+  const lockRoot = packages[""];
+  assert.ok(lockRoot && typeof lockRoot === "object", "missing browser package lock root");
+  const dependencies = [], seen = new Map();
+  const visit = (path, optional = false) => {
+    if (!path) {
+      if (optional) return;
+      throw new Error("missing-locked-dependency");
+    }
+    if (seen.has(path)) {
+      const index = seen.get(path);
+      if (dependencies[index].optional && !optional) {
+        dependencies[index].optional = false;
+      } else return;
+    }
+    const record = packages[path];
+    if (!record || record.link || typeof record.version !== "string") throw new Error("missing-locked-dependency");
+    if (!seen.has(path)) seen.set(path, dependencies.length);
+    const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+    if (!dependencies[seen.get(path)]) dependencies.push({ path, package: name, version: record.version, optional });
+    const optionalDependencies = record.optionalDependencies ?? {};
+    const peerDependencies = record.peerDependencies ?? {};
+    const peerMeta = record.peerDependenciesMeta ?? {};
+    const edges = new Map(Object.entries(record.dependencies ?? {}));
+    for (const [dependency, range] of Object.entries(optionalDependencies)) edges.set(dependency, range);
+    for (const [dependency, range] of Object.entries(peerDependencies)) edges.set(dependency, range);
+    for (const dependency of edges.keys()) {
+      const isOptional = Object.hasOwn(optionalDependencies, dependency) || peerMeta[dependency]?.optional === true;
+      visit(resolveLockPackage(packages, path, dependency), isOptional);
+    }
+  };
+  for (const root of roots) {
+    const version = declaredVersion(packageJson, root);
+    const lockVersion = declaredVersion(lockRoot, root);
+    assert.ok(typeof version === "string" && exactVersion.test(version), `root is not an exact version: ${root}`);
+    if (version !== lockVersion) throw new Error("root-version-differs-from-lock");
+    const path = `node_modules/${root}`;
+    if (packages[path]?.version !== version) throw new Error("root-version-differs-from-lock");
+    visit(path);
+  }
+  return { app, roots: [...roots], dependencies };
+}
 export function options(args, root = localRoot) {
   const [round, profileFlag, profile, outFlag, out] = args;
   assert.ok(args.length === 5 && round === "remote" && profileFlag === "--profile" && profile === comparisonProfile

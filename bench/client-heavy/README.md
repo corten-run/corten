@@ -33,7 +33,7 @@ checks browser and server shutdown before writing the result.
 
 `results/result.json` records the measured commit, versions, workload, build
 outcomes, per-app samples and cleanup under `client-heavy-native/v4`. A missing,
-failed or unsupported app remains visible. Only a full set of three successful
+failed app remains visible. Only a full set of three successful
 measurements passes a cell. The published table shows the count of passing
 samples and their median [minimum–maximum] for mount-ready and large create.
 The browser clock runs from mount or dispatch through settling, not through
@@ -46,12 +46,12 @@ different fixtures and are not comparable.
 
 ## Browser inputs
 
-The [2026-12-23 npm observation](../workloads/latest-stable.json) records Solid,
-`@solidjs/web` and the [compiler](https://registry.npmjs.org/@solidjs/compiler/2.0.5).
-The build uses Solid, web and the transitive Signals runtime at 2.0.6 with
-compiler 2.0.5. The [compiler checks](compiler.mjs) bind the package manifests,
-native addon and the runtime files in esbuild's production input list to the
-integrity-checked npm archives.
+Client Heavy takes its framework and compiler versions from
+[`bench/browser/package.json`](../browser/package.json) and its lock. To raise a version,
+edit that manifest, run `npm install --package-lock-only` or `npm install`, and run the
+Client Heavy tests. The build checks each app's exact roots and the locked package closure;
+`npm ci` checks the archive integrity. The [compiler checks](compiler.mjs) also bind the
+Solid package manifests, native addon and runtime files in esbuild's production input list.
 
 The build uses Svelte 5.63.0, published on 2026-12-20 and eligible after the
 three-day freshness wait. The separate [Svelte check](https://registry.npmjs.org/svelte)
