@@ -58,6 +58,8 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
+const LOCALIZED_MARKETPLACE_RUN: Run = Run { measures: "", commit: "59e7abfc65a6", date: "2026-12-26", host: "c-8" };
+const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "59e7abfc65a6", date: "2026-12-26", host: "c-8" };
 /// Recoverable Live is a weekly group and remains on its last run.
 const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
@@ -76,8 +78,8 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
-        run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,747 against Topcoat's 2,171, HTML over HTTP 3,723 against Topcoat's 1,651, JSON from memory 19,889 against ASP.NET's 5,757, JSON over HTTP 6,876 against ASP.NET's 2,988. The report marks other adapters' failed 256-user profiles.",
+        run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 14,411 against Topcoat's 2,892, HTML over HTTP 5,757 against ASP.NET's 1,718, JSON from memory 25,854 against ASP.NET's 7,566, JSON over HTTP 9,751 against ASP.NET's 3,702. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -112,8 +114,8 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
-        corten: "With 10,000 clients on one core, 99,920 updates delivered a second of the 100,000 sent, a p99 delay of 251.9 ms against Leptos's 287.5 and Gin's 573.8, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,086 ms with nothing missed, against Leptos's 2,294 ms. Medians of five passes.",
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_DELIVERY_RUN },
+        corten: "With 10,000 clients on one core, 99,865 updates delivered a second of the 100,000 sent, a p99 delay of 255.4 ms against Leptos's 296.0 and Gin's 687.5, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,078 ms with nothing missed, against Leptos's 2,416 ms. Medians of five passes.",
     },
     Group {
         workload: Workload::RecoverableLive,
@@ -139,8 +141,11 @@ pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static 
 
 pub const TRAILING: [(Workload, &str, Behind); 1] = [(
     Workload::LiveDelivery,
-    "In Live Delivery at 1,000 clients, Drogon had a shorter p99 delay (17.4 ms against Corten's 19.1).",
-    &[("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"])],
+    "In Live Delivery at 1,000 clients, Drogon had a shorter p50 delay (8.4 ms against Corten's 9.1); Drogon had a shorter p99 delay (18.1 ms against Corten's 19.0).",
+    &[
+        ("1,000 clients", "Delay p50 ms", "Drogon had a shorter p50 delay", &["drogon"]),
+        ("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"]),
+    ],
 )];
 
 #[allow(dead_code)]
