@@ -17553,9 +17553,10 @@ rules something out.
      A refusal is one warning with both limits, and the app starts. Only where a sandbox denies the
      system call itself (`prlimit64`) are they wrong. rustix's `getrlimit` has no error to return, so
      there a release build warns with meaningless numbers and serves, and a debug build panics.
-     glibc makes the same call as each program starts, so few sandboxes can deny it.
 
-     What it changes for others: a child process inherits the raised limit. Go puts the old one back
+     What it changes for others: a child process inherits the raised limit. That breaks one that
+     calls `select`, and slows one that closes every possible file as it starts: about 20 ms at a
+     limit of 524,288 and 51 s at 1,073,741,816, where 1,024 took 0.1 ms. Go puts the old one back
      in the programs it starts. Rust's `std::process` can do that only through `pre_exec`, which is
      `unsafe` ([Rule 11](#rule-no-unsafe)), so the guide gives the shell's `ulimit` instead. And the
      soft limit no longer happens to stop an app at about a thousand connections. It was never a
@@ -17576,7 +17577,8 @@ rules something out.
      `LimitNOFILE=`; Node's and Go's startup; Linux lets any process raise its soft limit as far as
      its hard one, unless `fs.nr_open` has since been set below that; Docker's default seccomp
      profile and systemd's `@default` call set allow `prlimit64`); bet (few apps start programs, or
-     link C libraries, that call `select`, and few sandboxes deny `prlimit64`); value
+     link C libraries, that call `select` or close every possible file, and few sandboxes deny
+     `prlimit64`); value
      (`corten::serve` is production-ready as it is, README Values 7).
 
      Revisit when: Tokio or the standard library raises the limit itself; the standard library can
@@ -17589,7 +17591,8 @@ rules something out.
      `crates/corten/src/tests/server.rs`; 2026-12-26, systemd 259's manual, Node 26.0.0's `src/node.cc`, Go 1.25.0's
      `syscall/rlimit.go` and `syscall/exec_linux.go`, Linux 6.12's `do_prlimit` and rustix 1.1.7,
      read; 2026-12-26, Docker's profile as `moby/profiles` had it, and systemd's set from 245 to 255,
-     beside rustix 1.1.7's use of `prlimit64`.
+     beside rustix 1.1.7's use of `prlimit64`; 2026-12-26, in the review of `6a81f4133f`, a C
+     program that closes every file number up to its soft limit, one run at each limit.
 
 ## Rules
 

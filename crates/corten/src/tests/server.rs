@@ -2358,6 +2358,10 @@ async fn serving_raises_the_soft_open_file_limit() {
     // The limit is the process's: each way to serve gets a child of its own, started with a low one.
     const CHILD: &str = "CORTEN_TEST_OPEN_FILES_CHILD";
     let Ok(way) = std::env::var(CHILD) else {
+        if getrlimit(Resource::Nofile).maximum.is_some_and(|hard| hard < 1024) {
+            println!("skipping the open-file test: the hard limit is below 1,024");
+            return;
+        }
         for (way, limits, after) in [
             ("serve", "ulimit -Sn 256 && ulimit -Hn 1024", 1024),
             ("per_core", "ulimit -Sn 256 && ulimit -Hn 1024", 1024),

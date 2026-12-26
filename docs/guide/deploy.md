@@ -55,8 +55,9 @@ the app was started with it.
    `corten: accepting a connection failed, trying again in a second` with `os error 24`, and
    `/proc/<pid>/limits` shows both limits of a running process.
 3. **Programs the app starts inherit the raised limit.** One that calls `select` needs the low one
-   back: start it as `sh -c 'ulimit -Sn 1024 && exec program'`. If a C library in the app itself
-   calls `select`, set the hard limit to 1,024.
+   back, and so does one that closes every possible file as it starts, which can take a minute under
+   a hard limit of a billion: start it as `sh -c 'ulimit -Sn 1024 && exec program'`. If a C library
+   in the app itself calls `select`, set the hard limit to 1,024.
 4. **`app.router()` served by another server keeps the limit it has**: Corten raises it only when
    Corten accepts the connections.
 
