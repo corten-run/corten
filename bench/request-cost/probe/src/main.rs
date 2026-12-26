@@ -814,7 +814,10 @@ fn CostLayout(req: &Req, children: impl Render) -> impl Document {
                 <title>"Items"</title>
                 <Corten />
             </head>
-            <body><header>"Count "{corten::later::<CostRead>()}</header><main>{children}</main></body>
+            <body>
+                <header>"Count "{corten::later::<CostRead>()}</header>
+                <main>{children}</main>
+            </body>
         </html>
     }
 }
@@ -823,10 +826,18 @@ async fn cost_layout_page(req: Req) -> HtmlResult {
     req.page(html! {
         <CostLayout req={&req}>
             <h1>"Items"</h1>
-            <p>"The oak writing desk has two shallow drawers and a shelf under the top for notebooks. There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even."</p>
-            <p>"This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it."</p>
-            <p>"The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the boxes nest inside one another for transport. The largest has a small ink mark on the lining."</p>
-            <p>"I used this folding chair at a sewing table for several years. The hinges move freely and the seat still has its original blue canvas. The paper label underneath reads \"Hale & Sons\"."</p>
+            <p>
+                "The oak writing desk has two shallow drawers and a shelf under the top for notebooks. There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even."
+            </p>
+            <p>
+                "This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it."
+            </p>
+            <p>
+                "The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the boxes nest inside one another for transport. The largest has a small ink mark on the lining."
+            </p>
+            <p>
+                "I used this folding chair at a sewing table for several years. The hinges move freely and the seat still has its original blue canvas. The paper label underneath reads \"Hale & Sons\"."
+            </p>
         </CostLayout>
     })
 }
