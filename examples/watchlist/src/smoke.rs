@@ -140,7 +140,7 @@ pub mod url {
         pub to: &'a str,
     }
 
-    /// How many times the server was asked for the page at `of`, for those that count it ([`count`]):
+    /// How many times the server was asked for the page at `of`, for those that count it (`count`):
     /// a page the browser takes from its own cache is not asked for.
     #[route("/smoke/asked", get = asked)]
     pub struct Asked<'a> {
