@@ -972,6 +972,17 @@ to the issue that stays open for them.
    move, by up to one allocation and its instructions for each handoff (item 5 of the
    bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
    request's `Signal` or a connection's task grows, the step is read the measured way.
+
+   Built. Counted with the kit on one host, this step against `05e5461ee7`, instructions a
+   request as the median of five runs: `switch-own` 33,978 to 34,336 (+358, +1.05%) and 28
+   to 29 allocations, the one the bound allows; `close-own` 18,036 to 18,054 (+0.10%);
+   `get` 11,949 to 11,948, `unstaged` 9,745 to 9,744, `pipeline` 8,515 to 8,513, with their
+   allocations and the idle live bytes of a connection unchanged. `closing-drain-own` moves
+   more between runs than between the two builds (four readings from -0.24% to +0.69%, a
+   run's own spread up to 427 instructions), so it shows no change and bounds none under
+   0.5%. The state a `Signal` allocates is the size it was (asserted now, 136 bytes in a
+   release build without zones), and so is the future of a wait on one (128 bytes), which is
+   why a handed-off signal's wait is kept in a box.
 2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
    upgrade offer and commits a helper's `101`; a service with no router that calls none of
    Corten's helpers sees no difference. The commit becomes the same on both connections:
