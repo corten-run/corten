@@ -4926,7 +4926,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
 /// asking may have changed with it, which the runtime asks where the layout holds a stream. A cookie
 /// set to the value it has (a session kept alive), one removed that was not there and a redirect's
 /// notice change nothing.
-fn note_cookies((first, rest): &(Option<HeaderValue>, Vec<HeaderValue>), res: &mut Response) {
+fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
     // Once over the headers, which a small patch has few of, rather than a lookup of each name.
     let changed = res.headers().iter().any(|(key, set)| {
         if *key == CLEAR_SITE_DATA {
@@ -4938,11 +4938,11 @@ fn note_cookies((first, rest): &(Option<HeaderValue>, Vec<HeaderValue>), res: &m
         let Ok(set) = set.to_str() else { return true };
         let (pair, attributes) = set.split_once(';').unwrap_or((set, ""));
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
-        let (name, value) = (name.trim(), value.trim());
+        let (name, value) = (name.trim_ascii(), value.trim_ascii());
         if name == NOTICE_COOKIE || name == PLAIN_NOTICE_COOKIE {
             return false;
         }
-        let had = crate::security::cookie::get_in(first.iter().chain(rest), name).unwrap_or_default();
+        let had = crate::security::cookie::get_in(sent.iter(), name).unwrap_or_default();
         // Another value than the one it had is a change whether the line sets it or removes it.
         (!had.is_empty() && had != value) || removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
     });
@@ -4957,11 +4957,11 @@ fn note_cookies((first, rest): &(Option<HeaderValue>, Vec<HeaderValue>), res: &m
 fn removes(attributes: &str) -> Option<bool> {
     let (mut age, mut at) = (None, None);
     for (key, value) in attributes.split(';').filter_map(|attribute| attribute.split_once('=')) {
-        let key = key.trim();
+        let key = key.trim_ascii();
         if key.eq_ignore_ascii_case("max-age") {
-            age = Some(value.trim());
+            age = Some(value.trim_ascii());
         } else if key.eq_ignore_ascii_case("expires") {
-            at = Some(value.trim());
+            at = Some(value.trim_ascii());
         }
     }
     if let Some(age) = age {
@@ -5100,14 +5100,10 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
     let asked = Asked::new(req, shared, page, signal);
-    // Every line: a browser may send its cookies on several over HTTP/2. The usual one takes no
-    // allocation.
-    let cookies = match asked.mode {
-        Mode::Action => {
-            let mut lines = req.headers().get_all(header::COOKIE).iter().cloned();
-            (lines.next(), lines.collect())
-        }
-        _ => (None, Vec::new()),
+    // Every line: a browser may send its cookies on several over HTTP/2.
+    let cookies: Vec<HeaderValue> = match asked.mode {
+        Mode::Action => req.headers().get_all(header::COOKIE).iter().cloned().collect(),
+        _ => Vec::new(),
     };
     let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
