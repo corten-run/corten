@@ -104,9 +104,9 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A started live feed subscription, or a body the app marked
-//! with [`Body::ends_with_client`], is cut on EOF when its producer waits and its output has
-//! flushed. A client that closed the whole connection sends
+//! an answer already begun is cut. A started live feed subscription, a [`crate::live_watch`]
+//! stream, or a body the app marked with [`Body::ends_with_client`], is cut on EOF when its
+//! producer waits and its output has flushed. A client that closed the whole connection sends
 //! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
 //! request, before any of its answer is written, has a `100 Continue` written ahead of it
 //! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
@@ -1445,6 +1445,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
     /// that fails there is not followed by a send: the answers are offered once, by what ends the
     /// connection ([`Conn::offer`]).
+    // Always inlined: a second service type on one stream type (an `App` and a service on
+    // `Server`, or two on wrapped streams) gives this a second caller, and left to itself it
+    // becomes a shared call on every request's path.
+    #[inline(always)]
     fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
         let waited = self.stalled;
         if !waited {
@@ -2650,6 +2654,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// handler already looked in [`Conn::poll_answer`]. The ordinary path pays for the flag
     /// check (historically counted at 3 instructions a request, 10 for a 12 KB page) rather than
     /// polling the read side twice.
+    // Always inlined, as `poll_head` is and for the same reason.
+    #[inline(always)]
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,

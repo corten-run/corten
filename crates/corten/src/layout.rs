@@ -100,7 +100,10 @@ use crate::view::Render;
 /// looks the caller up with [`crate::Caller::find`], which shares the request's one lookup with
 /// the handler. A caller only a layout read looked up makes the page private, but is not part of
 /// its key: a client navigation does not start the read, so the key it gets must not depend on it.
-/// A sign-in or sign-out redirects, which draws the layout again.
+/// The page names them beside its key instead, and where the layout has a `<corten-live>` or an
+/// `on:connect` of the app's own, one a write leads to is loaded in full when it names others. A
+/// layout that holds a stream of a caller's needs a read that looks that caller up for a sign-in or
+/// sign-out that changes no cookie; one that changes a cookie needs none.
 ///
 /// The view is markup to display (a count, a name, a badge), not a form or anything a script
 /// runs: the page's head was written before it was drawn, so a view that uses a component's script
@@ -231,6 +234,8 @@ pub(crate) struct Slot {
 pub(crate) struct Places {
     pub token: u64,
     pub slots: Vec<Slot>,
+    /// Where the page's head has [`CALLERS`], when it does.
+    pub callers: usize,
 }
 
 thread_local! {
@@ -331,22 +336,37 @@ pub(crate) fn locate(page: &str, places: &mut Places) {
 }
 
 /// `page` with each place's mark replaced by what `draw` writes for it (nothing, for a page Corten
-/// does not fill). A place out of order (see [`locate`]) is found by its whole mark.
-fn splice(page: &str, token: u64, slots: &[Slot], mut draw: impl FnMut(usize, &Slot, &mut String)) -> String {
+/// does not fill), and the 16 blanks at `name`, when it has one, by the name. A place out of order
+/// (see [`locate`]) is found by its whole mark.
+fn splice(
+    page: &str,
+    token: u64,
+    slots: &[Slot],
+    name: Option<(usize, u64)>,
+    mut draw: impl FnMut(usize, &Slot, &mut String),
+) -> String {
     let mut out = String::with_capacity(page.len() + 64 * slots.len());
+    let copy = |out: &mut String, from: usize, to: usize| match name {
+        Some((at, name)) if (from..to).contains(&at) => {
+            out.push_str(&page[from..at]);
+            out.push_str(std::str::from_utf8(&hex(name)).expect("hex digits"));
+            out.push_str(&page[at + 16..to]);
+        }
+        _ => out.push_str(&page[from..to]),
+    };
     let mut rest = 0;
     let mut moved = Vec::new();
     for (index, slot) in slots.iter().enumerate() {
         match mark_end(page, token, slot.at, index).filter(|_| slot.at >= rest) {
             Some(end) => {
-                out.push_str(&page[rest..slot.at]);
+                copy(&mut out, rest, slot.at);
                 draw(index, slot, &mut out);
                 rest = end;
             }
             None => moved.push(index),
         }
     }
-    out.push_str(&page[rest..]);
+    copy(&mut out, rest, page.len());
     // A place out of order: found by its whole mark, which no other place or text has.
     for index in moved {
         let mark = mark(token, index);
@@ -368,7 +388,7 @@ pub(crate) fn strip(page: &mut String, places: &Places) {
     if places.slots.is_empty() {
         return;
     }
-    *page = splice(page, places.token, &places.slots, |_, _, _| {});
+    *page = splice(page, places.token, &places.slots, None, |_, _, _| {});
 }
 
 /// On a [`crate::Public`] answer: the same for everyone, so no layout read's value is drawn in it.
@@ -394,12 +414,44 @@ pub(crate) struct Given(pub Arc<Mutex<Vec<Gift>>>);
 /// since a client navigation does not start the read, and makes the answer private only when the
 /// read's value is drawn.
 #[derive(Clone)]
-pub(crate) struct Asking(Arc<AtomicBool>);
+pub(crate) struct Asking(Arc<Asked>);
+
+/// What a layout read asked of who is asking.
+#[derive(Default)]
+struct Asked {
+    /// It read something of the visitor's, so the answer is private when its value is drawn.
+    personal: AtomicBool,
+    /// The hashes of the callers it looked up: named in the page ([`CALLERS`]).
+    callers: Mutex<Vec<u64>>,
+    /// One of those lookups found someone; the rest were refused.
+    found: AtomicBool,
+}
 
 impl Asking {
     pub(crate) fn mark(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.personal.store(true, Ordering::Relaxed);
     }
+
+    /// It looked up a caller whose hash, as in the page's key, is `hash`, and `found` them or was
+    /// refused.
+    pub(crate) fn mark_caller(&self, hash: u64, found: bool) {
+        self.mark();
+        self.0.found.fetch_or(found, Ordering::Relaxed);
+        self.0.callers.lock().unwrap_or_else(PoisonError::into_inner).push(hash);
+    }
+}
+
+/// In the head of a page whose layout has places for reads: who those reads found, for the runtime
+/// to compare after a write. A client navigation does not start the reads, so the page's key
+/// (`corten-shell`) cannot hold it; without it, signing out would leave a kept layout element
+/// following its last visitor's stream. [`StartHere::fill`] writes the name in place of the blanks,
+/// in their width; a page it does not fill, that is the same for everyone (`Public`) or whose reads
+/// looked no one up keeps the blanks, which name no one.
+pub(crate) const CALLERS: &str = r#"<meta name="corten-callers" content="                ">"#;
+
+/// Where the blanks of [`CALLERS`] are in `page`, which was rendered with it at `at`.
+fn callers_blanks(page: &str, at: usize) -> Option<usize> {
+    page.get(at..)?.starts_with(CALLERS).then_some(at + CALLERS.len() - r#"">"#.len() - 16)
 }
 
 /// A registered read with its types erased.
@@ -448,7 +500,7 @@ enum Step {
 struct Started {
     index: usize,
     step: Step,
-    asked: Arc<AtomicBool>,
+    asked: Arc<Asked>,
 }
 
 /// The reads started for one request.
@@ -708,6 +760,16 @@ impl StartHere {
         }
     }
 
+    /// As the PWA's offline page is drawn, for no one: a read started already (by a middleware that
+    /// takes [`crate::Req`]) has the request's own headers, so none is drawn there, as none is
+    /// without such a middleware ([`StartHere::at_error_page`]), nor is a value the page it
+    /// replaces gave.
+    pub(crate) fn for_no_one(&self) {
+        let mut here = self.lock();
+        here.reads.0.clear();
+        here.given.clear();
+    }
+
     /// `page`, with the reads polled beside it once they have started.
     pub(crate) async fn beside<F: Future>(&self, page: F) -> F::Output {
         let mut page = std::pin::pin!(page);
@@ -809,7 +871,7 @@ impl StartHere {
         // An answer for everyone (`Public`) draws no one's value, whatever started the reads (a
         // route of Corten's own that took `Req`).
         let for_all = res.extensions().get::<SameForAll>().is_some();
-        let (shared, refused, error_waits) = {
+        let (shared, refused, error_waits, started) = {
             let mut here = self.lock();
             // A write that draws a page starts the reads it draws now. The error page started those
             // it waits for as it was called (`at_error_page`).
@@ -867,7 +929,7 @@ impl StartHere {
             let refused = for_all || matches!(here.state, State::Refused | State::NotAPage);
             let Here { shared, reads, error_waits, .. } = &mut *here;
             reads.0.retain(|started| !refused && shared.layout_reads.get(started.index).is_some_and(|read| wanted(read.id())));
-            (shared.clone(), refused, *error_waits)
+            (shared.clone(), refused, *error_waits, reads.0.len())
         };
         self.finish(pending.signal.is_error_page() && !error_waits).await;
         let (head, body) = res.into_parts();
@@ -907,10 +969,37 @@ impl StartHere {
         }
         for Started { index, step, asked } in &here.reads.0 {
             if let (Step::Done(value), Some(read)) = (step, shared.layout_reads.get(*index)) {
-                values.push((read.id(), &**value, asked.load(Ordering::Relaxed)));
+                values.push((read.id(), &**value, asked.personal.load(Ordering::Relaxed)));
             }
         }
-        let out = splice(page, pending.places.token, &pending.places.slots, |_, slot, out| {
+        // Who the page's reads found. When every lookup was refused it is one name, 0, whichever
+        // those were; when they found someone, each refusal counts, so a visitor who lost a role is
+        // named otherwise. Not named when no read looked, which says nothing of who is asking, or
+        // when one is missing (it panicked, or passed the deadline), who may have looked for another.
+        let (mut first, mut others) = (None, Vec::new());
+        let (mut mixed, mut found) = (0u64, false);
+        for Started { asked, .. } in &here.reads.0 {
+            found |= asked.found.load(Ordering::Relaxed);
+            for &hash in asked.callers.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+                if first == Some(hash) || others.contains(&hash) {
+                    continue;
+                }
+                mixed = mixed.wrapping_add(hash);
+                if first.is_none() {
+                    first = Some(hash);
+                } else {
+                    others.push(hash);
+                }
+            }
+        }
+        let names = first.is_some() && here.reads.0.len() == started;
+        // The name is the visitor's, whether or not a value of theirs is drawn.
+        personal |= names;
+        let name = names
+            .then(|| callers_blanks(page, pending.places.callers))
+            .flatten()
+            .map(|at| (at, shared.callers_key(if found { mixed } else { 0 })));
+        let out = splice(page, pending.places.token, &pending.places.slots, name, |_, slot, out| {
             // A read the app does not start draws nothing, a value the page gave included; looked
             // for first, wherever the place is, so it is logged.
             let Some(read) = shared.layout_reads.iter().find(|read| read.id() == slot.id) else {
@@ -1012,7 +1101,7 @@ impl Here {
             if !wanted(read.id()) {
                 continue;
             }
-            let asked = Arc::new(AtomicBool::new(false));
+            let asked = Arc::new(Asked::default());
             parts.extensions.insert(Asking(asked.clone()));
             // A read that panics as it starts draws nothing, as one that panics while polled does:
             // the error page starts reads outside the handler's guard, and a layout read is not
@@ -1026,6 +1115,7 @@ impl Here {
                         "corten: the layout read {} panicked as it started, so the layout draws nothing for it: {message}",
                         read.name()
                     );
+                    self.reads.0.push(Started { index, step: Step::Failed, asked });
                 }
             }
         }

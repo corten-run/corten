@@ -1356,7 +1356,9 @@ else if (a[0] === "run") {
   else if (id) out = id;
   else status = 1;
 } else if (a[0] === "rm") for (const [n, id] of Object.entries(s.names)) if (n === a.at(-1) || id === a.at(-1)) delete s.names[n];
-fs.writeFileSync(file, JSON.stringify(s));
+// Renamed into place: a test reads this file while a docker it did not wait for may be writing it.
+fs.writeFileSync(file + "." + process.pid, JSON.stringify(s));
+fs.renameSync(file + "." + process.pid, file);
 // With FAKE_DOCKER_RM_STALL, removing a container by its ID does not answer: it records itself and waits a minute.
 if (a[0] === "rm" && process.env.FAKE_DOCKER_RM_STALL && /^[0-9a-f]{64}$/.test(a.at(-1))) { fs.writeFileSync(path.join(process.env.FAKE_DIR, "rm-stall.pid"), String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }
 if (out) process.stdout.write(out + "\\n");

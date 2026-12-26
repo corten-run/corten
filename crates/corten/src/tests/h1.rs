@@ -1807,6 +1807,57 @@ async fn planned_text_write_pipeline_matches_the_layered_service() {
     eager.stop().await;
 }
 
+/// A write on a route that names stages it goes without, planned: byte for byte what the stages
+/// answer with the same words, for an answer, a coding offer the route does not take, each refusal
+/// and a body that stops arriving. The API names an origin, so its write that keeps them is the
+/// stages' on both.
+#[tokio::test]
+async fn a_planned_named_write_matches_the_layered_service() {
+    use super::words::words_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    let native = Served::start(words_write_app(), true).await;
+    let eager = Served::start(
+        words_write_app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for (path, named) in [("/api/own", true), ("/api/both", true), ("/api/kept", false)] {
+        let post = |fields: &str, body: &[u8]| {
+            let mut request =
+                format!("POST {path} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+            request.extend_from_slice(body);
+            request
+        };
+        let near = if named { 403 } else { 200 };
+        let request = [
+            post("", b"20"),
+            post("Accept-Encoding: gzip, deflate, br\r\n", b"20"),
+            post("X-Api-Key: probe\r\n", b"20"),
+            post("Origin: https://near.example\r\n", b"20"),
+            post("Origin: https://elsewhere.test\r\n", b"20"),
+            post("", b"11111111111111111"),
+            post("", b"2\xff"),
+            post("Connection: close\r\n", b"22"),
+        ]
+        .concat();
+        let (runs, refusals) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get());
+        let got = native.closed(&request).await;
+        let taken = (PLANNED_WRITE_RUNS.get() - runs, PLANNED_REFUSALS.get() - refusals);
+        let expected = eager.closed(&request).await;
+        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{path}");
+        assert_eq!(statuses(&got), [200, 200, 200, near, 403, 413, 400, 200], "{path}: {got:?}");
+        // The key is off the plan's list; the two sites' writes are the plan's own refusals.
+        assert_eq!(taken, if named { (5, 2) } else { (0, 0) }, "{path}");
+        let stalled = format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n2");
+        let (got, closed) = native.within(&stalled, Duration::from_secs(2)).await;
+        let (expected, ended) = eager.within(&stalled, Duration::from_secs(2)).await;
+        assert_eq!(statuses(&got), [408], "{path}: {got:?}");
+        assert_eq!((undated(got.as_bytes()), closed), (undated(expected.as_bytes()), ended), "{path}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
 /// A text body that stops arriving is the stages' 408 at the scope's deadline, and a handler that
 /// waits past it their 503, on the plan as on the stages; the connection ends as it does there.
 #[tokio::test]
@@ -8747,6 +8798,117 @@ async fn a_marked_quiet_stream_ends_with_client_promptly() {
     served.stop().await;
 }
 
+/// The streams Corten writes that never end by themselves end with their client, through every
+/// stage of an app: a `live_watch` (its receiver and view with it), an app's own `live` stream it
+/// marks, and the stream `corten dev` reloads pages by. None waits for its next event or comment.
+#[tokio::test]
+async fn an_open_stream_of_cortens_own_ends_with_its_client() {
+    use futures_util::{stream, StreamExt};
+
+    let (values, _) = tokio::sync::watch::channel(7u64);
+    let watch = {
+        let values = values.clone();
+        move || {
+            let values = values.subscribe();
+            async move { crate::live_watch(values, crate::LiveSince(None), |n| *n, |n| format!(r#"<p id="n">{n}</p>"#)) }
+        }
+    };
+    let own = || async {
+        let part = stream::iter([String::from(r#"<p id="own">1</p>"#)]);
+        crate::live(part.chain(stream::pending())).ends_with_client()
+    };
+    let table = Table::new().route("/watch", get(watch)).route("/own", get(own));
+    let served = Served::start(App::new(Routes::from(table)).dev(true), true).await;
+    let mut outlived = Vec::new();
+    for (path, first) in [
+        ("/watch", "id: 7\ndata: <p id=\"n\">7</p>\n\n"),
+        ("/own", "data: <p id=\"own\">1</p>\n\n"),
+        ("/corten/dev", "retry: 250\ndata: "),
+    ] {
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET {path} HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(SOON, async {
+            while find(&got, first.as_bytes()).is_none() {
+                assert_ne!(client.read_buf(&mut got).await.unwrap(), 0, "{path}: {}", String::from_utf8_lossy(&got));
+            }
+        })
+        .await
+        .unwrap();
+        client.shutdown().await.unwrap();
+        let (tail, closed) = read(&mut client, SOON).await;
+        assert!(!tail.contains("event: end"), "{path} did not end by itself: {tail}");
+        if !closed {
+            outlived.push(path);
+        } else if path == "/watch" {
+            tokio::time::timeout(SOON, values.closed()).await.expect("the stream's receiver goes with it");
+        }
+    }
+    assert_eq!(outlived, [""; 0], "streams still open {SOON:?} after their client closed");
+    served.stop().await;
+}
+
+/// A change a `live_watch` stream has ready when its client's FIN comes is still sent, and the
+/// stream ends behind it, in one poll.
+#[tokio::test(start_paused = true)]
+async fn a_live_watch_sends_the_change_that_was_ready_when_its_client_closed() {
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let (values, receiver) = tokio::sync::watch::channel(7u64);
+    let mut receiver = Some(receiver);
+    let service = Does(move |_| {
+        let since = crate::LiveSince(Some("7".into()));
+        crate::live_watch(receiver.take().unwrap(), since, |n| *n, |n| format!(r#"<p id="n">{n}</p>"#)).into_response()
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    let mut head = [0; 1024];
+    let read = client.read(&mut head).await.unwrap();
+    assert!(head[..read].ends_with(b"\r\n\r\n"), "a page showing 7 is sent nothing yet");
+
+    values.send_replace(8);
+    client.shutdown().await.unwrap();
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    assert_eq!(values.receiver_count(), 0);
+    let event = "event: patch\nid: 8\ndata: <p id=\"n\">8</p>\n\n";
+    assert_eq!(remaining_wire(&mut client).await, format!("{:X}\r\n{event}\r\n", event.len()));
+}
+
+/// A `live` stream that ends by itself is not marked: a client that closed only its sending side
+/// still gets the fragment that was not ready and the `end` behind it.
+#[tokio::test(start_paused = true)]
+async fn a_finite_live_stream_sends_its_tail_after_fin() {
+    use futures_util::{stream, StreamExt};
+
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let (send, next) = tokio::sync::oneshot::channel::<()>();
+    let mut next = Some(next);
+    let service = Does(move |_| {
+        let next = next.take().unwrap();
+        let last = stream::once(async move {
+            next.await.unwrap();
+            String::from(r#"<p id="n">2</p>"#)
+        });
+        crate::live(stream::iter([String::from(r#"<p id="n">1</p>"#)]).chain(last)).into_response()
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    let mut first = [0; 1024];
+    let read = client.read(&mut first).await.unwrap();
+    assert!(find(&first[..read], b"data: <p id=\"n\">1</p>\n\n").is_some());
+
+    client.shutdown().await.unwrap();
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the stream outlives the FIN");
+    send.send(()).unwrap();
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    let tail = ["event: patch\ndata: <p id=\"n\">2</p>\n\n", "event: end\ndata: end\n\n"];
+    let tail = tail.map(|event| format!("{:X}\r\n{event}\r\n", event.len())).concat();
+    assert_eq!(remaining_wire(&mut client).await, format!("{tail}0\r\n\r\n"));
+}
+
 /// FIN must not discard output when the peer is still reading it. Exercise both ways the
 /// writer can stall: with the producer's end already known, or while the producer also waits.
 #[cfg(feature = "feed")]
@@ -10601,8 +10763,7 @@ async fn a_planned_read_without_compression_is_never_coded() {
 
 /// `Stages::planned` reads no coding offer for a route without compression, which its plan would
 /// not use (the read test above passes either way, as the plan does not vary on the offer), where
-/// it reads the offer for the route beside it. A route without compression answers reads only, so
-/// no write plan can show the difference.
+/// it reads the offer for the route beside it.
 #[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn a_planned_read_without_compression_reads_no_offer() {

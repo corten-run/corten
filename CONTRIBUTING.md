@@ -57,10 +57,6 @@ npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
 7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
 
-After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
-type-check the browser benchmark's view apps with the repository's pinned
-compiler: `npx tsc -p bench/browser/jsconfig.json`.
-
 - Rust (stable; the supported floor is 1.89), with the `clippy`, `rustfmt` and `llvm-tools` components (`rustup component add llvm-tools`: the `corten` command's tests run a profile-guided build, which merges its profile with the toolchain's `llvm-profdata`). On Windows the tests run in Docker, because the host cannot link `windows-sys`.
 - Node (use the framework CI version in [`.node-version`](.node-version)), for the runtime's
   type check, its minified build and the browser smoke tests: `npm ci`, then

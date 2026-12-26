@@ -63,6 +63,116 @@ async fn only_json_corten_wrote_whole_is_known_well_formed() {
     assert!(!read.json_well_formed(), "nothing is left of it");
 }
 
+/// The answer to a form the runtime sent says when it changed a cookie the browser sends, whatever
+/// kind of answer it is, since the browser lets no script see a `Set-Cookie`: not for a cookie set
+/// to what it was (a session renewed until later), one removed that was not there, or a notice, and
+/// to no other request.
+#[tokio::test]
+async fn a_form_s_answer_says_when_it_changed_a_cookie() {
+    use crate::security::cookie::SetCookie;
+
+    async fn write(req: Req) -> crate::Result<Response> {
+        let raw = match req.path().trim_start_matches('/') {
+            "in" | "failed" => SetCookie::new("session", "bob").header(),
+            "out" => SetCookie::remove("session").header(),
+            "same" => SetCookie::new("session", "ada").header(),
+            "absent" => SetCookie::remove("theme").header(),
+            "negative" => HeaderValue::from_static("session=ada; Path=/; Max-Age=-1"),
+            "expired" => HeaderValue::from_static("session=ada; Path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+            "renewed" => HeaderValue::from_static("session=ada; Path=/; Expires=Fri, 31 Dec 9999 23:59:59 GMT"),
+            "aged" => HeaderValue::from_static("session=ada; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+            "plus" => HeaderValue::from_static("session=ada; Max-Age=+0"),
+            "dashed" => HeaderValue::from_static("session=ada; Expires=Thu, 01-Jan-1970 00:00:00 GMT"),
+            "last" => HeaderValue::from_static("session=ada; Max-Age=0; Max-Age=60"),
+            "malformed" => HeaderValue::from_static("session=ada; Max-Age=soon"),
+            "too-long" => HeaderValue::from_static("session=ada; Max-Age=-99999999999999999999"),
+            "undated" => HeaderValue::from_static("session=ada; Expires=whenever"),
+            "not-ascii" => HeaderValue::from_bytes(b"session=\xe9").unwrap(),
+            "no-name" => HeaderValue::from_static("ada; Path=/"),
+            "plain-notice" => HeaderValue::from_static("corten-notice=p=%2F&m=Saved; Path=/"),
+            "cleared" | "cache" => {
+                let what = if req.path() == "/cache" { r#""cache", "storage""# } else { r#""cache", "cookies""# };
+                let mut res = req.redirect::<ForOne>(&Done)?.into_response();
+                res.headers_mut().insert("clear-site-data", HeaderValue::from_static(what));
+                return Ok(res);
+            }
+            "all" => {
+                let mut res = StatusCode::NO_CONTENT.into_response();
+                res.headers_mut().insert("clear-site-data", HeaderValue::from_static(r#""*""#));
+                return Ok(res);
+            }
+            _ => return req.redirect_with_notice(&Done, "Saved").map(IntoResponse::into_response),
+        };
+        let mut res = if req.path() == "/failed" {
+            Error::status(StatusCode::CONFLICT).into_response()
+        } else {
+            req.redirect::<ForOne>(&Done)?.into_response()
+        };
+        res.headers_mut().append("set-cookie", raw);
+        Ok(res)
+    }
+
+    let cases = [
+        ("/in", "theme=dark; session=ada", true),
+        ("/in", "theme=dark", true),
+        ("/out", "theme=dark; session=ada", true),
+        ("/out", "theme=dark", false),
+        ("/same", "session=ada; theme=dark", false),
+        ("/absent", "session=ada", false),
+        ("/notice", "session=ada", false),
+        ("/failed", "session=ada", true),
+        ("/negative", "session=ada", true),
+        ("/expired", "session=ada", true),
+        ("/renewed", "session=ada", false),
+        ("/aged", "session=ada", false),
+        ("/plus", "session=ada", true),
+        ("/dashed", "session=ada", true),
+        ("/dashed", "theme=dark", false),
+        ("/last", "session=ada", false),
+        ("/malformed", "session=ada", true),
+        ("/malformed", "theme=dark", true),
+        ("/too-long", "session=ada", true),
+        ("/undated", "session=ada", true),
+        ("/undated", "theme=dark", true),
+        ("/not-ascii", "session=ada", true),
+        ("/no-name", "session=ada", true),
+        ("/plain-notice", "session=ada", false),
+        ("/cleared", "session=ada", true),
+        ("/all", "session=ada", true),
+        ("/cache", "session=ada", false),
+    ];
+    let mut table = Table::new();
+    for path in cases.iter().map(|(path, ..)| *path).collect::<std::collections::BTreeSet<_>>() {
+        table = table.route(path, crate::router::post(write));
+    }
+    let router = App::new(Routes::from(table)).error_page(test_error_page, ()).router();
+    let ask = |path: &'static str, mode: Option<&'static str>, cookie: &'static str| {
+        let router = router.clone();
+        async move {
+            let mut req = Request::builder().method("POST").uri(path).header("cookie", cookie);
+            if let Some(mode) = mode {
+                req = req.header("corten", mode);
+            }
+            router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+        }
+    };
+    for (path, cookie, says) in cases {
+        let res = ask(path, Some("action"), cookie).await;
+        let sets = ["set-cookie", "clear-site-data"].iter().any(|name| res.headers().contains_key(*name));
+        assert!(sets, "{path}: {:?}", res.headers());
+        assert_eq!(res.headers().contains_key("corten-cookies"), says, "{path} with {cookie}: {:?}", res.headers());
+        let plain = ask(path, None, cookie).await;
+        assert!(!plain.headers().contains_key("corten-cookies"), "{path}, a browser's own: {:?}", plain.headers());
+    }
+    // A browser may send its cookies on several lines (HTTP/2): each is read.
+    for (path, says) in [("/same", false), ("/in", true)] {
+        let req = Request::builder().method("POST").uri(path).header("corten", "action");
+        let req = req.header("cookie", "theme=dark").header("cookie", "session=ada").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.headers().contains_key("corten-cookies"), says, "{path}: {:?}", res.headers());
+    }
+}
+
 /// Each `with_cookie` adds one `Set-Cookie`, in order, with the safe flags.
 #[tokio::test]
 async fn with_cookie_sets_each_cookie_in_order() {

@@ -511,8 +511,9 @@ docker rm -f site
 ```
 
 Each stream is an open file. Docker Desktop, where this ran, gives a container far more than
-3,000; where a container gets 1,024, add `--ulimit nofile=16384` to the first line, which is
-what the service file sets on the machine.
+3,000. The app raises a low soft limit to the hard one itself
+([Open files](../../../docs/guide/deploy.md#open-files)); where the hard one is too low, add
+`--ulimit nofile=16384` to the first line, which is what the service file sets on the machine.
 
 | | Memory the server holds | Pages a second meanwhile |
 |---|---|---|

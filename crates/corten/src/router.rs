@@ -893,6 +893,11 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
         self
     }
 
+    /// Whether a `POST` handler is its only one, and no action beside it.
+    pub(crate) fn posts_alone(&self) -> bool {
+        self.actions.is_empty() && matches!(&self.allow, Allow::Methods(names) if *names == ["POST"])
+    }
+
     /// The handlers of both, which have none for the same method.
     pub(crate) fn merge(mut self, other: MethodSet<S>) -> Self {
         // A route's stages are its path's, so a path's handlers go without the same ones

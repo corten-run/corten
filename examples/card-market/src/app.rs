@@ -147,7 +147,9 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
             async move { source.reachable().await }
         });
     #[cfg(smoke_routes)]
-    let app = app.area(|area| crate::smoke::url::area(area, count.clone()).middleware(count));
+    let app = app
+        .error_page(crate::smoke::error_page, count.clone())
+        .area(|area| crate::smoke::url::area(area, count.clone()).middleware(count));
     app
 }
 

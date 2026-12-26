@@ -1,0 +1,1 @@
+- A route's handler may be called `state` or `routes`: `#[corten::routes]` took those names for its own, so such a handler did not compile, or the module's state served in its place ([#3685 Let a write or a body reader name the stages its route goes without](https://github.com/corten-run/corten/pull/3685)).

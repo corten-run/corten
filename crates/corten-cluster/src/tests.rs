@@ -145,7 +145,24 @@ async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 async fn take(conn: &mut PgConnection, who: &str, lease: Duration) -> bool {
-    store::lease(conn, who, lease).await.unwrap()
+    store::lease(conn, who, lease, None).await.unwrap().is_some()
+}
+
+/// The term of the relay that holds the lease, once one does.
+async fn relay_term(pool: &PgPool) -> String {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let holder: Option<String> =
+            sqlx::query_scalar("SELECT holder FROM corten_relay_lease WHERE holder_pid IS NOT NULL AND expires_at > now()")
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+        if let Some((_, term)) = holder.as_deref().and_then(|holder| holder.rsplit_once('#')) {
+            return term.into();
+        }
+        assert!(Instant::now() < end, "no relay took the lease");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Keys that are not literal NATS subjects: empty tokens, whitespace (including the framing
@@ -434,7 +451,7 @@ async fn a_stream_size_refusal_reloads_ready_and_loading_followers_without_a_lat
     assert_eq!(write.commit(&[change]).await.unwrap().seq, Some(1));
     assert_eq!(set(&pool, "small", 1, None).await.seq, Some(1));
     let pending = wait_pending(&pool, 2).await;
-    store::release(&mut gate).await.unwrap();
+    sqlx::query("UPDATE corten_relay_lease SET expires_at = '-infinity', holder_pid = NULL").execute(&pool).await.unwrap();
 
     let mut messages = stream_messages(&stream).await;
     expect_patch(&mut messages, &format!("{schema}.small"), 1, 1).await;
@@ -575,7 +592,7 @@ async fn a_cached_payload_refusal_reloads_followers_without_reconnecting() {
     let refused = &pending[0];
     assert_eq!((refused.feed.as_str(), refused.seq), ("large", 1));
     assert!(refused.body.len() > LOW_PAYLOAD && refused.body.len() + 128 < observer.max_payload());
-    store::release(&mut gate).await.unwrap();
+    sqlx::query("UPDATE corten_relay_lease SET expires_at = '-infinity', holder_pid = NULL").execute(&pool).await.unwrap();
 
     let mut messages = stream_messages(&stream).await;
     let large = format!("{schema}.large");
@@ -642,7 +659,9 @@ async fn expect_reload(messages: &mut Ordered, subject: &str, row: &store::Pendi
     let headers = msg.headers.as_ref().unwrap();
     assert_eq!(headers.get("Corten-Reload").unwrap().as_str(), row.seq.to_string());
     assert_eq!(headers.get("Feed-Generation").unwrap().as_str(), row.generation);
-    assert_eq!(headers.get("Nats-Msg-Id").unwrap().as_str(), format!("{}:{}:{}", row.feed, row.generation, row.seq));
+    let id = headers.get("Nats-Msg-Id").unwrap().as_str();
+    let term = id.strip_prefix(&format!("{}:{}:{}:", row.feed, row.generation, row.seq)).unwrap();
+    assert!(term.len() == 16 && term.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
 }
 
 async fn stream_messages(stream: &jetstream::stream::Stream) -> Ordered {
@@ -684,9 +703,9 @@ async fn delete_test_stream_and_schema(db: &str, js: &jetstream::Context, stream
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE")).execute(&admin).await.unwrap();
 }
 
-fn patch_headers(row: &store::Pending) -> async_nats::HeaderMap {
+fn patch_headers(row: &store::Pending, term: &str) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
-    headers.insert("Nats-Msg-Id", format!("{}:{}:{}", row.feed, row.generation, row.seq).as_str());
+    headers.insert("Nats-Msg-Id", format!("{}:{}:{}:{term}", row.feed, row.generation, row.seq).as_str());
     headers.insert("Feed-Generation", row.generation.as_str());
     headers
 }
@@ -729,7 +748,7 @@ async fn a_refused_reload_marker_leaves_the_patch_pending_for_retry() {
                 let message = attempts.next().await.unwrap();
                 if message.headers.is_some_and(|headers| headers.get("Corten-Reload").is_some()) {
                     let bytes = message.length - message.subject.len() - message.reply.unwrap().len();
-                    assert_eq!(bytes, "large".len() + 135);
+                    assert_eq!(bytes, "large".len() + 152);
                     break;
                 }
             }
@@ -740,7 +759,7 @@ async fn a_refused_reload_marker_leaves_the_patch_pending_for_retry() {
     assert_eq!(store::pending(&pool, 10).await.unwrap().len(), 1);
     assert_eq!(stream.info().await.unwrap().state.messages, 0);
 
-    config.max_message_size = ("large".len() + 135) as i32;
+    config.max_message_size = ("large".len() + 152) as i32;
     js.update_stream(config.clone()).await.unwrap();
     let mut messages = stream_messages(&stream).await;
     expect_reload(&mut messages, &subject, &pending[0]).await;
@@ -752,7 +771,8 @@ async fn a_refused_reload_marker_leaves_the_patch_pending_for_retry() {
     config.max_message_size = -1;
     js.update_stream(config).await.unwrap();
     let row = &pending[0];
-    let ack = js.publish_with_headers(subject, patch_headers(row), row.body.clone().into()).await.unwrap().await.unwrap();
+    let term = relay_term(&pool).await;
+    let ack = js.publish_with_headers(subject, patch_headers(row, &term), row.body.clone().into()).await.unwrap().await.unwrap();
     assert!(ack.duplicate);
     assert_eq!(stream.info().await.unwrap().state.messages, 1);
     delete_test_stream_and_schema(&db, &js, &stream_name, &schema).await;
@@ -785,13 +805,23 @@ async fn a_duplicate_marker_ack_retires_an_original_patch_without_claiming_a_mar
     let pending = wait_pending(&pool, 1).await;
     let row = &pending[0];
 
-    // Store the original as if a previous relay died before retiring the row.
-    let ack = js.publish_with_headers(subject.clone(), patch_headers(row), row.body.clone().into()).await.unwrap().await.unwrap();
+    // Store the original as if this relay's last attempt failed before retiring the row.
+    let options = Options { stream: stream_name.clone(), subject_prefix: schema.clone(), ..Options::default() };
+    let gate = Arc::new(Semaphore::new(0));
+    let mut sender = relay::Publisher::new(js.clone());
+    sender.pause_before.push((row.id, gate.clone()));
+    let relay = tokio::spawn(relay::run(pool.clone(), sender, Arc::new(options), Arc::default()));
+    let term = relay_term(&pool).await;
+    let ack = js
+        .publish_with_headers(subject.clone(), patch_headers(row, &term), row.body.clone().into())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
     assert!(!ack.duplicate);
     config.max_message_size = 512;
     js.update_stream(config).await.unwrap();
-    let options = Options { stream: stream_name.clone(), subject_prefix: schema.clone(), ..Options::default() };
-    let _cluster = Cluster::start(pool.clone(), nats, Items, options).await.unwrap();
+    gate.add_permits(1);
     wait_pending(&pool, 0).await;
     expect_retirement_log(
         &pool, row, &logs,
@@ -802,6 +832,8 @@ async fn a_duplicate_marker_ack_retires_an_original_patch_without_claiming_a_mar
     let mut messages = stream_messages(&stream).await;
     expect_patch(&mut messages, &subject, 1, 1).await;
     assert_eq!(stream.info().await.unwrap().state.messages, 1);
+    relay.abort();
+    assert!(relay.await.unwrap_err().is_cancelled());
     delete_test_stream_and_schema(&db, &js, &stream_name, &schema).await;
 }
 
@@ -955,7 +987,7 @@ async fn assert_a_marker_refusal_does_not_block_other_batches(cached: bool) {
     let pending = wait_pending(&pool, 1).await;
     assert_eq!(pending[0].id, rows[0].id);
     let row = &pending[0];
-    let marker_bytes = long.len() + 65 + 2 * (row.generation.len() + 1);
+    let marker_bytes = long.len() + 82 + 2 * (row.generation.len() + 1);
     let limits = if cached {
         format!("Payload size limit of {LIMIT} exceeded by message size of {marker_bytes}")
     } else {
@@ -1163,7 +1195,7 @@ async fn disconnect_and_recover(db: &str, nats: &str) {
     assert_eq!(follower.read(|rows| rows["a"].n), 3);
     assert!(logs.0.lock().unwrap().iter().any(|log| log.contains("gap in the feed's patches: reloading it")));
 
-    // Omit message IDs so JetStream stores the old patch again and both stale markers.
+    // Another of this database's terms, so JetStream stores the old patch again and both stale markers.
     // This tests follower handling, not expiry of JetStream's deduplication window.
     let mut live =
         corten::http::Body::new(follower.live(Since(Some(corten::feed::Cursor::new(follower.generation(), 3)))).into_body())
@@ -1171,14 +1203,17 @@ async fn disconnect_and_recover(db: &str, nats: &str) {
     let opening = live.next().await.unwrap().unwrap();
     assert!(String::from_utf8_lossy(&opening).starts_with("retry:"));
     let before = follower.read(Clone::clone);
-    let mut headers = async_nats::HeaderMap::new();
-    headers.insert("Feed-Generation", rows[0].generation.as_str());
+    let term = "00000000000000aa";
+    let mut holder = pool.acquire().await.unwrap().detach();
+    hold_term(&mut holder, term).await;
+    let mut headers = patch_headers(&rows[0], term);
     let duplicate =
         js.publish_with_headers(feed_subject.clone(), headers.clone(), rows[0].body.clone().into()).await.unwrap().await.unwrap();
     assert_eq!(duplicate.sequence, 5);
     assert!(!duplicate.duplicate, "JetStream stored the repeated notification");
     for (seq, stream_seq) in [("2", 6), ("3", 7)] {
         headers.insert(RELOAD_HEADER, seq);
+        headers.insert("Nats-Msg-Id", format!("feed:{}:{seq}:{term}", rows[0].generation).as_str());
         let stale =
             js.publish_with_headers(feed_subject.clone(), headers.clone(), Default::default()).await.unwrap().await.unwrap();
         assert_eq!(stale.sequence, stream_seq);
@@ -1380,7 +1415,7 @@ async fn a_slow_single_reply_batch_retires_in_fresh_lease_passes() {
         // There is one extra publish for the size-refused row's reload marker.
         for n in 1..=257 {
             publishes.next().await.unwrap();
-            assert!(!store::lease(&mut contender, "contender", options.lease).await.unwrap(), "lease lost by publish {n}");
+            assert!(!take(&mut contender, "contender", options.lease).await, "lease lost by publish {n}");
             if n == 128 {
                 let pending = store::pending(&pool, 257).await.unwrap();
                 assert!(!pending.is_empty() && pending.len() < 256, "the acknowledged prefix must retire before the tail");
@@ -1803,7 +1838,168 @@ async fn the_relay_lease_moves_on_when_its_holder_dies_or_stalls() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(died.elapsed() < lease, "taken after the holder died: {:?}", died.elapsed());
-    store::release(&mut x).await.unwrap();
+    sqlx::Connection::close(x).await.unwrap();
+}
+
+/// A relay keeps its term, and so its message ids, only if the lease is as its release left it.
+/// Its own database alone says that the term is held, and only while it is.
+#[tokio::test]
+async fn a_term_lasts_while_nothing_else_happens_to_the_lease() {
+    let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let (a, copy) = (Deployment::new(&db, "terms_").await, Deployment::new(&db, "terms_copy_").await);
+    let pool = &a.pool;
+    let long = Duration::from_secs(30);
+    let mut x = pool.acquire().await.unwrap().detach();
+    let mut y = pool.acquire().await.unwrap().detach();
+
+    let first = store::lease(&mut x, "x", long, None).await.unwrap().unwrap();
+    assert!(store::renew(&mut x, &first, long).await.unwrap());
+    assert!(!store::renew(&mut x, "00000000000000aa", long).await.unwrap(), "the lease is under another term");
+    assert!(!store::renew(&mut y, &first, long).await.unwrap(), "another connection's");
+    copy.copy_from(&a).await;
+    assert!(store::holds(pool, &first).await.unwrap());
+    assert!(!store::holds(&copy.pool, &first).await.unwrap(), "a copy has the lease row, not the lock");
+    for other in ["00000000000000aa", "+000000000000001", "x", ""] {
+        assert!(!store::holds(pool, other).await.unwrap(), "{other}");
+    }
+
+    // The same relay on its next connection, as after an outage of the broker.
+    let released = store::release(&mut x, &first).await.unwrap().unwrap();
+    assert!(!store::holds(pool, &first).await.unwrap());
+    assert_eq!(store::lease(&mut y, "x", long, Some(&released)).await.unwrap().as_deref(), Some(&*first));
+    assert!(store::holds(pool, &first).await.unwrap());
+
+    // An older release is not how the lease was left.
+    store::release(&mut y, &first).await.unwrap().unwrap();
+    let second = store::lease(&mut x, "x", long, Some(&released)).await.unwrap().unwrap();
+    assert_ne!(second, first, "the lease was held since");
+    assert!(store::release(&mut x, &first).await.unwrap().is_none(), "held under another term");
+    let released = store::release(&mut x, &second).await.unwrap().unwrap();
+
+    // Another relay held it since: one with terms, then one from before them.
+    let other = store::lease(&mut y, "y", long, None).await.unwrap().unwrap();
+    store::release(&mut y, &other).await.unwrap().unwrap();
+    let third = store::lease(&mut x, "x", long, Some(&released)).await.unwrap().unwrap();
+    let released = store::release(&mut x, &third).await.unwrap().unwrap();
+    old_relay_takes(&mut y, long).await;
+    assert!(store::unmarked(pool).await.unwrap().is_some());
+    old_relay_releases(&mut y).await;
+    let fourth = store::lease(&mut x, "x", long, Some(&released)).await.unwrap().unwrap();
+    assert!(store::unmarked(pool).await.unwrap().is_none());
+    assert_eq!(std::collections::HashSet::from([&first, &second, &other, &third, &fourth]).len(), 5);
+    drop_schemas(&db, &[&a.schema, &copy.schema]).await;
+}
+
+/// Behind a pooler in transaction mode a lock can stay on a server connection that the relay does
+/// not get again. The relay waits for it neither with its old term nor with the row held.
+#[tokio::test]
+async fn a_term_whose_lock_is_left_on_another_session_is_given_up() {
+    let Some((db, _)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let a = Deployment::new(&db, "left_").await;
+    let long = Duration::from_secs(30);
+    let mut x = a.pool.acquire().await.unwrap().detach();
+    let mut y = a.pool.acquire().await.unwrap().detach();
+
+    // The unlock ran on another connection than the lock.
+    let first = store::lease(&mut x, "x", long, None).await.unwrap().unwrap();
+    assert!(store::release(&mut y, &first).await.unwrap().is_none(), "the lock is still held");
+    assert!(store::holds(&a.pool, &first).await.unwrap());
+    // The row is free all the same.
+    let second = store::lease(&mut y, "x", long, None).await.unwrap().unwrap();
+    assert_ne!(second, first);
+
+    // The lock is on another session when the relay takes its term again.
+    let released = store::release(&mut y, &second).await.unwrap().unwrap();
+    hold_term(&mut x, &second).await;
+    let taken = tokio::time::timeout(Duration::from_secs(10), store::lease(&mut y, "x", long, Some(&released))).await;
+    let error = taken.expect("no wait for a lock that nobody releases").unwrap_err();
+    assert_eq!(error.to_string(), "another session holds the lock of this relay's term");
+    let third = store::lease(&mut x, "another", long, None).await.unwrap().expect("the row is not held");
+    assert_ne!(third, second);
+    drop_schemas(&db, &[&a.schema]).await;
+}
+
+/// The same for a relay that runs: it says so and leads again under a new term.
+#[tokio::test]
+async fn a_relay_that_cannot_lock_its_term_leads_under_a_new_one() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let logs = Capture::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let stream = key("relock_");
+    let a = Deployment::new(&db, "relock_db_").await;
+    new_feed(&a.pool, "feed").await;
+    // A broker that never answers makes the relay give the lease up and take it again.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nowhere = async_nats::ConnectOptions::new().retry_on_initial_connect().connect(silent.local_addr().unwrap().to_string());
+    let publisher = relay::Publisher::new(jetstream::new(nowhere.await.unwrap())).with_timeout(Duration::from_millis(100));
+    let options = Arc::new(Options { stream: stream.to_uppercase(), subject_prefix: stream.clone(), ..Options::default() });
+    let relay = tokio::spawn(relay::run(a.pool.clone(), publisher, options, Arc::default()));
+    let first = relay_term(&a.pool).await;
+    set(&a.pool, "feed", 1, None).await;
+    // Takes the lock between the relay's release and its next lease.
+    let mut other = a.pool.acquire().await.unwrap().detach();
+    hold_term(&mut other, &first).await;
+    eventually("the relay to give its term up", || {
+        logs.0.lock().unwrap().iter().any(|l| l.contains("relay standing by") && l.contains("another session holds the lock"))
+    })
+    .await;
+    assert_ne!(relay_term(&a.pool).await, first);
+    relay.abort();
+    assert!(relay.await.unwrap_err().is_cancelled());
+    drop((other, nats));
+    drop_schemas(&db, &[&a.schema]).await;
+}
+
+/// Holds `term` as a relay of this database does, without its lease.
+async fn hold_term(conn: &mut PgConnection, term: &str) {
+    sqlx::query("SELECT pg_advisory_lock($1 # 'corten_relay_lease'::regclass::oid::bigint)")
+        .bind(u64::from_str_radix(term, 16).unwrap() as i64)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+/// Publishes `row` as a relay under `term` does.
+async fn send(js: &jetstream::Context, stream: &str, row: &store::Pending, term: &str) {
+    let ack = js
+        .publish_with_headers(format!("{stream}.{}", row.feed), patch_headers(row, term), row.body.clone().into())
+        .await
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(!ack.duplicate);
+}
+
+/// The lease as relays from before terms take and release it.
+async fn old_relay_takes(conn: &mut PgConnection, lease: Duration) {
+    let got = sqlx::query(
+        "UPDATE corten_relay_lease
+            SET holder = $1, holder_pid = pg_backend_pid(), expires_at = clock_timestamp() + make_interval(secs => $2)
+          WHERE id = 1 AND (
+                holder_pid = pg_backend_pid()
+             OR expires_at < clock_timestamp()
+             OR NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = corten_relay_lease.holder_pid))",
+    )
+    .bind("old")
+    .bind(lease.as_secs_f64())
+    .execute(conn)
+    .await
+    .unwrap();
+    assert_eq!(got.rows_affected(), 1);
+}
+
+async fn old_relay_releases(conn: &mut PgConnection) {
+    sqlx::query("UPDATE corten_relay_lease SET expires_at = '-infinity', holder_pid = NULL WHERE id = 1 AND holder_pid = pg_backend_pid()")
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+async fn drop_schemas(db: &str, schemas: &[&str]) {
+    let admin = PgPool::connect(db).await.unwrap();
+    for schema in schemas {
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE")).execute(&admin).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2192,4 +2388,513 @@ async fn a_feed_route_answers_a_snapshot_and_json_404_for_a_feed_that_does_not_e
     let (status, kind, body) = get("bad..key").await;
     assert_eq!((status, kind.as_str()), (StatusCode::NOT_FOUND, "application/problem+json"));
     assert!(body.contains(r#""status":404"#), "{body}");
+}
+
+/// `Items`, counting how often a feed's rows are read from Postgres.
+struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Source for Counted {
+    type Row = Item;
+
+    async fn rows(&self, conn: &mut PgConnection, key: &str) -> Result<Vec<Item>, Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Items.rows(conn, key).await
+    }
+}
+
+/// One deployment on a stream it shares: a database of its own (a schema) and one instance.
+struct Deployment {
+    schema: String,
+    pool: PgPool,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Deployment {
+    async fn new(db: &str, name: &str) -> Self {
+        let schema = key(name);
+        let pool = schema_pool(db, &schema).await;
+        migrate(&pool).await.unwrap();
+        test_items(&pool).await;
+        Deployment { schema, pool, reads: Arc::default() }
+    }
+
+    /// Every table of the cluster and the app, as a restored backup or a snapshot has them.
+    async fn copy_from(&self, other: &Deployment) {
+        let mut tx = self.pool.begin().await.unwrap();
+        for table in ["corten_feeds", "corten_outbox", "corten_idempotency", "corten_relay_lease", "test_items"] {
+            sqlx::raw_sql(&format!("DELETE FROM {table}; INSERT INTO {table} SELECT * FROM {}.{table}", other.schema))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("SELECT setval(pg_get_serial_sequence('corten_outbox', 'id'), (SELECT max(id) FROM corten_outbox))")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn start(&self, nats: &str, stream: &str) -> Cluster<Counted> {
+        let options = Options {
+            instance: self.schema.clone(),
+            stream: stream.to_uppercase(),
+            subject_prefix: stream.into(),
+            ..Options::default()
+        };
+        let nats = async_nats::connect(nats).await.unwrap();
+        Cluster::start(self.pool.clone(), nats, Counted(self.reads.clone()), options).await.unwrap()
+    }
+}
+
+type Events = std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>;
+
+/// A live stream of `feed` from where it is, past its opening.
+async fn live(feed: &Feed<Item>) -> Events {
+    let since = Since(Some(corten::feed::Cursor::new(feed.generation(), feed.seq())));
+    let body = corten::http::Body::new(feed.live(since).into_body());
+    let mut events: Events = Box::pin(body.into_data_stream().map(|chunk| String::from_utf8(chunk.unwrap().to_vec()).unwrap()));
+    assert_eq!(events.next().await.unwrap(), "retry: 1000\n\n");
+    events
+}
+
+/// The next event within `wait`. The comment that keeps a quiet stream open is none.
+async fn event(events: &mut Events, wait: Duration) -> Option<String> {
+    let next = async {
+        loop {
+            let event = events.next().await?;
+            if event != ":\n\n" {
+                return Some(event);
+            }
+        }
+    };
+    tokio::time::timeout(wait, next).await.ok().flatten()
+}
+
+async fn end(db: &str, nats: &str, stream: &str, deployments: &[&Deployment]) {
+    let js = jetstream::new(async_nats::connect(nats).await.unwrap());
+    js.delete_stream(stream.to_uppercase()).await.unwrap();
+    drop_schemas(db, &deployments.iter().map(|d| &*d.schema).collect::<Vec<_>>()).await;
+}
+
+const FOREIGN: &str = "WARN corten::feed message=another database's patches are on this stream";
+
+/// Two apps with a feed of the same key on one stream. The first one's writes are its own.
+#[tokio::test]
+async fn another_app_s_writes_on_the_same_stream_leave_this_app_s_feed_alone() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let logs = Capture::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let stream = key("shared_");
+    let (a, b) = (Deployment::new(&db, "apart_a_").await, Deployment::new(&db, "apart_b_").await);
+    new_feed(&a.pool, "prices").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    new_feed(&b.pool, "prices").await;
+    let (in_a, in_b) = (a.start(&nats, &stream).await, b.start(&nats, &stream).await);
+    let fa = in_a.feed("prices").await.unwrap().unwrap();
+    let fb = in_b.feed("prices").await.unwrap().unwrap();
+    assert_ne!(fa.generation(), fb.generation(), "two feeds made at different times");
+    let mut visitor = live(&fb).await;
+
+    for n in 1..=5 {
+        set(&a.pool, "prices", n, None).await;
+    }
+    eventually("the first app's own follower", || fa.seq() == 5).await;
+    assert_eq!(event(&mut visitor, Duration::from_secs(1)).await, None);
+    assert_eq!(b.reads.load(Ordering::SeqCst), 1, "no reload for another app's writes");
+    assert_eq!((fb.seq(), fb.read(|rows| rows["a"].n)), (0, 0));
+
+    // Its own write arrives as a patch.
+    set(&b.pool, "prices", 7, None).await;
+    let patch = event(&mut visitor, Duration::from_secs(10)).await.expect("the app's own patch");
+    assert!(patch.starts_with("event: patch\n") && patch.contains("\"n\":7"), "{patch}");
+    eventually("the first app's follower to pass that patch", || {
+        logs.0.lock().unwrap().iter().filter(|l| l.starts_with(FOREIGN)).count() == 2
+    })
+    .await;
+    assert_eq!((fa.seq(), fa.read(|rows| rows["a"].n)), (5, 5));
+    let seen = logs.0.lock().unwrap().clone();
+    let named = |d: &Deployment| {
+        let own = format!("instance={} stream={} subject_prefix={stream} term=", d.schema, stream.to_uppercase());
+        seen.iter().filter(|l| l.starts_with(FOREIGN) && l.contains(&own)).count()
+    };
+    assert_eq!((named(&a), named(&b)), (1, 1), "each app names the stream it shares, once: {seen:?}");
+    end(&db, &nats, &stream, &[&a, &b]).await;
+}
+
+/// A restored copy of a database beside the one it was copied from: same keys, generations,
+/// sequences and lease, so the two databases' next patches differ in their rows alone.
+#[tokio::test]
+async fn a_copied_database_on_the_same_stream_keeps_to_its_own_rows() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    // `running`: the copy is loaded into a database whose app keeps running. `elsewhere`: on another
+    // Postgres server, where nothing has the copied holder's pid.
+    for (running, elsewhere) in [(false, false), (true, false), (true, true)] {
+        let logs = Capture::default();
+        let _capture = tracing::subscriber::set_default(logs.clone());
+        let stream = key("copied_");
+        let (a, b) = (Deployment::new(&db, "copy_a_").await, Deployment::new(&db, "copy_b_").await);
+        new_feed(&a.pool, "orders").await;
+        let in_a = a.start(&nats, &stream).await;
+        let fa = in_a.feed("orders").await.unwrap().unwrap();
+        set(&a.pool, "orders", 1, None).await;
+        eventually("the first write", || fa.seq() == 1).await;
+
+        // Taken while the first app's relay leads: the copy has its live term.
+        let in_b = if running {
+            let in_b = b.start(&nats, &stream).await;
+            relay_term(&b.pool).await;
+            b.copy_from(&a).await;
+            if elsewhere {
+                sqlx::query("UPDATE corten_relay_lease SET holder_pid = 4000000").execute(&b.pool).await.unwrap();
+            }
+            in_b
+        } else {
+            b.copy_from(&a).await;
+            b.start(&nats, &stream).await
+        };
+        let fb = in_b.feed("orders").await.unwrap().unwrap();
+        assert_eq!((fb.generation(), fb.seq()), (fa.generation(), 1));
+        let mut visitor = live(&fb).await;
+        set(&a.pool, "orders", 41, None).await;
+        eventually("the first app's own follower", || fa.seq() == 2).await;
+        // The copied lease still has time left, under the term that patch was sent under.
+        assert_eq!(event(&mut visitor, Duration::from_secs(4)).await, None);
+        assert_eq!((fb.seq(), fb.read(|rows| rows["a"].n)), (1, 1), "a row written in the other database");
+
+        // The copy's own write has the same feed, generation and sequence, and arrives.
+        set(&b.pool, "orders", 7, None).await;
+        let patch = event(&mut visitor, Duration::from_secs(10)).await.expect("the copy's own patch");
+        assert!(patch.starts_with("event: patch\n") && patch.contains("\"n\":7"), "{patch}");
+        set(&a.pool, "orders", 42, None).await;
+        eventually("the first app's next write", || fa.seq() == 3).await;
+        assert_eq!(event(&mut visitor, Duration::from_secs(1)).await, None);
+        assert_eq!((fb.seq(), fb.read(|rows| rows["a"].n)), (2, 7));
+        assert_eq!(fa.read(|rows| rows["a"].n), 42);
+        assert_eq!(b.reads.load(Ordering::SeqCst), 1, "no reload for the other database's writes");
+        assert_eq!(store::pending(&b.pool, 1).await.unwrap().len(), 0);
+        let own = format!("instance={}", b.schema);
+        let warned = logs.0.lock().unwrap().iter().any(|l| l.starts_with(FOREIGN) && l.contains(&own));
+        assert!(warned, "the copy says whose patches it ignores");
+        drop((in_a, in_b));
+        end(&db, &nats, &stream, &[&a, &b]).await;
+    }
+}
+
+/// Relays from before terms and relays with them take turns on one database: a follower takes
+/// what an old one sends while it leads, and loses nothing when the lease moves either way.
+#[tokio::test]
+async fn a_relay_without_terms_and_one_with_them_take_turns() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("rolling_");
+    let a = Deployment::new(&db, "roll_").await;
+    new_feed(&a.pool, "feed").await;
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let mut old = a.pool.acquire().await.unwrap().detach();
+    let long = Duration::from_secs(30);
+    old_relay_takes(&mut old, long).await;
+    let cluster = a.start(&nats, &stream).await;
+    let feed = cluster.feed("feed").await.unwrap().unwrap();
+    let mut visitor = live(&feed).await;
+    let publish = async |row: &store::Pending| old_relay_sends(&js, &stream, &a.pool, row).await;
+    // It renews the lease all along, which tells it from one that came with a copy.
+    let old = Arc::new(tokio::sync::Mutex::new(old));
+    let renewed = old.clone();
+    let renewing = tokio::spawn(async move {
+        loop {
+            old_relay_takes(&mut *renewed.lock().await, long).await;
+            tokio::time::sleep(Options::default().lease / 4).await;
+        }
+    });
+
+    // The old relay leads.
+    for n in 1..=3 {
+        set(&a.pool, "feed", n, None).await;
+        publish(&wait_pending(&a.pool, 1).await[0]).await;
+        let patch = event(&mut visitor, Duration::from_secs(10)).await.unwrap();
+        assert!(patch.starts_with("event: patch\n") && patch.contains(&format!("\"n\":{n}")), "{patch}");
+    }
+    // It stops, and the new one leads.
+    let mut old = old.lock().await;
+    renewing.abort();
+    old_relay_releases(&mut old).await;
+    relay_term(&a.pool).await;
+    set(&a.pool, "feed", 4, None).await;
+    let patch = event(&mut visitor, Duration::from_secs(10)).await.unwrap();
+    assert!(patch.starts_with("event: patch\n") && patch.contains("\"n\":4"), "{patch}");
+    assert_eq!(a.reads.load(Ordering::SeqCst), 1, "no reload in an orderly change");
+
+    // The old one leads again, and what it sent last arrives after it lost the lease.
+    sqlx::query("UPDATE corten_relay_lease SET expires_at = '-infinity'").execute(&a.pool).await.unwrap();
+    old_relay_takes(&mut old, long).await;
+    // The new one notices when it renews.
+    tokio::time::sleep(Options::default().lease / 2).await;
+    set(&a.pool, "feed", 5, None).await;
+    let last = wait_pending(&a.pool, 1).await;
+    sqlx::query("UPDATE corten_outbox SET published_at = now()").execute(&a.pool).await.unwrap();
+    old_relay_releases(&mut old).await;
+    relay_term(&a.pool).await;
+    publish(&last[0]).await;
+    eventually("the late patch", || feed.seq() == 5).await;
+    assert_eq!(feed.read(|rows| rows["a"].n), 5);
+    set(&a.pool, "feed", 6, None).await;
+    eventually("the new relay's patch", || feed.seq() == 6).await;
+
+    // While a relay with terms leads, messages without one are not its database's.
+    tokio::time::sleep(Options::default().lease * 2).await;
+    let reads = a.reads.load(Ordering::SeqCst);
+    let mut other = async_nats::HeaderMap::new();
+    other.insert("Nats-Msg-Id", format!("feed:{}:7", feed.generation()).as_str());
+    other.insert("Feed-Generation", feed.generation());
+    let body = r#"{"seq":7,"changes":[{"op":"upsert","id":"a","value":{"id":"a","n":700}}]}"#;
+    js.publish_with_headers(format!("{stream}.feed"), other, body.into()).await.unwrap().await.unwrap();
+    set(&a.pool, "feed", 7, None).await;
+    eventually("the app's own write", || feed.seq() == 7).await;
+    assert_eq!(feed.read(|rows| rows["a"].n), 7);
+    assert_eq!(a.reads.load(Ordering::SeqCst), reads);
+    end(&db, &nats, &stream, &[&a]).await;
+}
+
+async fn old_relay_sends(js: &jetstream::Context, stream: &str, pool: &PgPool, row: &store::Pending) {
+    let mut headers = async_nats::HeaderMap::new();
+    headers.insert("Nats-Msg-Id", format!("{}:{}:{}", row.feed, row.generation, row.seq).as_str());
+    headers.insert("Feed-Generation", row.generation.as_str());
+    js.publish_with_headers(format!("{stream}.{}", row.feed), headers, row.body.clone().into()).await.unwrap().await.unwrap();
+    sqlx::query("UPDATE corten_outbox SET published_at = now() WHERE id = $1").bind(row.id).execute(pool).await.unwrap();
+}
+
+/// A database copied while a relay from before terms leads has that relay's live lease, which
+/// nothing renews there: the copy takes none of its messages.
+#[tokio::test]
+async fn a_copied_lease_without_terms_takes_no_messages() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("copied_old_");
+    let (a, b) = (Deployment::new(&db, "old_a_").await, Deployment::new(&db, "old_b_").await);
+    new_feed(&a.pool, "orders").await;
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let mut old = a.pool.acquire().await.unwrap().detach();
+    // Long enough to be live when the copy's instance starts, also on a slow machine.
+    let lease = Duration::from_secs(8);
+    old_relay_takes(&mut old, lease).await;
+    b.copy_from(&a).await;
+    let in_b = b.start(&nats, &stream).await;
+    let fb = in_b.feed("orders").await.unwrap().unwrap();
+    let mut visitor = live(&fb).await;
+    assert!(store::unmarked(&b.pool).await.unwrap().is_some(), "the copied lease is still live");
+    for n in 41..=43 {
+        old_relay_takes(&mut old, lease).await;
+        set(&a.pool, "orders", n, None).await;
+        old_relay_sends(&js, &stream, &a.pool, &wait_pending(&a.pool, 1).await[0]).await;
+    }
+    assert_eq!(event(&mut visitor, lease + Duration::from_secs(2)).await, None);
+    assert_eq!((fb.seq(), fb.read(|rows| rows["a"].n), b.reads.load(Ordering::SeqCst)), (0, 0, 1));
+    set(&b.pool, "orders", 7, None).await;
+    let patch = event(&mut visitor, Duration::from_secs(10)).await.expect("the copy's own patch");
+    assert!(patch.starts_with("event: patch\n") && patch.contains("\"n\":7"), "{patch}");
+    end(&db, &nats, &stream, &[&a, &b]).await;
+}
+
+/// The relay lease moves between instances: every follower goes on without reading its rows again.
+#[tokio::test]
+async fn a_new_relay_s_patches_need_no_reload() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("moves_");
+    let a = Deployment::new(&db, "moves_db_").await;
+    new_feed(&a.pool, "feed").await;
+    let cluster = a.start(&nats, &stream).await;
+    let feed = cluster.feed("feed").await.unwrap().unwrap();
+    let mut visitor = live(&feed).await;
+    let mut terms = Vec::new();
+    for n in 1..=4 {
+        terms.push(relay_term(&a.pool).await);
+        set(&a.pool, "feed", n, None).await;
+        let patch = event(&mut visitor, Duration::from_secs(10)).await.unwrap();
+        assert!(patch.starts_with("event: patch\n") && patch.contains(&format!("\"n\":{n}")), "{patch}");
+        // End the relay's connection: it takes the lease again, under a new term.
+        sqlx::query("SELECT pg_terminate_backend(holder_pid) FROM corten_relay_lease").execute(&a.pool).await.unwrap();
+        tokio::time::sleep(Options::default().lease).await;
+    }
+    terms.dedup();
+    assert_eq!(terms.len(), 4, "a term each time: {terms:?}");
+    assert_eq!(a.reads.load(Ordering::SeqCst), 1);
+    end(&db, &nats, &stream, &[&a]).await;
+}
+
+/// What a relay sent last can arrive after it gave the lease up and marked the row done: from the
+/// NATS client's queue after an outage, or through a slow follower. No later relay sends it again.
+#[tokio::test]
+async fn a_patch_that_outlives_its_relay_reaches_its_feed() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let logs = Capture::default();
+    let _capture = tracing::subscriber::set_default(logs.clone());
+    let stream = key("late_");
+    let a = Deployment::new(&db, "late_db_").await;
+    new_feed(&a.pool, "feed").await;
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let (hub, options) = follower(&a, &js, &stream, a.pool.clone()).await;
+    let feed = hub.feed("feed").await.unwrap().unwrap();
+    let mut relay = a.pool.acquire().await.unwrap().detach();
+    let long = Duration::from_secs(30);
+
+    let mut sent = Vec::new();
+    for _ in 0..20 {
+        let term = store::lease(&mut relay, "relay", long, None).await.unwrap().unwrap();
+        store::release(&mut relay, &term).await.unwrap();
+        sent.push(term);
+    }
+    set(&a.pool, "feed", 1, None).await;
+    let row = wait_pending(&a.pool, 1).await.remove(0);
+    store::mark_published(&a.pool, &[row.id]).await.unwrap();
+    send(&js, &stream, &row, &sent[0]).await;
+    eventually("the write of a term long gone", || feed.seq() == 1).await;
+    assert_eq!(feed.read(|rows| rows["a"].n), 1);
+
+    // The last relay takes the lease again under its term, which the follower did not see held.
+    set(&a.pool, "feed", 2, None).await;
+    let row = wait_pending(&a.pool, 1).await.remove(0);
+    store::mark_published(&a.pool, &[row.id]).await.unwrap();
+    send(&js, &stream, &row, &sent[19]).await;
+    eventually("the write of the last term", || feed.seq() == 2).await;
+    let reads = a.reads.load(Ordering::SeqCst);
+    hold_term(&mut relay, &sent[19]).await;
+    tokio::time::sleep(options.lease).await;
+    let mut visitor = live(&feed).await;
+    set(&a.pool, "feed", 3, None).await;
+    send(&js, &stream, &wait_pending(&a.pool, 1).await[0], &sent[19]).await;
+    let patch = event(&mut visitor, Duration::from_secs(10)).await.unwrap();
+    assert!(patch.starts_with("event: patch\n") && patch.contains("\"n\":3"), "{patch}");
+    assert_eq!(a.reads.load(Ordering::SeqCst), reads, "a term held again needs no reload");
+    assert!(!logs.0.lock().unwrap().iter().any(|l| l.starts_with(FOREIGN)), "all of it was this database's");
+    end(&db, &nats, &stream, &[&a]).await;
+}
+
+/// A follower of `d` alone, without a relay, that reads through `pool`.
+async fn follower(d: &Deployment, js: &jetstream::Context, stream: &str, pool: PgPool) -> (Arc<hub::Hub<Counted>>, Arc<Options>) {
+    let options = Arc::new(Options { stream: stream.to_uppercase(), subject_prefix: stream.into(), ..Options::default() });
+    let hub = hub::Hub::new(pool, Counted(d.reads.clone()), options.clone());
+    hub::start(hub.clone(), js.clone()).await.unwrap();
+    (hub, options)
+}
+
+/// Two patches arrive after their relay marked them done and gave the lease up, and Postgres
+/// answers no question about the feeds or the lease for longer than one.
+#[tokio::test]
+async fn patches_are_not_lost_while_postgres_is_slow_to_answer() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("slow_pg_");
+    let a = Deployment::new(&db, "slow_pg_db_").await;
+    new_feed(&a.pool, "one").await;
+    new_feed(&a.pool, "two").await;
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let connect = db.parse::<PgConnectOptions>().unwrap().options([("search_path", &a.schema)]);
+    let small = PgPoolOptions::new().max_connections(1).connect_with(connect).await.unwrap();
+    let (hub, options) = follower(&a, &js, &stream, small.clone()).await;
+    let (one, two) = (hub.feed("one").await.unwrap().unwrap(), hub.feed("two").await.unwrap().unwrap());
+
+    let mut relay = a.pool.acquire().await.unwrap().detach();
+    let term = store::lease(&mut relay, "relay", Duration::from_secs(30), None).await.unwrap().unwrap();
+    let busy = small.acquire().await.unwrap();
+    set(&a.pool, "one", 1, None).await;
+    set(&a.pool, "two", 1, None).await;
+    let rows = wait_pending(&a.pool, 2).await;
+    for row in &rows {
+        send(&js, &stream, row, &term).await;
+    }
+    store::mark_published(&a.pool, &rows.iter().map(|row| row.id).collect::<Vec<_>>()).await.unwrap();
+    store::release(&mut relay, &term).await.unwrap();
+    let mut lock = a.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE corten_feeds, corten_relay_lease IN ACCESS EXCLUSIVE MODE").execute(&mut *lock).await.unwrap();
+    drop(busy);
+    tokio::time::sleep(options.lease + Duration::from_millis(500)).await;
+    lock.rollback().await.unwrap();
+    eventually("both writes", || (one.seq(), two.seq()) == (1, 1)).await;
+    end(&db, &nats, &stream, &[&a]).await;
+}
+
+/// A database that lost its last commits, as after a failover to a replica that lagged, gives their
+/// sequences to other writes. JetStream does not take those for the lost ones.
+#[tokio::test]
+async fn a_write_in_a_lost_one_s_place_is_no_duplicate_of_it() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("failover_");
+    let a = Deployment::new(&db, "failover_db_").await;
+    new_feed(&a.pool, "feed").await;
+    let cluster = a.start(&nats, &stream).await;
+    let before = cluster.feed("feed").await.unwrap().unwrap();
+    set(&a.pool, "feed", 1, None).await;
+    eventually("the write", || before.seq() == 1).await;
+    wait_pending(&a.pool, 0).await;
+    sqlx::raw_sql(
+        "BEGIN; DELETE FROM corten_outbox; UPDATE corten_feeds SET seq = 0; UPDATE test_items SET n = 0; COMMIT;
+         SELECT pg_terminate_backend(holder_pid) FROM corten_relay_lease",
+    )
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    // An instance started after it.
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let (hub, _) = follower(&a, &js, &stream, a.pool.clone()).await;
+    let after = hub.feed("feed").await.unwrap().unwrap();
+    assert_eq!(after.seq(), 0);
+    set(&a.pool, "feed", 9, None).await;
+    eventually("the write in its place", || after.seq() == 1).await;
+    assert_eq!(after.read(|rows| rows["a"].n), 9);
+    end(&db, &nats, &stream, &[&a]).await;
+}
+
+/// Messages without a term, from another deployment on 0.7.0 with a loaded feed's key, cost this
+/// one a few questions a second and hold up none of its own patches.
+#[tokio::test]
+async fn unmarked_messages_of_another_database_cost_a_bounded_number_of_queries() {
+    let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
+    let stream = key("flood_");
+    let a = Deployment::new(&db, "flood_db_").await;
+    new_feed(&a.pool, "feed").await;
+    let connect =
+        db.parse::<PgConnectOptions>().unwrap().options([("search_path", &*a.schema), ("application_name", &*a.schema)]);
+    let counted = PgPoolOptions::new().max_connections(1).connect_with(connect).await.unwrap();
+    let js = jetstream::new(async_nats::connect(&nats).await.unwrap());
+    let (hub, options) = follower(&a, &js, &stream, counted.clone()).await;
+    let feed = hub.feed("feed").await.unwrap().unwrap();
+    let mut relay = a.pool.acquire().await.unwrap().detach();
+    let term = store::lease(&mut relay, "relay", Duration::from_secs(60), None).await.unwrap().unwrap();
+    let scans = async || -> i64 {
+        // Counts reach the statistics view when their session is told to report them.
+        sqlx::query("SELECT pg_stat_force_next_flush()").execute(&counted).await.unwrap();
+        sqlx::query_scalar(
+            "SELECT sum(seq_scan + coalesce(idx_scan, 0))::bigint FROM pg_stat_user_tables
+              WHERE schemaname = $1 AND relname IN ('corten_relay_lease', 'corten_feeds')",
+        )
+        .bind(&a.schema)
+        .fetch_one(&counted)
+        .await
+        .unwrap()
+    };
+    // What the sessions that set the feed up have counted belongs in the first number.
+    sqlx::query("SELECT pg_stat_force_next_flush()").execute(&mut relay).await.unwrap();
+    let mut setup = Vec::new();
+    for _ in 0..a.pool.size() {
+        setup.push(a.pool.acquire().await.unwrap());
+    }
+    for conn in &mut setup {
+        sqlx::query("SELECT pg_stat_force_next_flush()").execute(&mut **conn).await.unwrap();
+    }
+    drop(setup);
+    let (before, started) = (scans().await, Instant::now());
+    for n in 1..=2000 {
+        let mut headers = async_nats::HeaderMap::new();
+        headers.insert("Nats-Msg-Id", format!("feed:{}:{n}", feed.generation()).as_str());
+        headers.insert("Feed-Generation", feed.generation());
+        let body = format!(r#"{{"seq":{n},"changes":[{{"op":"upsert","id":"a","value":{{"id":"a","n":700}}}}]}}"#);
+        js.publish_with_headers(format!("{stream}.feed"), headers, body.into()).await.unwrap().await.unwrap();
+    }
+    set(&a.pool, "feed", 7, None).await;
+    send(&js, &stream, &wait_pending(&a.pool, 1).await[0], &term).await;
+    eventually("the app's own write", || feed.seq() == 1).await;
+    assert_eq!(feed.read(|rows| rows["a"].n), 7);
+    let asked = scans().await - before;
+    // The write is two scans of corten_feeds at most; each interval has a question on either table.
+    let intervals = (started.elapsed().as_secs_f64() / (options.lease / 4).as_secs_f64()) as i64 + 1;
+    assert!(asked <= 2 * intervals + 4, "{asked} scans in {intervals} intervals");
+    assert_eq!(a.reads.load(Ordering::SeqCst), 1);
+    end(&db, &nats, &stream, &[&a]).await;
 }

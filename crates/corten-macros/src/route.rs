@@ -246,7 +246,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 #[allow(unused_imports)]
                 use ::corten::route::__private::{QueryOption as _, QueryValue as _, SegmentText as _, SegmentValue as _};
                 __A1
-            }",
+            }
+            #[inline]
+            fn __write_href_html(&self, out: &mut ::std::string::String) { ::corten::route::Route::write_href(self, out, true) }",
             &[string(&matched).into(), body, prefetch, written],
         ),
     );

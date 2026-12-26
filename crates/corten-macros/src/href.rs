@@ -19,6 +19,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     }
     let Some(body) = &item.body else { return err(item.name.span(), "Href: expected the enum's variants") };
     let mut arms = TokenStream::new();
+    let mut escaped = TokenStream::new();
     let mut texts = TokenStream::new();
     let mut prefetches = TokenStream::new();
     // Each variant's link is on the site: then the enum is (`OnSite`). Bound under a `for<'_>` so a
@@ -56,6 +57,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             "Self::__A0(__corten_to) => ::corten::route::Href::write_link(__corten_to, __OUT, __corten_html),",
             &[TokenTree::Ident(ident.clone()).into()],
         ));
+        escaped.extend(q(
+            "Self::__A0(__corten_to) => ::corten::route::Href::__write_link_html(__corten_to, __OUT),",
+            &[TokenTree::Ident(ident.clone()).into()],
+        ));
         texts.extend(q(
             "Self::__A0(__corten_to) => ::corten::route::Href::as_text(__corten_to),",
             &[TokenTree::Ident(ident.clone()).into()],
@@ -71,13 +76,16 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             "fn write_link(&self, __OUT: &mut ::std::string::String, __corten_html: bool) {
                 match self { __A0 }
             }
+            fn __write_link_html(&self, __OUT: &mut ::std::string::String) {
+                match self { __A3 }
+            }
             fn as_text(&self) -> ::core::option::Option<&str> {
                 match self { __A1 }
             }
             fn prefetch(&self) -> bool {
                 match self { __A2 }
             }",
-            &[arms, texts, prefetches],
+            &[arms, texts, prefetches, escaped],
         ),
     );
     out.extend(item.impl_block_where("::corten::route::on_site::Sealed", on_site.clone(), TokenStream::new()));
@@ -88,7 +96,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             "fn write_attr(&self, name: &str, out: &mut ::std::string::String) {
                 out.push_str(name);
                 out.push_str(\"=\\\"\");
-                ::corten::route::Href::write_link(self, out, true);
+                ::corten::route::Href::__write_link_html(self, out);
                 out.push('\"');
                 ::corten::route::no_prefetch(name, ::corten::route::Href::prefetch(self), out);
             }",

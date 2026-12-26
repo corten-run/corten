@@ -536,6 +536,54 @@ async fn the_error_page_keeps_the_headers_of_the_failure_it_replaces() {
     }
 }
 
+/// Every cookie of a failure goes out with the error page, beside those the page sets: the removal
+/// of the notice it was sent, and one of its own, which comes last, so a browser keeps the page's
+/// where both set the same cookie. Any other header the page sets takes the failure's place.
+#[tokio::test]
+async fn the_error_page_keeps_the_cookies_of_the_failure_beside_its_own() {
+    use crate::security::cookie::SetCookie;
+    async fn page(_: Failure, req: Req) -> HtmlResult {
+        let page = req.test_page_for("Error", html! { <p>"gone"</p> })?;
+        let mut page = page.with_cookie(SetCookie::new("seen", "page"));
+        page.headers_mut().insert("server-timing", HeaderValue::from_static("page;dur=1"));
+        Ok(page)
+    }
+    struct Ends;
+    impl crate::Middleware for Ends {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+            let mut res = next.run(req).await;
+            for cookie in [SetCookie::remove("session"), SetCookie::new("seen", "failure")] {
+                res.headers_mut().append(header::SET_COOKIE, cookie.header());
+            }
+            for timing in ["app;dur=1", "db;dur=2"] {
+                res.headers_mut().append("server-timing", HeaderValue::from_static(timing));
+            }
+            res
+        }
+    }
+    let router = App::new(Routes::from(Table::new())).error_page(page, ()).middleware(Ends).router();
+    let notice = &*format!("__Host-corten-notice=p={}&m=Item+deleted.", crate::page::path_key("/nope"));
+    for (mode, sent) in [(None, None), (None, Some(notice)), (Some("nav"), Some(notice)), (Some("page"), Some(notice))] {
+        let mut req = Request::get("/nope").header("accept", "text/html");
+        if let Some(mode) = mode {
+            req = req.header("corten", mode);
+        }
+        if let Some(cookie) = sent {
+            req = req.header("cookie", cookie);
+        }
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let set: Vec<_> = res.headers().get_all(header::SET_COOKIE).iter().map(|c| c.to_str().unwrap()).collect();
+        let named: Vec<_> = set.iter().map(|cookie| cookie.split(';').next().unwrap()).collect();
+        let mut expected = vec!["session=", "seen=failure"];
+        expected.extend(sent.map(|_| "__Host-corten-notice="));
+        expected.push("seen=page");
+        assert_eq!(named, expected, "{mode:?} {sent:?}");
+        let timing: Vec<_> = res.headers().get_all("server-timing").iter().collect();
+        assert_eq!(timing, ["page;dur=1"], "{mode:?} {sent:?}");
+    }
+}
+
 /// The error page is drawn in the language the request asked for, as the page it replaces would
 /// have been: its `Req` reads the `Accept-Language` the request came with, in every mode.
 #[tokio::test]
@@ -1772,6 +1820,15 @@ async fn a_redirect_notice_is_read_once_by_the_page_it_was_for() {
         assert_eq!(header.as_deref(), Some("m=Batch+3517+deleted%3B+2+left.&d"), "{mode:?}");
         let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
         assert!(body.contains("<p>Batch 3517 deleted; 2 left.</p>"), "{body}");
+    }
+    // As the runtime gives it back for a page it loads in full: the page by its path.
+    for (path, drawn) in [("%2Fdone", true), ("%2Fdon%65", true), ("%2Fother", false), ("done", false)] {
+        let cookie = format!("__Host-corten-notice=p={path}&m=Deleted.");
+        let req = Request::get("/done").header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(set(&res), if drawn { vec![gone] } else { vec![] }, "{path}");
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert_eq!(body.contains("<p>Deleted.</p>"), drawn, "{path} {body}");
     }
     let res = fetch("/other", Some("nav")).await.unwrap();
     assert!(set(&res).is_empty() && res.headers().get("corten-notice").is_none(), "another page leaves it");

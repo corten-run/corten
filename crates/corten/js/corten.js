@@ -23,7 +23,8 @@
 //    navigation (a stylesheet loads before the swap and stays), `aria-current` on
 //    shell links with `data-nav`, and the service worker when the shell names one (corten::pwa).
 // 7. A page response whose shell key differs from this page's (the user signed in or out, or a
-//    deploy changed the runtime or assets) is loaded in full instead of swapped.
+//    deploy changed the runtime or assets) is loaded in full instead of swapped. Back and forward ask
+//    the server for a page drawn before a write that changed a cookie, or may have.
 // 8. A page that asks to be read again (`ReadAgain`) is fetched again after its delay and
 //    swapped in place, however it was reached (a write's page whole, with its layout, as the
 //    write read it); a patch or a page that asks for a part
@@ -1227,13 +1228,15 @@ export function patch(html, signal) {
  * @param {Set<string>} [within] for a submit's answer, the dialogs and details the control that
  *   sent it was in when it was pressed ({@link asking}), which decides whose open state an element
  *   it replaces takes ({@link opened})
+ * @param {Unstored} [gone] for an answer nothing may keep
  */
-async function apply(html, signal, sent, took, own, asked, within) {
+async function apply(html, signal, sent, took, own, asked, within, gone) {
   const content = parse(html, own);
   // A stylesheet that fails to load leaves the patch unstyled rather than lose a write's answer;
   // the next patch that links it tries again.
   await Promise.all([modulesOf(content), stylesOf(content)]);
   if (signal?.aborted) return;
+  if (gone && gone()) return opening() ? undefined : reload();
   /** The elements this patch puts on the page. @type {Element[]} */
   const put = [];
   let again;
@@ -1245,6 +1248,7 @@ async function apply(html, signal, sent, took, own, asked, within) {
       // Read from the attribute, as `target.id` is a control named id when the target is a form.
       const id = idOf(el) ?? "";
       const target = id && document.getElementById(id);
+      if (gone && target) unstored |= closestOf(target, "main, [data-corten-page]") ? 1 : 2;
       if (hasAttr(el, "data-corten-read-again")) again = el;
       else if (el instanceof HTMLTemplateElement && hasAttr(el, "data-remove")) {
         if (target) {
@@ -1330,6 +1334,7 @@ function readPatchAgain(tag, put) {
       // Read when it is sent: a script may have changed it since (corten-ui's rows::sort keeps a
       // part's order in it).
       const from = /** @type {string} */ (tag.getAttribute("data-from"));
+      const at = left;
       // Offline or unreachable: the part stays as it is.
       const res = await fetch(from, { headers: { corten: "action" } }).catch(() => {});
       if (!res?.headers.has("corten-patch") || !fromHere(res.url)) {
@@ -1341,7 +1346,7 @@ function readPatchAgain(tag, put) {
       if (!here()) return;
       // Changed while the read was on its way: its answer is drawn for what was, so read again.
       if (tag.isConnected && tag.getAttribute("data-from") !== from) continue;
-      await apply(html, undefined, null, undefined, undefined, tag);
+      await apply(html, undefined, null, undefined, undefined, tag, undefined, unstoredBy(res, at));
       return;
     }
   });
@@ -1709,22 +1714,27 @@ function focusNear(el, root, fresh) {
  * @param {boolean} [stay] keep the user's place: the scroll position (Chromium can reset it when
  *   <main> empties), what scrolls inside the page and the `<details>` open on screen
  * @param {Notice} [notice] the answer's, kept if the page has to load in full instead
- * @param {{ apply: () => void } | null} [layout] what changes around `<main>`, drawn in the same
+ * @param {{ fresh: Element[], apply: () => void } | null} [layout] what changes around `<main>`, drawn in the same
  *   frame as the page ({@link swapDocument})
  * @param {DocumentFragment} [content] `html` parsed already (a whole page's head tags and page)
  * @param {boolean} [wholePoll] a whole read again may be superseded by a visible write failure
  * @param {string} [drew] the address (`pageKey`) a navigation drew the page for; none for a
  *   submit's page, which stays the page on screen
  * @param {boolean} [settle] await current-link reconciliation for a traversal
+ * @param {Unstored} [gone] for an answer nothing may keep
  * @returns {Promise<boolean>} false when it loaded the page in full instead
  */
-async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew, settle = false) {
+async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew, settle = false, gone) {
   preload(content);
   const [, styled] = await Promise.all([modulesOf(content), stylesOf(content)]);
   signal?.throwIfAborted();
   if (deferWholeRead(wholePoll)) return false;
   if (!styled) {
     reload(notice);
+    return false;
+  }
+  if (gone && gone()) {
+    if (!opening()) reload();
     return false;
   }
   const main = document.querySelector("main");
@@ -1758,6 +1768,8 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     }
   }
   const draw = () => {
+    // The layout's elements that are the page's count with it: the next page brings its own.
+    unstored = (unstored & 2) | (gone ? (layout?.fresh.some((el) => !hasAttr(el, "data-corten-page")) ? 3 : 1) : 0);
     const title = content.querySelector("title");
     if (title) {
       document.title = textOf(title) ?? "";
@@ -1793,6 +1805,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     // A page that sets no value skips the walk: a search of the text costs less than one of the DOM.
     if (html.includes("data-vars")) for (const el of [main, ...parts.map(([, part]) => part)]) setVars(el);
     layout?.apply();
+    if (drew !== undefined && !unstored) drawnAfter(drew);
     scrolledIn.clear();
     sideways.clear();
     const kept = view?.() ?? [];
@@ -2000,6 +2013,13 @@ if (FULL && ALONE) {
   for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 }
 
+/** Where a whole page whose layout has reads names who they found: blank when it names no one. */
+const CALLERS = 'meta[name="corten-callers"]';
+/** Who `doc`'s layout was drawn for, as its server named them, if it did. @param {Document} doc */
+const callersOf = (doc) => doc.head.querySelector(CALLERS)?.getAttribute("content")?.trim();
+/** Who this document's layout was drawn for, as the last page that named someone did. */
+let callers = FULL ? callersOf(document) : undefined;
+
 /**
  * What a write's page can change only by loading in full, one entry each: the element path from
  * `<main>` up and each of those elements' attributes (`lang`, a theme on `<html>`), and the layout's
@@ -2017,7 +2037,7 @@ function frameOf(doc) {
   for (const el of Array.from(doc.head.children)) {
     // The page's values (`style={..}`) are its own, set on what is swapped in (`setVars`).
     if (localNameOf(el) === "style" && textOf(el)?.startsWith("[data-vars=")) continue;
-    if (!matchesOf(el, 'title, script, [data-corten-head], link[data-corten-style], link[rel="modulepreload"]')) parts.push(markupOf(el));
+    if (!matchesOf(el, `title, script, [data-corten-head], link[data-corten-style], link[rel="modulepreload"], ${CALLERS}`)) parts.push(markupOf(el));
   }
   return parts;
 }
@@ -2037,17 +2057,25 @@ let frame = { parts: new Set(FULL ? frameOf(document) : []), sent: null };
  * level up to `<body>`, the elements before and after the one `<main>` is in, compared with what
  * the server sent for each. Each that changed is replaced, keeping what the user typed or opened,
  * as a patch does. Null when only a full load draws the page as the server would: another element
- * around `<main>`, more or fewer elements beside one, or another frame ({@link frameOf}). One that
- * shows the notice the page drew is replaced even when its markup is the same, since the last one
- * a script hid (a toast) is drawn again by the same text.
+ * around `<main>`, more or fewer elements beside one, another frame ({@link frameOf}), or a layout
+ * that may stream for the last visitor ({@link streams}): the page names someone else, or a write it
+ * `covers` changed a cookie. With `stays` (a write's own page, a page reading itself again) the
+ * layout is drawn all the same, and the next navigation loads in full.
+ * An element that shows the notice the page drew is replaced even when its markup is the same, since
+ * the last one a script hid (a toast) is drawn again by the same text.
  * Drawing it draws what the writes `covers` names changed ({@link drew}).
- * @param {Document} doc @param {Notice} notice @param {Covers} covers
+ * @param {Document} doc @param {Notice} notice @param {Covers} covers @param {boolean} stays
  * @returns {{ fresh: Element[], apply: () => void } | null}
  */
-function layoutChanges(doc, notice, covers) {
+function layoutChanges(doc, notice, covers, stays) {
   const said = notice?.has("d") ? notice.get("m") || null : null;
   const parts = frameOf(doc);
   const sent = parts.join("\n");
+  const named = callersOf(doc);
+  const unsure = [...undrawn].filter((n) => cookied.has(n) && n <= covers.through);
+  const others = !!named && !!callers && named !== callers && streams();
+  if (others && !unsure.length) changedCookie();
+  if ((others || unsure.length) && !stays) return null;
   if (frame.sent === null ? !parts.every((part) => frame.parts.has(part)) : sent !== frame.sent) return null;
   /** @type {[Element, Element, string | Patched | undefined][]} */
   const changed = [];
@@ -2078,7 +2106,10 @@ function layoutChanges(doc, notice, covers) {
       // An entry the load had and this page lacks stays: the runtime cannot tell the server's (a
       // theme it stopped writing) from a script's or an extension's (a theme set before first paint).
       frame = { parts: frame.parts, sent };
+      // Whoever was named last: a page that names no one may have kept what was drawn for them.
+      callers = named || callers;
       drew(covers);
+      for (const n of unsure) undrawn.add(n);
       for (const [old, el, was] of changed) {
         // One a patch replaced, or changed inside, while the page was on its way is newer than the
         // page: it stays.
@@ -2191,14 +2222,15 @@ function drawLayout(old, fresh, before, said, inside = false) {
  * @param {Covers} covers the writes whose change to the layout the page draws
  * @param {string} [drew] the address a navigation drew the page for ({@link swapPage})
  * @param {boolean} [settle] await current-link reconciliation for a traversal
+ * @param {Unstored} [gone] for an answer nothing may keep
  * @returns {Promise<boolean>}
  */
-async function swapDocument(html, signal, notice, again, stay, own, covers, drew, settle = false) {
+async function swapDocument(html, signal, notice, again, stay, own, covers, drew, settle = false, gone) {
   const doc = new DOMParser().parseFromString(trustedHTML(html), "text/html");
   // Parsed with scripting off, as `parse` does, so a `<noscript>`'s content would be live.
   for (const noscript of Array.from(doc.querySelectorAll("noscript"))) noscript.replaceChildren();
   const main = doc.querySelector("main");
-  const layout = main && layoutChanges(doc, again ? null : notice, covers);
+  const layout = main && layoutChanges(doc, again ? null : notice, covers, again || own);
   if (!main || (!layout && !own)) {
     reload(notice);
     return false;
@@ -2231,6 +2263,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
       return false;
     }
     // Its section stylesheets are the page's, which are on the page already.
+    if (gone) unstored |= 2;
     layout.apply();
     readAgainLater();
     return true;
@@ -2238,7 +2271,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   // The nodes parsed above, not the text parsed again.
   const content = document.createDocumentFragment();
   content.append(...head, ...parts, ...Array.from(childNodesOf(main)));
-  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew, settle);
+  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew, settle, gone);
   // The layout not drawn, the write's own page among the writes it has not drawn: the next
   // navigation reads the page whole, as after a write that redirected.
   if (swappedIn && layout) swappedWhole = text;
@@ -2639,6 +2672,11 @@ function discard(entry) {
   entry?.stop.abort();
 }
 
+function discardAll() {
+  for (const entry of prefetched.values()) discard(entry);
+  prefetched.clear();
+}
+
 /** @param {URL} url */
 function pageKey(url) {
   const key = new URL(url);
@@ -2759,6 +2797,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   // prefetched answer) may never end. Then what waits runs, after the navigation's own end (its
   // focus reset, its scroll), in a task.
   const read = { whole: !!whole };
+  const leftAt = left;
   if (!again) reading.add(read);
   const done = () => {
     if (reading.delete(read) && !reading.size) for (const run of afterReads.splice(0)) setTimeout(run);
@@ -2815,7 +2854,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       const target = new URL(res.url);
       target.hash ||= new URL(url).hash;
       if (precommit && pageKey(target) !== pageKey(new URL(location.href))) {
-        fullNavigation(target.href, precommit.history, notice, source);
+        fullNavigation(target.href, precommit.history, notice, source, res.headers);
         return;
       }
       // The address must be this page's before reload when the target is only a fragment away.
@@ -2854,8 +2893,8 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
     // one the page drew already.
     const stay = again || place !== undefined;
     const swappedIn = whole
-      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle)
-      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle);
+      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle, unstoredBy(res, leftAt))
+      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle, unstoredBy(res, leftAt));
     if (swappedIn && !again) announce(notice);
     return swappedIn;
   } finally {
@@ -2936,14 +2975,20 @@ function readAgainLater() {
 
 /**
  * Calls `read` after `seconds` while `wanted()`, once the tab is visible and no form's answer or
- * navigation is on its way (it will change the page: read after it).
+ * navigation is on its way (it will change the page: read after it), nor a full load: WebKit drops
+ * that for a page's read of itself, which navigates. One that opens a page anew is on its way until
+ * the browser says it was given up ({@link leaveTo}) or another navigation takes its place; one that
+ * ends without that (a `204`, a download, a stop after a script changed the address) has ended after
+ * 5 minutes, as long as a browser waits for an answer. A plain reload, one an app's `beforeunload`
+ * may prompt about, and any without the Navigation API, may be given up with no word of it, so a page
+ * still here after 30 s reads again.
  * @param {number} seconds @param {() => boolean} wanted @param {() => unknown} read
  */
 function readLater(seconds, wanted, read) {
   const wait = () => {
     if (!wanted()) return;
     if (document.hidden) document.addEventListener("visibilitychange", wait, { once: true });
-    else if (submits.size || navigation?.transition) setTimeout(wait, seconds * 1000);
+    else if (submits.size || navigation?.transition || performance.now() < leaving.until) setTimeout(wait, seconds * 1000);
     else read();
   };
   setTimeout(wait, seconds * 1000);
@@ -2951,7 +2996,7 @@ function readLater(seconds, wanted, read) {
 
 /**
  * What the runtime's own navigations carry in `info` ({@link go}), under keys only this module has.
- * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [LEAVE_TO_BROWSER]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
+ * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [LEAVE_TO_BROWSER]?: () => void, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
  * @typedef {Omit<NavigateEvent, "info"> & { readonly info: Info | undefined }} RuntimeNavigateEvent
  */
 // The Navigation API, where the browser has it (and the build handles navigations).
@@ -2973,7 +3018,7 @@ const SOURCE = Symbol("corten.source");
  * again too ({@link swapDocument}).
  */
 const WRITTEN = Symbol("corten.written");
-/** A real navigation the runtime leaves to the browser, rather than intercepting. */
+/** Key of a navigation the runtime leaves to the browser, rather than intercepting: what to do if it does not happen ({@link leaveTo}). */
 const LEAVE_TO_BROWSER = Symbol("corten.leaveToBrowser");
 /**
  * The writes that may change what the layout draws, numbered in the order their outcome came: one
@@ -2991,6 +3036,95 @@ let writesIn = 0;
  * @type {Set<number>}
  */
 const undrawn = new Set();
+/**
+ * Whether something beside `<main>` may hold a stream of the visitor's: a `<corten-live>`, or an
+ * `on:connect` of the app's own, whatever it does. corten-ui's open none, which each of its modules
+ * says by an export only its build gives it (crates/corten-macros/src/script.rs).
+ */
+function streams() {
+  const own = [...connected].filter((el) => bindings(el).some((b) => b.type === "connect" && !modules.get(b.module)?.$opensNoStream));
+  return [...own, ...document.querySelectorAll("corten-live")].some((el) => !closestOf(el, "main"));
+}
+/**
+ * The writes after which that stream may be the last visitor's ({@link changedCookie}). A number
+ * stays here, as in {@link failedInView}.
+ * @type {Set<number>}
+ */
+const cookied = new Set();
+/** The number the last write that may have changed who is asking has or would get next ({@link changedCookie}). */
+let asker = 0;
+/**
+ * The storage key of the mark the last of those writes left, in any tab, so that Back and forward
+ * ask the server for a page drawn before it. Local storage holds the mark: its time, with a random
+ * part, never one that was there before. The tab's session storage holds the mark, then the addresses
+ * ({@link pageKey}) of the pages drawn under it, layout included. A document the browser kept knows
+ * the mark it was drawn under ({@link drawnUnder}); one it makes again from the HTTP cache knows only
+ * its address, which is what that cache keeps an answer by. The mark is read from local storage since
+ * a document Firefox kept goes on reading the session storage as it was when it was left. Nothing is
+ * stored before the first such write.
+ */
+const ASKER = "corten-asker";
+/** The last mark seen here. @type {string | null} */
+let seen = null;
+/** Leaves a new mark, in both: where one is full, the other says there is one. */
+function leaveMark() {
+  seen = (Date.now() + Math.random()).toFixed(4);
+  try {
+    sessionStorage.setItem(ASKER, JSON.stringify([seen]));
+  } finally {
+    localStorage.setItem(ASKER, seen);
+  }
+}
+/**
+ * The mark now and the pages drawn under it. Where a script of the app's cleared the mark a new one
+ * takes its place: another tab may have left one since. Throws where storage is refused.
+ * @returns {[mark: string | null, ...pages: string[]]}
+ */
+function askers() {
+  const [was, ...pages] = JSON.parse(sessionStorage.getItem(ASKER) ?? "[null]");
+  const now = localStorage.getItem(ASKER);
+  if (now === null && (seen ?? was) !== null) return leaveMark(), [seen];
+  seen = now;
+  return was === now ? [now, ...pages] : [now];
+}
+/** The mark now; where storage is refused `NaN`, which is no other mark, so Back asks. */
+function markNow() {
+  try {
+    return askers()[0];
+  } catch {
+    return NaN;
+  }
+}
+/** The mark the layout on screen was drawn under. */
+let drawnUnder = EMBED ? null : markNow();
+/** The mark when the page on its way was asked for. */
+let askedUnder = drawnUnder;
+/**
+ * Notes that the page at `page` was drawn under the mark, if the layout around it was. The
+ * addresses are as many as a tab's history holds.
+ * @param {string} page
+ */
+function drawnAfter(page) {
+  try {
+    const [mark, ...pages] = askers();
+    if (mark !== null && mark === drawnUnder && !pages.includes(page)) sessionStorage.setItem(ASKER, JSON.stringify([mark, ...pages.slice(-99), page]));
+  } catch {}
+}
+/**
+ * Who is asking may have changed: a form's answer changed a cookie, or may have (one a navigation
+ * cut off, one `fetch` refused, one that came by a redirect it followed), or a page drawn under the
+ * user names someone else. While the layout {@link streams}, that is one more undrawn write, so the
+ * next page is read whole and loads in full.
+ */
+function changedCookie() {
+  asker = writesIn + 1;
+  try {
+    leaveMark();
+  } catch {}
+  if (!streams()) return;
+  undrawn.add(++writesIn);
+  cookied.add(writesIn);
+}
 /**
  * Which writes failed where the page says so: while one is undrawn, a same-page read does not
  * replace the whole layout. A number stays here (a few bytes a failed write), since a page drawn
@@ -3032,6 +3166,7 @@ function failedWrite(n = ++writesIn) {
  * @param {Covers} covers
  */
 function drew({ through, write }) {
+  if (asker <= through) drawnUnder = askedUnder;
   for (const n of undrawn) if (n <= through || n === write) undrawn.delete(n);
   for (let n = through + 1; n <= writesIn; n++) if (n !== write) undrawn.add(n);
 }
@@ -3189,12 +3324,20 @@ const places = new WeakMap();
 
 // Only this module has these symbol keys; another script's info has none of them.
 if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
+  navigates += 1;
+  // Before this document is left, where a script cleared the mark: Chromium shows a document it kept
+  // before this one hears that it is left (`pagehide`).
+  const mark = markNow();
+  if (event.info?.[LEAVE_TO_BROWSER]) event.signal.addEventListener("abort", event.info[LEAVE_TO_BROWSER]);
+  // Another navigation takes the place of a full load on its way; an address a script changed, or a
+  // link to a place on the page, does not, though the browser aborts the load's signal for it.
+  else if (!event.destination.sameDocument || event.navigationType === "traverse") leaving = { until: event.navigationType === "reload" ? performance.now() + 30_000 : 0 };
   // A script's history.pushState or replaceState (a tab that puts itself in the address) is the
   // page's own: nothing to fetch. Back and forward between pages this runtime swapped are
   // same-document traversals too, and do need the page.
   const skip =
     !event.canIntercept ||
-    event.info?.[LEAVE_TO_BROWSER] ||
+    !!event.info?.[LEAVE_TO_BROWSER] ||
     (!loaded && !(event.navigationType === "traverse" && event.destination.sameDocument && !event.hashChange)) ||
     // A navigation the server sent, or the page reading itself again, is fetched even when only
     // the `#id` differs from the address, or nothing does.
@@ -3234,20 +3377,23 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // record already (a patch not in yet is undrawn), numbered before the page is asked for.
   // The writes answered before the page is asked for, which its layout draws.
   const through = redirected ? (askedAfter.get(redirected) ?? 0) : writesIn;
+  if (!redirected) askedUnder = mark;
   let cut = false;
   if (!again && submits.size) {
     for (const pending of submits.values()) {
       if (!pending.write || pending.answered) continue;
       cut = true;
-      if (pending.went) undrawn.add(++writesIn);
+      if (pending.went) undrawn.add(++writesIn), changedCookie();
     }
     // Replies would patch the wrong page. Record every cut-off before aborting any of them.
     for (const pending of submits.values()) pending.controller.abort();
   }
   // A whole draw can replace the layout's failure UI. Leave it to another page, even if another
-  // write is undrawn or the last whole page asked to be read again while its write lands.
+  // write is undrawn or the last whole page asked to be read again while its write lands. A write
+  // that may have changed who is asking is for the next page too: the page reading itself again
+  // would load in full for a theme, under the user.
   const wrote = !!event.info?.[WRITTEN] ||
-    ((undrawn.size > 0 || cut || (!!again && swappedWhole !== "")) &&
+    (([...undrawn].some((n) => !again || !cookied.has(n)) || cut || (!!again && swappedWhole !== "")) &&
       !((again || pageKey(url) === pageKey(new URL(location.href))) && failedUndrawn()));
   // The same page read again, or a form or link marked `data-keep-place` (filters applied as they
   // change): the page changes under the user, who stays where they were reading, on the control
@@ -3265,9 +3411,9 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     // navigation ends, so its `finished` sees the page as it stays. The browser's own `scroll()`
     // does it for an entry left before this document loaded, and for one the page's code keeps the
     // scroll of (`history.scrollRestoration`). A page loaded in full instead is the browser's own
-    // load to restore, and that document's to focus the link of. No link takes focus once anything
-    // took it since back or forward began (the user in the page still shown, the page's own code),
-    // even an element the swap removed.
+    // load to restore, unless it opens anew ({@link reload}), and that document's to focus the link
+    // of. No link takes focus once anything took it since back or forward began (the user in the page
+    // still shown, the page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
       let moved = false;
       const move = () => (moved = true);
@@ -3375,10 +3521,39 @@ function go(url, options) {
 /**
  * Leaves an answer that cannot be drawn to the browser, keeping it in a document of its own.
  * @param {string} url @param {"push" | "replace"} history @param {Notice} notice @param {Element | null | undefined} source
+ * @param {Headers} [headers] the answer's, where there was one
  */
-function fullNavigation(url, history, notice, source) {
+function fullNavigation(url, history, notice, source, headers) {
   saveReload(notice, new URL(url, location.href).pathname);
-  go(url, { history, info: { [LEAVE_TO_BROWSER]: true, [SOURCE]: source } }).catch(() => {});
+  // A page on its way is dropped when this one reads itself: by WebKit always, elsewhere where that
+  // read is a full load (after a sign-out). An answer that is no page (a download, a `204`) holds
+  // nothing back: this one stays.
+  if (/html/i.test(headers?.get("content-type") ?? "") && !/attachment/i.test(headers?.get("content-disposition") ?? "")) leaveTo(url, history, source);
+  else go(url, { history, info: { [LEAVE_TO_BROWSER]: () => {}, [SOURCE]: source } }).catch(() => {});
+}
+
+/**
+ * Has the browser open `to` in a document of its own, which is on its way ({@link leaving}) until the
+ * browser says it was given up.
+ * @param {string} to @param {"push" | "replace"} as @param {Element | null | undefined} source
+ * @param {string} [at] the address this page's entry has until then, for a page opened in its place
+ */
+function leaveTo(to, as, source, at) {
+  const mine = (leaving = { until: performance.now() + 300_000, to, at });
+  // Firefox does not say that the user stayed at an app's prompt.
+  addEventListener("beforeunload", (event) => {
+    if (event.defaultPrevented || event.returnValue) mine.until = performance.now() + 30_000;
+  }, { once: true });
+  const since = navigates + 1;
+  // Not for a navigation that began meanwhile, which aborts the signal too: it takes this one's place
+  // or leaves it on its way (the `navigate` listener), and another address would stop it.
+  const stay = () =>
+    setTimeout(() => {
+      if (leaving !== mine || since !== navigates) return;
+      leaving = { until: 0 };
+      if (at && at !== to) history.replaceState(history.state, "", to);
+    });
+  go(to, { history: as, info: { [LEAVE_TO_BROWSER]: stay, [SOURCE]: source } }).catch(() => {});
 }
 
 /** Whether the browser lets a navigation say when its address changes (`precommitHandler`). */
@@ -3705,30 +3880,140 @@ function named(el, name) {
  * `beforeunload` prompt) drops only the submits waiting then, not every later one.
  */
 let left = 0;
-/** @param {Notice} notice @param {string} pathname */
+/**
+ * What the page loaded in full at `pathname` is told, and whether that page may be for someone else:
+ * the layout may stream for the last visitor ({@link changedCookie}). Then a notice the page drew goes
+ * back in the cookie its answer removed (`Notice::of` in `page.rs`), so the page loaded draws it too.
+ * @param {Notice} notice @param {string} pathname @returns {boolean}
+ */
 function saveReload(notice, pathname) {
   left += 1;
+  const anew = FULL && [...undrawn].some((n) => cookied.has(n)) && streams();
   try {
     if (FULL && written) sessionStorage.setItem(WROTE, "");
-    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([pathname, notice.get("m"), Date.now() + 60000]));
+    const m = notice?.get("m") ?? "";
+    if (anew && notice?.has("d")) document.cookie = `${isSecureContext ? "__Host-" : ""}${NOTICE}=${new URLSearchParams({ p: pathname, m })};path=/;max-age=60;samesite=lax${isSecureContext ? ";secure" : ""}`;
+    else if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([pathname, m, Date.now() + 60000]));
   } catch {
     // No session storage (a sandboxed frame): the page loads without them.
   }
+  return anew;
 }
+/**
+ * The full load the runtime asked for: until when it counts as on its way ({@link readLater}), and
+ * for one that opens a page anew ({@link leaveTo}) the address it is `to`, and for this page's
+ * ({@link reload}) the one its history entry has until the page comes.
+ * @type {{ until: number, to?: string, at?: string }}
+ */
+let leaving = { until: 0 };
+/** Whether a page is on its way to be opened anew: a reload in its place would bring back the scroll of this one. */
+const opening = () => !!leaving.to && performance.now() < leaving.until;
+/** How many navigations began here, an address a script changed included. */
+let navigates = 0;
 /**
  * Loads the page again from the server, with the notice of the answer it takes the place of: kept
  * for that page's load, for as long as its cookie would have lasted (not one a read again sent
  * back, which the user has seen).
- * @param {Notice} [notice]
+ *
+ * A reload puts back the scroll of the page left, and in Firefox what was typed in it. Where the
+ * layout may stream for the last visitor ({@link changedCookie}) the page may be another's, so it is
+ * opened anew instead: a navigation in the entry's place, which starts at the top or at the
+ * address's `#id`, with the fields as sent. With an `#id` that would only scroll, so the entry has
+ * another query until the page comes, or the user keeps this one.
+ * @param {Notice} [notice] @param {boolean} [anew] the page may be for someone else, whatever its layout holds
  */
-function reload(notice = null) {
-  saveReload(notice, location.pathname);
-  location.reload();
+function reload(notice = null, anew = false) {
+  if (!saveReload(notice, location.pathname) && !anew) {
+    leaving = { until: performance.now() + 30_000 };
+    return location.reload();
+  }
+  // One on its way already is asked for again.
+  const { href } = location;
+  const to = (leaving.at === href && leaving.to) || href;
+  const [page = "", id] = to.split("#");
+  const at = id === undefined ? to : `${page}${page.includes("?") ? "&" : "?"}`;
+  if (at !== href) history.replaceState(history.state, "", at);
+  if (navigation) return leaveTo(to, "replace", null, at);
+  // Nothing says that the user stayed without the Navigation API.
+  leaving = { until: performance.now() + 30_000, to, at };
+  location.replace(to);
 }
-if (FULL && ALONE) addEventListener("pagehide", () => {
-  left += 1;
-  if (leave) leave();
-});
+/**
+ * Where the document holds what an answer nothing may keep (`NoStore`, `Cache-Control: no-store`)
+ * drew: 1 in `<main>` or a layout's element that is the page's (`page` in `html!`), until the next
+ * page takes its place, 2 elsewhere beside it, for good. The browser asks only the answer it loaded
+ * the document from whether its back/forward cache may keep it.
+ */
+let unstored = 0;
+/**
+ * For an answer nothing may keep: whether the document was left since it was asked for. A document
+ * the browser kept meanwhile may be shown to someone else, so the page loads again in its place.
+ * @typedef {(() => boolean) | false} Unstored
+ */
+/** @param {Response} res @param {number} at {@link left} when it was asked for @returns {Unstored} */
+const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control") ?? "") && (() => left !== at);
+/**
+ * Whether this document, shown again, has the server asked for its page: it holds an answer nothing
+ * may keep, or its layout was drawn before a write that may have changed who is asking.
+ */
+const asksAgain = () => !!unstored || drawnUnder !== markNow();
+/** Takes the page off the document, which loads again if it is shown again. */
+function empty() {
+  for (const el of document.querySelectorAll("title, [data-corten-head]")) elementOwn.remove.call(el);
+  document.body.replaceChildren();
+}
+/** Has the server asked for the page of a document shown again, which is not to be seen as it was. */
+function askAgain() {
+  empty();
+  // Nothing typed is left to keep, so the app's `beforeunload` prompt cannot leave the page empty.
+  addEventListener("beforeunload", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+  // The link this page was left by is for the document that comes.
+  leave = null;
+  reload(null, drawnUnder !== markNow());
+}
+if (!EMBED && ALONE) {
+  addEventListener("pagehide", ({ persisted }) => {
+    if (FULL) {
+      left += 1;
+      if (leave) leave();
+      // Fetched for who was here: a link followed in the document shown again asks the server.
+      discardAll();
+      // The browser cuts off a write that is out, which the server may have applied: counted once,
+      // here, before the next page is drawn, and not again as its request fails.
+      for (const one of submits.values()) if (one.write && one.went && !one.answered) (one.went = false), changedCookie();
+    }
+    markNow();
+    if (!persisted || !asksAgain()) return;
+    // As the document goes, not once it is back: Firefox shows it for a frame before `pageshow`. After
+    // the app's own listeners, which may read the page a last time: the browser hides it next.
+    if (document.hidden) empty();
+    else addEventListener("visibilitychange", empty, { once: true });
+  });
+  addEventListener("pageshow", ({ persisted }) => {
+    // The page this one was left for came: this one reads itself again.
+    if (FULL && persisted) leaving = { until: 0 };
+    if (persisted && asksAgain()) askAgain();
+  });
+  // A document the browser made again for Back or forward, from its HTTP cache unless it asked: a
+  // page not known to be drawn after the last such write is asked for. The document that takes its
+  // place is a reload, or a navigation, so this one asks once.
+  const how = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
+  const here = pageKey(new URL(location.href));
+  if (how?.type !== "back_forward") {
+    // Asked for before the mark was left (a write answered as this page was on its way): it may be from
+    // before the write. By the clock the mark is by: `performance.timeOrigin` is by one Firefox sets as
+    // it starts, which stays behind when the machine's is moved forward.
+    if (Number(drawnUnder) > Date.now() - performance.now() + (how?.requestStart ?? 0)) drawnUnder = NaN;
+    else drawnAfter(here);
+  } else {
+    /** @type {string[]} */
+    let pages = [];
+    try {
+      [, ...pages] = askers();
+    } catch {}
+    if (drawnUnder !== null && !pages.includes(here)) (drawnUnder = NaN), askAgain();
+  }
+}
 
 /**
  * The pending submit of each `data-patch` form. The same submit again while it is pending (a
@@ -3871,8 +4156,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
   const forget = () => {
     if (method === "GET") return;
     written += 1;
-    for (const entry of prefetched.values()) discard(entry);
-    prefetched.clear();
+    discardAll();
   };
   forget();
   // The writes answered before this one is sent, which its own page, if it answers with one, draws.
@@ -3901,6 +4185,8 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         )
       : await fetch(url, init);
     forget();
+    // What a redirect `fetch` follows (`req.resend_to`, or one the handler makes itself) said is lost.
+    if (res.redirected || res.headers.has("corten-cookies")) changedCookie();
     // A whole answer below 500 is definitive: the write applied or was refused, and the form gets
     // a new key. A 5xx (a 502 from a proxy can hide a committed write), a network error, an abort
     // or a body cut off on the way keeps the key, so a retry is the same submission.
@@ -3922,6 +4208,14 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         location.assign(to);
         if (same) reload();
       }
+    } else if (res.redirected && fromHere(res.url) && res.headers.get("corten-page") === "1" && streams()) {
+      // The page such a redirect led to (a `GET`'s, its error page too; what a form sent on answers
+      // with says `write`) loads in full there, as without JavaScript: the stream may be the last
+      // visitor's.
+      renew();
+      submits.delete(form);
+      history[res.url === location.href ? "replaceState" : "pushState"](null, "", res.url);
+      reload(noticeOf(res));
     } else if (fromHere(res.url) && res.headers.has("corten-shell") && shellChanged(res)) {
       renew();
       reload(noticeOf(res));
@@ -3943,10 +4237,11 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
       pending.n = write || (method !== "GET" && res.status >= 500 ? failedWrite() : 0);
       pending.answered = true;
       const body = await res.text();
+      const gone = unstoredBy(res, leftAt);
       renew();
       signal.throwIfAborted();
       if (res.headers.has("corten-patch")) {
-        await apply(body, signal, sent, res.ok, undefined, undefined, within);
+        await apply(body, signal, sent, res.ok, undefined, undefined, within, gone);
         // In: what it drew is current until a page made before it is drawn over it.
         if (!signal.aborted) undrawn.delete(write);
       } else {
@@ -3955,9 +4250,9 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
         // own page is whole, as the page a write redirects to is, so what the write changed around
         // `<main>` (a count the layout reads) is drawn as a browser without JavaScript draws it.
         if (res.headers.has("corten-page")) {
-          await swapPage(body, signal, false, notice);
+          await swapPage(body, signal, false, notice, null, undefined, undefined, undefined, undefined, gone);
           announce(notice);
-        } else if (await swapDocument(body, signal, notice, false, false, true, { through, write })) announce(notice);
+        } else if (await swapDocument(body, signal, notice, false, false, true, { through, write }, undefined, undefined, gone)) announce(notice);
       }
       signal.throwIfAborted();
       if (!write && pending.n) failedWrite(pending.n);
@@ -3997,10 +4292,11 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
     // A write a navigation cut off was numbered by that navigation. One that failed on its way where
     // the page says so (the network failed, or the body of an answer that took it was cut off, or
     // did not draw) may have been applied too: the next navigation reads the whole page, but not the
-    // page reading itself again, which would draw away the failure shown.
+    // page reading itself again, which would draw away the failure shown. A `GET` form's answer
+    // (a sign-out that redirects to another site) may have changed a cookie all the same.
     if (signal.aborted) return;
     if (pending.n) failedWrite(pending.n);
-    else if (pending.went && !pending.answered && method !== "GET") failedWrite();
+    else if (pending.went && !pending.answered) method !== "GET" && failedWrite(), changedCookie();
     // Offline, the server unreachable, or the browser leaving the page (a full navigation without
     // the Navigation API cancels it): the form stays as it is, and the page can say so. A submit
     // that waited goes with it, since it would fail the same way, and the user sends it again.
@@ -4212,13 +4508,13 @@ if (ALONE) try {
 // page's modules are in and their `on:connect` handlers ran. So does a reload's, since the runtime
 // reloads a page of another shell that back or forward asked for. A page kept whole (the
 // back/forward cache) has its focus already.
-if (FULL && ALONE && navigation?.currentEntry) {
+if (FULL && ALONE && navigation?.currentEntry && !asksAgain()) {
   const entry = navigation.currentEntry;
   const saved = takeFollowed(entry);
   if (saved) ready.then(() => setTimeout(() => focusFollowed(entry, saved)));
   addEventListener("pageshow", ({ persisted }) => {
     const back = navigation?.currentEntry;
-    if (persisted && back) takeFollowed(back), (leave = null);
+    if (persisted && back && !asksAgain()) takeFollowed(back), (leave = null);
   });
 }
 

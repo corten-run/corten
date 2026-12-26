@@ -1093,6 +1093,34 @@ async fn an_upgrade_under_a_nested_api_takes_its_origins() {
     assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
 }
 
+/// Under an API that allows any origin, any site's page may switch as it may write: without cookies.
+#[tokio::test]
+async fn an_upgrade_under_an_api_that_allows_any_origin_carries_no_cookies() {
+    use crate::upgrade::Upgrade;
+    async fn nothing(_: crate::upgrade::Stream, _: crate::Signal) {}
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| {
+            let switch = crate::Methods::reads(get(|upgrade: Upgrade| async move { upgrade.websocket(nothing) }));
+            api.allow_any_origin().route::<ApiSlow>(switch)
+        })
+        .router();
+    for (cookie, status) in [(None, StatusCode::BAD_REQUEST), (Some("session=abc"), StatusCode::FORBIDDEN)] {
+        let mut req = Request::get("/api/slow")
+            .header("origin", "https://far.example")
+            .header("sec-fetch-site", "cross-site")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if let Some(cookie) = cookie {
+            req = req.header("cookie", cookie);
+        }
+        let got = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status();
+        // Allowed: a oneshot cannot switch.
+        assert_eq!(got, status, "{cookie:?}");
+    }
+}
+
 /// A route an outer API writes under an inner API's prefix would answer with the inner one's
 /// settings: the app does not start.
 #[test]
@@ -2199,6 +2227,141 @@ async fn an_allowed_site_s_script_can_read_the_headers_an_answer_acts_through() 
             res.headers().get_all("access-control-expose-headers").iter().map(|v| v.to_str().unwrap()).collect();
         assert_eq!(named, exposed, "{want} for {origin}");
     }
+}
+
+/// An API that allows any origin, `null` among them, under the rule its named ones have: a write
+/// that carries cookies is refused, and no answer lets a script read what cookies fetched. What it
+/// answers is the same whoever asked, so no `Vary` names `Origin`.
+#[tokio::test]
+async fn an_api_that_allows_any_origin_takes_each_one_s_writes_without_cookies() {
+    let router = api_app(|api| api.allow_any_origin());
+    let varies = |headers: &http::HeaderMap| {
+        headers
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().split(',').any(|name| name.trim().eq_ignore_ascii_case("origin")))
+    };
+    for origin in ["https://partner.example", "http://localhost:3000", "capacitor://localhost", "null"] {
+        for site in [Some("cross-site"), None] {
+            let write = |uri: &str| {
+                let mut req = Request::post(uri).header("origin", origin);
+                if let Some(site) = site {
+                    req = req.header("sec-fetch-site", site);
+                }
+                req.body(Body::empty()).unwrap()
+            };
+            let at = format!("{origin}, {site:?}");
+            let res = router.clone().oneshot(write("/api/post")).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{at}");
+            assert_eq!(res.headers()["access-control-allow-origin"], "*", "{at}");
+            assert!(!res.headers().contains_key("access-control-allow-credentials"), "{at}");
+            assert!(!varies(res.headers()), "{at}: {:?}", res.headers());
+            let mut with_cookie = write("/api/post");
+            with_cookie.headers_mut().insert("cookie", "session=abc".parse().unwrap());
+            let res = router.clone().oneshot(with_cookie).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{at}: with the visitor's cookies");
+            assert!(!res.headers().contains_key("access-control-allow-origin"), "{at}: {:?}", res.headers());
+            let res = router.clone().oneshot(write("/")).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{at}: the pages still refuse it");
+        }
+    }
+    // The app's own page keeps its cookies, and a read says the same to a client that names no
+    // origin, its failure too.
+    let own = Request::post("/api/post").header("sec-fetch-site", "same-origin").header("cookie", "session=abc");
+    assert_eq!(router.clone().oneshot(own.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
+    for (path, status) in [("/api/items/7", 200), ("/api/missing", 404)] {
+        let mut answers = Vec::new();
+        for origin in [None, Some("https://partner.example")] {
+            let mut req = Request::get(path);
+            if let Some(origin) = origin {
+                req = req.header("origin", origin).header("sec-fetch-site", "cross-site");
+            }
+            let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status().as_u16(), status, "{path}");
+            assert_eq!(res.headers()["access-control-allow-origin"], "*", "{path}");
+            assert!(!varies(res.headers()), "{path}: {:?}", res.headers());
+            answers.push(res.headers().clone());
+        }
+        assert_eq!(answers[0], answers[1], "{path}: the same lines whoever asked");
+    }
+}
+
+/// The preflight of an API that allows any origin names the method and headers asked for, since `*`
+/// leaves `Authorization` out, varies on those two alone, and is the same whichever site asked.
+#[tokio::test]
+async fn an_api_that_allows_any_origin_answers_every_preflight() {
+    let router = api_app(|api| api.allow_any_origin());
+    for origin in ["https://partner.example", "null"] {
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/post")
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "authorization, content-type");
+        let res = router.clone().oneshot(preflight.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT, "{origin}");
+        let headers = res.headers();
+        assert_eq!(headers["access-control-allow-origin"], "*");
+        assert_eq!(headers["access-control-allow-methods"], "POST");
+        assert_eq!(headers["access-control-allow-headers"], "authorization, content-type");
+        assert!(!headers.contains_key("access-control-allow-credentials"), "{headers:?}");
+        let vary: Vec<_> = headers.get_all("vary").iter().collect();
+        assert_eq!(vary, ["access-control-request-method, access-control-request-headers"]);
+    }
+    // An `OPTIONS` that asks for no method is no preflight: the route's own answer.
+    let plain = Request::builder().method("OPTIONS").uri("/api/post").header("origin", "https://partner.example");
+    let res = router.oneshot(plain.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// The setting is one API's: named origins beside it add nothing, whichever is said first; an API
+/// nested in it, or around it, allows only what it says itself; and a script reads the headers an
+/// answer acts through, as on a named site.
+#[tokio::test]
+async fn any_origin_is_allowed_to_the_api_that_says_so_alone() {
+    let post = |uri: &str| {
+        let req = Request::post(uri).header("origin", "https://far.example").header("sec-fetch-site", "cross-site");
+        req.body(Body::empty()).unwrap()
+    };
+    for router in [
+        api_app(|api| api.allow_origin("https://near.example").allow_any_origin()),
+        api_app(|api| api.allow_any_origin().allow_origin("https://near.example")),
+    ] {
+        let res = router.oneshot(post("/api/post")).await.unwrap();
+        assert_eq!((res.status(), &res.headers()["access-control-allow-origin"]), (StatusCode::OK, &"*".parse().unwrap()));
+    }
+    let writes = || crate::Methods::writes(crate::router::post(|| async { (StatusCode::CREATED, [(header::LOCATION, "/x")]) }));
+    for (outer_any, inner_any) in [(true, false), (false, true)] {
+        let any = |api: bool| if api { StatusCode::CREATED } else { StatusCode::FORBIDDEN };
+        let router = App::new(Routes::new())
+            .api::<ApiRoot>(|api| if outer_any { api.allow_any_origin() } else { api }.route::<ApiPost>(writes()))
+            .api::<ApiItems>(|api| if inner_any { api.allow_any_origin() } else { api }.route::<ApiItem>(writes()))
+            .router();
+        for (path, allowed) in [("/api/post", outer_any), ("/api/items/7", inner_any)] {
+            let res = router.clone().oneshot(post(path)).await.unwrap();
+            assert_eq!(res.status(), any(allowed), "{path}, outer {outer_any}, inner {inner_any}");
+            let exposed = res.headers().get("access-control-expose-headers").map(|v| v.to_str().unwrap());
+            assert_eq!(exposed, allowed.then_some("location"), "{path}");
+        }
+    }
+}
+
+/// A route of such an API that says `without(allowed_origins)` starts, answers no preflight and
+/// takes no other site's write.
+#[tokio::test]
+async fn a_route_without_allowed_origins_is_the_app_s_own_in_an_api_that_allows_any() {
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| {
+            let writes = crate::Methods::writes(crate::router::post(|| async { "posted" }));
+            api.allow_any_origin().route::<ApiPost>(writes.__without(8))
+        })
+        .router();
+    let far = Request::post("/api/post").header("origin", "https://far.example").header("sec-fetch-site", "cross-site");
+    let res = router.clone().oneshot(far.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = router.oneshot(Request::post("/api/post").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key("access-control-allow-origin"), "{:?}", res.headers());
 }
 
 /// `Api::allow_origin` keeps an origin as a browser writes it in `Origin`, so one written with

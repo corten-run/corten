@@ -647,7 +647,8 @@ impl Default for Connections {
 /// checks, response security, cache policy, error handling, and any request deadline. The server
 /// enforces HTTP framing and checks the request target and authority without restricting which
 /// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
-/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
+/// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
 /// By default there is no connection cap, body-read limit, or request deadline. A slow client
 /// can occupy a connection or a service permit. Set [`Server::max_connections`] and enforce
@@ -956,12 +957,29 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
     Connection<S>: NativeService,
     R: FnOnce(&[L], usize),
 {
+    #[cfg(target_os = "linux")]
+    raise_open_files(rustix::process::getrlimit(rustix::process::Resource::Nofile));
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback))
             .await;
     } else {
         serve_router(listeners, wrap, service, connections, stop).await;
+    }
+}
+
+/// Raises the soft limit on open files to the hard one, given the process's `limits`: the low soft
+/// limit is for programs that call `select`, and Corten does not. An [`App`] and a [`Server`] both
+/// pass the one call above (`docs/design.md#choice-open-files`).
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let Rlimit { current, maximum } = limits;
+    if current == maximum {
+        return;
+    }
+    if let Err(error) = setrlimit(Resource::Nofile, Rlimit { current: maximum, maximum }) {
+        tracing::warn!(%error, soft = current, hard = maximum, "corten: could not raise the soft limit on open files to the hard one; keeping it");
     }
 }
 
@@ -1360,8 +1378,8 @@ impl<M: Middleware> App<M> {
     /// the app's `/api`) keeps its own routes and settings, takes those it leaves unset
     /// ([`Api::deadline`], [`Api::errors`]) from the API around it, and meets that API's
     /// middleware before its own. One it gives replaces the outer's; it cannot go back to Problem
-    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites are its own
-    /// alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
+    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites, or every site
+    /// ([`Api::allow_any_origin`]), are its own alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
     /// serve is named in both. No parameter or catch-all route outside an API (the outer `/api/{*rest}`, a
     /// page's `/{*rest}`) answers a path under its prefix: the API's 404 does, and a route the
     /// outer API writes under the inner prefix does not start. An API that sets no deadline, in
@@ -1846,10 +1864,10 @@ impl<M: Middleware> App<M> {
     /// that closed its sending side, or one that closed its socket where no reset to the
     /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
     /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
-    /// abandoned upload. A started live feed subscription, and a stream marked with
-    /// [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut on EOF once its
-    /// producer waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
-    /// start the timer. When
+    /// abandoned upload. A started live feed subscription, a [`crate::live_watch`] stream, and
+    /// one marked with [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut
+    /// on EOF once its producer waits and its output has flushed. Unread bytes can hide EOF, but
+    /// do not otherwise start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
@@ -2261,7 +2279,7 @@ impl<M: Middleware> App<M> {
                 get(move || {
                     let first = Event::new().retry(Duration::from_millis(250)).data(&boot);
                     let events = stream::once(async move { first }).chain(stream::pending());
-                    async move { crate::sse::response(events) }
+                    async move { crate::sse::response(events).map(crate::body::Body::ends_with_client) }
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
@@ -2488,8 +2506,9 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
-        let untimed = table.named().filter(|(_, words)| words.has(crate::stage::Words::DEADLINE));
-        shared.untimed = untimed.map(|(path, _)| path.to_owned()).collect();
+        let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
+        shared.untimed = saying(crate::stage::Words::DEADLINE);
+        shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -2540,6 +2559,9 @@ impl<M: Middleware> From<App<M>> for Router {
 /// loopback addresses, `127.0.0.1` and `[::1]`, so `http://localhost:PORT` answers at once
 /// however the system resolves `localhost`; `PORT` defaults to 3000. With feature `log`, prints
 /// logs to stdout (`RUST_LOG` style filtering is the app's choice: set its own subscriber first).
+/// On Linux, raises the process's soft limit on open files to its hard limit, as every way to serve
+/// an `App` or a [`Server`] does; a child process inherits it
+/// ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#open-files)).
 ///
 /// Shutdown, on the first Ctrl-C or `SIGTERM`: the app's [tasks](App::task) are told to stop,
 /// live streams end, the listeners close, requests in progress finish (a connection still
@@ -5435,8 +5457,9 @@ impl PlannedWrite {
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
-    /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
-    /// headers and settled private. The request and its unread body are dropped there too.
+    /// origins, or a route that goes without them (`Layer::secure`), the 403 as the API shapes its
+    /// failures, with the policy's headers and settled private. The request and its unread body
+    /// are dropped there too.
     pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
@@ -5454,8 +5477,8 @@ impl PlannedWrite {
     /// the same-origin check reads.
     /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
     /// `Authorization`, and no stage before or after this handler shape answers differently for them:
-    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
-    /// answer carries no `Cache` mark, so
+    /// with no CORS origins, or on a route that goes without them, the same-origin check does not
+    /// read them, a buffered `Json<T>` or text answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
@@ -5805,6 +5828,27 @@ where
     }
 }
 
+/// The stages of a route that says `without(same_origin)`: any site can have the visitor's browser
+/// post to it, so its post runs without what a browser sends to say whose it is, `Cookie` and
+/// `Authorization`, whichever site it came from. They go before anything of the app's sees the
+/// request, so a middleware and what it provides, a layout's reads, the error page and an
+/// extractor of the app's own find no one, as the handler's arguments are held to
+/// ([`crate::stage::WithoutSameOrigin`]). Apart from [`At`], which every other route runs as it
+/// is: chosen when the router is built, for the routes that name the word alone.
+struct FromAnySite<S>(Arc<At<S, false>>);
+
+impl<S: Steps> crate::router::Stages for FromAnySite<S> {
+    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
+        // Another method's request at the path (its `405`) meets the check, and is anyone's.
+        if *req.method() == http::Method::POST {
+            for name in [header::COOKIE, header::AUTHORIZATION] {
+                req.headers_mut().remove(name);
+            }
+        }
+        self.0.clone().run(req, route)
+    }
+}
+
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in. `base` is
 /// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
@@ -5847,7 +5891,7 @@ fn staged<S: Steps>(
             };
             // Without the API's allowed origins is a word only where the API names one: elsewhere it
             // takes nothing away, and the route would say what it does not do.
-            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_empty()) {
+            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_none()) {
                 panic!("corten: the route {:?} says without(allowed_origins) in an API that allows no other origin; it has none to go without, so remove the word", routes());
             }
             if words.has(Words::DEADLINE) && !steps.is_empty() {
@@ -6085,8 +6129,7 @@ impl<S: Steps> Layer<S> {
         // preflight and sends no `Access-Control-Allow-Origin`.
         let cors = {
             let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
-            let cors =
-                crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
+            let cors = crossing.filter(|mount| !mount.origins().is_none()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
                 if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
                     let vary = res.headers().contains_key(header::VARY);
@@ -6102,7 +6145,11 @@ impl<S: Steps> Layer<S> {
         let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
+        // A form's post to a route that says `without(same_origin)` is let through, from any site
+        // ([`FromAnySite`]). Asked only of a write the check refused, so no other request reads the
+        // word.
+        let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
+        if let Some(refused) = refused.filter(|_| !(said.has(Words::SAME_ORIGIN) && *req.method() == http::Method::POST)) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
@@ -6279,6 +6326,7 @@ impl<S: Steps> Layer<S> {
                 .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
             given => given,
         };
+        let deferred = given.is_some();
         let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -6300,9 +6348,20 @@ impl<S: Steps> Layer<S> {
         if drew_key {
             cache::unrepeatable(&mut res);
         }
+        // Whether a cache could join the answer to one everyone is given, by what it says before it
+        // is settled, which makes every answer that sets a cookie private. One given its lines in
+        // one pass sets none.
+        let mut joined = false;
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
+            let whole = asset.is_none() && page.target.method != http::Method::HEAD;
+            joined = cache::joins_shared(&res, whole, !self.policy.cache_default());
+            // One the tag stage leaves as it is: only a `200` without a tag may get one there.
+            if joined && (has.is_none() || res.status() != http::StatusCode::OK || res.headers().contains_key(header::ETAG)) {
+                cache::drop_joined_cookies(&mut res);
+                joined = false;
+            }
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -6323,8 +6382,13 @@ impl<S: Steps> Layer<S> {
                 {
                     given = None;
                 }
-                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said).await;
+                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
+                // Corten's tag for it names no answer everyone is given.
+                joined = joined && !res.headers().contains_key(header::ETAG);
             }
+        }
+        if joined {
+            cache::drop_joined_cookies(&mut res);
         }
         // CORS adds no line that blocks coding.
         if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {

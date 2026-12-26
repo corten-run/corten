@@ -14,9 +14,12 @@
 //! A feed nobody has read for `Options::idle_unload` (no live stream open, no snapshot asked
 //! for) is dropped, so one feed per entity (an item's live price, an order's status) does not
 //! keep every entity ever viewed in memory. The next request loads it again, replay log included.
+//!
+//! Only a message that this database's relay is known to have sent is applied (`crate::term`). Any
+//! other is a hint to look at Postgres ([`Hub::hint`]).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -31,7 +34,11 @@ use futures_util::StreamExt;
 use sqlx::PgPool;
 use tokio::sync::watch;
 
-use crate::{store, valid_key, Error, Options, Source, RELOAD_HEADER};
+use crate::{
+    store,
+    term::{self, Terms},
+    valid_key, Error, Options, Source, RELOAD_HEADER,
+};
 
 struct Message {
     generation: String,
@@ -73,11 +80,30 @@ pub(crate) struct Hub<S: Source> {
     slots: Mutex<HashMap<String, Slot<S::Row>>>,
     /// Ready feeds with no subscribers, and since when. Locked after `slots`.
     idle: Mutex<HashMap<String, Instant>>,
+    /// Never locked together with `slots`.
+    hints: Mutex<Hints>,
+}
+
+/// Loaded feeds to compare with Postgres, because of a message that may be this database's.
+#[derive(Default)]
+struct Hints {
+    /// Each feed's last such message.
+    feeds: HashMap<String, Hint>,
+    /// Whether [`Hub::check_hints`] runs.
+    checking: bool,
+    /// The terms already named in a warning, oldest first.
+    warned: VecDeque<Option<String>>,
+}
+
+pub(crate) struct Hint {
+    pub generation: String,
+    pub seq: Option<u64>,
+    pub term: Option<String>,
 }
 
 impl<S: Source> Hub<S> {
     pub fn new(pool: PgPool, source: S, options: Arc<Options>) -> Arc<Self> {
-        Arc::new(Hub { pool, source, options, slots: Mutex::new(HashMap::new()), idle: Mutex::new(HashMap::new()) })
+        Arc::new(Hub { pool, source, options, slots: Mutex::default(), idle: Mutex::default(), hints: Mutex::default() })
     }
 
     fn slots(&self) -> MutexGuard<'_, HashMap<String, Slot<S::Row>>> {
@@ -314,6 +340,114 @@ impl<S: Source> Hub<S> {
         });
     }
 
+    fn hints(&self) -> MutexGuard<'_, Hints> {
+        self.hints.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn loaded(&self, key: &str) -> bool {
+        self.slots().contains_key(key)
+    }
+
+    /// A message for `key` that is not known to be this database's. Its rows are not used. If it is
+    /// this database's, its write was committed before it was sent, so comparing the feed with
+    /// Postgres finds what the message would have brought. [`check_hints`](Self::check_hints) does
+    /// that for all hinted feeds together.
+    fn hint(self: &Arc<Self>, key: &str, hint: Hint) {
+        match self.slots().get(key) {
+            None => return, // a later load reads it from Postgres
+            Some(Slot::Ready(feed)) if feed.generation() == hint.generation && hint.seq.is_some_and(|seq| seq <= feed.seq()) => {
+                return
+            }
+            Some(_) => {}
+        }
+        let mut hints = self.hints();
+        hints.feeds.insert(key.to_string(), hint);
+        if !std::mem::replace(&mut hints.checking, true) {
+            tokio::spawn(self.clone().check_hints());
+        }
+    }
+
+    /// Compares the hinted feeds with Postgres until none is left: one query for all of them, then a
+    /// quarter of the lease for patches on their way. A feed that still lacks what Postgres had
+    /// by then reloads.
+    async fn check_hints(self: Arc<Self>) {
+        loop {
+            let hinted = {
+                let mut hints = self.hints();
+                if hints.feeds.is_empty() {
+                    hints.checking = false;
+                    return;
+                }
+                std::mem::take(&mut hints.feeds)
+            };
+            let keys: Vec<String> = hinted.keys().cloned().collect();
+            // A query that hangs must not hold up every later hint.
+            let wait = self.pool.options().get_acquire_timeout();
+            let here =
+                tokio::time::timeout(wait, store::positions(&self.pool, &keys)).await.unwrap_or_else(|late| Err(late.into()));
+            if let Ok(here) = &here {
+                for (key, hint) in &hinted {
+                    let committed = here.get(key).is_some_and(|(generation, seq)| {
+                        *generation == hint.generation && hint.seq.is_none_or(|hinted| hinted <= *seq)
+                    });
+                    if !committed {
+                        self.warn_foreign(&hint.term);
+                    }
+                }
+            }
+            tokio::time::sleep(self.options.lease / 4).await;
+            let mut again = Vec::new();
+            match here {
+                Ok(here) => {
+                    let mut slots = self.slots();
+                    for (key, hint) in hinted {
+                        let behind = match (slots.get(&key), here.get(&key)) {
+                            (None, _) => false,
+                            // Its load may have read Postgres before that write.
+                            (Some(Slot::Loading { .. }), _) => {
+                                again.push((key, hint));
+                                continue;
+                            }
+                            (Some(Slot::Ready(feed)), Some((generation, seq))) => {
+                                feed.generation() != generation || feed.seq() < *seq
+                            }
+                            (Some(Slot::Ready(_)), None) => true,
+                        };
+                        if behind {
+                            tracing::info!(target: "corten::feed", instance = %self.options.instance, feed = %key,
+                                "the feed is behind Postgres: reloading it");
+                            self.start_reload(&mut slots, &key);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let error: &(dyn std::error::Error + 'static) = &*e;
+                    tracing::warn!(target: "corten::feed", instance = %self.options.instance, error,
+                        "comparing feeds with Postgres failed: trying again");
+                    again.extend(hinted);
+                }
+            }
+            let mut hints = self.hints();
+            for (key, hint) in again {
+                hints.feeds.entry(key).or_insert(hint);
+            }
+        }
+    }
+
+    /// Says once per term that its patches were never committed here.
+    fn warn_foreign(&self, term: &Option<String>) {
+        let mut hints = self.hints();
+        if hints.warned.contains(term) {
+            return;
+        }
+        term::remember(&mut hints.warned, term.clone());
+        drop(hints);
+        tracing::warn!(target: "corten::feed", instance = %self.options.instance, stream = %self.options.stream,
+            subject_prefix = %self.options.subject_prefix, term = term.as_deref(),
+            "another database's patches are on this stream: ignoring them; give each deployment its own \
+             NATS account, or its own stream and subject_prefix");
+    }
+
     /// Reloads every ready feed (after the consumer restarted and may have missed patches).
     fn reload_all(self: &Arc<Self>) {
         let mut slots = self.slots();
@@ -443,6 +577,7 @@ impl<S: Source> Drop for Unfinished<S> {
 /// exists, so feeds loaded afterwards cannot miss a patch.
 pub(crate) async fn start<S: Source>(hub: Arc<Hub<S>>, js: jetstream::Context) -> Result<(), Error> {
     let mut messages = subscribe(&js, &hub.options).await?;
+    let mut terms = Terms::new(hub.pool.clone(), hub.options.clone());
     let prefix = format!("{}.", hub.options.subject_prefix);
     tokio::spawn(async move {
         loop {
@@ -467,6 +602,16 @@ pub(crate) async fn start<S: Source>(hub: Arc<Hub<S>>, js: jetstream::Context) -
                                     Update::Patch(json)
                                 }
                             };
+                        let (seq, term) = term::of(msg.headers.as_ref(), key, &generation);
+                        if !terms.known(term) {
+                            if !hub.loaded(key) {
+                                continue; // a later load reads it from Postgres
+                            }
+                            if !terms.prove(term).await {
+                                hub.hint(key, Hint { generation, seq, term: term.map(Into::into) });
+                                continue;
+                            }
+                        }
                         hub.on_message(key, Message { generation, update });
                     }
                     Err(e) => {

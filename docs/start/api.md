@@ -184,8 +184,9 @@ counts once.
 
 More about each part:
 
-- [JSON-only routes](../guide/app.md#json-only-routes): other sites' browsers (`allow_origin`), a
-  201 with `Location`, limits, and naming each wrong field of a body (a 422 names the first).
-- [An OpenAPI document](../guide/app.md#an-openapi-document): a copy in the repository that a test keeps
-  up to date.
+- [JSON-only routes](../guide/app.md#json-only-routes): other sites' browsers (`allow_origin`,
+  `allow_any_origin`), a 201 with `Location`, limits, and naming each wrong field of a body (a 422
+  names the first).
+- [An OpenAPI document](../guide/app.md#an-openapi-document): a copy in the repository that a test
+  keeps up to date.
 - [Route-derived MCP tools](../guide/requests-and-forms.md#route-derived-mcp-tools).

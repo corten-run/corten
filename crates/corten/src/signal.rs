@@ -81,12 +81,14 @@ pub enum Abort {
     /// The client went away before the response was sent: it closed the connection, cancelled the
     /// fetch, or left a stream. A read or write error ends the
     /// connection. A clean read-side EOF may be a half-close and does not itself cancel the
-    /// answer, except a live feed's or a stream marked with [`crate::http::Body::ends_with_client`]. On plain TCP on Linux, an HTTP/1.1 handler still waiting behind it with nothing
-    /// written has an interim `100 Continue` sent ahead of its answer, and a client that closed
-    /// its socket answers that with a reset, which ends with this reason about a round trip
-    /// later. Otherwise a quiet wait after the EOF, or after an abandoned upload's discard limit,
-    /// ends with this reason after [`crate::App::send_timeout`], or 60 seconds when that is
-    /// `None`, and a client whose answer had not started is sent a 503.
+    /// answer, except a live feed's, a [`crate::live_watch`] stream's or that of a stream marked
+    /// with [`crate::http::Body::ends_with_client`]. On plain TCP on Linux, an HTTP/1.1 handler
+    /// still waiting behind it with nothing written has an interim `100 Continue` sent ahead of
+    /// its answer, and a client that closed its socket answers that with a reset, which ends with
+    /// this reason about a round trip later. Otherwise a quiet wait after the EOF, or after an
+    /// abandoned upload's discard limit, ends with this reason after
+    /// [`crate::App::send_timeout`], or 60 seconds when that is `None`, and a client whose
+    /// answer had not started is sent a 503.
     Disconnected,
     /// The handler ran past the app's deadline ([`crate::App::deadline`]) and the client got 503,
     /// or 408 when the handler was waiting for the client to send the body (413 while a body over
@@ -294,6 +296,8 @@ const KEY_DRAWN: u8 = 2;
 /// [`Inner::drawn`]: the stages' signal has signals of `Req`s tied to it ([`Tied`]), read before
 /// the answer is settled ([`Signal::gather`]).
 const TIED: u8 = 4;
+/// [`Inner::drawn`]: the PWA's offline page answers the request ([`Signal::draw_for_no_one`]).
+const FOR_NO_ONE: u8 = 8;
 
 /// The signals of `Req`s a route made with another signal than the stages' ([`taken`]), kept on
 /// the stages' signal (in [`Inner::found`], so it is no larger) for as long as that signal lives:
@@ -1130,6 +1134,12 @@ impl Signal {
         (usize::from(known & LOCALE_INDEX)).checked_sub(1)
     }
 
+    /// [`Signal::locale`] as a kept answer's key holds it, in two bytes: its index plus one.
+    pub(crate) fn chosen_locale(&self) -> Option<std::num::NonZeroU16> {
+        let known = self.0.locale.load(Ordering::Relaxed);
+        std::num::NonZeroU16::new(if known & CHOSEN == 0 { 0 } else { known & LOCALE_INDEX })
+    }
+
     /// The app's error page is answering the request.
     pub(crate) fn mark_error_page(&self) {
         self.0.error_page.store(true, Ordering::Relaxed);
@@ -1139,6 +1149,18 @@ impl Signal {
     /// looked up is none there.
     pub(crate) fn is_error_page(&self) -> bool {
         self.0.error_page.load(Ordering::Relaxed)
+    }
+
+    /// The PWA's offline page answers the request, one copy for whoever uses the browser: from here
+    /// on a [`crate::Caller`] lookup finds no one, and the page's key holds no caller found before.
+    pub(crate) fn draw_for_no_one(&self) {
+        self.0.drawn.fetch_or(FOR_NO_ONE, Ordering::Relaxed);
+        self.0.marked.iter().for_each(|slot| slot.store(0, Ordering::Relaxed));
+        self.0.callers.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn draws_for_no_one(&self) -> bool {
+        self.0.drawn.load(Ordering::Relaxed) & FOR_NO_ONE != 0
     }
 
     /// The request's locale was negotiated from its `Accept-Language`: the answer's `Vary` names

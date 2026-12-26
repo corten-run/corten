@@ -89,7 +89,7 @@ mod layout_reads {
         }
     }
 
-    /// A read no app starts here.
+    /// A read that looks no one up, and that few apps start here.
     struct Unread;
 
     impl LayoutRead for Unread {
@@ -219,12 +219,20 @@ mod layout_reads {
 
         #[route("/any-patch", post = any_patch)]
         pub struct AnyPatch;
+
+        #[route("/signed-in-patch", post = signed_in_patch)]
+        pub struct SignedInPatch;
     }
 
     /// A write named in a routes module that answers a patch, from a handler whose answer type
     /// (`HtmlResult`) may be a page too.
     async fn any_patch(req: Req) -> HtmlResult {
         req.action().ok_or_else(Error::not_found)?.patch(html! { <p id={MsgId}>"too short"</p> })
+    }
+
+    /// The same, with a session cookie on it.
+    async fn signed_in_patch(req: Req) -> HtmlResult {
+        Ok(any_patch(req).await?.with_cookie(SetCookie::new("session", "ada")))
     }
 
     /// A write named in a routes module whose answer can be a page: drawn again with what it refused.
@@ -2023,6 +2031,300 @@ mod layout_reads {
         assert_ne!(doc["corten-shell"], headers["corten-shell"], "keyed by the caller the handler read");
     }
 
+    /// A whole page names who its layout's reads found, beside the key, which a navigation shares:
+    /// the same for one visitor on every page, another once someone else is asking, or no one. A
+    /// named page is private even when it draws nothing of theirs and its handler said to share it. A
+    /// page for everyone names no one, and an answer to a navigation has no layout to name for.
+    #[tokio::test]
+    async fn a_page_names_who_its_layout_reads_found() {
+        /// Finds the caller only when the request says it has one, as the guide's cart count does.
+        struct Known;
+
+        impl LayoutRead for Known {
+            type Value = bool;
+
+            fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = bool> + Send + 'static> {
+                parts.headers.get("viewer")?;
+                let parts = parts.clone();
+                Some(async move { Caller::<Viewer>::find(&parts, &()).await.is_ok() })
+            }
+
+            fn view(_: &bool) -> impl Render + '_ {
+                Undrawable
+            }
+        }
+
+        /// Draws nothing: it panics as it renders.
+        struct Undrawable;
+
+        impl Render for Undrawable {
+            fn render(&self, _: &mut String) {
+                panic!("nothing to draw")
+            }
+        }
+
+        fn around(req: &Req) -> impl Document + '_ {
+            html! {
+                <html lang={req.lang()}>
+                    <head>
+                        <title>"Shop"</title>
+                        <Corten />
+                    </head>
+                    <body>
+                        <header>{later::<Known>()}</header>
+                        <main>"Items"</main>
+                    </body>
+                </html>
+            }
+        }
+
+        async fn for_all(req: Req) -> Public<HtmlResult> {
+            Public::new(Duration::from_secs(60), req.page(around(&req)))
+        }
+
+        let shop = |viewer| {
+            let page = |req: Req| async move { req.page::<ForOne>(around(&req)) };
+            let keyed = |req: Req, _: Caller<Viewer>| async move { req.page::<ForOne>(around(&req)) };
+            let shared = |req: Req| async move {
+                Ok::<_, crate::Error>((crate::cache::Cache::public(Duration::from_secs(60)), req.page::<ForOne>(around(&req))?))
+            };
+            let routes = Table::new()
+                .route("/", get(page))
+                .route("/other", get(page).post(page))
+                .route("/keyed", get(keyed))
+                .route("/shared", get(shared))
+                .route("/public", crate::route::get(for_all).0);
+            App::new(Routes::from(routes)).layout_read(Known).middleware(AsViewer(viewer)).router()
+        };
+        let named = |(status, headers, body): (StatusCode, http::HeaderMap, String)| {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            (meta_content(&body, "corten-callers").to_string(), headers)
+        };
+        let (ada, headers) = named(call_with(shop(Some("ada")), "GET", "/", None, None).await);
+        assert!(ada.len() == 16 && ada.bytes().all(|b| b.is_ascii_hexdigit()), "{ada:?}");
+        let (name, shared) = named(call_with(shop(Some("ada")), "GET", "/shared", None, None).await);
+        assert_eq!(name, ada);
+        assert_eq!(shared[http::header::CACHE_CONTROL], "private, no-cache", "it names someone, though it draws nothing");
+        let (name, shared) = named(call_with(shop(None), "GET", "/shared", None, None).await);
+        assert_eq!(
+            (name.trim(), &shared[http::header::CACHE_CONTROL]),
+            ("", &http::HeaderValue::from_static("public, max-age=60"))
+        );
+        for (method, uri, mode) in [("GET", "/other", None), ("GET", "/keyed", Some("page")), ("POST", "/other", Some("action"))]
+        {
+            let (name, _) = named(call_with(shop(Some("ada")), method, uri, mode, None).await);
+            assert_eq!(name, ada, "{method} {uri}");
+        }
+        let (bob, bobs) = named(call_with(shop(Some("bob")), "GET", "/", None, None).await);
+        assert!(bob != ada && bob.len() == 16 && !bob.contains(' '), "{ada} {bob:?}");
+        let (unasked, _) = named(call_with(shop(None), "GET", "/", None, None).await);
+        assert_eq!(unasked.trim(), "", "no read looked for anyone");
+        assert_eq!(headers["corten-shell"], bobs["corten-shell"], "the key is a navigation's, which starts no read");
+        for viewer in [Some("ada"), None] {
+            let (blank, headers) = named(call_with(shop(viewer), "GET", "/public", None, None).await);
+            assert_eq!(blank.trim(), "", "a page for everyone names no one");
+            assert!(headers[http::header::CACHE_CONTROL].to_str().unwrap().starts_with("public"), "{headers:?}");
+        }
+        let (_, _, main) = call_with(shop(Some("ada")), "GET", "/", Some("nav"), None).await;
+        assert!(!main.contains("corten-callers"), "{main}");
+    }
+
+    /// A layout whose reads looked for someone and found no one has one name, whichever lookups were
+    /// refused. Once they found someone, one that was refused counts: who lost a role is named
+    /// otherwise.
+    #[tokio::test]
+    async fn a_page_names_no_one_alike_and_a_lost_role_apart() {
+        /// A viewer who may work here, by the `staff` cookie.
+        #[derive(Clone, Hash)]
+        struct Staff(Viewer);
+
+        impl<S: Sync> crate::Identify<S> for Staff {
+            async fn identify(parts: &http::request::Parts, state: &S) -> std::result::Result<Self, crate::Refused> {
+                let Caller(viewer) = Caller::<Viewer>::find(parts, state).await?;
+                crate::security::cookie::get(&parts.headers, "staff").ok_or_else(crate::Refused::forbidden)?;
+                Ok(Staff(viewer))
+            }
+        }
+
+        struct Works;
+
+        impl LayoutRead for Works {
+            type Value = bool;
+
+            fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = bool> + Send + 'static> {
+                parts.headers.get(header::COOKIE)?;
+                let parts = parts.clone();
+                Some(async move { Caller::<Staff>::find(&parts, &()).await.is_ok() })
+            }
+
+            fn view(works: &bool) -> impl Render + '_ {
+                html! { if *works { "Orders" } }
+            }
+        }
+
+        let page = |works: bool, who: bool| {
+            move |req: Req| async move {
+                req.page::<ForOne>(html! {
+                    <html>
+                        <head>
+                            <title>"Shop"</title>
+                            <Corten />
+                        </head>
+                        <body>
+                            <header>
+                                if works {
+                                    {later::<Works>()}
+                                }
+                                if who {
+                                    {later::<SignedIn>()}
+                                }
+                            </header>
+                            <main>"Items"</main>
+                        </body>
+                    </html>
+                })
+            }
+        };
+        let routes = Table::new()
+            .route("/", get(page(true, false)))
+            .route("/who", get(page(false, true)))
+            .route("/both", get(page(true, true)));
+        let router = App::new(Routes::from(routes)).layout_read(Works).layout_read(SignedIn).router();
+        let ask = |uri: &'static str, cookie: Option<&'static str>| {
+            let router = router.clone();
+            async move {
+                let mut req = Request::builder().uri(uri);
+                if let Some(cookie) = cookie {
+                    req = req.header("cookie", cookie);
+                }
+                let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                meta_content(&body, "corten-callers").to_string()
+            }
+        };
+        let no_one = ask("/", Some("theme=dark")).await;
+        assert!(no_one.bytes().all(|b| b.is_ascii_hexdigit()), "{no_one:?}");
+        assert_eq!(ask("/who", None).await, no_one, "another lookup refused");
+        let staff = ask("/", Some("viewer=ada; staff=1")).await;
+        assert_eq!(ask("/", Some("viewer=ada; staff=1; theme=dark")).await, staff);
+        assert_eq!(ask("/both", Some("viewer=ada; staff=1")).await, staff, "a caller two reads looked up counts once");
+        let viewer = ask("/", Some("viewer=ada")).await;
+        assert!(viewer != staff && viewer != no_one && staff != no_one, "{no_one} {viewer} {staff}");
+    }
+
+    /// A page is not named when a read is missing from it, since the read may have looked for
+    /// another caller than the rest, nor when none looked for anyone: none that draws did, or none
+    /// started for a failure. One whose value the page gave is not missing.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_missing_a_read_is_not_named() {
+        /// Reads who no one is, and past the deadline.
+        struct Slow;
+
+        impl LayoutRead for Slow {
+            type Value = ();
+
+            fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+                Some(tokio::time::sleep(Duration::from_secs(5)))
+            }
+
+            fn view((): &()) -> impl Render + '_ {
+                html! { "slow" }
+            }
+        }
+
+        /// Fails before the route.
+        struct Down;
+
+        impl crate::Middleware for Down {
+            async fn call(&self, req: crate::http::Request, next: impl crate::middleware::Next) -> crate::response::Response {
+                if req.uri().path() == "/down" {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                next.run(req).await
+            }
+        }
+
+        /// Panics as it starts.
+        struct Broken;
+
+        impl LayoutRead for Broken {
+            type Value = ();
+
+            fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+                panic!("cannot start");
+                #[allow(unreachable_code)]
+                None::<std::future::Ready<()>>
+            }
+
+            fn view((): &()) -> impl Render + '_ {
+                html! { "broken" }
+            }
+        }
+
+        async fn broken(req: Req) -> HtmlResult {
+            req.page::<ForOne>(html! {
+                <html>
+                    <head>
+                        <title>"Shop"</title>
+                        <Corten />
+                    </head>
+                    <body>
+                        <header>{later::<SignedIn>()}{later::<Broken>()}</header>
+                        <main>"Items"</main>
+                    </body>
+                </html>
+            })
+        }
+
+        fn page(req: &Req, who: bool) -> HtmlResult {
+            req.page::<ForOne>(html! {
+                <html>
+                    <head>
+                        <title>"Shop"</title>
+                        <Corten />
+                    </head>
+                    <body>
+                        <header>
+                            if who {
+                                {later::<SignedIn>()}
+                                {later::<Slow>()}
+                            } else {
+                                {later::<Unread>()}
+                            }
+                        </header>
+                        <main>"Items"</main>
+                    </body>
+                </html>
+            })
+        }
+
+        let routes = Table::new()
+            .route("/", get(|req: Req| async move { page(&req, true) }))
+            .route("/given", get(|req: Req| async move { page(&req, true).map(|page| page.give::<Slow>(())) }))
+            .route("/broken", get(broken))
+            .route("/banner", get(|req: Req| async move { page(&req, false) }));
+        let router = App::new(Routes::from(routes))
+            .error_page(|_: Failure, req: Req| async move { page(&req, true) }, ())
+            .layout_read(SignedIn)
+            .layout_read(Slow)
+            .layout_read(Broken)
+            .layout_read(Unread)
+            .deadline(Some(Duration::from_secs(1)))
+            .middleware((AsViewer(Some("ada")), Down))
+            .router();
+        for (uri, expected, named) in [
+            ("/", StatusCode::OK, false),
+            ("/given", StatusCode::OK, true),
+            ("/broken", StatusCode::OK, false),
+            ("/banner", StatusCode::OK, false),
+            ("/down", StatusCode::INTERNAL_SERVER_ERROR, false),
+        ] {
+            let (status, _, body) = call_with(router.clone(), "GET", uri, None, None).await;
+            assert_eq!(status, expected, "{uri}: {body}");
+            assert_eq!(!meta_content(&body, "corten-callers").trim().is_empty(), named, "{uri}: {body}");
+        }
+    }
+
     #[tokio::test]
     async fn only_a_page_route_s_get_starts_the_reads() {
         let count = CartCount::default();
@@ -2660,7 +2962,9 @@ mod layout_reads {
     /// with its own page (a form drawn again, `/typed-write`) or, with `WRITE_ANSWER=patch`, a patch
     /// from a route whose answer type may be a page too (`HtmlResult`, `/any-patch`), or with
     /// `WRITE_ANSWER=patches`, a patch from a route that answers patches alone
-    /// (`HtmlResult<Patches>`, `/patches-only`): `WRITE_REQUESTS` (200) requests in process, one at a
+    /// (`HtmlResult<Patches>`, `/patches-only`), or with `WRITE_ANSWER=cookie`, a patch that sets the
+    /// session cookie, which the browser had with the value `WRITE_COOKIE` (`ada` sets it to what it
+    /// was): `WRITE_REQUESTS` (200) requests in process, one at a
     /// time, in an app with two layout reads or, with `WRITE_READS=0`, none. With `WRITE_MODE=page`
     /// the same write comes from a browser without JavaScript (no `corten` header), whose page is the
     /// same whole document; with `WRITE_MODE=main` from a runtime that does not draw a write's own
@@ -2676,8 +2980,10 @@ mod layout_reads {
         let path = match answer.as_str() {
             "patch" => "/any-patch",
             "patches" => "/patches-only",
+            "cookie" => "/signed-in-patch",
             _ => "/typed-write",
         };
+        let session = std::env::var("WRITE_COOKIE").ok().map(|value| format!("session={value}"));
         let reads = !std::env::var("WRITE_READS").is_ok_and(|v| v == "0");
         let mode = std::env::var("WRITE_MODE").unwrap_or_default();
         let app = App::new(shop_url::router());
@@ -2695,6 +3001,9 @@ mod layout_reads {
                     "page" => {}
                     "main" => req = req.header("corten", "action"),
                     _ => req = req.header("corten", "action").header("prefer", "corten-draws=whole"),
+                }
+                if let Some(session) = &session {
+                    req = req.header("cookie", session);
                 }
                 let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
                 let status = res.status();

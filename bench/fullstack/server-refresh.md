@@ -38,6 +38,37 @@ only and make no performance claim.
   [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
   the newest node-pre-gyp and archiver still ask for them.
 
+## Language images and Puma, 2026-12-26
+
+The Python, Ruby and Elixir images move to their rebuilds on Debian `trixie-20261218`, the base
+the [Debian security refresh](../workloads/version-refresh-rust.md#debian-security-refresh-2026-12-24)
+describes. The Python and Ruby versions stay the same; the Elixir image now has OTP 29.2.1.
+
+| Image | New pinned index digest | Pushed |
+| --- | --- | --- |
+| `python:3.15.3-slim` | `sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a` | 2026-12-23T14:08Z |
+| `ruby:4.0.10-slim` | `sha256:a8dbaa17068941812c9eeee3cfccf8ee4e46ca862eb70edf12659bc261b49f57` | 2026-12-23T22:58Z |
+| `elixir:1.20.5-otp-29` | `sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854` | 2026-12-22T02:47Z |
+
+Both Rails locks move Puma from 8.2.0 to [8.2.1](https://rubygems.org/gems/puma/versions/8.2.1)
+(2026-12-23T14:47:55Z) for
+[GHSA-g9rf-rjhq-wqqj](https://github.com/puma/puma/security/advisories/GHSA-g9rf-rjhq-wqqj):
+one client that sends a body in 1-byte chunks can stall other connections. Nothing else moves in
+either lock. Earlier results keep their measured inputs; these are future build inputs only.
+
+## Remix 3.5.0 in Client Heavy, 2026-12-25
+
+`bench/browser` moves Remix from 3.3.0 to 3.5.0 (2026-12-16T20:02:49Z). 3.4.0 was skipped because it kept
+a detached page in memory
+([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
+In Chromium, three rounds of mounting the Client Heavy app, running its actions, disposing and removing it, then
+collecting garbage, left 0 of its 1,222 elements each round with 3.3.0 and 3.5.0, and all 1,222 with 3.4.0. That
+was a one-off check, not a test in this repository.
+
+`@remix-run/test` 1.2.2 still asks for esbuild `^0.27.1`, so its private copy stays pinned to 0.27.2, outside
+[GHSA-g7r4-m6w7-qqqr](https://github.com/advisories/GHSA-g7r4-m6w7-qqqr). Remix's bundle changes, so its next
+Client Heavy result is not comparable with earlier ones. The other apps' bundles are the same.
+
 ## Laravel and Phoenix security refresh, 2026-12-25
 
 `composer audit --locked` reported 44 advisories for the Live Laravel lock and 33 for the
@@ -109,9 +140,9 @@ performance claim.
 
 - Nuxt 4.7.1 is held because its dependency graph contains packages published
   after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
-- Remix 3.5.0 remains held because the repeat-mount control required by
+- Remix 3.5.0 was held in this batch because the repeat-mount control required by
   [#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)
-  was not available to run and pass in this checkout.
+  was not available to run and pass in this checkout. It was taken on 2026-12-25 (above).
 
 ## Rust challenger locks, 2026-12-20
 

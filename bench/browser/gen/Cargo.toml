@@ -3,7 +3,7 @@ name = "corten-bench-gen"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Renders the browser bench's view pages with html! and writes the corten/views module #[component(view)] generates."
+description = "Renders Client Heavy's Corten screen with html! and writes the corten/views module #[component(view)] generates."
 
 # Not part of the repository's workspace (bench/ is excluded).
 [workspace]

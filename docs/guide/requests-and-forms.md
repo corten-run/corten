@@ -672,7 +672,8 @@ of its own (`/watch`, `/sign-out`), and that write answers a redirect once it is
 ([Redirects](#redirects)), and draws a page only to refuse (`req.invalid`): drawn there after a
 success, the page would sit at an address with no `GET`, which answers 405 when it is reloaded
 from a bookmark or a shared link. The same holds for a post that comes from elsewhere to a path
-of its own (a payment provider's return, a sign-in provider's `form_post` callback): it
+of its own (a payment provider's return, a sign-in provider's `form_post` callback, which says
+[`without(same_origin)`](app.md#a-form-post-from-a-site-not-known-in-advance)): it
 redirects once it has what it needs. Either way, a page drawn as a post's answer is reloaded by
 posting again (the browser asks first), so a write that must not run twice carries a
 `SubmitKey` ([Forms](#forms)) or redirects too.
@@ -1227,7 +1228,8 @@ may never be logged. A value that only contains dots
 user name, a file key), so no link reaches the check. A route's own path with a `.` or `..`
 segment, or that text after a parameter, does not compile. These are checks of
 `#[derive(Route)]` links: a `Route` written by hand writes its own values in `write_href`, and
-nothing checks them.
+nothing checks them. It writes the URL plain, each value percent-encoded and `&` between query
+pairs; Corten escapes it where a page holds it.
 
 Links write a route's parameters by name with `Display`, so `Params` refuses what would read them
 back differently: a `#[serde(..)]` key on the route struct that links do not follow (`alias`,
@@ -3062,8 +3064,9 @@ nor removes it, and the answer of the page it was for removes it, so it is said 
 request leaves it for the `GET`. That answer is private, as one for a signed-in caller is. A
 notice is text, escaped where it renders, cut at 500 bytes. A page the browser restores from its
 back-forward cache is the page as it was left, toaster and all; Corten does not ask the server for
-it. It is for a page of the app: a route, a place on one, a checked `Local` or a
-`#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
+it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app:
+a route, a place on one, a checked `Local` or a `#[derive(Href)]` enum of those (`OnSite`); a URL of
+another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the
 layout holds is not drawn there, unless its element is marked `page`. The navigation a write's
@@ -3073,10 +3076,12 @@ notice, its answer hands it to the runtime, which dispatches `corten:notice` on 
 (`detail.message`) once the page is swapped in, and it bubbles; corten-ui's `Toaster` shows it, and
 a component's markup hears it with `on:document:corten:notice={..}`. A page that renders it itself
 (the `page` line above, a status line in the form it sent the user back to) is not sent it twice.
-When the navigation has to load the page in full instead (its layout changed), the runtime keeps the
-notice for that load in session storage and dispatches the event once the page's modules have
-connected; the page loaded then does not draw it, since the fetch before it read it, so a page
-whose status line would have said it shows it through `corten:notice` alone.
+When the navigation has to load the page in full instead, for [who may be asking
+now](views.md#the-document), the page loaded draws the notice as the one read before it did. Any
+other full load (another layout around `<main>`, a changed `corten-shell`) does not, since the fetch
+before it read the notice: the runtime keeps it for that load in session storage and dispatches the
+event once the page's modules have connected, so a page whose status line would have said it shows
+it through `corten:notice` alone. So does one that did not draw it.
 
 A browser refuses a `Secure` cookie, and so a `__Host-` one, from a plain `http://` origin other
 than loopback: a tool served on the LAN as `http://automation.lan:3001` or `http://192.168.1.5`.
@@ -3144,7 +3149,7 @@ only, so `req.notice()` answers it there too: the read draws the page as it was,
 until the user moves on or the page loads in full, and what they typed stays (a page that loaded in full draws its first
 read again without the notice). Each answer asks again or not, so the reads stop once the write is in; give up after a
 while (the receipt's age) so a page never polls without end. A navigation to another history entry stops them, one on its way puts the next read off until it
-lands, and a read a script's `replaceState` cancels on its way is made again after the delay.
+lands or, if the user stops it, for up to 30 seconds, and a read a script's `replaceState` cancels on its way is made again after the delay.
 Without JavaScript the browser reloads the page (`<meta http-equiv="refresh">` in `<noscript>`).
 
 A `data-patch` form's answer can be in the same state: the write is in, but the read that

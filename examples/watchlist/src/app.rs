@@ -74,7 +74,14 @@ pub(crate) fn app_with(market: Market, alerts: AlertStore, smoke: bool) -> App {
         .components(&[TOKENS, home::LivePrices, home::WatchForm, home::PicksLoading, account::PictureUpload])
         .area(|area| news::url::area(area, shared.clone()).components(news::COMPONENTS))
         .area(|area| account::url::area(area, shared.clone()));
-    let app = if smoke { app.area(|area| smoke::url::area(area, shared.clone()).components(smoke::COMPONENTS)) } else { app };
+    let app = if smoke {
+        app.layout_read(smoke::GuestName)
+            .layout_read(smoke::GuestTenant)
+            .layout_read(smoke::GuestBanner)
+            .area(|area| smoke::url::area(area, shared.clone()).components(smoke::COMPONENTS))
+    } else {
+        app
+    };
     // The error page shows who is asking, with their picture, so it has the app's state too.
     app.error_page(error_page, shared)
         // Started by `serve` once it listens, stopped at shutdown; a test's `app.test()` starts
