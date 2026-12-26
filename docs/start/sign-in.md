@@ -92,7 +92,7 @@ use corten::{
     prelude::*,
     security::{Nonce, cookie::{self, SetCookie}},
 };
-use sqlx::{SqlitePool, sqlite::{SqliteConnectOptions, SqliteJournalMode}};
+use sqlx::{SqlitePool, sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions}};
 
 use crate::views::{Layout, Static, error_page};
 
@@ -108,7 +108,10 @@ pub async fn open(database: &str) -> sqlx::Result<SqlitePool> {
         .parse::<SqliteConnectOptions>()?
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_secs(30));
-    let db = SqlitePool::connect_with(options).await?;
+    // Without these two limits the pool keeps its connections and starts no sweep to close them:
+    // SQLx 0.8's sweep can spin.
+    let pool = SqlitePoolOptions::new().idle_timeout(None).max_lifetime(None);
+    let db = pool.connect_with(options).await?;
     sqlx::raw_sql(TABLES).execute(&db).await?;
     Ok(db)
 }
