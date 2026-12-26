@@ -3610,7 +3610,7 @@ pub mod cookie {
 
     pub(crate) fn get_in<'a>(values: impl Iterator<Item = &'a HeaderValue>, name: &str) -> Option<&'a str> {
         values.filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|pair| {
-            let (k, v) = pair.trim().split_once('=')?;
+            let (k, v) = pair.trim_ascii().split_once('=')?;
             (k == name).then_some(v)
         })
     }
