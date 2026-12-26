@@ -2263,6 +2263,28 @@ pub(crate) struct Relayed {
 /// Fragments streamed to `<corten-live>`: what [`crate::live`] gives.
 pub struct LiveResponse(pub(crate) Response);
 
+impl LiveResponse {
+    /// Marks this stream as ending when its client closes, as [`Body::ends_with_client`] does a
+    /// body: for a [`crate::live`] stream that never ends by itself, such as one of every later
+    /// message in a room. [`crate::live_watch`] marks its own.
+    ///
+    /// Do not mark a stream that ends (a part sent when it is ready, a job's progress): a client
+    /// that closed only its sending side would lose the fragments it still waits for.
+    ///
+    /// ```
+    /// use corten::LiveResponse;
+    /// use futures_util::{stream, StreamExt};
+    ///
+    /// async fn open() -> LiveResponse {
+    ///     let first = stream::iter([String::from("<p id=\"n\">1</p>")]);
+    ///     corten::live(first.chain(stream::pending())).ends_with_client()
+    /// }
+    /// ```
+    pub fn ends_with_client(self) -> Self {
+        LiveResponse(self.0.map(Body::ends_with_client))
+    }
+}
+
 impl IntoResponse for LiveResponse {
     #[inline]
     fn may_share() -> sealed::MayShare {

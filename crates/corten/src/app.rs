@@ -1864,10 +1864,10 @@ impl<M: Middleware> App<M> {
     /// that closed its sending side, or one that closed its socket where no reset to the
     /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
     /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
-    /// abandoned upload. A started live feed subscription, and a stream marked with
-    /// [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut on EOF once its
-    /// producer waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
-    /// start the timer. When
+    /// abandoned upload. A started live feed subscription, a [`crate::live_watch`] stream, and
+    /// one marked with [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut
+    /// on EOF once its producer waits and its output has flushed. Unread bytes can hide EOF, but
+    /// do not otherwise start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
@@ -2279,7 +2279,7 @@ impl<M: Middleware> App<M> {
                 get(move || {
                     let first = Event::new().retry(Duration::from_millis(250)).data(&boot);
                     let events = stream::once(async move { first }).chain(stream::pending());
-                    async move { crate::sse::response(events) }
+                    async move { crate::sse::response(events).map(crate::body::Body::ends_with_client) }
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no

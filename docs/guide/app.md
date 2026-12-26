@@ -494,14 +494,16 @@ limits and [host checks](#host-names) apply. The details are:
    other transports keep the bounds above, and a client that vanished without a reset, or one
    behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
    is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
-   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
-   server has flushed its output. A body an app marks with
-   [`Body::ends_with_client`](https://docs.rs/corten-run/latest/corten/http/struct.Body.html#method.ends_with_client)
-   follows the same rule; mark an open stream, relayed or the app's own, that ends only when its
-   client leaves. It need not wait for the next event or keep-alive. A client that still
-   wants events must leave its sending side open. Other responses, including live fragments,
-   ordinary relayed event streams and a feed's finite resync reply, keep the ordinary half-close
-   rule unless their body is marked. The mark does not change an answer with a declared
+   returned as a `FeedResponse` and a [`corten::live_watch`](live-data.md#resuming) stream are
+   cut once EOF is known, the producer is waiting, and the server has flushed its output. An
+   open stream of the app's own that ends only when its client leaves follows the same rule once
+   the app marks it: a `corten::live` stream with `LiveResponse::ends_with_client`, and any
+   other body, such as a relayed one, with
+   [`Body::ends_with_client`](https://docs.rs/corten-run/latest/corten/http/struct.Body.html#method.ends_with_client).
+   It need not wait for the next event or keep-alive. A client that still
+   wants events must leave its sending side open. Other responses, including unmarked
+   `corten::live` streams, ordinary relayed event streams and a feed's finite resync reply, keep
+   the ordinary half-close rule. The mark does not change an answer with a declared
    length, compressed or not.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
