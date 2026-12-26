@@ -276,11 +276,11 @@ async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
 
-/// A write the runtime sends has its page filled late where the layout has a read. A route without
-/// the error page answers reads only, and the refusal of such a write goes out as made too (a
-/// `501`: no route of this app takes a `POST`).
+/// A write the runtime sends has its page filled late where the layout has a read. On a route
+/// without the error page its failure goes out as made too: the refusal of a method no route of the
+/// app takes (a `501`), and what the route's own write answers.
 #[tokio::test]
-async fn a_write_to_a_route_without_the_error_page_is_refused_as_made_in_a_layout_with_reads() {
+async fn a_write_to_a_route_without_the_error_page_fails_as_made_in_a_layout_with_reads() {
     struct Three;
 
     impl crate::LayoutRead for Three {
@@ -299,6 +299,12 @@ async fn a_write_to_a_route_without_the_error_page_is_refused_as_made_in_a_layou
     let whole = [("accept", "text/html"), ("corten", "action"), ("prefer", "corten-draws=whole")];
     let (status, _, body) = words_call(&router, "POST", "/gone-plain", &whole).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
+    let router = App::new(words_forms::router()).error_page(test_error_page, ()).layout_read(Three).router();
+    let (status, _, body) = words_call(&router, "POST", "/note-plain?do=gone", &whole).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"));
+    let (status, _, body) = words_call(&router, "POST", "/note?do=gone", &whole).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("Not found") && body.contains("<html"), "the route beside it draws the error page: {body}");
 }
 
 #[cfg(feature = "json")]

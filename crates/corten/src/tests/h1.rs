@@ -10652,8 +10652,7 @@ async fn a_planned_read_without_compression_is_never_coded() {
 
 /// `Stages::planned` reads no coding offer for a route without compression, which its plan would
 /// not use (the read test above passes either way, as the plan does not vary on the offer), where
-/// it reads the offer for the route beside it. A route without compression answers reads only, so
-/// no write plan can show the difference.
+/// it reads the offer for the route beside it.
 #[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn a_planned_read_without_compression_reads_no_offer() {

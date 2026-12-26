@@ -877,8 +877,10 @@ rules something out.
    `corten-page: write`, since it is no page at an address. The header takes about 300 more
    instructions (1.7%) for a small patch or a write's own page, and 2,400 to 2,800 more (11% to 13%)
    for a patch that sets a cookie, whose value it compares. A cookie set by a
-   Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
-   API's answer is made without the mode, so none of the three is seen.
+   Tower layer around the app (`App::layer`) or by the error page itself is added after this, an
+   API's answer is made without the mode, and the answer of a route that says `without(error_pages)`
+   goes out as it was made, so none of the four is seen. Such a route's handler takes no `Req`, so
+   it draws nothing for a form of the runtime's: a cookie there is a middleware's or a JSON answer's.
 
    Stands on: platform (`fetch` follows a 303 itself, drops the fragment from `response.url` and
    refuses another origin the CSP's `connect-src` or CORS does not allow, and `redirect: "manual"`
