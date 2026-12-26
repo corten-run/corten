@@ -16026,9 +16026,12 @@ rules something out.
     there is gone. A document Firefox kept goes on reading the session storage as it was when it was
     left (measured), and local storage as it is, so the mark could not be in the first alone. What is
     not known counts as drawn before: an address past the last 100, a page asked for before the mark
-    was left and drawn after it (a link clicked while the write is on its way), and any page where the
-    browser refuses the storage or has no room for the mark. Where a script cleared the mark, a
-    document that saw it leaves a new one as it is left itself. A page with the handlers runtime does
+    was left and drawn after it, and, where the browser refuses the storage, each page in another
+    document, with or without a write. When a page was asked for is told by the clock the mark is by:
+    `performance.timeOrigin` is by one Firefox sets as it starts, so once the machine's clock was moved
+    forward each page would look older than the mark. Where that clock is set back, the pages drawn
+    until it passes the mark ask. Where a script cleared the mark, a document that saw it leaves a new
+    one as it is left itself. A page with the handlers runtime does
     the same. Before the first such write nothing is stored, and pages come back as before.
 
     Its limits: a document that did not send the write learns of it only as it is shown again, so a
@@ -16037,8 +16040,13 @@ rules something out.
     and in each of three in WebKit (3 to 5 ms), and none in Chromium, with the runtime in the
     browser's cache; without it,
     for as long as the runtime takes to come. A write by a form the browser sends itself, or by a
-    script's own `fetch`, leaves no mark. It costs the whole runtime 1,082 bytes and the handlers
-    runtime 1,796 before compression.
+    script's own `fetch`, leaves no mark. A page opened by a link that cuts the write off counts as
+    drawn after it, since the mark is left first: always where the runtime follows the link, and in 47
+    of 72 tries in Firefox where the browser does. Where local storage has no room, the session storage
+    tells the tab that wrote alone; another tab, and that one too where neither has room, asks nothing.
+    And since the page opened is a navigation, one sent with a `max-age` of its own can still come from
+    the browser's cache until that has passed. It costs the whole runtime 1,088 bytes and the handlers
+    runtime 1,802 before compression.
     Not built: a mark in the document alone, which a document made again does not have, and which
     leaves out a page left before the document that sent the write; a count for each tab, which needs
     a name for the tab and leaves out a write in another; `Vary: cookie` on each page

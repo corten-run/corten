@@ -3930,9 +3930,10 @@ if (!EMBED && ALONE) {
   const how = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
   const here = pageKey(new URL(location.href));
   if (how?.type !== "back_forward") {
-    // Asked for before the mark was left (a write answered, or cut off, as this page was on its way):
-    // it may be from before the write.
-    if (Number(drawnUnder) > performance.timeOrigin + (how?.requestStart ?? 0)) drawnUnder = NaN;
+    // Asked for before the mark was left (a write answered as this page was on its way): it may be from
+    // before the write. By the clock the mark is by: `performance.timeOrigin` is by one Firefox sets as
+    // it starts, which stays behind when the machine's is moved forward.
+    if (Number(drawnUnder) > Date.now() - performance.now() + (how?.requestStart ?? 0)) drawnUnder = NaN;
     else drawnAfter(here);
   } else {
     /** @type {string[]} */

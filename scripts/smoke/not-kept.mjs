@@ -61,12 +61,17 @@ async function drawnBefore(browser, how) {
    * A tab at `path` as `ann`, left by `leave` with a draft typed, and Back.
    * @param {string} what @param {string} path
    * @param {(tab: { page: import("@playwright/test").Page, press: (action: string) => Promise<unknown>, link: (to: string, reload?: boolean) => Promise<void> }) => Promise<unknown>} leave
-   * @param {{ asks: boolean, signedOut?: boolean, stores?: boolean, from?: string, itself?: boolean, place?: string }} then `from`: the page the
-   *   tab starts at, `leave` going to `path` itself; `itself`: the browser may ask as it makes the document again; `place`: the address's `#id`
+   * @param {{ asks: boolean, signedOut?: boolean, stores?: boolean, from?: string, itself?: boolean, place?: string, clock?: number }} then `from`: the page the
+   *   tab starts at, `leave` going to `path` itself; `itself`: the browser may ask as it makes the document again; `place`: the address's `#id`;
+   *   `clock`: how far the machine's was moved forward since the browser started, in ms: `performance.timeOrigin` stays behind in Firefox
    */
-  const back = (what, path, leave, { asks, signedOut = asks, stores = true, from = path, itself = false, place = "" }) => withContext(browser, `drawn before a write (${how}): ${what}`, async (context) => {
+  const back = (what, path, leave, { asks, signedOut = asks, stores = true, from = path, itself = false, place = "", clock = 0 }) => withContext(browser, `drawn before a write (${how}): ${what}`, async (context) => {
     await driverStep(`${what}: set the guest`, context.addCookies([{ name: "guest", value: "ann", url: base }]));
     if (!stores) await context.addInitScript(() => Object.defineProperty(window, "sessionStorage", { get: () => { throw new DOMException("refused", "SecurityError"); } }));
+    if (clock) await context.addInitScript((clock) => {
+      const now = Date.now;
+      Date.now = () => now() + clock;
+    }, clock);
     const page = await openPage(context, what);
     await page.goto(`${base}${from}${place}`);
     const typed = from === path && (await page.$("textarea")) !== null;
@@ -132,13 +137,15 @@ async function drawnBefore(browser, how) {
     await back(`${layout}, a sign-out by a patch, then a link the browser follows itself`, path, async ({ press, link }) => (await press(out), link(other, true)), { asks: true });
     await back(`${layout}, a sign-out answered with its own page, then a link`, path, async ({ press, link }) => (await press("/smoke/guest/write/out-with-page"), link(other)), { asks: true });
     await back(`${layout}, a link alone`, path, ({ link }) => link(other, true), { asks: false });
-    await back(`${layout}, a link from a page loaded after the write`, path, async ({ page, press, link }) => {
-      await press("/smoke/guest/write/roll-in-place");
-      await link(path);
-      await page.fill("textarea", "a draft");
-      await link(other, true);
-      // WebKit asks, with any runtime, and puts back what was typed.
-    }, { asks: false, from: other, itself: browser.browserType().name() === "webkit" });
+    for (const [when, clock] of /** @type {const} */ ([["", 0], [", once the machine's clock was moved forward", 3_600_000]])) {
+      await back(`${layout}, a link from a page loaded after the write${when}`, path, async ({ page, press, link }) => {
+        await press("/smoke/guest/write/roll-in-place");
+        await link(path);
+        await page.fill("textarea", "a draft");
+        await link(other, true);
+        // WebKit asks, with any runtime, and puts back what was typed.
+      }, { asks: false, from: other, itself: browser.browserType().name() === "webkit", clock });
+    }
   }
   const path = "/smoke/guest/in/who-still";
   await withContext(browser, `drawn before a write (${how}): what is stored`, async (context) => {
