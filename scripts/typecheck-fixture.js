@@ -289,8 +289,8 @@ export function listed(body, template, picks, plain) {
   lines.push([{ id: "1", seller: "Ada", price: "$2.00" }]);
   // @ts-expect-error And nothing but its holes, so not a ref.
   lines.push([{ id: "1", seller: "Ada", condition: "NM", price: "$2.00", remove: null }]);
-  // @ts-expect-error A row's data is its own view's, not another's.
-  lines.push([{ id: 1, label: "a" }]);
+  // @ts-expect-error Another view's data does not have these holes.
+  lines.push([{ id: "1", label: "a" }]);
   // @ts-expect-error The element holds listings, not picked rows.
   rows(body, PickedRow);
   // @ts-expect-error An element typed only as an element does not say which view its rows are.

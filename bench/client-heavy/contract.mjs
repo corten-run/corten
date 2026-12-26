@@ -22,7 +22,7 @@ export const localRoot = resolve(fileURLToPath(new URL("../../", import.meta.url
 // are dependency roots, not a statement that their installed closure is current.
 export const candidateDependencies = Object.freeze(Object.fromEntries(Object.entries({
   corten: ["esbuild"], react: ["esbuild", "react", "react-dom"], vue: ["esbuild", "vue"],
-  solid: ["esbuild", "@babel/core", "babel-preset-solid", "solid-js"],
+  solid: ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"],
   svelte: ["esbuild", "svelte"], remix: ["esbuild", "remix"],
 }).map(([app, roots]) => [app, Object.freeze(roots)])));
 export function options(args, root = localRoot) {
