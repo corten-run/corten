@@ -3054,14 +3054,15 @@ const cookied = new Set();
 /** The number the last write that may have changed who is asking has or would get next ({@link changedCookie}). */
 let asker = 0;
 /**
- * The storage key of the mark the last of those writes left, in any tab, so that Back and forward
- * ask the server for a page drawn before it. Local storage holds the mark: its time, with a random
- * part, never one that was there before. The tab's session storage holds the mark, then the addresses
+ * The storage key of the mark the last of those writes left, or the last page after a write that
+ * named someone else ({@link changedCookie}), in any tab, so that Back and forward ask the server
+ * for a page drawn before it. Local storage holds the mark: its time, with a random part, never one
+ * that was there before. The tab's session storage holds the mark, then the addresses
  * ({@link pageKey}) of the pages drawn under it, layout included. A document the browser kept knows
  * the mark it was drawn under ({@link drawnUnder}); one it makes again from the HTTP cache knows only
  * its address, which is what that cache keeps an answer by. The mark is read from local storage since
  * a document Firefox kept goes on reading the session storage as it was when it was left. Nothing is
- * stored before the first such write.
+ * stored before the first such write or page.
  */
 const ASKER = "corten-asker";
 /** The last mark seen here. @type {string | null} */
