@@ -58,6 +58,7 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
+const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "59e7abfc65a6", date: "2026-12-26", host: "c-8" };
 /// Recoverable Live is a weekly group and remains on its last run.
 const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
@@ -112,7 +113,7 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_DELIVERY_RUN },
         corten: "With 10,000 clients on one core, 99,865 updates delivered a second of the 100,000 sent, a p99 delay of 255.4 ms against Leptos's 296.0 and Gin's 687.5, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,078 ms with nothing missed, against Leptos's 2,416 ms. Medians of five passes.",
     },
     Group {
@@ -139,7 +140,7 @@ pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static 
 
 pub const TRAILING: [(Workload, &str, Behind); 1] = [(
     Workload::LiveDelivery,
-    "In Live Delivery at 1,000 clients, Drogon had shorter p50 and p99 delays (8.4 and 18.1 ms against Corten's 9.1 and 19.0).",
+    "In Live Delivery at 1,000 clients, Drogon had a shorter p50 delay (8.4 ms against Corten's 9.1) and a shorter p99 delay (18.1 ms against Corten's 19.0).",
     &[
         ("1,000 clients", "Delay p50 ms", "Drogon had a shorter p50 delay", &["drogon"]),
         ("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"]),
