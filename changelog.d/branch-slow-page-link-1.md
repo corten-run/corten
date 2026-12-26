@@ -1,1 +1,1 @@
-- A link from a page that [reads itself again](https://github.com/corten-run/corten/blob/main/docs/guide/requests-and-forms.md#a-read-that-has-not-caught-up-yet) to a slow page in another layout opens it: the page's next read of itself no longer stops it, which it did in Safari.
+- A link from a page that [reads itself again](https://github.com/corten-run/corten/blob/main/docs/guide/requests-and-forms.md#a-read-that-has-not-caught-up-yet) to a slow page in another layout opens it: the page's next read of itself no longer stops it, which it did in WebKit, the engine of Safari.
