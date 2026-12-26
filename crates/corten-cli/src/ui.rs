@@ -101,7 +101,7 @@ const KIT: &[Piece] = &[
     piece!(
         "select",
         "Select",
-        "the look of a <select>, its open list where base-select is supported",
+        "the look of a <select>, its arrow and open list where base-select is supported",
         ["select.rs", "select.css"]
     ),
     piece!("separator", "Separator", "a line between sections, across or upright", ["separator.rs", "separator.css"]),

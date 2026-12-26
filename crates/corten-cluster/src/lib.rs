@@ -230,6 +230,9 @@ impl<S: Source> Cluster<S> {
     /// loads, so no patch falls between a load and the stream) and its relay candidate.
     /// Refuses an invalid subject prefix or a reply inbox that exceeds [`Options::max_control_line`]'s
     /// budget before touching Postgres.
+    ///
+    /// Build `pool` with `idle_timeout(None)` and `max_lifetime(None)`: SQLx 0.8's sweep for those
+    /// limits [can spin](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#sqlx-pool-sweep).
     pub async fn start(pool: PgPool, nats: async_nats::Client, source: S, options: Options) -> Result<Self, Error> {
         if !literal(&options.subject_prefix, MAX_PREFIX_BYTES) {
             return Err(format!(
