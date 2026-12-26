@@ -184,7 +184,7 @@ struct RetainedPatch<'a, T> {
 }
 
 fn retained_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
-    if json.contains('\n') {
+    if json.contains('\n') || json.contains('\r') {
         return Err(ApplyError::Invalid("patch JSON must be one line".into()));
     }
     // Backfill keeps the original JSON, not these temporary operation keys. Deserialize all
@@ -427,7 +427,7 @@ impl<T: Row> Feed<T> {
     }
 
     fn frame(&self, seq: u64, json: &str) -> Bytes {
-        // Compact JSON has no raw newlines, so it fits one `data:` line.
+        // `patch_json` writes one line and `Patch::parse` takes no other, so it fits one `data:`.
         Bytes::from(format!("event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch))
     }
 
@@ -1021,6 +1021,7 @@ mod tests {
         let (seq, rows) = snapshot_of(&feed).await;
         assert_eq!(seq, first + 1);
         assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        assert!(!feed.recover(seq, [Item { id: "third".into(), n: 3 }]), "no write is interrupted now");
         let (after, current) = snapshot_of(&feed).await;
         assert_eq!((seq, rows), (after, current));
     }
@@ -1480,6 +1481,80 @@ mod tests {
         assert_eq!(feed.backfill([valid.into()]), Ok(1));
     }
 
+    /// JSON text a row keeps as its sender wrote it (`RawValue`) may break its lines, and an
+    /// event's `data:` ends at each: a subscriber gets the patch whole, listening or resuming.
+    #[tokio::test]
+    async fn a_line_break_in_a_rows_raw_json_does_not_cut_its_patch() {
+        #[derive(Clone, Serialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        impl Row for Doc {
+            fn id(&self) -> &str {
+                &self.id
+            }
+        }
+
+        for gap in ["\n", "\n\n", "\r", "\r\n"] {
+            let feed = Feed::<Doc>::follow("g7", 0, []);
+            let since = || Since(Some(Cursor::new("g7", 0)));
+            let mut listening = feed.live(since()).into_body();
+            assert_eq!(read_events(&mut listening, 1).await, "retry: 1000\n\n");
+            let body = serde_json::from_str(&format!(r#"{{"note":"hi",{gap}"n":1}}"#)).unwrap();
+            feed.write(|tx| tx.insert(Doc { id: "d1".into(), body }));
+            let event = concat!(
+                "event: patch\nid: g7-1\n",
+                r#"data: {"seq":1,"changes":[{"op":"upsert","id":"d1","value":{"id":"d1","body":{"note":"hi","n":1}}}]}"#,
+                "\n\n"
+            );
+            assert_eq!(read_events(&mut listening, 1).await, event, "{gap:?}");
+            assert_eq!(read_events(&mut feed.live(since()).into_body(), 2).await, format!("retry: 1000\n\n{event}"), "{gap:?}");
+        }
+    }
+
+    /// Nor does a follower take one from a log written elsewhere, whichever character breaks it.
+    #[test]
+    fn a_follower_refuses_a_patch_of_two_lines() {
+        for end in ["\n", "\r"] {
+            let (feed, _) = followers();
+            let refused = Err(ApplyError::Invalid("patch JSON must be one line".into()));
+            let at = |seq| patch(seq, "i1", 5).replace(",\"changes\"", &format!(",{end}\"changes\""));
+            assert_eq!(feed.apply(&at(11)), refused, "{end:?}");
+            assert_eq!(feed.backfill([at(10)]).map(|_| Applied::Applied), refused, "{end:?}");
+            assert!(feed.lock().log.is_empty());
+        }
+    }
+
+    /// serde reads a change's value through a buffer `RawValue` cannot be read from, so a follower
+    /// takes no patch of a row that has one, live or from the log, though the row alone reads. That
+    /// is how it has been, held here since the guide says it, and not what it ought to be.
+    #[test]
+    fn a_follower_refuses_a_patch_whose_row_has_raw_json() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        impl Row for Doc {
+            fn id(&self) -> &str {
+                &self.id
+            }
+        }
+
+        let row = r#"{"id":"d1","body":{"n":1}}"#;
+        let doc: Doc = serde_json::from_str(row).unwrap();
+        let json = patch_json(1, &[Change::Upsert { id: "d1", value: &doc }]);
+        assert_eq!(json, format!(r#"{{"seq":1,"changes":[{{"op":"upsert","id":"d1","value":{row}}}]}}"#));
+        let feed = Feed::<Doc>::follow("g7", 0, []);
+        assert!(matches!(feed.apply(&json), Err(ApplyError::Invalid(_))));
+        assert!(matches!(feed.backfill([json]), Err(ApplyError::Invalid(_))));
+        assert_eq!(feed.seq(), 0);
+        assert!(feed.lock().log.is_empty());
+    }
+
     #[test]
     fn retained_keys_borrow_plain_strings_and_keep_patch_acceptance() {
         let plain = r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i1","n":3}}]}"#;
@@ -1513,6 +1588,16 @@ mod tests {
                 assert_eq!(feed.backfill_frame(seq, json), feed.frame(seq, json));
             }
         }
+    }
+
+    /// Backfill takes what [`Feed::apply`] would have: patches of one line.
+    #[test]
+    fn a_backfilled_patch_is_one_line() {
+        let feed = Feed::<Item>::follow("g7", 1, []);
+        let split = "{\"seq\":1,\n\"changes\":[]}";
+        assert!(matches!(feed.backfill([split.into()]), Err(ApplyError::Invalid(_))));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.backfill([patch(1, "i1", 1)]), Ok(1));
     }
 
     #[test]
@@ -1587,5 +1672,6 @@ mod tests {
         assert_eq!(limiter.open("u1"), 1);
         drop(first);
         assert_eq!(limiter.open("u1"), 0, "dropping the response body releases its permit");
+        assert!(limiter.open.lock().unwrap().is_empty(), "a key with no stream open is not remembered");
     }
 }

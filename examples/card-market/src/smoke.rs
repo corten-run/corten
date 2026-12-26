@@ -3,7 +3,8 @@
 //! `/smoke` and at `/mcp`, read at `/smoke/requests`, so the test counts on the server what a
 //! navigation under the service worker sends; a one-time link under a `network_only` prefix, as an
 //! OAuth callback or a magic link is, that redirects to a page; that page, which the worker
-//! answers as any page; a page that is the same for everyone (`Public`), which Back shows from
+//! answers as any page; whether the worker's request for the offline page had a cookie; a page
+//! that is the same for everyone (`Public`), which Back shows from
 //! the browser's cache while its lifetime lasts, and asks the server for again after a write (one
 //! answered `204` too); and a page with another layout, which the runtime loads in full.
 use std::{
@@ -13,7 +14,7 @@ use std::{
 };
 
 use corten::{
-    http::{Request, Response, StatusCode},
+    http::{HeaderMap, Request, Response, StatusCode, header},
     prelude::*,
 };
 
@@ -54,10 +55,26 @@ pub struct Requests(Arc<Mutex<BTreeMap<String, u32>>>);
 impl Middleware for Requests {
     async fn call(&self, req: Request, next: impl Next) -> Response {
         if let Some(key) = key(req.uri().path(), req.uri().query()) {
-            *self.0.lock().unwrap().entry(key).or_default() += 1;
+            self.count(key);
         }
         next.run(req).await
     }
+}
+
+impl Requests {
+    fn count(&self, key: String) {
+        *self.0.lock().unwrap().entry(key).or_default() += 1;
+    }
+}
+
+/// The app's error page, counting the PWA's offline page as it draws it: the worker asks for that
+/// one as it installs, at a path outside the routes [`Requests`] is on.
+pub async fn error_page(failure: Failure, State(seen): State<Requests>, headers: HeaderMap, req: Req) -> HtmlResult {
+    if matches!(failure, Failure::Offline) {
+        let cookie = if headers.contains_key(header::COOKIE) { "?cookie" } else { "" };
+        seen.count(format!("/offline{cookie}"));
+    }
+    crate::views::error_page(failure, req).await
 }
 
 /// The paths the test sends, and the queries it adds to them, each naming the engine it runs in.

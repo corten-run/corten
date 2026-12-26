@@ -153,6 +153,10 @@ async fn a_json_answer_has_a_status_and_cookies_of_its_own() {
     assert_eq!((status, &body[..]), (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"shaped: Internal Server Error"}"#));
     let (status, _, body) = call_with(router.clone(), "POST", "/v1/batches/-", None, None).await;
     assert_eq!((status, &body[..]), (StatusCode::BAD_REQUEST, r#"{"error":"requestId is required"}"#));
+    // Outside an API it is Problem Details, to a browser too: the route answers JSON.
+    let (status, headers, _) = call_with(router.clone(), "POST", "/batches/boom", None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(headers["content-type"], "application/problem+json");
     // NoStore holds for the app's refusal too.
     let (status, headers, body) = call_with(router, "POST", "/secret/-", None, None).await;
     assert_eq!(

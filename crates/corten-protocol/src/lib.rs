@@ -40,10 +40,18 @@ struct PatchRef<'a, T> {
     changes: &'a [Change<'a, T>],
 }
 
-/// The JSON for patch `seq`. A writer that keeps its log elsewhere (an outbox row) stores this
-/// string, and every follower and client receives it byte for byte.
+/// The JSON for patch `seq`, in one line, so it fits one SSE `data:`. A writer that keeps its log
+/// elsewhere (an outbox row) stores this string, and every follower and client receives it byte
+/// for byte.
 pub fn patch_json<T: Serialize>(seq: u64, changes: &[Change<'_, T>]) -> String {
-    serde_json::to_string(&PatchRef { seq, changes }).expect("feed rows serialize to JSON")
+    let mut json = serde_json::to_string(&PatchRef { seq, changes }).expect("feed rows serialize to JSON");
+    // serde_json writes no line break of its own, but a row's raw JSON (`RawValue`) goes out as its
+    // author wrote it. JSON has one only between tokens, so the value is the same without it. The
+    // least byte tells most patches have none: one pass, many bytes at a time.
+    if json.bytes().fold(u8::MAX, u8::min) < b' ' {
+        json.retain(|c| !matches!(c, '\n' | '\r'));
+    }
+    json
 }
 
 /// One row change as read from the wire (the owned form of [`Change`]).
@@ -64,7 +72,7 @@ pub struct Patch<T> {
 impl<T: DeserializeOwned> Patch<T> {
     /// Parses a patch as [`patch_json`] wrote it. It must be one line, so it fits one SSE `data:`.
     pub fn parse(json: &str) -> Result<Self, ApplyError> {
-        if json.contains('\n') {
+        if json.contains('\n') || json.contains('\r') {
             return Err(ApplyError::Invalid("patch JSON must be one line".into()));
         }
         serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))
@@ -265,6 +273,31 @@ mod tests {
         assert!(Patch::<Item>::parse("{\"seq\":1,\n\"changes\":[]}").is_err(), "one line only");
     }
 
+    /// A row's `RawValue` keeps the white space its sender put between tokens; a patch leaves the
+    /// line breaks out, whatever they are, and nothing else.
+    #[test]
+    fn a_patch_is_one_line_whatever_a_rows_raw_json_holds() {
+        #[derive(Serialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        for gap in ["\n", "\r", "\r\n", "\n\n\r"] {
+            let body = format!("{{{gap}\"note\": \"a\\nb\",{gap}\"n\":{gap}[1,{gap} 2]{gap}}}");
+            let doc = Doc { id: "a".into(), body: serde_json::from_str(&body).unwrap() };
+            let json = patch_json(1, &[Change::Upsert { id: "a", value: &doc }]);
+            assert_eq!(
+                json, r#"{"seq":1,"changes":[{"op":"upsert","id":"a","value":{"id":"a","body":{"note": "a\nb","n":[1, 2]}}}]}"#,
+                "{gap:?}"
+            );
+        }
+        for end in ["\n", "\r"] {
+            let two = format!(r#"{{"seq":1,{end}"changes":[]}}"#);
+            assert_eq!(Patch::<Item>::parse(&two), Err(ApplyError::Invalid("patch JSON must be one line".into())), "{end:?}");
+        }
+    }
+
     #[test]
     fn cursor_parses_and_prints_epoch_dash_seq() {
         assert_eq!(Cursor::parse("g7-12"), Some(Cursor::new("g7", 12)));
@@ -281,6 +314,7 @@ mod tests {
         let up = |seq, n| patch_json(seq, &[Change::Upsert { id: "a", value: &item("a", n) }]);
         assert_eq!(replica.apply_json(&up(11, 5)), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(11, 99)), Ok(Applied::Duplicate));
+        assert_eq!(replica.apply_json(&up(9, 99)), Ok(Applied::Duplicate), "older than the snapshot");
         assert_eq!(replica.apply_json(&patch_json::<Item>(12, &[Change::Remove { id: "b" }])), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(14, 99)), Err(ApplyError::Gap { have: 12, got: 14 }));
         assert_eq!(replica.rows().values().cloned().collect::<Vec<_>>(), vec![item("a", 5)]);

@@ -1846,8 +1846,9 @@ impl<M: Middleware> App<M> {
     /// that closed its sending side, or one that closed its socket where no reset to the
     /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
     /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
-    /// abandoned upload. A started live feed subscription is cut on EOF once its producer
-    /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
+    /// abandoned upload. A started live feed subscription, and a stream marked with
+    /// [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut on EOF once its
+    /// producer waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
     /// start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
@@ -1905,8 +1906,10 @@ impl<M: Middleware> App<M> {
 
     /// On Linux, serves a connection on the single-threaded Tokio runtime that accepted it.
     /// There is one worker per available CPU (not pinned), shared by serves in the process.
-    /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
-    /// this setting, and off Linux, connections run on the runtime that called [`serve`].
+    /// For servers with 16 or more CPUs whose handlers never block a thread; the
+    /// [guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core)
+    /// says what it gains and costs. Without this setting, and off Linux, connections run on the
+    /// runtime that called [`serve`].
     ///
     /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
     /// With fewer than 32 workers they accept from the same sockets; with 32 or more, on Linux,
@@ -2485,8 +2488,9 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
-        let untimed = table.named().filter(|(_, words)| words.has(crate::stage::Words::DEADLINE));
-        shared.untimed = untimed.map(|(path, _)| path.to_owned()).collect();
+        let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
+        shared.untimed = saying(crate::stage::Words::DEADLINE);
+        shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -2903,6 +2907,7 @@ pub(crate) fn backlog(workers: usize) -> u32 {
 
 /// Requested depth for workers that share one listening queue, including on Linux from
 /// [`OWN_SOCKETS_FROM`] where [`backlog`] describes a socket of a worker's own instead.
+#[cfg(target_os = "linux")]
 pub(crate) fn shared_backlog(workers: usize) -> u32 {
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
 }
@@ -3439,6 +3444,8 @@ where
             own,
         };
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = queues;
     WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
 }
 
@@ -6274,6 +6281,7 @@ impl<S: Steps> Layer<S> {
                 .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
             given => given,
         };
+        let deferred = given.is_some();
         let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -6295,9 +6303,20 @@ impl<S: Steps> Layer<S> {
         if drew_key {
             cache::unrepeatable(&mut res);
         }
+        // Whether a cache could join the answer to one everyone is given, by what it says before it
+        // is settled, which makes every answer that sets a cookie private. One given its lines in
+        // one pass sets none.
+        let mut joined = false;
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
+            let whole = asset.is_none() && page.target.method != http::Method::HEAD;
+            joined = cache::joins_shared(&res, whole, !self.policy.cache_default());
+            // One the tag stage leaves as it is: only a `200` without a tag may get one there.
+            if joined && (has.is_none() || res.status() != http::StatusCode::OK || res.headers().contains_key(header::ETAG)) {
+                cache::drop_joined_cookies(&mut res);
+                joined = false;
+            }
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -6318,8 +6337,13 @@ impl<S: Steps> Layer<S> {
                 {
                     given = None;
                 }
-                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said).await;
+                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
+                // Corten's tag for it names no answer everyone is given.
+                joined = joined && !res.headers().contains_key(header::ETAG);
             }
+        }
+        if joined {
+            cache::drop_joined_cookies(&mut res);
         }
         // CORS adds no line that blocks coding.
         if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {

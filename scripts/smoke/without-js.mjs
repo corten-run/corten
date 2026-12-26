@@ -1,4 +1,4 @@
-import { base, engine, seen, skip, check, driverStep, openPage, withContext } from "./helpers.mjs";
+import { base, engine, seen, skip, check, driverStep, openPage, withContext, nativePost } from "./helpers.mjs";
 
 export async function withoutJs(browser, signsIn) {
   seen(`[${engine}] (step) opening a context without JavaScript`);
@@ -39,11 +39,7 @@ async function plainWatchlist(noJs, signsIn) {
   await plain.selectOption("select[name=id]", "SOLR");
   // `/watch` is a path of its own with no page: the write sends the browser back to the watchlist,
   // whose form says what changed (a notice), so a reload there is a GET.
-  const watched = await Promise.all([
-    plain.waitForResponse((r) => new URL(r.url()).pathname === "/watch" && r.request().method() === "POST"),
-    plain.waitForNavigation(),
-    plain.click("#watch-form button"),
-  ]).then(([answer]) => answer);
+  const watched = await nativePost(plain, "watch without JavaScript", "#watch-form button", "/watch");
   check("without JavaScript the form posts and the write sends the browser back to the watchlist", watched.status() === 303 && new URL(plain.url()).pathname === "/", `${watched.status()} ${plain.url()}`);
   // The notice rides in a `__Host-` cookie, which must be Secure, so WebKit never sends it back
   // over http and its checks are skipped there; the list is checked in every engine.
@@ -62,11 +58,7 @@ async function plainWatchlist(noJs, signsIn) {
     document.querySelector("select[name=id]")?.append(option);
   }));
   await plain.selectOption("select[name=id]", "ZZZZ");
-  const refusedWatch = await Promise.all([
-    plain.waitForResponse((r) => new URL(r.url()).pathname === "/watch" && r.request().method() === "POST"),
-    plain.waitForNavigation(),
-    plain.click("#watch-form button"),
-  ]).then(([answer]) => answer);
+  const refusedWatch = await nativePost(plain, "watch an unlisted stock without JavaScript", "#watch-form button", "/watch");
   check(
     "without JavaScript a stock the market does not list is refused with the page, where it was posted",
     refusedWatch.status() === 422 && new URL(plain.url()).pathname === "/watch" && (await plain.textContent("#watch-message")) === "That stock is not on the market.",
@@ -111,7 +103,7 @@ async function firstAlert(context, name, js, signsIn) {
     await first.click("#alert-form button");
     await first.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...", null, { timeout: 5000 });
   } else {
-    await Promise.all([first.waitForURL(/\/alerts\?saved=\d+$/, { timeout: 5000 }), first.click("#alert-form button")]);
+    await nativePost(first, name, "#alert-form button", "/alerts");
   }
   const body = new URLSearchParams(sentOn[0]?.postData() ?? "");
   check(`${name} sent on by resend_to goes with the same fields`, sentOn.length === 1 && body.get("id") === "SOLR" && body.get("above") === "42", `${sentOn.length} sent: ${body}`);

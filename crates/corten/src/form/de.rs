@@ -1396,6 +1396,41 @@ mod tests {
         assert!(form.notify);
     }
 
+    /// A field renamed to a name with a dot in it is read under that name, beside a field named by
+    /// what is before the dot: its key is not that field's group.
+    #[test]
+    fn a_field_whose_own_name_has_a_dot_is_read_under_it() {
+        #[derive(Debug, Deserialize)]
+        struct Place {
+            geo: Option<String>,
+            #[serde(rename = "geo.lat")]
+            lat: Option<u32>,
+        }
+        let place: Place = from_bytes(b"geo.lat=45").expect("reads");
+        assert_eq!((place.geo, place.lat), (None, Some(45)));
+    }
+
+    /// A row's key is followed by a dot and its field, or by nothing: a key written another way is
+    /// refused with how it is written, not read as a field with a character left off.
+    #[test]
+    fn a_rows_key_is_followed_by_a_dot_or_nothing() {
+        #[derive(Debug, Deserialize)]
+        struct Line {
+            #[allow(dead_code)]
+            qty: u32,
+        }
+        #[derive(Debug, Deserialize)]
+        struct Lines {
+            #[allow(dead_code)]
+            lines: BTreeMap<u32, Line>,
+        }
+        assert_eq!(from_bytes::<Lines>(b"lines[7].qty=1").expect("reads").lines.len(), 1);
+        for key in ["lines[7]-qty", "lines[7]xqty", "lines[7][qty]", "lines[7"] {
+            let error = from_bytes::<Lines>(format!("{key}=1").as_bytes()).unwrap_err().to_string();
+            assert!(error.contains("a row's field is named rows[key].field"), "{key}: {error}");
+        }
+    }
+
     #[test]
     fn mistakes_name_the_field() {
         let err = |body: &[u8]| from_bytes::<Bulk>(body).unwrap_err().to_string();

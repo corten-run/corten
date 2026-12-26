@@ -101,7 +101,7 @@ const KIT: &[Piece] = &[
     piece!(
         "select",
         "Select",
-        "the look of a <select>, its open list where base-select is supported",
+        "the look of a <select>, its arrow and open list where base-select is supported",
         ["select.rs", "select.css"]
     ),
     piece!("separator", "Separator", "a line between sections, across or upright", ["separator.rs", "separator.css"]),
@@ -3291,8 +3291,9 @@ mod tests {
 
     /// The theme's text on its backgrounds meets WCAG AA in both themes, as the guide says: each
     /// `-foreground` on its color (4.5:1), a tone's text on a card (an alert's), the muted text on
-    /// the page and a card, the chosen tab's text on its raised surface, and a field's border on the
-    /// page (3:1, a control's boundary).
+    /// the page and a card, the page's text on a card (a bordered control has no fill of its own),
+    /// the chosen tab's text on its raised surface, and a field's border and a checked control's color
+    /// on the page and a card (3:1, a control's parts).
     #[test]
     fn the_themes_text_meets_wcag_aa() {
         let tokens = |path: &str| INIT.iter().find(|(p, _)| *p == path).unwrap().1;
@@ -3340,7 +3341,12 @@ mod tests {
             }
             pairs.push(("muted-foreground".into(), "background".into(), 4.5));
             pairs.push(("muted-foreground".into(), "card".into(), 4.5));
+            pairs.push(("foreground".into(), "card".into(), 4.5));
             pairs.push(("input".into(), "background".into(), 3.0));
+            pairs.push(("input".into(), "card".into(), 3.0));
+            // A chosen radio's dot and a checked box, on the page and a card.
+            pairs.push(("primary".into(), "background".into(), 3.0));
+            pairs.push(("primary".into(), "card".into(), 3.0));
             // The chosen tab's or segmented choice's text, on its raised surface.
             pairs.push(("tab-selected-color".into(), "background".into(), 4.5));
             assert!(pairs.len() > 12, "{file}: {pairs:?}");
@@ -3553,8 +3559,9 @@ mod tests {
     }
 
     /// A filled segmented control is a grid of equal parts across its box, and its rules are one class
-    /// more than the track's and the choices', so they win wherever the stylesheets are linked; its
-    /// choices may wrap, at least a control's height (#1060).
+    /// more than the track's and the choices', so they win wherever the stylesheets are linked (#1060).
+    /// Every track wraps its choices inside its box, each at least a control's height, its label
+    /// wrapping (#3716).
     #[test]
     fn a_filled_segmented_control_outranks_its_track() {
         let css = include_str!("../kit/segmented.css");
@@ -3563,29 +3570,26 @@ mod tests {
             &css[at..at + css[at..].find('}').unwrap()]
         };
         let track = block(".segmented.fill [role=\"radiogroup\"], .links.fill, .radios.fill > .track {");
-        for part in [
-            "display: grid;",
-            "grid-auto-flow: column;",
-            "grid-auto-columns: minmax(0, 1fr);",
-            "box-sizing: border-box; width: 100%;",
-        ] {
+        for part in ["display: grid;", "grid-auto-flow: column;", "grid-auto-columns: minmax(0, 1fr);", "width: 100%;"] {
             assert!(track.contains(part), "the filled track: {part}");
         }
-        let choice = block(".segmented.fill [role=\"radio\"], .links.fill > a, .radios.fill .choice {");
-        for part in [
-            "min-width: 0; height: auto; min-height: var(--control-height-sm);",
-            "white-space: normal;",
-            "overflow-wrap: anywhere;",
-        ] {
-            assert!(choice.contains(part), "a filled choice: {part}");
+        let any_track = block(".segmented [role=\"radiogroup\"], .links, .track {");
+        for part in ["flex-wrap: wrap;", "box-sizing: border-box;", "max-width: 100%;"] {
+            assert!(any_track.contains(part), "the track the fill outranks: {part}");
         }
+        let any_choice = block(".segmented [role=\"radio\"], .links > a, .choice {");
+        for part in ["min-height: var(--control-height-sm);", "overflow-wrap: anywhere;"] {
+            assert!(any_choice.contains(part), "a choice: {part}");
+        }
+        assert!(!any_choice.contains("nowrap"), "a choice's label wraps");
+        let choice = block(".segmented.fill [role=\"radio\"], .links.fill > a, .radios.fill .choice {");
+        assert!(choice.contains("min-width: 0;"), "a filled choice shrinks");
         assert!(
             css.contains(
                 ".segmented.fill [role=\"radio\"] > *, .links.fill > a > *, .radios.fill .choice > span { min-width: 0; }"
             ),
             "a choice's text shrinks"
         );
-        assert!(css.contains(".segmented [role=\"radiogroup\"], .links, .track {"), "the track the fill outranks");
         let fieldset = css
             .find(".radios.fill { box-sizing: border-box; width: 100%; justify-items: stretch; }")
             .expect("the fieldset fills");

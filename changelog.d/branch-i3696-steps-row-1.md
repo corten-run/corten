@@ -1,0 +1,1 @@
+- `StepsLayout::Row` now keeps phone-sized workflow steps in equal columns with aligned marks and connectors; run `corten ui add steps` to get the update ([#3696 Kit Steps in a row wraps by name length on a phone, so marks do not line up and each line ends in a loose connector](https://github.com/corten-run/corten/issues/3696)).

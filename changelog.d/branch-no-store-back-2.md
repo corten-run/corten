@@ -1,0 +1,1 @@
+- Once a `data-patch` form changed a cookie, or may have, the runtime stores `corten-asker`: in local storage the form's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it does not write this key ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
