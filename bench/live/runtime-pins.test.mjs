@@ -13,6 +13,6 @@ test('native Rust live images use the same reviewed production Rust toolchain', 
     if (path !== 'apps/corten/Dockerfile') assert.ok(dockerfile.includes('--locked'), path);
   }
   const leptos = readFileSync(new URL('apps/leptos/Dockerfile', import.meta.url), 'utf8');
-  assert.match(leptos, /cargo install cargo-leptos --version =0\.3\.12 --locked/);
+  assert.match(leptos, /cargo install cargo-leptos --version =0\.3\.14 --locked/);
   assert.ok(!leptos.includes('cargo-leptos-installer.sh'));
 });
