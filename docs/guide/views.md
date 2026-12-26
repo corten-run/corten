@@ -448,12 +448,13 @@ made again from the cache can be on the screen for a frame or two before the run
 opened by a link that cut the form off counts as drawn after it; and a form the browser sends itself,
 or a write a script sends with its own `fetch`, does not count.
 
-From the first such form on, the runtime stores under `corten-asker` its time with a random part in
-local storage, and in the tab's session storage the same with the addresses of the pages drawn since.
-Before it this key is not written. An app may clear both as it signs a visitor out: pages from before the
+From the first such form on, or the first page after a write that names someone else (below), the
+runtime stores under `corten-asker` its time with a random part in local storage, and in the tab's
+session storage the same with the addresses of the pages drawn since. Before that this key is not
+written. An app may clear both as it signs a visitor out: pages from before the
 form still ask. Where the browser refuses storage (a sandboxed frame), every Back to a page in another
 document asks, with or without such a form. Where local storage is full, only the tab that sent the
-form asks, and where the session storage is full too, none does.
+form asks, and where the session storage is full too, only the document that sent it does.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So

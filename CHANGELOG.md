@@ -64,7 +64,7 @@ layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, fr
 
 - Back and forward now ask the server for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part), and for each page drawn before a `data-patch` form changed a cookie, or may have; before, the browser could show it as it was left. What was typed on such a page is gone, and so is its scroll place when the page loads in full. A `NoStore` page the browser loaded in full is not covered: Chromium may show it again until a cookie of the site changes, so have a sign-out change one ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching), [Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
-- Once a `data-patch` form changed a cookie, or may have, the runtime stores `corten-asker`: in local storage the form's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it does not write this key ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
+- Once a `data-patch` form changed a cookie, or may have, or the page after a write names someone else, the runtime stores `corten-asker`: in local storage the write's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it does not write this key ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
 - On the PWA's offline page (`Failure::Offline`) a `Caller` lookup finds no one, whoever a middleware found:
   `Identify::identify` gets a request without headers or extensions, the page's request has no `Cookie` or
