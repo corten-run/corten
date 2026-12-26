@@ -89,9 +89,9 @@ performance claim.
 
 - Nuxt 4.7.1 is held because its dependency graph contains packages published
   after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
-- Remix 3.5.0 remains held because the repeat-mount control required by
+- Remix 3.5.0 was held in this batch because the repeat-mount control required by
   [#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)
-  was not available to run and pass in this checkout.
+  was not available to run and pass in this checkout. It was taken on 2026-12-25 (above).
 
 ## Rust challenger locks, 2026-12-20
 
