@@ -367,9 +367,11 @@ counted against the same request through the full stack. The two `server-` cases
 Corten's connection with no `App` around it
 ([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)):
 `server-tower-get` a service that does nothing, so what it counts is the connection and what
-`Server` adds to it, and `server-router-get` the routes `get` counts, served without their
-app, so the two are one request to the same routes, served as an app and as a service. A change to how
-`Server` is given what it serves is read in these two beside `get` and `pipeline`. A `Server`
+`Server` adds to it, and `server-router-get` the request and the routes `get` counts, served as
+a service. What the second reads above `get` is not `Server`'s alone: the router `App::router`
+gives away keeps the app's stages but not the direct way to the wire that `serve` gives it. A
+change to how `Server` is given what it serves is read in these two beside `get` and
+`pipeline`. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
 neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
@@ -516,7 +518,7 @@ cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-
 configuration: a pull request's comparison has no figure for its three cases there, and a release
 comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
 as it was before those cases. The two `server-` configurations are likewise only on a commit
-whose Corten has `Server` (v0.6.1 has it). For example, v0.3.0
+whose Corten has `Server`. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -584,25 +586,11 @@ probe has stopped.
 
 ### What a build costs
 
-A change that adds a generic layer or a second copy of the connection can leave every count
-where it was and still make the probe larger and slower to build. No job reads either, so read
-them by hand when a change could move them:
-
-```sh
-sh bench/request-cost/build-cost.sh <commit> <directory>
-```
-
-[`build-cost.sh`](build-cost.sh) runs `build.sh` in a directory that has no `target` yet and
-prints a line of JSON: the commit, the seconds the build took and the bytes of
-`<directory>/bin/<commit>`, which is not stripped. It refuses a directory that has a `target`,
-where the build would not be cold. Give each commit a directory of its own, with names of one
-length (where a crate is built is part of the binary), build one after the other on a machine
-that is doing nothing else, and download the crates first (a build of either commit does), so
-neither build's seconds hold a download. The seconds are wall time, read to the second, of
-everything `build.sh` does, the connection proofs and any build after the first included: take
-two builds of each commit before reading a difference of a few seconds as one. The bytes of two
-builds of one commit in two directories differ too, by a few hundred in 8.7 million where this
-was read, so a difference that small between two commits is none.
+A generic layer or a second copy of the connection can leave every count where it was and still
+make the probe larger or slower to build. No job reads either. Read them by hand: `time` a
+`build.sh` of each commit into a new directory, with no compiler cache and the crates already
+downloaded, and `wc -c` on each `<directory>/bin/<commit>`. Two builds of one commit differ too,
+by a few hundred bytes and by tens of seconds on a busy machine.
 ### Strict pipelining
 
 To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe
@@ -1752,7 +1740,7 @@ A stand-in tracer holds its child stopped before attachment to test that interva
 | `allocations.test.mjs` | Reading a profile |
 | `probe.test.mjs` | The client against a stand-in server: every request sent, whole batches at a depth, an answer that is not the case's refused, an answer that never comes |
 | `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
-| `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions, and `build-cost.sh`'s line and its refusal of a directory that has a `target` |
+| `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions |
 | `compare.test.mjs` | `compare.mjs` against two builds' directories: budgets, the four-page idle floor and larger base spans, undecidable idle readings, malformed or missing evidence, build failures and timeouts, declarations and checksums, verified switch absence and invalid head evidence, and the separate allocator report |
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 

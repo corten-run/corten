@@ -70,9 +70,7 @@ function standIn() {
   const env = { ...process.env, PATH: `${join(outside, "bin")}${delimiter}${process.env.PATH}` };
   const build = (/** @type {string} */ directory, /** @type {Record<string, string>} */ asked = {}, /** @type {string[]} */ ...options) =>
     spawnSync("sh", [join(kit, "build.sh"), "HEAD", directory, ...options], { cwd: kit, env: { ...env, ...asked }, encoding: "utf8" });
-  const cost = (/** @type {string} */ directory) =>
-    spawnSync("sh", [join(kit, "build-cost.sh"), "HEAD", directory], { cwd: kit, env, encoding: "utf8" });
-  return { outside, build, cost, remove: () => rmSync(outside, { recursive: true, force: true }) };
+  return { outside, build, remove: () => rmSync(outside, { recursive: true, force: true }) };
 }
 
 test("the probe's page markup keeps its source positions, which are in the page's id", () => {
@@ -300,29 +298,6 @@ test("build.sh fails, and leaves no binary, when the build's lock file has a ver
       assert.ok(built.stderr.includes(`built with versions the commit's Cargo.lock does not have:\n${adds}\n`), built.stderr);
       assert.ok(!existsSync(join(directory, "bin", commit)), `${adds}: a binary was left`);
     }
-  } finally {
-    stand.remove();
-  }
-});
-
-test("build-cost.sh prints a cold build's seconds and the binary's bytes, and refuses a directory that has a target", { skip: skipBuilds }, () => {
-  const stand = standIn();
-  try {
-    const directory = join(stand.outside, "cold");
-    const built = stand.cost(directory);
-    assert.equal(built.status, 0, built.stderr);
-    const commit = git("rev-parse", "HEAD").stdout.trim();
-    const { seconds, ...rest } = JSON.parse(built.stdout);
-    assert.deepEqual(rest, { kind: "build", commit, bytes: readFileSync(join(directory, "bin", commit)).length });
-    assert.ok(Number.isInteger(seconds) && seconds >= 0, built.stdout);
-    assert.equal(built.stdout.split("\n").length, 2, "one line, and build.sh's own on stderr");
-    assert.match(built.stderr, /^built /m);
-    // The first build left a target: a second in the same directory would not be cold.
-    const again = stand.cost(directory);
-    assert.equal(again.status, 2, again.stderr);
-    assert.match(again.stderr, /target exists: a cold build starts without one/);
-    assert.equal(again.stdout, "");
-    assert.ok(existsSync(join(directory, "bin", commit)), "the refusal removed the binary");
   } finally {
     stand.remove();
   }
