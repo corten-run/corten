@@ -11,7 +11,8 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 0.7.1 is 0.7.0 with fixes and no API change. To take it, run `cargo update -p corten-run`, naming
 every other Corten crate your app depends on in the same command (`-p corten-ui`), then rebuild and
-redeploy every instance. The notes on signing in and out, the offline page, `corten-cluster`, a `304`
+redeploy every instance. Purge shared caches that hold your pages once after the update, since tags
+change. The notes on signing in and out, the offline page, `corten-cluster`, a `304`
 of your own, a WebSocket route that says `without(allowed_origins)`, and a `Route` or `Href` written by
 hand each say what an app may have to change. A patch that sets a cookie, and a full page load whose
 layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, from 18.5 KB.
