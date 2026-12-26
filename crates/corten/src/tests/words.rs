@@ -304,7 +304,7 @@ async fn a_write_to_a_route_without_the_error_page_fails_as_made_in_a_layout_wit
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"));
     let (status, _, body) = words_call(&router, "POST", "/note?do=gone", &whole).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert!(body.contains("Not found") && body.contains("<html"), "the route beside it draws the error page: {body}");
+    assert!(body.contains("<h1>Not found</h1>"), "the route beside it draws the error page: {body}");
 }
 
 #[cfg(feature = "json")]
