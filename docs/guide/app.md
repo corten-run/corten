@@ -2973,7 +2973,8 @@ async fn finish(
     headers: HeaderMap,
 ) -> HtmlResult {
     let started = shared.answered(&key)?;
-    // The browser that sent the post, by its key, is the one that began the sign-in, by its cookie.
+    // The browser that sent the post, by its key, is the one that began the sign-in, by its cookie;
+    // one with another cookie, or none, has used the answer up.
     let began = cookie::get(&headers, "__Host-sign-in") == Some(started.browser.as_str());
     let Some(user) = started.user.filter(|_| began) else {
         return Err(Error::status(StatusCode::FORBIDDEN));

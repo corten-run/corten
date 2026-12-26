@@ -228,7 +228,7 @@ async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
 }
 
 /// Asks for each switch as a page of each site does, in an API that `allows` them; `other_near`
-/// is what a site nothing names gets where the route reads the API's origins.
+/// is what a site nothing names gets where the route reads the API's origins, without cookies.
 async fn words_switches(
     allows: fn(crate::Api<words_sockets::WordsSockets>) -> crate::Api<words_sockets::WordsSockets>,
     other_near: &str,
@@ -246,10 +246,12 @@ async fn words_switches(
     let near = "origin: https://near.example\r\nsec-fetch-site: cross-site\r\n";
     let house = "origin: https://house.example\r\nsec-fetch-site: cross-site\r\n";
     let other = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\n";
+    let other_known = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\ncookie: s=1\r\n";
     let same = "origin: http://localhost\r\nsec-fetch-site: same-origin\r\n";
     for (path, from, expected) in [
         ("/live/near", near, "101"),
         ("/live/near", other, other_near),
+        ("/live/near", other_known, "403"),
         ("/live/own/7", near, "403"),
         ("/live/own/7", other, "403"),
         ("/live/own/7", house, "101"),
@@ -1230,6 +1232,12 @@ mod words_returns {
 
     #[route("/return-draws-kept", post = words_return_draws)]
     pub struct ReturnDrawsKept;
+
+    #[route("/return-sets", post = words_return_sets, without(same_origin))]
+    pub struct ReturnSets;
+
+    #[route("/return-sets-kept", post = words_return_sets)]
+    pub struct ReturnSetsKept;
 }
 
 /// Every word that goes with it, in an app of its own: no deadline, so no body and no middleware.
@@ -1346,6 +1354,13 @@ async fn words_return_draws(req: Req) -> HtmlResult {
     req.invalid(&errors, html! { <p id={MsgId}>"refused"</p> }, page).await
 }
 
+/// Sets the cookie `a` to the body, or removes it for an empty one.
+async fn words_return_sets(req: Req, body: String) -> HtmlResult {
+    use crate::security::cookie::SetCookie;
+    let cookie = if body.is_empty() { SetCookie::remove("a") } else { SetCookie::new("a", &body) };
+    Ok(req.redirect(&words_returns::ReturnSets)?.with_cookie(cookie))
+}
+
 fn words_returns_app() -> App<Providing> {
     App::new(words_returns::router())
         .dev(false)
@@ -1412,6 +1427,25 @@ async fn a_post_any_site_may_send_is_no_one_s() {
     assert!(body.contains("Signed in as ann"), "{body}");
     let (_, _, body) = words_send(&router, "POST", "/return-draws-kept", &html, "").await;
     assert!(body.contains(&format!("<b>{ann}</b>")), "{body}");
+}
+
+/// The runtime is told of a changed cookie by what the request sent, which such a route does not
+/// see: one its answer sets counts as changed, whatever it was, and one it removes is not seen.
+#[tokio::test]
+async fn a_post_any_site_may_send_counts_each_cookie_it_sets_as_changed() {
+    let router = words_returns_app().router();
+    let form = [("sec-fetch-site", "same-origin"), ("corten", "action"), ("cookie", "a=1")];
+    for (path, body, says) in [
+        ("/return-sets", "1", Some("changed")),
+        ("/return-sets", "", None),
+        ("/return-sets-kept", "1", None),
+        ("/return-sets-kept", "", Some("changed")),
+    ] {
+        let (_, headers, _) = words_send(&router, "POST", path, &form, body).await;
+        assert!(headers.contains_key("set-cookie"), "{path} {body:?}: {headers:?}");
+        let said = headers.get("corten-cookies").map(|said| said.to_str().unwrap());
+        assert_eq!(said, says, "{path} {body:?}: {headers:?}");
+    }
 }
 
 /// The word takes the one check from the one method: the host check, the body limit and every line
