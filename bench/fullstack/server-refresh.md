@@ -5,6 +5,19 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Remix 3.5.0 in Client Heavy, 2026-12-25
+
+`bench/browser` moves Remix from 3.3.0 to 3.5.0 (2026-12-16T20:02:49Z). 3.4.0 was skipped because it kept
+a detached page in memory
+([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
+In Chromium, three rounds of mounting the Client Heavy app, running its actions, disposing and removing it, then
+collecting garbage, left 0 of its 1,222 elements each round with 3.3.0 and 3.5.0, and all 1,222 with 3.4.0. That
+was a one-off check, not a test in this repository.
+
+`@remix-run/test` 1.2.2 still asks for esbuild `^0.27.1`, so its private copy stays pinned to 0.27.2, outside
+[GHSA-g7r4-m6w7-qqqr](https://github.com/advisories/GHSA-g7r4-m6w7-qqqr). Remix's bundle changes, so its next
+Client Heavy result is not comparable with earlier ones. The other apps' bundles are the same.
+
 ## Laravel and Phoenix security refresh, 2026-12-25
 
 `composer audit --locked` reported 44 advisories for the Live Laravel lock and 33 for the
@@ -76,9 +89,9 @@ performance claim.
 
 - Nuxt 4.7.1 is held because its dependency graph contains packages published
   after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
-- Remix 3.5.0 remains held because the repeat-mount control required by
+- Remix 3.5.0 was held in this batch because the repeat-mount control required by
   [#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)
-  was not available to run and pass in this checkout.
+  was not available to run and pass in this checkout. It was taken on 2026-12-25 (above).
 
 ## Rust challenger locks, 2026-12-20
 
