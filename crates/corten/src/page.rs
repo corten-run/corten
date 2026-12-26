@@ -4938,7 +4938,7 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
         let Ok(set) = set.to_str() else { return true };
         let (pair, attributes) = set.split_once(';').unwrap_or((set, ""));
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
-        let (name, value) = (name.trim(), value.trim());
+        let (name, value) = (name.trim_ascii(), value.trim_ascii());
         if name == NOTICE_COOKIE || name == PLAIN_NOTICE_COOKIE {
             return false;
         }
@@ -4954,16 +4954,19 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
 /// or less, or with none, the last `Expires` (an HTTP date, or one with dashes) has passed. `None`
 /// when that one cannot be read, or is out of range.
 fn removes(attributes: &str) -> Option<bool> {
-    let last = |name: &str| {
-        attributes.rsplit(';').find_map(|attribute| {
-            let (key, value) = attribute.split_once('=')?;
-            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    };
-    if let Some(age) = last("max-age") {
+    let (mut age, mut at) = (None, None);
+    for (key, value) in attributes.split(';').filter_map(|attribute| attribute.split_once('=')) {
+        let key = key.trim_ascii();
+        if key.eq_ignore_ascii_case("max-age") {
+            age = Some(value.trim_ascii());
+        } else if key.eq_ignore_ascii_case("expires") {
+            at = Some(value.trim_ascii());
+        }
+    }
+    if let Some(age) = age {
         return age.parse::<i64>().ok().map(|age| age <= 0);
     }
-    let Some(at) = last("expires") else { return Some(false) };
+    let Some(at) = at else { return Some(false) };
     let at = httpdate::parse_http_date(at).or_else(|_| httpdate::parse_http_date(&at.replace('-', " "))).ok()?;
     Some(at <= std::time::SystemTime::now())
 }
