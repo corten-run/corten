@@ -56,7 +56,7 @@ in its result, or `TRAILING` where another app now does better than Corten.
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
 | catalog-page | Lean HTML rendering from memory and an HTTP upstream | `cf73f7e97ea5` | 2026-12-24 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | `cf73f7e97ea5` | 2026-12-24 | [Report](localized-marketplace/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `59e7abfc65a6` | 2026-12-26 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `2c95a9b3685a` | 2026-12-20 | [Report](hardening/report.md) |
 | json-api | JSON API throughput, request latency, and server cost | `cf73f7e97ea5` | 2026-12-24 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
