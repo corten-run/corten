@@ -179,7 +179,6 @@ const postThenLong = (tail) => (/** @type {number} */ port) => Buffer.concat([
 
 /** The probe's page: from its doctype to its last row, 119 and 7 times 119. */
 const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as long as a row of a listing is<\/td><td>833<\/td><\/tr><\/table><\/main><\/body><\/html>$/s;
-const LAYOUT_PAGE = /^<!DOCTYPE html>.*<header>Count 7<\/header><main><h1>Items<\/h1><p>The oak writing desk.*<\/p><p>This brass reading lamp.*<\/p><p>The set of three linen storage boxes.*<\/p><p>I used this folding chair.*<\/p><\/main><\/body><\/html>$/s;
 
 // Same URL, without Accept. Used only before recording the screen's answer, never counted.
 export const screenDocument = get("/listing");
@@ -207,8 +206,10 @@ const descriptions = [
 export const PROSE_MAIN = "<h1>Items</h1>" + descriptions.map(text =>
   `<p>${text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}</p>`).join("");
 const PROSE_START = /^<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items<\/title>/;
-const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
-  PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$");
+const PROSE_END = PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$";
+const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source + PROSE_END);
+/** The same items under a layout that draws the count its read gives. */
+const LAYOUT_PAGE = new RegExp("^<!DOCTYPE html>.*<header>Count 7</header><main>" + PROSE_END, "s");
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -287,7 +288,7 @@ const off = {
     setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure",
   },
   "patch-cookie": {
-    configuration: "cost-patch", request: post("/patch", "text/plain", "", false, ["Cookie: session=0", "Corten: action"]),
+    configuration: "cost-patch", request: post("/patch", "text/plain", "", false, ["Cookie: theme=dark", "Corten: action"]),
     body: /^<p id="[^"]+">saved<\/p>$/,
     setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure",
   },

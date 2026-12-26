@@ -2,6 +2,7 @@ import zlib from "node:zlib";
 import { casesFor, CONTINUE, OFFER_REPLIES, PROSE_MAIN } from "./requests.mjs";
 
 const page = "<!DOCTYPE html><table><tr><td>119</td><td>A row of the page, about as long as a row of a listing is</td><td>833</td></tr></table></main></body></html>";
+const layoutPage = `<!DOCTYPE html><html lang="en"><body><header>Count 7</header><main>${PROSE_MAIN}</main></body></html>`;
 const errorPage = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Error</title></head><body><main><p>error</p></main></body></html>";
 
 const prefills = {
@@ -26,7 +27,7 @@ export function answer(name, native = false) {
   if (name === "idle-feed-own") return Buffer.from("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: -\r\n\r\nD\r\nretry: 1000\n\n\r\n");
   if (replyAfterFin) return Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${Buffer.byteLength(String(body))}\r\ncontent-type: ${type}\r\ndate: -\r\n\r\n${body}`);
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
-  const document = name.startsWith("error-page") ? errorPage : name === "page-prose" ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items</title></head><body><main>${PROSE_MAIN}</main></body></html>`
+  const document = name.startsWith("error-page") ? errorPage : name === "patch-cookie" ? '<p id="saved">saved</p>' : name === "page-layout" ? layoutPage : name === "page-prose" ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items</title></head><body><main>${PROSE_MAIN}</main></body></html>`
     : input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const plain = typeof body === "string" ? body : document;
   const sent = encoding === "br" ? zlib.brotliCompressSync(plain) : encoding === "gzip" ? zlib.gzipSync(plain)

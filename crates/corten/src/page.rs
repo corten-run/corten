@@ -4926,7 +4926,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
 /// asking may have changed with it, which the runtime asks where the layout holds a stream. A cookie
 /// set to the value it has (a session kept alive), one removed that was not there and a redirect's
 /// notice change nothing.
-fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
+fn note_cookies((first, rest): &(Option<HeaderValue>, Vec<HeaderValue>), res: &mut Response) {
     // Once over the headers, which a small patch has few of, rather than a lookup of each name.
     let changed = res.headers().iter().any(|(key, set)| {
         if *key == CLEAR_SITE_DATA {
@@ -4942,8 +4942,9 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
         if name == NOTICE_COOKIE || name == PLAIN_NOTICE_COOKIE {
             return false;
         }
-        let had = crate::security::cookie::get_in(sent.iter(), name).unwrap_or_default();
-        removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
+        let had = crate::security::cookie::get_in(first.iter().chain(rest), name).unwrap_or_default();
+        // Another value than the one it had is a change whether the line sets it or removes it.
+        (!had.is_empty() && had != value) || removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
     });
     if changed {
         res.headers_mut().insert(COOKIES_HEADER, HeaderValue::from_static("changed"));
@@ -4954,16 +4955,19 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
 /// or less, or with none, the last `Expires` (an HTTP date, or one with dashes) has passed. `None`
 /// when that one cannot be read, or is out of range.
 fn removes(attributes: &str) -> Option<bool> {
-    let last = |name: &str| {
-        attributes.rsplit(';').find_map(|attribute| {
-            let (key, value) = attribute.split_once('=')?;
-            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    };
-    if let Some(age) = last("max-age") {
+    let (mut age, mut at) = (None, None);
+    for (key, value) in attributes.split(';').filter_map(|attribute| attribute.split_once('=')) {
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("max-age") {
+            age = Some(value.trim());
+        } else if key.eq_ignore_ascii_case("expires") {
+            at = Some(value.trim());
+        }
+    }
+    if let Some(age) = age {
         return age.parse::<i64>().ok().map(|age| age <= 0);
     }
-    let Some(at) = last("expires") else { return Some(false) };
+    let Some(at) = at else { return Some(false) };
     let at = httpdate::parse_http_date(at).or_else(|_| httpdate::parse_http_date(&at.replace('-', " "))).ok()?;
     Some(at <= std::time::SystemTime::now())
 }
@@ -5096,10 +5100,14 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
     let asked = Asked::new(req, shared, page, signal);
-    // Every line: a browser may send its cookies on several over HTTP/2.
-    let cookies: Vec<HeaderValue> = match asked.mode {
-        Mode::Action => req.headers().get_all(header::COOKIE).iter().cloned().collect(),
-        _ => Vec::new(),
+    // Every line: a browser may send its cookies on several over HTTP/2. The usual one takes no
+    // allocation.
+    let cookies = match asked.mode {
+        Mode::Action => {
+            let mut lines = req.headers().get_all(header::COOKIE).iter().cloned();
+            (lines.next(), lines.collect())
+        }
+        _ => (None, Vec::new()),
     };
     let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
