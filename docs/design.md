@@ -17537,9 +17537,9 @@ rules something out.
      raised limit, or that serves with Corten inside a process whose soft limit it has to keep; or
      Corten is served in production on another Unix with a low soft limit.
 
-     Last checked: 2026-12-26, on `d639d3f344` with this change, the figures above and
-     `serving_raises_the_soft_open_file_limit` in `crates/corten/src/tests/server.rs`;
-     2026-12-26, systemd 259's manual, Node 26.0.0's `src/node.cc`, Go 1.25.0's
+     Last checked: 2026-12-26, the figures above, before on `d639d3f344` and after on
+     `a04d8782a9`, and there `serving_raises_the_soft_open_file_limit` in
+     `crates/corten/src/tests/server.rs`; 2026-12-26, systemd 259's manual, Node 26.0.0's `src/node.cc`, Go 1.25.0's
      `syscall/rlimit.go` and `syscall/exec_linux.go`, Linux 6.12's `do_prlimit` and rustix 1.1.7,
      read; 2026-12-26, Docker's profile as `moby/profiles` had it, and systemd's set from 245 to 255,
      beside rustix 1.1.7's use of `prlimit64`.
