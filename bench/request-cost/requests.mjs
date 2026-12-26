@@ -234,7 +234,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages" | "server-tower" | "server-router", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -537,14 +537,15 @@ const historicalCases = {
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
-  // A route that names one stage it goes without (docs/router-layers.md, step 5), each counted
+  // A route that names one stage it goes without (docs/router-layers.md, steps 5 and 6), each counted
   // against the same route keeping it on a commit without words (probe/src/words.rs): an API
   // handler that waits once, without the deadline; a short answer to a browser's coding offer,
-  // without compression; the `get` request to an API that names an allowed origin, without it;
-  // and the `text` request outside an API, without the error page.
+  // without compression; the `get` and `post` requests to an API that names an allowed origin,
+  // without it; and the `text` request outside an API, without the error page.
   "words-deadline": { configuration: "words-api", request: get("/wait?a=1&b=2"), body: "3" },
   "words-compression": { configuration: "words-api", request: get("/coded?a=1&b=2", [`Accept-Encoding: ${browserEncoding}`]), body: "3" },
   "words-origins": { configuration: "words-cors", request: get("/baseline11?a=1&b=2"), body: "3" },
+  "words-write": { configuration: "words-write", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "words-error-pages": { configuration: "words-pages", request: get("/text"), body: "ok" },
   // Corten's connection with no `App` around it (`Server::serve_on`), where the commit's Corten
   // has `Server`: a tower service of the probe's own, which reads nothing of the request and
