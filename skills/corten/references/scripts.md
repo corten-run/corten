@@ -226,8 +226,9 @@ translated text and its dates take `.zone(..)`.
 
 Another source (a change stream, a queue) is `corten::live(stream)`: give each item its version,
 `Fragment::new(html).cursor(v)`, and use the `LiveSince` argument (the page's `since`, or
-`Last-Event-ID` after a reconnect) to send nothing until the next change when it is current. A
-slow part sent once is not a stream: the page's own handler answers it (`ReadAgain::now` and
+`Last-Event-ID` after a reconnect) to send nothing until the next change when it is current. One
+that never ends by itself is `corten::live(stream).ends_with_client()`, so it goes when its page
+does, as `live_watch` does. A slow part sent once is not a stream: the page's own handler answers it (`ReadAgain::now` and
 `req.patch_or_with`, in [pages-and-routes.md](pages-and-routes.md)). Its placeholder's link,
 `<a class={Show} href={url::Home { picks: Some(true) }} rel="nofollow">..</a>`, is the page's own
 route with a query field its handler reads the part in for (the route derives `Default`, so other

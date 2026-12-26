@@ -69,6 +69,13 @@ Another source (a database's change stream, a queue) does the same with `corten:
 `since` with the version the part is at, send the current part first only when they differ, and
 give each fragment its version with `Fragment::cursor`.
 
+A `live_watch` stream also ends as soon as its client closes. A `corten::live` stream may be one
+that ends by itself, so it is not cut there, and one that never does can stay open, with its
+connection, about 30 seconds after its page has gone. End that one with its client:
+`corten::live(stream).ends_with_client()`. Leave a stream that ends unmarked, or a client that
+closed only its sending side loses the fragments it still waits for
+([connection behavior](app.md#cortens-own-connection), item 8).
+
 A job another process runs (a worker writing to a shared database, a third party's job API) has
 no channel to watch, only a read to repeat. When many pages can follow the same job, one task
 of the app's ([`App::task`](app.md#tasks)) reads it on an interval into a `watch` channel, and
@@ -202,7 +209,8 @@ async fn room_live(
             None => Messages { texts }.to_html(), // the whole list, in place of the one shown
         };
         Some((Fragment::new(html).cursor(texts.len().to_string()), (room, Some(texts.len()))))
-    })))
+    }))
+    .ends_with_client()) // the room stays open, so only its reader ends the stream
 }
 # #[component]
 # fn Layout(title: &str, children: impl Render) -> impl Document {
@@ -1014,6 +1022,10 @@ Corten has two kinds of push of its own, chosen by who keeps what is sent:
    followed by a script is a feed of one row, keyed by the job. A feed does not end on its own:
    the script subscribes with `AbortSignal.any([signal, done.signal])`, a controller `done` of its
    own beside the signal it was given, and calls `done.abort()` when the row says the job is done.
+
+A started feed subscription and a `corten::live_watch` stream end when their client closes. A
+`corten::live` stream does once it is marked, `corten::live(stream).ends_with_client()`
+([Resuming](#resuming)).
 
 A stream in a format someone else defines (server-sent events a partner's client already reads)
 is that protocol, not a page's, and the app writes it: a `Relay` of its own body

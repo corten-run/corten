@@ -8747,6 +8747,117 @@ async fn a_marked_quiet_stream_ends_with_client_promptly() {
     served.stop().await;
 }
 
+/// The streams Corten writes that never end by themselves end with their client, through every
+/// stage of an app: a `live_watch` (its receiver and view with it), an app's own `live` stream it
+/// marks, and the stream `corten dev` reloads pages by. None waits for its next event or comment.
+#[tokio::test]
+async fn an_open_stream_of_cortens_own_ends_with_its_client() {
+    use futures_util::{stream, StreamExt};
+
+    let (values, _) = tokio::sync::watch::channel(7u64);
+    let watch = {
+        let values = values.clone();
+        move || {
+            let values = values.subscribe();
+            async move { crate::live_watch(values, crate::LiveSince(None), |n| *n, |n| format!(r#"<p id="n">{n}</p>"#)) }
+        }
+    };
+    let own = || async {
+        let part = stream::iter([String::from(r#"<p id="own">1</p>"#)]);
+        crate::live(part.chain(stream::pending())).ends_with_client()
+    };
+    let table = Table::new().route("/watch", get(watch)).route("/own", get(own));
+    let served = Served::start(App::new(Routes::from(table)).dev(true), true).await;
+    let mut outlived = Vec::new();
+    for (path, first) in [
+        ("/watch", "id: 7\ndata: <p id=\"n\">7</p>\n\n"),
+        ("/own", "data: <p id=\"own\">1</p>\n\n"),
+        ("/corten/dev", "retry: 250\ndata: "),
+    ] {
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client.write_all(format!("GET {path} HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(SOON, async {
+            while find(&got, first.as_bytes()).is_none() {
+                assert_ne!(client.read_buf(&mut got).await.unwrap(), 0, "{path}: {}", String::from_utf8_lossy(&got));
+            }
+        })
+        .await
+        .unwrap();
+        client.shutdown().await.unwrap();
+        let (tail, closed) = read(&mut client, SOON).await;
+        assert!(!tail.contains("event: end"), "{path} did not end by itself: {tail}");
+        if !closed {
+            outlived.push(path);
+        } else if path == "/watch" {
+            tokio::time::timeout(SOON, values.closed()).await.expect("the stream's receiver goes with it");
+        }
+    }
+    assert_eq!(outlived, [""; 0], "streams still open {SOON:?} after their client closed");
+    served.stop().await;
+}
+
+/// A change a `live_watch` stream has ready when its client's FIN comes is still sent, and the
+/// stream ends behind it, in one poll.
+#[tokio::test(start_paused = true)]
+async fn a_live_watch_sends_the_change_that_was_ready_when_its_client_closed() {
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let (values, receiver) = tokio::sync::watch::channel(7u64);
+    let mut receiver = Some(receiver);
+    let service = Does(move |_| {
+        let since = crate::LiveSince(Some("7".into()));
+        crate::live_watch(receiver.take().unwrap(), since, |n| *n, |n| format!(r#"<p id="n">{n}</p>"#)).into_response()
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    let mut head = [0; 1024];
+    let read = client.read(&mut head).await.unwrap();
+    assert!(head[..read].ends_with(b"\r\n\r\n"), "a page showing 7 is sent nothing yet");
+
+    values.send_replace(8);
+    client.shutdown().await.unwrap();
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    assert_eq!(values.receiver_count(), 0);
+    let event = "event: patch\nid: 8\ndata: <p id=\"n\">8</p>\n\n";
+    assert_eq!(remaining_wire(&mut client).await, format!("{:X}\r\n{event}\r\n", event.len()));
+}
+
+/// A `live` stream that ends by itself is not marked: a client that closed only its sending side
+/// still gets the fragment that was not ready and the `end` behind it.
+#[tokio::test(start_paused = true)]
+async fn a_finite_live_stream_sends_its_tail_after_fin() {
+    use futures_util::{stream, StreamExt};
+
+    let (io, mut client) = PipelineIo::with_capacity(1024, usize::MAX);
+    client.write_all(GET.as_bytes()).await.unwrap();
+    let (send, next) = tokio::sync::oneshot::channel::<()>();
+    let mut next = Some(next);
+    let service = Does(move |_| {
+        let next = next.take().unwrap();
+        let last = stream::once(async move {
+            next.await.unwrap();
+            String::from(r#"<p id="n">2</p>"#)
+        });
+        crate::live(stream::iter([String::from(r#"<p id="n">1</p>"#)]).chain(last)).into_response()
+    });
+    let ending = AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &ending));
+    assert!(poll_once(serving.as_mut()).await.is_pending());
+    let mut first = [0; 1024];
+    let read = client.read(&mut first).await.unwrap();
+    assert!(find(&first[..read], b"data: <p id=\"n\">1</p>\n\n").is_some());
+
+    client.shutdown().await.unwrap();
+    assert!(poll_once(serving.as_mut()).await.is_pending(), "the stream outlives the FIN");
+    send.send(()).unwrap();
+    assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)));
+    let tail = ["event: patch\ndata: <p id=\"n\">2</p>\n\n", "event: end\ndata: end\n\n"];
+    let tail = tail.map(|event| format!("{:X}\r\n{event}\r\n", event.len())).concat();
+    assert_eq!(remaining_wire(&mut client).await, format!("{tail}0\r\n\r\n"));
+}
+
 /// FIN must not discard output when the peer is still reading it. Exercise both ways the
 /// writer can stall: with the producer's end already known, or while the producer also waits.
 #[cfg(feature = "feed")]
