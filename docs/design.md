@@ -875,8 +875,8 @@ rules something out.
    redirect led to a page of a `GET` (`corten-page: 1`), its error page too, that page itself loads in
    full. A form sent on is answered as the write it is, and the page after it does; its error page says
    `corten-page: write`, since it is no page at an address. The header takes about 300 more
-   instructions (1.7%) for a small patch or a write's own page, and about 2,300 more (10%) and one
-   allocation for a patch that sets a cookie, whose value it compares. A cookie set by a
+   instructions (1.7%) for a small patch or a write's own page. A patch that sets a cookie, whose value it compares, takes about 2,300 more
+   (10%) and one more allocation than before 0.7.1, most of it for this. A cookie set by a
    Tower layer around the app (`App::layer`) or by the error page itself is added after this, an
    API's answer is made without the mode, and the answer of a route that says `without(error_pages)`
    goes out as it was made, so none of the four is seen. Such a route's handler takes no `Req`, so
@@ -892,9 +892,8 @@ rules something out.
    and the Cookie Store API's `change` event says nothing of an `HttpOnly` cookie); measured
    (callgrind, the shipped release profile, one round: a small patch goes from 18,725 to 19,037
    instructions and a write's own page from 20,301 to 20,635; the request-cost kit's
-   `patch-cookie`, three runs each: 23,618 instructions and 16 allocations before 0.7.1's changes,
-   the header among them, and 25,881 and 17 with the cookie's attributes read in one pass, 27,604
-   while each was looked for by its own).
+   `patch-cookie`, three runs each: 23,631 instructions and 16 allocations at `59e7abfc65`, before
+   0.7.1's changes, and 25,889 and 17 at `b3b0f3d4a8`).
 
    Revisit when: `fetch` in a browser can read a redirect's target without following it, when the
    three cases that use `corten-location` move to `Location`; or a browser tells a page that a
@@ -909,8 +908,8 @@ rules something out.
    load reloaded in full, and the focused history smoke passed the new cases in all three engines;
    2026-12-23, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), an answer that set an `HttpOnly` cookie and one a script may read: `fetch` showed no
-   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the counts, on
-   `7b9cb39905` and with the header added to it; 2026-12-14, in Chromium 160,
+   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the first two counts, on
+   `7b9cb39905` and with the header added to it; 2026-12-26, `patch-cookie`, at the two commits named; 2026-12-14, in Chromium 160,
    Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
