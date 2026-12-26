@@ -9,16 +9,29 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 ## 0.7.1 (2026-12-26)
 
+0.7.1 is 0.7.0 with fixes and no API change. To take it, run `cargo update -p corten-run`, naming
+every other Corten crate your app depends on in the same command (`-p corten-ui`), then rebuild and
+redeploy every instance. The notes on signing in and out, the offline page, `corten-cluster`, a `304`
+of your own and a `Route` or `Href` written by hand each say what an app may have to change. A patch
+that sets a cookie, and a full page load whose layout reads data, take more work than in 0.7.0.
+
 - Deployments of `corten-cluster` that share a NATS stream no longer apply each other's patches or drop
   each other's as duplicates once both run this release. An instance warns when one is for a feed it
   serves. Give each its own account, or its own `stream` and `subject_prefix`. Allow 152 bytes, not 135,
-  beside the feed key in `MaxMsgSize`. Connect directly or through a session-mode pooler.
+  beside the feed key in `MaxMsgSize`
+  ([Live data](https://github.com/corten-run/corten/blob/main/docs/guide/live-data.md#cluster-deployments)).
+
+- `corten-cluster`'s relay now holds a lock in its Postgres session, and needs Postgres 13 or later. Give
+  `Cluster::start` a pool that connects to Postgres directly or through a pooler in session mode, not
+  transaction mode. After restoring the database in place, or a failover that lost commits, restart the
+  instances.
 
 - An error page keeps every `Set-Cookie` of the failure it replaces beside its own, so a middleware's
   cookie is no longer lost when the page also shows a redirect's notice.
 
 - A line break inside a feed row's raw JSON (`Box<RawValue>`) no longer cuts the patch: it leaves out the
-  line breaks between that JSON's tokens, so every subscriber gets the row whole.
+  line breaks between that JSON's tokens, so every browser on a feed of one process gets the row whole. A
+  follower (`Feed::follow`, `corten-cluster`) still refuses such a row.
 
 - Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).
 
@@ -30,9 +43,14 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 - Where the layout has a `<corten-live>`, or any `on:connect` of the app's own, stream or not, the
   page after a form that changed a cookie (a sign-out, a theme) loads in full, for a new stream. So
-  does one after a write whose layout reads find someone else. Answer a sign-out with `req.redirect`.
-  A new session value on each write always pays
+  does one after a write whose layout reads find someone else. A new session value on each write
+  always pays
   ([Views: The document](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
+
+- Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or a `204`, the
+  last visitor's stream goes on until the next navigation. Have it change a cookie too. One that changes
+  none, such as a session ended on the server, is found only at a later write, and only if a layout read
+  looks up the caller whose stream the layout holds.
 
 - A `Route` or `Href` written by hand writes its URL plain and may leave `html` unread: Corten escapes it
   wherever a page holds it, so a `&` or a quote in it is written as `&amp;` or `&quot;`, as in any other
@@ -45,7 +63,10 @@ Pending entries are in [changelog.d/](changelog.d/).
 - On the PWA's offline page (`Failure::Offline`) a `Caller` lookup finds no one, whoever a middleware found:
   `Identify::identify` gets a request without headers or extensions, the page's request has no `Cookie` or
   `Authorization`, and no layout read is drawn. A page that cannot be drawn there is no longer sent as a 200.
-  What a middleware provides is drawn, so provide no visitor's name there.
+
+- Take `Option<Caller<..>>` in the offline page and its layout. With a `Caller` it must have, the app has no
+  offline page, and a lookup that answers `429` or `503` keeps the new worker from installing. What a
+  middleware provides and a `ClientIp` are still drawn, so show no visitor's name or address from them.
 
 - The service worker asks for the offline page without cookies or HTTP credentials, and deletes the copy
   an earlier worker kept. Behind a login proxy that refuses such a request, it installs with no offline
@@ -59,8 +80,8 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 - A `Public` page's `ETag` now differs from the one it has as a signed-in visitor's answer, or as one that
   sets a cookie ([guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-pages-the-app-keeps)).
-  A visitor's browser still gets a `304` for its own copy; the first `Public` page after signing in or out is
-  sent whole. Tags change once with the release, which costs each browser one full answer.
+  A visitor's browser still gets a `304` for its own copy; the first `Public` page after signing in or out
+  is sent whole.
 
 - A `304`, a `206` or the answer to a `HEAD` without a tag of Corten's (a static file, the app's own `ETag`, an
   `unstaged` or API answer) no longer sets a cookie when a shared cache may hold it. A `304` or a `200` then keeps
