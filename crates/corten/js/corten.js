@@ -3051,7 +3051,10 @@ function streams() {
  * @type {Set<number>}
  */
 const cookied = new Set();
-/** The number the last write that may have changed who is asking has or would get next ({@link changedCookie}). */
+/**
+ * The number the last write that may have changed who is asking has or would get next, or the next
+ * write's as of the last page that named someone else ({@link changedCookie}).
+ */
 let asker = 0;
 /**
  * The storage key of the mark the last of those writes left, or the last page after a write that

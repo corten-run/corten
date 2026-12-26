@@ -3858,8 +3858,9 @@ impl fmt::Write for Encode<'_> {
 /// # fn main() {}
 /// ```
 ///
-/// A handler that is a type's own is named by the type. `Self` names none, since the module is in no
-/// `impl`, so it does not compile, even where every type has a handler of that name:
+/// A handler that is a type's own is named by the type. A module of routes has no `Self`, even
+/// inside an `impl`'s function, so `Self::..` does not compile, also where every type has a handler
+/// of that name:
 ///
 /// ```compile_fail
 /// use std::future::{ready, Ready};

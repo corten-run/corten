@@ -2070,7 +2070,7 @@ fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStrea
     if handler[0].to_string() == "Self" {
         return err(
             handler[0].span(),
-            format!("Self names no type here, since a module of routes is in no impl: name the handler's type itself, {key} = Shop::show"),
+            format!("a module of routes has no Self, even inside an impl's function: name the handler's type itself, {key} = Shop::show"),
         );
     }
     Ok(stream(handler.iter().cloned()))

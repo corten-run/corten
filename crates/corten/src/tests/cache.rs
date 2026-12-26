@@ -5836,8 +5836,10 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
     let (status, headers, _) = send(router(), "GET", "/cookie", &[("if-none-match", &tag_of(&first).unwrap())]).await;
     assert_eq!((status, &headers["set-cookie"]), (StatusCode::NOT_MODIFIED, &first["set-cookie"]));
 
-    // A length the handler wrote is of the body, which the `304` does not have.
+    // A length the handler wrote is not in the `304`: it could only be the `200`'s, which
+    // compression has not decided there.
     let (_, first, _) = send(router(), "GET", "/measured", &[]).await;
+    assert_eq!(first["content-length"], "11");
     let (status, headers, _) = send(router(), "GET", "/measured", &[("if-none-match", &tag_of(&first).unwrap())]).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert!(!headers.contains_key("content-length"), "{headers:?}");
