@@ -849,21 +849,53 @@ rules something out.
    sends `corten-notice` back, with the page's path, when a page it swapped in reads itself again
    (`ReadAgain`): the cookie is gone by then, and without the notice the read would differ from the
    page on screen and replace it, losing what the user typed. Only a `GET` for that path not from
-   another site is read for it, and its answer varies by it.
+   another site is read for it, and its answer varies by it. For a page it loads in full in place of
+   one that drew the notice ([Choice 20](#choice-layout-reads)), a load no header can be sent with, it
+   writes the cookie again, with the page's path as it is where the server writes its hash.
+
+   `corten-cookies` says that the answer to a form changed a cookie the browser sends, which may
+   have signed someone in or out: `fetch` hides `Set-Cookie` from a script, and no standard header
+   says it. `Clear-Site-Data: "cookies"` clears them rather than reporting a change, and counts as
+   one here. The value of each cookie set is compared with the request's, so a session sent again as
+   it was with a later expiry, and a notice, say nothing; one that removes the cookie (`Max-Age` of
+   zero or less, an `Expires` that has passed) is a change when the request had it, and one whose
+   expiry cannot be read always is: a browser may read it otherwise, and a change too many costs one
+   full load. The header names no cookie. It goes with every form's answer, since the server does not
+   know what the layout on screen holds; the runtime uses it only while that layout may hold a stream
+   ([Choice 20](#choice-layout-reads)). A write a navigation cut off, or whose answer `fetch` refused
+   (the network failed, or a redirect led to another site), counts as one that changed a cookie, since
+   its answer was not read, and so does one whose answer came by a redirect `fetch` follows
+   (`req.resend_to`, or one the handler makes itself), since what the redirect said is lost. Where that
+   redirect led to a page of a `GET` (`corten-page: 1`), its error page too, that page itself loads in
+   full. A form sent on is answered as the write it is, and the page after it does; its error page says
+   `corten-page: write`, since it is no page at an address. The header takes about 300 more
+   instructions (1.7%) for a small patch or a write's own page, and 2,400 to 2,800 more (11% to 13%)
+   for a patch that sets a cookie, whose value it compares. A cookie set by a
+   Tower layer around the app (`App::layer`) or by the error page itself is added after this, and an
+   API's answer is made without the mode, so none of the three is seen.
 
    Stands on: platform (`fetch` follows a 303 itself, drops the fragment from `response.url` and
    refuses another origin the CSP's `connect-src` or CORS does not allow, and `redirect: "manual"`
    gives an opaque response with no `Location`); reasoned (a followed redirect keeps the patch's
    mode header, and a media type parameter would mix into content negotiation, as in
-   [Choice 11](#choice-corten-request-header)).
+   [Choice 11](#choice-corten-request-header)); platform (`fetch` gives a script no `Set-Cookie`,
+   and the Cookie Store API's `change` event says nothing of an `HttpOnly` cookie); measured
+   (callgrind, the shipped release profile, one round: a small patch goes from 18,725 to 19,037
+   instructions, a write's own page from 20,301 to 20,635, a patch that changes a cookie from 21,672
+   to 24,436 and one that sets it to the value it has to 24,113).
 
    Revisit when: `fetch` in a browser can read a redirect's target without following it, when the
-   three cases that use `corten-location` move to `Location`. The open proposal that would show
+   three cases that use `corten-location` move to `Location`; or a browser tells a page that a
+   cookie no script may read changed, when `corten-cookies` goes. The open proposal that would show
    `Location` on a manual redirect, [whatwg/fetch#1946 Fetch
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Last checked: 2026-12-23, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), an answer that set an `HttpOnly` cookie and one a script may read: `fetch` showed no
+   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the counts, on
+   `7b9cb39905` and with the header added to it; 2026-12-14, in Chromium 160,
+   Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
    2026-11-06, a 303 followed with its fragment dropped, refused across origins
@@ -1068,7 +1100,60 @@ rules something out.
    (`raw(..)`) is never filled; a page Corten does not fill (a navigation, a data client, a `Public`
    answer) has its places removed as it renders. A place for a read the app does not register cannot
    be found until a page draws it, so it is a debug build's error on that page rather than a startup
-   check ([Rule 8](#rule-compile-errors)). An app without layout reads pays a few extension lookups
+   check ([Rule 8](#rule-compile-errors)).
+
+   The layout is one visitor's all the same: an element that is the same for everyone keeps the
+   stream it opened for whoever was asking. So the page after a write that changed a cookie
+   ([Choice 15](#choice-corten-answer-headers)) loads in full while the layout has, beside `<main>`, a
+   `<corten-live>` or an element an `on:connect` of the app's own ran for, whether or not that holds a
+   stream: a script's `EventSource` or WebSocket cannot be seen. corten-ui's handlers open none, so
+   those do not count: the macro ends each script of that crate with an export that says so
+   (`$opensNoStream`), and one without it, of another library or an older corten-ui, counts, which costs
+   a full load too many at worst. That load is a navigation in the entry's place, not a reload,
+   which would put back the scroll of the page left and, in Firefox, what was typed in it (measured
+   in three engines); any other full load is a reload, which keeps the visitor's place. Back and
+   forward ask the server for a page drawn before such a write, in any layout, streaming or not
+   ([Choice 91](#choice-no-page-snapshot)), and one that loads in full is opened the same way, as is a
+   link's while the layout is from before the write. While it is
+   on its way no page reads itself again, since WebKit drops the load for that navigation. The wait
+   ends when the browser says the load was given up or another navigation takes its place (an address
+   a script changes does not), and after 5 minutes at the latest. After 30 seconds it ends for a load
+   nothing may say was given up: a plain reload, any load without the Navigation API, and one an
+   app's `beforeunload` may prompt about, since Firefox does not say that the user stayed. The
+   runtime cannot tell a theme, or the same visitor's session with a new value, from a sign-out, and
+   a full load that was not needed is the safe side. Where none of these is, a cookie decides
+   nothing; a stream a script opened as its module loaded or on a click is then kept, which the
+   guide says.
+
+   For a sign-in or a sign-out that changes no cookie, a filled page also names who its reads looked
+   up in its head (`<meta name="corten-callers">`, mixed from the hashes the key is mixed from; one
+   name for no one, whichever lookups were refused), and in the same layouts the page a write leads
+   to loads in full when it names others than the last page that named anyone, two pages whose reads
+   look up different callers included. A write's own page, and a page reading itself again, is drawn
+   with its layout all the same, and leaves the full load to the next navigation: it would take what
+   the user typed. The name is in the page, not a header, since a page can read none of the headers
+   it was loaded with but `Server-Timing`. A page whose reads looked no one up, one a read is missing
+   from and a `Public` one name no one: their place for it is blank. What the runtime is not told of
+   is in [the views guide](guide/views.md#the-document).
+
+   Not chosen: reconnecting the layout's streams after every write, which makes every write pay, and
+   leaves a script's own subscription; the cookie alone, which leaves the stream open after a session
+   ended on the server; names that match keeping the document when a cookie changed, which would
+   spare the full load after a theme, but a page whose reads look up only a tenant, around a stream
+   for a viewer, has one name for two viewers of that tenant, and the handler's caller need not be
+   the stream's either; sets of names, where a page whose reads look up fewer callers would still
+   match, and the one it leaves out may be the one that changed; or letting the browser load the next
+   page itself where a cookie decides already, which spares the page read, dropped and drawn again:
+   tried, it took 114 more bytes of runtime and failed a browser check.
+
+   A name costs a page with places 55 bytes before compression, and about 760 instructions (2.0%)
+   and one allocation on a full load of a small page with two reads. A full load after a write costs
+   far more than that: the runtime has read the page whole to compare it, so the server draws it a
+   second time (39.6k instructions there), and the browser starts the page's scripts and streams
+   again. An app that gives its session a new value on every write pays that after each, in a layout
+   with one of those elements.
+
+   An app without layout reads pays a few extension lookups
    and a larger request future, 0.3% to 0.9% of the item page's instructions per request (callgrind,
    three alternating pairs; the counts are in
    [#857 Layout reads: a value only the layout shows is read beside the page, by no handler (#580)](https://github.com/corten-run/corten/pull/857)),
@@ -1077,7 +1162,8 @@ rules something out.
    (`Wrapped::call`), which the reads' checks grew, and the app renders a page as it did before. In
    an app with them, a whole document pays the reads' start and a copy of the page's body: a small
    page drawing a count read takes 42.5k instructions where the same page drawing a value its
-   handler awaited takes 28.8k. A `PageOr` or `SwitchOr` that answers a file or an upgrade
+   handler awaited takes 28.8k (counted before a page named who its reads looked up). A `PageOr`
+   or `SwitchOr` that answers a file or an upgrade
    starts the reads, since either may answer a page: each read's `start` runs (a read that looks up the caller starts that lookup)
    and the reads are polled with the handler, then dropped unused, since the answer has no places. A
    `Public` answer draws none of their values however they were started. A route whose page always
@@ -1096,17 +1182,27 @@ rules something out.
    its page: in one app outside this repository the request serving its read took 60.4 ms and its
    page 56.2 ms, medians of 12, debug build, so awaiting the read before the handler could add up to
    as much again to a full load); measured (callgrind, release, three alternating pairs of runs: an
-   app without layout reads pays 0.3% to 0.9% of the item page's instructions); reasoned (markup
-   renders synchronously, so a value must be awaited before the page is built); value (time at the
-   user's end before code in Corten, Values 1).
+   app without layout reads pays 0.3% to 0.9% of the item page's instructions); measured (callgrind,
+   the shipped release profile, one round: naming who the reads looked up takes a full load from
+   38,876 to 39,635 instructions); reasoned (markup
+   renders synchronously, so a value must be awaited before the page is built); platform (a script
+   reads no header of the answer its document came with but `Server-Timing`, and nothing else in the
+   browser says a stream's session ended); bet (few apps with a `<corten-live>` or an `on:connect` of
+   their own in the layout change a cookie, for no change of visitor, often enough for the full load
+   after it to be noticed); value
+   (time at the user's end before code in Corten, Values 1).
 
    Revisit when: the cost to an app without layout reads grows past 1% of the item page's
    instructions; `html!` can render asynchronously at no measured cost to a page that awaits
-   nothing, when a layout value could be awaited where it is drawn; or a release-build measurement
-   of an app's layout read shows it under a tenth of its page's server time, when awaiting it before
+   nothing, when a layout value could be awaited where it is drawn; a stream's own answer says who it
+   is for, when each could be compared with the page it stays on, and the cookie would decide
+   nothing; a full load after a cookie changed for no change of visitor is reported as a cost in an
+   app; or a release-build measurement of an app's layout read shows it under a tenth of its page's
+   server time, when awaiting it before
    the handler would cost little and end the error-page cases.
 
-   Last checked: 2026-11-04, the 42.5k and 28.8k counts, on `a398ea95`; 2026-11-04, the callgrind
+   Last checked: 2026-12-25, the 38,876 count, on `7b9cb39905`, and the 39,635 one, with the name
+   added to it; 2026-11-04, the 42.5k and 28.8k counts, on `a398ea95`; 2026-11-04, the callgrind
    pairs, `efa7503b` against `2293663a`; 2026-11-01, the pilot's read and page times, as reported in
    [#534 A layout value read the way the guide shows starts after the page's own reads, so a full load waits for both, and an extractor cannot read Mode to start it early](https://github.com/corten-run/corten/issues/534)
    (`chase-sets/chase-sets@162ed0c298`, the commit the issue links).
@@ -8306,8 +8402,8 @@ rules something out.
     without whitespace, control characters, `*` or `>`. This is stricter than the broker: it may
     accept an embedded `*` or a non-breaking space, but the documented naming rules reserve
     wildcards and exclude whitespace. Control characters are not useful in names, and Postgres
-    cannot store NUL. UTF-8 and multiple tokens are allowed. The existing subjects and message
-    IDs for valid keys do not change.
+    cannot store NUL. UTF-8 and multiple tokens are allowed. The existing subjects for valid keys
+    do not change.
 
     Keys are limited to 1,024 bytes and the subject prefix to 255. These bounds leave room
     for a 2,729-byte custom reply inbox prefix, a dot and a 22-byte token, and 64 bytes of
@@ -8351,8 +8447,9 @@ rules something out.
     deadline of half the lease from its last renewal, leaving time to retire acknowledged rows.
     The failed row stays pending and takes one slot on a retry; a full batch with nothing to
     retire can stall the queue. The broker and stream limits must fit the longest key plus up
-    to 135 bytes of marker headers. Within JetStream's configured deduplication window from
-    first acceptance, the shared ID deduplicates retries of either the original patch or its
+    to 152 bytes of marker headers, the relay's term
+    ([Choice 97](#choice-cluster-relay-terms)) among them. Within JetStream's configured
+    deduplication window from first acceptance, the shared ID deduplicates retries of either the original patch or its
     marker. A duplicate acknowledgement retires the row but does not identify which
     representation was first accepted; outside the window both can be stored. The
     application write remains committed and the outbox body stays available for replay
@@ -9500,7 +9597,9 @@ rules something out.
     cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
-    it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
+    it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read), and the locale a
+    middleware chose before the handler ran (`Req::set_locale`), which no header of the request
+    may say. The header is compared as it was
     sent, as a CDN compares it ([Choice 22](#choice-locale-in-url)), with at most eight copies
     for a URL, a new one in the place of one not read since it was kept or since room was last
     made. The request must be at the URL the router matched (a route's parameters are read
@@ -10419,7 +10518,12 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-22 for an answer past its lifetime, `e28a3e780` against main `b18c6eaa4c`,
+    Last checked: 2026-12-23 for the locale a middleware chose, on main `f9c83febc9` with that part
+    of the key added: `tests::cache::a_locale_a_middleware_chose_has_a_kept_copy_of_its_own` fails
+    before it and passes with it, and with `tests/router_cost.rs` under callgrind (release, 1,200
+    requests less 200) a kept page given again took 13,291 instructions (13,514 before), one made
+    and kept 26,128 (26,107) and one made and not kept 19,292 (19,281); 2026-12-22 for an answer
+    past its lifetime, `e28a3e780` against main `b18c6eaa4c`,
     rustc 1.100.1, release, all features: with `tests/router_cost.rs` under callgrind (valgrind
     3.26.0, 1,200 requests less 200), a kept page given again took 14,219 instructions (14,212
     before), one made and kept 27,208 (27,197), one made and not kept 20,303 (20,297), an
@@ -15888,11 +15992,78 @@ rules something out.
     need a read of the same page on its way across a write; closing them would mean asking the
     server on every read after a write.
 
+    The document itself is the browser's to keep (its back/forward cache), and the browser asks only
+    the answer it loaded the document from. So where the document holds an answer nothing may keep
+    (`NoStore`) that the runtime drew, the runtime empties it as the visitor leaves, once the app's
+    own listeners for that have run, and loads the page again when it is shown again; a prefetched
+    page is dropped as the visitor leaves any document, and a `NoStore` answer that arrives in a
+    document left since it was asked for is not drawn. A page that says nothing of the kind is kept
+    as before, also in the place of one that did, unless such an answer drew something beside
+    `<main>`, which nothing after it is sure to replace. It costs a visitor who comes back to such a
+    page one read of it, their place on it, and what they typed there, as Firefox costs them for one
+    loaded in full.
+    Not built: emptying it only as it is shown again (Firefox showed the old page for a frame in one
+    of five returns measured on a screen), keeping the document out of the browser's cache (no way to
+    do so works in each engine, and it would cost the ordinary pages drawn into it), and loading
+    such a page in full (it reads the page twice, and does not cover a patch). What a script draws
+    from its own `fetch` or a stream is not counted, as the browser does not count it either.
+
+    A write that changed a cookie, or may have ([Choice 15](#choice-corten-answer-headers)), makes
+    every page drawn before it one the server is asked for again, for the visitor may be another. The
+    browser would show those in two ways: the document it kept, or, where it kept none, a new one
+    made from the answer it still has (its HTTP cache), which Back takes without asking whatever the
+    answer's `no-cache` says. So such a write leaves a mark in local storage, its time with a random
+    part, new each time. A document knows the mark its layout was drawn under and compares it as it is
+    shown again. One made again looks for its address, since that is what the browser keeps an answer
+    by, among those of the pages drawn under the mark, layout included, which the tab's session
+    storage holds. Where that says the page is from before, it is taken off the document and opened
+    anew in its entry's place ([Choice 20](#choice-layout-reads)), as a reload would put back in
+    Firefox what was typed. The page opened is a navigation of its own, not one made again, so it asks
+    once, whatever other tabs write meanwhile.
+
+    The mark is the origin's, not the tab's, as cookies are: a write in one tab makes the pages the
+    other tabs drew before it ask too, one conditional request each on the way back, and what was typed
+    there is gone. A document Firefox kept goes on reading the session storage as it was when it was
+    left (measured), and local storage as it is, so the mark could not be in the first alone. What is
+    not known counts as drawn before: an address past the last 100, a page asked for before the mark
+    was left and drawn after it, and, where the browser refuses the storage, each page in another
+    document, with or without a write. When a page was asked for is told by the clock the mark is by:
+    `performance.timeOrigin` is by one Firefox sets as it starts, so once the machine's clock was moved
+    forward each page would look older than the mark. Where that clock is set back, the pages drawn
+    until it passes the mark ask. Where a script cleared the mark, a document that saw it leaves a new
+    one as it is left itself. A page with the handlers runtime does
+    the same. Before the first such write, or the first page after a write that names someone else,
+    there is no mark, and pages come back as before.
+
+    Its limits: a document that did not send the write learns of it only as it is shown again, so a
+    kept one can be on the screen for a frame in Firefox, and one made again is drawn before a module
+    script runs: a small page was there for one frame in two of three returns in Firefox (4 and 5 ms)
+    and in each of three in WebKit (3 to 5 ms), and none in Chromium, with the runtime in the
+    browser's cache; without it,
+    for as long as the runtime takes to come. A write by a form the browser sends itself, or by a
+    script's own `fetch`, leaves no mark. A page opened by a link that cuts the write off counts as
+    drawn after it, since the mark is left first: always where the runtime follows the link, and in 47
+    of 72 tries in Firefox where the browser does. Where local storage has no room, the session storage
+    tells the tab that wrote alone and another tab asks nothing; where neither has room only the document
+    that wrote asks.
+    And since the page opened is a navigation, one sent with a `max-age` of its own can still come from
+    the browser's cache until that has passed. It costs the whole runtime 1,088 bytes and the handlers
+    runtime 1,802 before compression.
+    Not built: a mark in the document alone, which a document made again does not have, and which
+    leaves out a page left before the document that sent the write; a count for each tab, which needs
+    a name for the tab and leaves out a write in another; `Vary: cookie` on each page
+    (Chromium and Firefox then ask on every Back to a document they did not keep, with no cookie
+    changed, and WebKit on none, measured); `no-store` on each page, or `Clear-Site-Data`, which cost
+    every Back or every asset; and an inline script in each page's head that hides one made again
+    before it is drawn, which every page and its CSP would carry for those frames.
+
     Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
     a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
     and under card-market's service worker with the same reads; the writes and the tap at the
     commits below, the write, the `204` write and the write before a full load once per engine by
-    the smoke, and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
+    the smoke, and the tap three times per engine; Back to a document made again, in the three
+    engines, with the server's requests counted; its frames in three returns in each engine, against a
+    debug build of the watchlist on one Linux machine); platform (`fetch` in its default mode follows RFC 9111 and
     RFC 5861 in Chromium and Firefox, under a service worker too, and in WebKit with no worker,
     which does not match `Vary: cookie` for a cookie a script or the test harness set; the Fetch
     standard's `no-cache` mode sends a conditional request and stores what it gets; RFC 9111
@@ -15909,7 +16080,10 @@ rules something out.
     speed in the order: the visitor who wrote pays one conditional request a page rather than see
     what they wrote missing).
 
-    Revisit when: an engine the repository's Playwright runs sends the runtime's `fetch` to the
+    Revisit when: a browser lets a page say that what it keeps of the pages before a write is not to
+    be shown (the mark goes); the frame a page made again is on the screen is
+    shown to matter to an app (the script in its head is weighed again); an engine the repository's
+    Playwright runs sends the runtime's `fetch` to the
     server within a `Public` page's `max-age` in a profile on disk with no service worker, or
     does not after a write (the card-market smoke checks Back in each); an app measures a need to
     show a stale page and swap the server's fresh read in over it on the same visit; the
@@ -15920,7 +16094,9 @@ rules something out.
 
     Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the table against card-market at `6249a56f60`, the tap at `a0e252592b`, and the
-    write, the `204` write and the write before a full load at `389cfbc10d`.
+    write, the `204` write and the write before a full load at `389cfbc10d`; 2026-12-25, in
+    Chromium 161, Firefox 162 and WebKit revision 2413 (Playwright 1.66.1 on Linux), Back to a page
+    drawn before a write.
 
 92. <a id="choice-handshake-turns"></a>**Connections take turns at a listener's step before HTTP,
     so a burst of TLS handshakes does not hold up the requests of connections already
@@ -16786,6 +16962,120 @@ rules something out.
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
     `fef01d5a32`.
 
+96. <a id="choice-tag-says-who-holds-it"></a>**An answer's tag says whether a shared cache may hold it.**
+    A cache that gets a `304` adds its headers to the copy the tag names, and a header the `304`
+    lacks stays on that copy ([RFC 9111 section 4.3.4](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.4)).
+    A `Public` page has the same bytes for everyone, but an answer to a visitor who is signed in
+    carries what is theirs: `private`, and the cookies the app sets. So the tag Corten makes takes in
+    whether a shared cache may hold the answer, as its headers say once they are settled: it may
+    unless its one `Cache-Control` says a plain `private` or `no-store` and no header a CDN reads
+    first is beside it (a `private` on a second line, or after a quoted value, does not count).
+    Everyone's copy and one visitor's then never stand for each other, in either direction, for a
+    `GET`, a `HEAD` and a page the app keeps. The browser of a visitor whose session is renewed on
+    every answer still gets a `304` for its own copy, with the cookie. The usual answer,
+    `private, no-cache`, adds nothing to the hash.
+
+    Corten cannot do that for a tag it did not make: an app's own, a static file's, a relayed
+    answer's. There, and where an answer has no tag, the three answers a cache joins to a copy it
+    holds (a `304`, a `206`, the answer to a `HEAD`) lose their cookies when the answer, apart from
+    them, is one a shared cache may hold. A `304` or a `200` then says of caching what everyone's
+    says, so the copy a cache holds stays one it may give to everyone, unless Corten keeps it private
+    for another reason: a `Public` answer to a request with credentials, a caller read for it, or a
+    `HEAD`'s `200` the tag stage leaves without a tag, which is settled before that is known. An
+    app's own `206` goes out `private`, since its bytes may be the visitor's. A whole answer to a
+    `GET` keeps its cookies, and so does one that is private for everyone. For a static file asked
+    for with a condition the final status is not known yet, so the rule holds for each such answer.
+
+    An app's own `304` that says nothing of caching is taken as private, by the default: most apps
+    say nothing on their `200` either. One whose `200` is `public` has to repeat it
+    ([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)), since a
+    cache adds that `304`, its cookie included, to the copy it holds under the tag.
+
+    The price is one whole answer where a browser's copy changes sides: the first `Public` page after
+    signing in or out. A cache in front that holds a `Public` page gets whole answers for the
+    visitors who are signed in, which it does not keep, where it got a `304`.
+
+    Not chosen: no `304` for an answer that sets a cookie, since an app that renews its session on
+    every answer would never send one; taking the cookies off every `304`, which would stop that
+    renewal for a visitor who only reads pages that do not change; a tag for each visitor, which
+    would cost each request a look at who asks for nothing more; and changing the app's own tags,
+    which the app compares itself.
+
+    Stands on: platform (RFC 9111 sections 3.4, 4.3.4 and 4.3.5, on what a cache joins to a stored
+    answer; RFC 9110 section 15.4.5, on what a `304` repeats); reasoned (every answer that keeps a
+    cookie is settled `private`, so the settled headers tell the two apart); measured
+    (`bench/request-cost`, instructions a request: 7 more of 11,818 for a short API answer, 67 of
+    205,721 for a compressed page with the default headers, 280 of 70,286 for its `304`, and 40 to
+    169 of 19,232 to 29,728 for a kept page, with a copy of the kit whose `Public` page the app
+    keeps); bet (few apps count on a cookie of a `304` for a public answer they tag themselves).
+
+    Revisit when: Corten tags static files or API answers through the same step; an app needs the
+    cookie on a `304` with its own tag; or a cache standard lets a `304` name what a cache may add.
+
+    Last checked: 2026-12-25, on `7b9cb39905` with this change, by
+    `crates/corten/src/tests/shared_copies.rs`.
+
+97. <a id="choice-cluster-relay-terms"></a>**A cluster follower applies a patch only when its own database shows that its relay sent it.**
+    Two deployments can meet on one JetStream stream, since every app starts with the same stream
+    and prefix, and one's database can be a restored copy of the other's, with the same feed keys,
+    generations and sequences. Each time a relay takes the lease, Postgres makes a random term. The
+    relay writes it after its name in the lease row, holds a session advisory lock on it while it
+    leads, and ends its message IDs with it, so two databases' patches are never duplicates of each
+    other to JetStream. A follower that meets a new term asks its database whether that lock is
+    held. A lock belongs to a session, so no copy has it, however the copy was made and also when it
+    is loaded under a running app. A follower remembers a proven term, so an ordinary patch costs
+    17 bytes and a string comparison.
+
+    A message under any other term is not applied, because its rows may be another database's, and
+    not just dropped, because it may be this one's: a relay's last messages can arrive after it gave
+    the lease up, and Postgres can be slow to answer. A row is committed before it is sent, so the
+    follower compares the feed with Postgres instead. A task beside the consumer asks about all such
+    feeds in one query, at most once per quarter of `Options::lease`, and a feed that a quarter
+    later still lacks what Postgres had then reloads. Another database's messages thus cost a
+    bounded number of queries, and no reload.
+
+    A relay that fails an attempt gives the lease up and may take it again. It keeps its term, so
+    that JetStream still drops the retry's copies, only if the lease row is exactly as its own
+    release left it. Another relay, a release that failed, a restore, or a failover that lost the
+    release makes a new term. So does a lock that another session still holds, for which the relay
+    does not wait. The relay also reads and retires outbox rows on the connection that holds the
+    lease and the lock, so it cannot send a new primary's rows under the term it had on the old one. One message ID therefore never names two rows.
+
+    A relay of 0.7.0 or older sends no term and writes its name alone. A follower takes unmarked
+    messages while the lease is such a relay's and has been seen renewed, which a copied one is not.
+
+    Not covered: an old primary that lives on after a failover, with its relay connected. Followers
+    that already knew its term go on taking its patches, as they did before terms.
+
+    Not chosen: an owner written in the stream's metadata and checked at startup, or a stored
+    database ID on each message. Whatever a database stores is in its copy, and what it does not
+    store (system identifier, OID, timeline, address) is either equal in a snapshot or changed by an
+    upgrade, a restore or a failover. So a start check either admits the copy or locks out a
+    database that moved. Nor a term proven by the lease row alone: a copy has the row, and to wait
+    for a renewal delays every relay change. Nor new default names: in a rolling deploy one relay
+    would publish to one of the two streams, and the followers on the other would miss every patch.
+    Refusing to start when another database's patches arrive would let one deployment stop another;
+    a warning names the stream instead.
+
+    Stands on: reasoned (a row is committed before it is sent, so a comparison with Postgres covers
+    a message that is not applied); measured (the crate's tests; dumps and base backups loaded into
+    new and into running deployments; a rolling deploy from 0.7.0 and back, with writes throughout;
+    `relay_throughput` takes as many user instructions as before terms, medians of 13 alternated
+    runs of each build); platform (Postgres advisory locks end with their session, are local to one
+    database and are not in dumps, backups or replicas. The session is the relay's own only on a
+    direct connection or behind a pooler in session mode, which `LISTEN` needed before terms too: in
+    transaction mode a lock can stay on a server connection the relay does not get again, and the
+    lease moves on without it. JetStream deduplicates by message ID across a whole stream;
+    `gen_random_uuid()` is in every supported Postgres); value (correctness first and
+    nothing to configure: README Values 4 and 6).
+
+    Revisit when: relays of 0.7.0 or older no longer need to work beside new ones (unmarked messages
+    then need no rule of their own), the cluster's defaults change in a release that already breaks
+    rolling deploys, or JetStream offers a publisher identity that followers can check.
+
+    Last checked: 2026-12-25, the `corten-cluster` integration tests on PostgreSQL 19 and NATS
+    2.15.3.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
@@ -17284,8 +17574,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     the headers its cache policy lists, so the deploy guide names the setting for each instead.
     Corten cannot see which cache is in front, so this is not checked; an app behind one that cannot
     key on `Vary` serves its data clients from `App::api` routes, whose URLs are their own.
-21. <a id="limit-etag"></a>The `ETag` of a page route's answer is a 64-bit hash of its body, its `Content-Type` and its
-    `corten-*` headers, made with the standard library's `RandomState`, keyed randomly when the
+21. <a id="limit-etag"></a>The `ETag` of a page route's answer is a 64-bit hash of its body, its `Content-Type`, its
+    `corten-*` headers and whether a shared cache may hold it
+    ([Choice 96](#choice-tag-says-who-holds-it)), made with the standard library's `RandomState`, keyed randomly when the
     process starts (SipHash 1-3 today; the standard library promises a keyed hash that resists
     chosen collisions, not the algorithm), so nobody outside the process can make two bodies share a
     tag and have a client keep a page that changed. A tag from another process does not match: after

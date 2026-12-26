@@ -26,6 +26,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 http-body-util = "0.1"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 
 [lints]
 workspace = true

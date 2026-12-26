@@ -918,8 +918,10 @@ imports another as `./ui.listbox.js`; an import without the prefix does not comp
 ## Libraries
 
 A crate of components for other apps prefixes the names it puts in the page, so they never meet
-an app's own: `[package.metadata.corten] scripts = "ui"` in its `Cargo.toml` makes its scripts
-`ui.combo_box.js` and its roots `data-scope="ui-combo-box"`. `corten-ui` does this.
+an app's own: `[package.metadata.corten] scripts = "shop"` in its `Cargo.toml` makes its scripts
+`shop.combo_box.js` and its roots `data-scope="shop-combo-box"`. `corten-ui` does this with `ui`, so a
+library beside it takes another prefix. An `on:connect` of a library's counts as the app's own in
+[the document](views.md#the-document); only corten-ui's are known to open no stream.
 
 ## When handlers run
 
@@ -950,7 +952,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,827 bytes, 4,910 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (13,660 bytes, 5,641 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -982,7 +984,8 @@ Links and forms on such a page work as plain HTML: a link loads a whole page and
 as a document, which the server answers as it answers a page without JavaScript, whether the
 page's markup wrote them or a script made them. A navigation from a page that loaded the whole
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
-has.
+has. Once a write in any tab changed a cookie, or may have, Back asks the server for such a page
+drawn before it, as for any other ([The document](views.md#the-document)).
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 

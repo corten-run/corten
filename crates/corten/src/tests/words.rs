@@ -181,6 +181,73 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     assert!(status.is_success() && headers.contains_key("access-control-allow-origin"), "{status}: {headers:?}");
 }
 
+/// An API's WebSockets: one a site the API names may open, and one for the app's own pages.
+#[crate::routes(api = WordsSockets)]
+mod words_sockets {
+    #[route("/live")]
+    pub struct WordsSockets;
+
+    #[route("/live/near", get = words_socket)]
+    pub struct Near;
+
+    #[route("/live/own/{room}", get = words_room, without(allowed_origins))]
+    pub struct Own {
+        pub room: u32,
+    }
+}
+
+async fn words_socket(upgrade: crate::upgrade::Upgrade) -> crate::Result<crate::upgrade::Switch> {
+    upgrade.websocket(|stream, _| async move { drop(stream) })
+}
+
+async fn words_room(
+    _: crate::Params<words_sockets::Own>,
+    upgrade: crate::upgrade::Upgrade,
+) -> crate::Result<crate::upgrade::Switch> {
+    words_socket(upgrade).await
+}
+
+/// A WebSocket's handshake is checked where its handler takes it, after the stages: a route without
+/// the API's allowed origins switches for the app's own pages and those of the sites its policy
+/// names, not for the API's.
+#[tokio::test]
+async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::new())
+        .policy(crate::security::Policy::new().allow_origin("https://house.example"))
+        .api(|api| words_sockets::api(api.allow_origin("https://near.example")));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let near = "origin: https://near.example\r\nsec-fetch-site: cross-site\r\n";
+    let house = "origin: https://house.example\r\nsec-fetch-site: cross-site\r\n";
+    let other = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\n";
+    let same = "origin: http://localhost\r\nsec-fetch-site: same-origin\r\n";
+    for (path, from, expected) in [
+        ("/live/near", near, "101"),
+        ("/live/near", other, "403"),
+        ("/live/own/7", near, "403"),
+        ("/live/own/7", other, "403"),
+        ("/live/own/7", house, "101"),
+        ("/live/own/7", same, "101"),
+        ("/live/own/7", "", "101"),
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let handshake = format!(
+            "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n{from}\r\n"
+        );
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).await.unwrap();
+        assert_eq!(std::str::from_utf8(&status).unwrap(), format!("HTTP/1.1 {expected}"), "{path} {from:?}");
+    }
+    let _ = stop.send(());
+    let _ = server.await;
+}
+
 #[tokio::test]
 async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_floor() {
     let router = words_app();

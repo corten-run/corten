@@ -287,7 +287,10 @@ the same address and be in the same place among the links in `<main>`. If anythi
 focus while the page comes back, even in the page it replaces, or something else has focus then,
 the runtime leaves focus there. A link counts once its page's address has changed, including when
 the server sends it on (`corten-location`), and comes back once: the next return to that page
-leaves focus alone.
+leaves focus alone. That holds too when the browser loads the page in full on the way back, as it
+does for a link followed before the page had finished loading: the runtime keeps the link in the
+tab's session storage, and focuses it once the page's scripts have started, unless something has
+focus by then.
 
 With the Navigation API, when the runtime draws the page that Back or forward returns to, the
 navigation ends only once the page is in, its current nav links are in view (after the next frame,
@@ -297,7 +300,8 @@ position and focus is back on the followed link. So `navigation.transition.finis
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
 more is scrolled or focused for the one it replaced. When the runtime loads the page in full
 instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
+browser has no Navigation API, the browser's own load restores the page and this ordering does not
+apply. Without the Navigation API, focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
@@ -1066,7 +1070,8 @@ may never be logged. A value that only contains dots
 user name, a file key), so no link reaches the check. A route's own path with a `.` or `..`
 segment, or that text after a parameter, does not compile. These are checks of
 `#[derive(Route)]` links: a `Route` written by hand writes its own values in `write_href`, and
-nothing checks them.
+nothing checks them. It writes the URL plain, each value percent-encoded and `&` between query
+pairs; Corten escapes it where a page holds it.
 
 Links write a route's parameters by name with `Display`, so `Params` refuses what would read them
 back differently: a `#[serde(..)]` key on the route struct that links do not follow (`alias`,
@@ -2713,8 +2718,9 @@ nor removes it, and the answer of the page it was for removes it, so it is said 
 request leaves it for the `GET`. That answer is private, as one for a signed-in caller is. A
 notice is text, escaped where it renders, cut at 500 bytes. A page the browser restores from its
 back-forward cache is the page as it was left, toaster and all; Corten does not ask the server for
-it. It is for a page of the app: a route, a place on one, a checked `Local` or a
-`#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
+it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app:
+a route, a place on one, a checked `Local` or a `#[derive(Href)]` enum of those (`OnSite`); a URL of
+another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the
 layout holds is not drawn there; the navigation a write's redirect starts is the exception, which
@@ -2724,10 +2730,12 @@ its answer hands it to the runtime, which dispatches `corten:notice` on the docu
 (`detail.message`) once the page is swapped in, and it bubbles; corten-ui's `Toaster` shows it, and
 a component's markup hears it with `on:document:corten:notice={..}`. A page that
 renders it itself (a status line in the form it sent the user back to) is not sent it twice. When
-the navigation has to load the page in full instead (its layout changed), the runtime keeps the
-notice for that load in session storage and dispatches the event once the page's modules have
-connected; the page loaded then does not draw it, since the fetch before it read it, so a page
-whose status line would have said it shows it through `corten:notice` alone.
+the navigation has to load the page in full instead, for [who may be asking
+now](views.md#the-document), the page loaded draws the notice as the one read before it did. Any
+other full load (another layout around `<main>`, a changed `corten-shell`) does not, since the fetch
+before it read the notice: the runtime keeps it for that load in session storage and dispatches the
+event once the page's modules have connected, so a page whose status line would have said it shows
+it through `corten:notice` alone. So does one that did not draw it.
 
 A browser refuses a `Secure` cookie, and so a `__Host-` one, from a plain `http://` origin other
 than loopback: a tool served on the LAN as `http://automation.lan:3001` or `http://192.168.1.5`.
@@ -2795,7 +2803,7 @@ only, so `req.notice()` answers it there too: the read draws the page as it was,
 until the user moves on or the page loads in full, and what they typed stays (a page that loaded in full draws its first
 read again without the notice). Each answer asks again or not, so the reads stop once the write is in; give up after a
 while (the receipt's age) so a page never polls without end. A navigation to another history entry stops them, one on its way puts the next read off until it
-lands, and a read a script's `replaceState` cancels on its way is made again after the delay.
+lands or, if the user stops it, for up to 30 seconds, and a read a script's `replaceState` cancels on its way is made again after the delay.
 Without JavaScript the browser reloads the page (`<meta http-equiv="refresh">` in `<noscript>`).
 
 A `data-patch` form's answer can be in the same state: the write is in, but the read that

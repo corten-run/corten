@@ -2489,3 +2489,156 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// Text with every character an attribute's value or a tag could end at.
+const MARKED: [&str; 6] = [r#"x"><b id=mark>"#, r#"x" data-x="y"#, "x'><b>", "a&b<c>d", "</a><p>x", "x\u{22}\u{3c}"];
+
+/// What `value` writes as an `href`.
+fn as_href<V: crate::view::AttrValue + ?Sized>(value: &V) -> String {
+    let mut out = String::new();
+    value.write_attr(" href", &mut out);
+    out
+}
+
+/// A nav link's attributes, as `Req::nav` gives them on the page at `/`.
+fn as_nav<R: crate::Route>(to: &R) -> String {
+    use crate::view::Attrs;
+    let mut out = String::new();
+    crate::page::Nav { path: "/", to, section: false }.render_attrs(&mut out);
+    out
+}
+
+#[derive(crate::view::Id)]
+struct Mark;
+
+#[derive(crate::Href)]
+enum OneOf<'a, L: crate::Href> {
+    Own(L),
+    Given(&'a dyn crate::Href),
+}
+
+/// Every place of a page that writes the route `to`, and what it writes when the URL is `url`,
+/// escaped once.
+fn places<R: crate::Route>(to: &R, url: &str) -> Vec<(&'static str, String, String)> {
+    use crate::{route::Action, Href};
+    let url = crate::html::escape(url);
+    let and = if url.contains('?') { "&amp;" } else { "?" };
+    let href = |rest: &str| format!(r#" href="{url}{rest}""#);
+    let held: &dyn Href = to;
+    vec![
+        ("&dyn Href", as_href(held), href("")),
+        ("Box<dyn Href>", as_href(&(Box::new(to) as Box<dyn Href + '_>)), href("")),
+        ("an enum of links", as_href(&OneOf::Own(to)), href("")),
+        ("an enum that holds a &dyn Href", as_href(&OneOf::<&R>::Given(held)), href("")),
+        ("an enum in an enum, boxed", as_href(&(Box::new(OneOf::Own(OneOf::Own(to))) as Box<dyn Href + '_>)), href("")),
+        ("route.at(id)", as_href(&to.at(Mark)), href("#mark")),
+        ("route.at(id) as &dyn Href", as_href(&to.at(Mark) as &dyn Href), href("#mark")),
+        ("route.at(id) as text", to.at(Mark).to_html(), format!("{url}#mark")),
+        ("a post's address", as_href(&Action::__new(to, "hold")), href(&format!("{and}do=hold"))),
+        ("a post's address as text", Action::__new(to, "hold").to_html(), format!("{url}{and}do=hold")),
+        ("a nav link", as_nav(to), href("") + " data-nav"),
+        ("html!", html! { <a href={held}>"x"</a> }.to_html(), format!("<a{}>x</a>", href(""))),
+    ]
+}
+
+/// `#[derive(Route)]` percent-encodes each value, and its URL is escaped once in every place.
+#[test]
+fn a_derived_route_is_escaped_once_in_every_place() {
+    #[derive(crate::Route)]
+    #[route("/tags/{tag}")]
+    struct Tag<'a> {
+        tag: &'a str,
+        q: Option<&'a str>,
+        also: Vec<String>,
+    }
+    #[derive(crate::Route)]
+    #[route("/files/{*rest}")]
+    struct File<'a> {
+        rest: &'a str,
+    }
+    for text in MARKED {
+        let tag = Tag { tag: text, q: Some(text), also: vec![text.into(), text.into()] };
+        let file = File { rest: text };
+        for url in [crate::Route::href(&tag), crate::Route::href(&file)] {
+            assert!(!url.contains(['"', '<', '>']), "{url}");
+        }
+        for (place, wrote, want) in
+            places(&tag, &crate::Route::href(&tag)).into_iter().chain(places(&file, &crate::Route::href(&file)))
+        {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+        assert_eq!(as_href(&tag), format!(r#" href="{}""#, crate::html::escape(&crate::Route::href(&tag))));
+    }
+}
+
+/// A route or a link written by hand that writes its text as it is, whatever `html` says.
+struct ByHand<'a>(&'a str);
+
+impl crate::Route for ByHand<'_> {
+    type Data = crate::route::NoData;
+    const PATH: &'static str = "/tags/{tag}";
+    fn write_href(&self, out: &mut String, _: bool) {
+        out.push_str("/tags/");
+        out.push_str(self.0);
+    }
+}
+
+struct LinkByHand<'a>(&'a str);
+
+impl crate::Href for LinkByHand<'_> {
+    fn write_link(&self, out: &mut String, _: bool) {
+        out.push_str("/tags/");
+        out.push_str(self.0);
+    }
+}
+
+/// A route written by hand that writes its URL plain, with `html` or without, is escaped once in
+/// every place.
+#[test]
+fn a_route_written_by_hand_is_escaped_once_in_every_place() {
+    for text in MARKED.into_iter().chain(["x?page=2&sort=new"]) {
+        for (place, wrote, want) in places(&ByHand(text), &format!("/tags/{text}")) {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+    }
+}
+
+/// So is a link written by hand, a `Href` that is no route.
+#[test]
+fn a_link_written_by_hand_is_escaped_once_in_every_place() {
+    use crate::Href;
+    for text in MARKED.into_iter().chain(["x?page=2&sort=new"]) {
+        let (link, want) = (LinkByHand(text), format!(r#" href="/tags/{}""#, crate::html::escape(text)));
+        let held: &dyn Href = &link;
+        for (place, wrote) in [
+            ("&dyn Href", as_href(held)),
+            ("Box<dyn Href>", as_href(&(Box::new(LinkByHand(text)) as Box<dyn Href + '_>))),
+            ("Box<dyn Href + Send + Sync>", as_href(&(Box::new(LinkByHand(text)) as Box<dyn Href + Send + Sync + '_>))),
+            ("an enum of links", as_href(&OneOf::Own(LinkByHand(text)))),
+            ("an enum that holds a &dyn Href", as_href(&OneOf::<LinkByHand>::Given(held))),
+        ] {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+    }
+}
+
+/// One that escapes its URL itself with `html`, as `Href::write_link` says, is written as before:
+/// once, not twice. Its opt-out from prefetching stays.
+#[test]
+fn a_route_written_by_hand_that_escapes_itself_is_not_escaped_twice() {
+    struct Escapes;
+    impl crate::Route for Escapes {
+        type Data = crate::route::NoData;
+        const PATH: &'static str = "/search";
+        fn write_href(&self, out: &mut String, html: bool) {
+            out.push_str(if html { "/search?q=it&#39;s&amp;page=2" } else { "/search?q=it's&page=2" });
+        }
+        fn may_prefetch(&self) -> bool {
+            false
+        }
+    }
+    let to: &dyn crate::Href = &Escapes;
+    let html = html! { <a href={to}>"x"</a> }.to_html();
+    assert_eq!(html, r#"<a href="/search?q=it&#39;s&amp;page=2" data-no-prefetch>x</a>"#);
+    assert_eq!(as_nav(&Escapes), r#" href="/search?q=it&#39;s&amp;page=2" data-nav data-no-prefetch"#);
+}

@@ -554,8 +554,8 @@ pub use corten_macros::UrlValue;
 ///
 /// A route whose page is ordinary but whose write's answer carries a secret (a new key shown once)
 /// names the methods it covers, `no_store(post)`: the page is cached as any page is (`private,
-/// no-cache` when it reads a caller, so the back/forward cache keeps it), and only the write's
-/// answers, and a write its extractors refuse, are `no-store`:
+/// no-cache` when it reads a caller, so the back/forward cache keeps it until it shows such an
+/// answer), and only the write's answers, and a write its extractors refuse, are `no-store`:
 ///
 /// ```
 /// use corten::prelude::*;
@@ -1595,8 +1595,20 @@ pub trait Route {
         true
     }
 
-    /// Writes the URL. With `html`, query separators are written as `&amp;`.
+    /// Writes the URL. A route written by hand writes it plain, as a request asks for it (each value
+    /// percent-encoded, `&` between query pairs), and may leave `html` unread: Corten asks for it with
+    /// `html` false, and escapes it where it goes into a page. With `html`, `#[derive(Route)]` writes
+    /// it escaped (`&` as `&amp;`).
     fn write_href(&self, out: &mut String, html: bool);
+
+    /// Writes the URL escaped for HTML, whatever [`Route::write_href`] does with its `html`.
+    /// `#[derive(Route)]` writes it in one pass.
+    #[doc(hidden)]
+    fn __write_href_html(&self, out: &mut String) {
+        let start = out.len();
+        self.write_href(out, false);
+        crate::view::escape_from(out, start);
+    }
 
     /// The URL as a string, for redirects, canonical links and tests.
     fn href(&self) -> String {
@@ -1655,6 +1667,10 @@ impl<R: Route + ?Sized> Route for &R {
 
     fn write_href(&self, out: &mut String, html: bool) {
         (**self).write_href(out, html);
+    }
+
+    fn __write_href_html(&self, out: &mut String) {
+        (**self).__write_href_html(out);
     }
 
     #[inline]
@@ -1801,7 +1817,7 @@ pub struct At<'a, R: ?Sized, I> {
 
 impl<R: Route + ?Sized, I: crate::view::Id> At<'_, R, I> {
     fn write_href(&self, out: &mut String, html: bool) {
-        self.route.write_href(out, html);
+        write_route(self.route, out, html);
         out.push('#');
         write_fragment(&self.id, out);
     }
@@ -1832,6 +1848,10 @@ pub(crate) fn write_fragment(id: &(impl crate::view::Id + ?Sized), out: &mut Str
 impl<R: Route + ?Sized, I: crate::view::Id> Href for At<'_, R, I> {
     fn write_link(&self, out: &mut String, html: bool) {
         self.write_href(out, html)
+    }
+
+    fn __write_link_html(&self, out: &mut String) {
+        self.write_href(out, true)
     }
 
     fn prefetch(&self) -> bool {
@@ -2147,7 +2167,7 @@ impl<'a, R: Route + ?Sized> Action<'a, R> {
 
     fn write(&self, out: &mut String, html: bool) {
         let start = out.len();
-        self.route.write_href(out, html);
+        write_route(self.route, out, html);
         // A route's address has no `#`, and its query (if any) is its own parameters.
         out.push_str(match (out[start..].contains('?'), html) {
             (false, _) => "?",
@@ -2801,8 +2821,17 @@ impl<T: Pairs + ?Sized> Pairs for &T {
     note = "text is not a link: a path from outside the code is `Local::parse(text)` (`None` when it is not a path on this site); a `Box` of a route is passed as the route itself, or boxed as `Box<dyn Href>`"
 )]
 pub trait Href {
-    /// Writes the URL; with `html`, escaped for an attribute's value (`&` as `&amp;`).
+    /// Writes the URL; with `html`, escaped for an attribute's value (`&` as `&amp;`). Where a link
+    /// goes into a page, Corten asks one written by hand with `html` false and escapes what it wrote.
     fn write_link(&self, out: &mut String, html: bool);
+
+    /// Writes the URL escaped for HTML, whatever [`Href::write_link`] does with its `html`.
+    #[doc(hidden)]
+    fn __write_link_html(&self, out: &mut String) {
+        let start = out.len();
+        self.write_link(out, false);
+        crate::view::escape_from(out, start);
+    }
 
     /// Calls `f` with the URL.
     fn with_href<T>(&self, f: impl FnOnce(&str) -> T) -> T
@@ -2865,7 +2894,7 @@ macro_rules! dyn_href {
             fn write_attr(&self, name: &str, out: &mut String) {
                 out.push_str(name);
                 out.push_str("=\"");
-                self.write_link(out, true);
+                self.__write_link_html(out);
                 out.push('"');
                 no_prefetch(name, self.prefetch(), out);
             }
@@ -2875,6 +2904,10 @@ macro_rules! dyn_href {
         impl Href for &$ty {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
+            }
+
+            fn __write_link_html(&self, out: &mut String) {
+                (**self).__write_link_html(out)
             }
 
             fn as_text(&self) -> Option<&str> {
@@ -2889,6 +2922,10 @@ macro_rules! dyn_href {
         impl Href for Box<$ty> {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
+            }
+
+            fn __write_link_html(&self, out: &mut String) {
+                (**self).__write_link_html(out)
             }
 
             fn as_text(&self) -> Option<&str> {
@@ -3000,6 +3037,16 @@ impl Local {
     /// The whole address, as text.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// `route`'s URL, escaped for HTML with `html`.
+#[inline]
+fn write_route(route: &(impl Route + ?Sized), out: &mut String, html: bool) {
+    if html {
+        route.__write_href_html(out)
+    } else {
+        route.write_href(out, false)
     }
 }
 
@@ -3431,7 +3478,11 @@ impl Href for Elsewhere<'_> {
 
 impl<R: Route + ?Sized> Href for R {
     fn write_link(&self, out: &mut String, html: bool) {
-        self.write_href(out, html)
+        write_route(self, out, html)
+    }
+
+    fn __write_link_html(&self, out: &mut String) {
+        self.__write_href_html(out)
     }
 
     fn prefetch(&self) -> bool {
@@ -4730,7 +4781,7 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
+            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res, true)));
         }
         if HSTS {
             // Only a `GET`'s answer reaches the writer with the body the block rides on: the
@@ -4738,6 +4789,10 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             if let Some(wire) = self.wire.filter(|_| *req.method() == http::Method::GET) {
                 return Box::pin(laned(self, route.call(req), wire));
             }
+        }
+        // Its answer, unlike a `GET`'s whole one, may be joined to one a cache holds.
+        if *req.method() == http::Method::HEAD {
+            return Box::pin(laned(self, route.call(req), OfHead));
         }
         Box::pin(laned(self, route.call(req), ()))
     }
@@ -4755,7 +4810,17 @@ trait LaneLines: Send + 'static {
 impl LaneLines for () {
     #[inline]
     fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
-        unstaged_headers::<HSTS>(res)
+        unstaged_headers::<HSTS>(res, true)
+    }
+}
+
+/// The lines of `()`, for the answer to a `HEAD`.
+struct OfHead;
+
+impl LaneLines for OfHead {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        unstaged_headers::<HSTS>(res, false)
     }
 }
 
@@ -4819,7 +4884,7 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
         res.extensions_mut().insert(crate::security::PolicyOwed(wire));
         return res;
     }
-    unstaged_headers::<HSTS>(res)
+    unstaged_headers::<HSTS>(res, true)
 }
 
 /// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
@@ -4827,12 +4892,17 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
 /// [`crate::NoStore`] answer (a relayed upstream's caching headers included). One that sets a
 /// cookie is marked [`crate::cache::Personal`] too, as a staged answer that sets one is: a staged
 /// middleware of another Corten app that relays it inline and takes the cookie off still settles it
-/// as one visitor's.
-fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> crate::response::Response {
+/// as one visitor's. Where a cache could join the answer to one it gives everyone
+/// ([`crate::cache::joins_shared`], which `whole` is for) it loses the cookie, and a `304` or a
+/// `HEAD`'s `200` then goes out as everyone's does.
+fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response, whole: bool) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
-    let cookie = res.headers().contains_key(header::SET_COOKIE);
+    let mut cookie = res.headers().contains_key(header::SET_COOKIE);
+    if cookie && crate::cache::joins_shared(&res, whole, true) {
+        cookie = crate::cache::drop_joined_cookies(&mut res);
+    }
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));

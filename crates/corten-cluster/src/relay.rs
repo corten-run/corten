@@ -3,7 +3,8 @@
 //! candidate; the one holding the lease (store::lease) publishes. Delivered patches are marked done
 //! after JetStream acknowledges them. A relay that dies or loses its lease in between leaves them to
 //! the next one, which republishes them. JetStream drops copies by message ID within its
-//! configured deduplication window.
+//! configured deduplication window; the ids end with the relay's term (crate::term), so copies from
+//! two relays are both stored and followers ignore the second.
 //!
 //! Rows with invalid feed keys are logged and marked done without publishing. On a per-publish
 //! size refusal the relay publishes a reload marker and waits for its acknowledgement before
@@ -34,7 +35,7 @@ use async_nats::{
 use futures_util::{FutureExt, StreamExt};
 use sqlx::{postgres::PgListener, PgConnection, PgPool};
 
-use crate::{store, valid_key, Error, Options, RELOAD_HEADER};
+use crate::{store, term, valid_key, Error, Options, RELOAD_HEADER};
 
 /// Outbox rows published per round trip.
 const BATCH: i64 = 256;
@@ -46,8 +47,9 @@ pub(crate) fn subject(options: &Options, feed: &str) -> String {
 
 /// Runs forever: wait for the lease, publish while holding it, then start over.
 pub(crate) async fn run(pool: PgPool, publisher: Publisher, options: Arc<Options>, active: Arc<AtomicBool>) {
+    let mut last = None;
     loop {
-        if let Err(e) = lead(&pool, &publisher, &options, &active).await {
+        if let Err(e) = lead(&pool, &publisher, &options, &active, &mut last).await {
             let error: &(dyn std::error::Error + 'static) = &*e;
             tracing::warn!(target: "corten::feed", instance = %options.instance, error, "relay standing by");
         }
@@ -59,15 +61,23 @@ pub(crate) async fn run(pool: PgPool, publisher: Publisher, options: Arc<Options
 /// The lease as held: renewed at `renewed`, which must stay within `stale` to keep publishing.
 struct Held {
     conn: PgConnection,
+    term: String,
     renewed: Instant,
     stale: Duration,
+    /// The longest wait for a query on `conn`: the pool's for a connection.
+    wait: Duration,
+}
+
+/// `query`, or an error after `wait`. A connection that no longer answers must not stop the relay.
+async fn within<T>(wait: Duration, query: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(wait, query).await.map_err(|_| "a query on the relay lease's connection timed out")?
 }
 
 impl Held {
     /// Renews the lease; an error means another instance may now hold it.
     async fn renew(&mut self, options: &Options) -> Result<(), Error> {
         let started = Instant::now();
-        let renewed = tokio::time::timeout(self.stale, store::lease(&mut self.conn, &options.instance, options.lease)).await;
+        let renewed = tokio::time::timeout(self.stale, store::renew(&mut self.conn, &self.term, options.lease)).await;
         match renewed {
             Ok(Ok(true)) => {
                 self.renewed = started;
@@ -87,18 +97,31 @@ impl Held {
     }
 }
 
-async fn lead(pool: &PgPool, publisher: &Publisher, options: &Options, active: &AtomicBool) -> Result<(), Error> {
+/// Leads until something fails. `last` is how this relay last gave the lease up, if it did.
+async fn lead(
+    pool: &PgPool,
+    publisher: &Publisher,
+    options: &Options,
+    active: &AtomicBool,
+    last: &mut Option<store::Released>,
+) -> Result<(), Error> {
     // A dedicated connection outside the pool: the lease names its backend pid.
     let mut conn = pool.acquire().await?.detach();
-    while !store::lease(&mut conn, &options.instance, options.lease).await? {
+    // An attempt that fails from here on starts over under a new term.
+    let last_release = last.take();
+    let term = loop {
+        if let Some(term) = store::lease(&mut conn, &options.instance, options.lease, last_release.as_ref()).await? {
+            break term;
+        }
         tokio::time::sleep(options.lease / 4).await;
-    }
-    let mut held = Held { conn, renewed: Instant::now(), stale: options.lease * 3 / 4 };
+    };
+    let wait = pool.options().get_acquire_timeout();
+    let mut held = Held { conn, term, renewed: Instant::now(), stale: options.lease * 3 / 4, wait };
     active.store(true, Ordering::Relaxed);
     tracing::info!(target: "corten::feed", instance = %options.instance, "relay active");
     let result = publish(pool, publisher, options, &mut held).await;
     active.store(false, Ordering::Relaxed);
-    let _ = store::release(&mut held.conn).await;
+    *last = within(options.lease, store::release(&mut held.conn, &held.term)).await.ok().flatten();
     result
 }
 
@@ -107,7 +130,7 @@ async fn publish(pool: &PgPool, publisher: &Publisher, options: &Options, held: 
     wake.listen("corten_outbox").await?;
     let mut inbox = None;
     loop {
-        drain(pool, publisher, options, held, &mut inbox).await?;
+        drain(publisher, options, held, &mut inbox).await?;
         tokio::select! {
             n = wake.recv() => { n?; }
             // Renew on time even when idle; also a safety net for a lost notification.
@@ -119,19 +142,15 @@ async fn publish(pool: &PgPool, publisher: &Publisher, options: &Options, held: 
     }
 }
 
-/// Publishes pending rows oldest first, pipelining up to `BATCH` acknowledgements.
-async fn drain(
-    pool: &PgPool,
-    publisher: &Publisher,
-    options: &Options,
-    held: &mut Held,
-    inbox: &mut Option<ReplyInbox>,
-) -> Result<(), Error> {
+/// Publishes pending rows oldest first, pipelining up to `BATCH` acknowledgements. It reads and
+/// retires them on the lease's own connection: after a failover the pool has the new primary, whose
+/// rows can have the ids that this term already used for commits the failover lost.
+async fn drain(publisher: &Publisher, options: &Options, held: &mut Held, inbox: &mut Option<ReplyInbox>) -> Result<(), Error> {
     loop {
         if held.renewed.elapsed() >= options.lease / 4 {
             held.renew(options).await?;
         }
-        let rows = store::pending(pool, BATCH).await?;
+        let rows = within(held.wait, store::pending(&mut held.conn, BATCH)).await?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -139,13 +158,13 @@ async fn drain(
         let mut sent = Vec::with_capacity(rows.len());
         let mut refused = Vec::new();
         {
-            let mut replies = Replies::new(publisher, inbox);
+            let mut replies = Replies::new(publisher, &held.term, inbox);
             if publisher.single_reply.load(Ordering::Relaxed) {
                 let result = send_serial(&mut replies, options, held.renewed, &rows, &mut sent, &mut refused).await;
                 held.check()?;
                 if let Err(error) = result {
                     if !sent.is_empty() {
-                        store::mark_published(pool, &sent).await?;
+                        within(held.wait, store::mark_published(&mut held.conn, &sent)).await?;
                     }
                     // End leadership and close the inbox; the unacknowledged row and any
                     // refusals stay pending with the rest of the unprocessed rows.
@@ -189,9 +208,9 @@ async fn drain(
             }
         }
         if refused.is_empty() {
-            store::mark_published(pool, &sent).await?;
+            within(held.wait, store::mark_published(&mut held.conn, &sent)).await?;
         } else {
-            finish_refusals(pool, publisher, options, held, &mut sent, refused, inbox).await?;
+            finish_refusals(publisher, options, held, &mut sent, refused, inbox).await?;
         }
         if (rows.len() as i64) < BATCH || sent.is_empty() {
             // A full batch with nothing retired would only select the same rows again.
@@ -287,6 +306,7 @@ struct ReplyInbox {
 
 struct Replies<'a> {
     publisher: &'a Publisher,
+    term: &'a str,
     inbox: &'a mut Option<ReplyInbox>,
     first_slot: u64,
     buffered: VecDeque<Message>,
@@ -295,7 +315,7 @@ struct Replies<'a> {
 }
 
 impl<'a> Replies<'a> {
-    fn new(publisher: &'a Publisher, inbox: &'a mut Option<ReplyInbox>) -> Self {
+    fn new(publisher: &'a Publisher, term: &'a str, inbox: &'a mut Option<ReplyInbox>) -> Self {
         let first_slot = inbox.as_mut().map_or(0, |inbox| {
             let first = inbox.next_slot;
             inbox.next_slot += BATCH as u64;
@@ -303,7 +323,7 @@ impl<'a> Replies<'a> {
         });
         let stats = publisher.client.statistics();
         let received_before_batch = stats.in_messages.load(Ordering::Relaxed);
-        Self { publisher, inbox, first_slot, buffered: VecDeque::new(), stats, received_before_batch }
+        Self { publisher, term, inbox, first_slot, buffered: VecDeque::new(), stats, received_before_batch }
     }
 
     async fn send(
@@ -332,7 +352,7 @@ impl<'a> Replies<'a> {
             } else {
                 None
             };
-            tokio::time::timeout(publisher.timeout, enqueue(publisher, options, row, reload, reply))
+            tokio::time::timeout(publisher.timeout, enqueue(publisher, options, self.term, row, reload, reply))
                 .await
                 .map_err(|error| PublishError::with_source(PublishErrorKind::TimedOut, error))?
         });
@@ -397,12 +417,13 @@ fn reply_slot(first: u64, subject: &str) -> Option<usize> {
 async fn enqueue(
     publisher: &Publisher,
     options: &Options,
+    term: &str,
     row: &store::Pending,
     reload: bool,
     reply: String,
 ) -> Result<(), PublishError> {
     let mut headers = HeaderMap::new();
-    headers.insert(async_nats::header::NATS_MESSAGE_ID, format!("{}:{}:{}", row.feed, row.generation, row.seq));
+    headers.insert(async_nats::header::NATS_MESSAGE_ID, term::message_id(&row.feed, &row.generation, row.seq, term));
     const GENERATION: HeaderName = HeaderName::from_static("Feed-Generation");
     headers.insert(GENERATION, row.generation.as_str());
     let body = if reload {
@@ -474,9 +495,9 @@ fn marker_publish_failed(options: &Options, row: &store::Pending, error: impl st
 }
 
 fn marker_size_refused(options: &Options, row: &store::Pending, stream_limit: Option<i32>, error: &PublishError) {
-    // NATS header framing and names (including the two ID separators) use 65 bytes.
-    // The generation and sequence occur twice each.
-    let marker_bytes = row.feed.len() + 65 + 2 * (row.generation.len() + row.seq.to_string().len());
+    // NATS header framing and names (including the three ID separators) use 66 bytes and the
+    // term 16. The generation and sequence occur twice each.
+    let marker_bytes = row.feed.len() + 82 + 2 * (row.generation.len() + row.seq.to_string().len());
     tracing::error!(target: "corten::feed", instance = %options.instance, id = row.id, feed = ?row.feed,
         marker_bytes, stream = %options.stream, stream_max_message_size = stream_limit, %error,
         "reload marker refused for size; outbox row remains pending");
@@ -500,7 +521,6 @@ async fn poll_send_before<T>(deadline: tokio::time::Instant, send: impl Future<O
 }
 
 async fn finish_refusals(
-    pool: &PgPool,
     publisher: &Publisher,
     options: &Options,
     held: &mut Held,
@@ -515,7 +535,7 @@ async fn finish_refusals(
     // Pipeline the markers too, but bound the whole attempt to leave time to retire
     // acknowledgements before the lease gets stale, even if a marker gets no reply.
     let deadline = (held.renewed + options.lease / 2).into();
-    let mut replies = Replies::new(publisher, inbox);
+    let mut replies = Replies::new(publisher, &held.term, inbox);
     let mut markers = Vec::new();
     let mut completed = Vec::new();
     for (row, refusal) in refused {
@@ -575,7 +595,7 @@ async fn finish_refusals(
         return if abandoned { replies.abandon().await } else { Ok(()) };
     }
     held.check()?;
-    let mut retired = store::mark_published_returning(pool, sent).await?;
+    let mut retired = within(held.wait, store::mark_published_returning(&mut held.conn, sent)).await?;
     retired.sort_unstable();
     for (row, refusal, duplicate) in completed {
         if retired.binary_search(&row.id).is_err() {
