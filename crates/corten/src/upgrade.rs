@@ -168,7 +168,7 @@ impl Upgrade {
             parts.extensions.get::<Signal>().and_then(Signal::shared).ok_or_else(|| {
                 Error::corten("corten::Upgrade: missing the deadline stage's allowed origins and HTTPS setting")
             })?;
-        // Under an API, the sites its `allow_origin` names too, as for its writes, unless the route
+        // Under an API, the sites it allows too, without cookies, as for its writes, unless the route
         // says `without(allowed_origins)`: the stages, which read that word, are behind it here.
         let own_origin = || {
             let route = parts.extensions.get::<crate::router::MatchedPath>();
@@ -176,7 +176,7 @@ impl Upgrade {
         };
         let api = || shared.scopes.as_ref().and_then(|scopes| scopes.mount(parts.uri.path())).filter(|_| !own_origin());
         if !crate::security::write_allowed(&shared.allowed_origins, shared.https_only, &parts.uri, &parts.headers)
-            && !api().is_some_and(|mount| crate::security::allowed(&parts.headers, mount.origins()))
+            && !api().is_some_and(|mount| mount.admits(&parts.headers))
         {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
                 .with_status(StatusCode::FORBIDDEN));
