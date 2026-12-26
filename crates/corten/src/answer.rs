@@ -2697,8 +2697,9 @@ impl<A: Answer + Shareable> Answer for Public<A> {
 
 /// An answer nothing may keep, not even the browser's own cache (`Cache-Control: private, no-store`,
 /// `private` for a CDN that ignores a bare `no-store`): a statement, a one-time code.
-/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. The browser's back/forward cache may not
-/// restore the page either. It applies to a failure the handler returns too: the error page that
+/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+/// holds one the runtime drew; for one the browser loaded in full, its back/forward cache decides
+/// (Chromium may show it again until a cookie changes). It applies to a failure the handler returns too: the error page that
 /// replaces it is `private, no-store`. A request refused before the handler runs
 /// (a path that does not parse), a handler that panics and one past its deadline never reach it:
 /// their error page is never shared either, but is `private, no-cache` unless a middleware's

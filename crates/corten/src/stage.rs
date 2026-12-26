@@ -19,7 +19,8 @@
 //!    request's `Accept-Encoding` is not read; outside one it is still read to decide whether to
 //!    tag a page's answer, as it is for a route that keeps the stage.
 //! 4. `allowed_origins`: the API's allowed origins are not read for this route, so it answers no
-//!    preflight and sends no `Access-Control-Allow-Origin`. In an API's module only.
+//!    preflight, sends no `Access-Control-Allow-Origin` and opens no WebSocket for a page of
+//!    theirs. In an API's module only.
 //!
 //! The rest of the stages (the middleware, the security headers, the cache rule) have no word:
 //! a route that went without them measured no saving, so every route that names words keeps

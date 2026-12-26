@@ -1089,7 +1089,11 @@ async fn a_refused_caller_gets_the_error_page_in_its_mode() {
     assert!(res["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not allowed"), "{body}");
     let (status, res, _) = guarded(&router, "POST", "/admin", Some("eve"), &[("corten", "action")]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(res.contains_key("corten-page"), "a form patch gets the error page to swap in");
+    assert_eq!(res["corten-page"], "write", "a form patch gets the error page to swap in, no page at an address");
+    for mode in ["action", "nav"] {
+        let (status, res, _) = guarded(&router, "GET", "/admin", Some("eve"), &[("corten", mode)]).await;
+        assert_eq!((status, &res["corten-page"]), (StatusCode::FORBIDDEN, &"1".parse().unwrap()), "{mode}: the address's own");
+    }
     let (status, _, body) = guarded(&router, "GET", "/admin", Some("eve"), &[("accept", "application/json")]).await;
     assert_eq!((status, &body[..]), (StatusCode::FORBIDDEN, r#"{"title":"Forbidden","status":403}"#));
     let (status, _, body) = guarded(&router, "GET", "/admin", Some("down"), &[("accept", "text/html")]).await;
