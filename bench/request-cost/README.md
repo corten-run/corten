@@ -73,6 +73,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `server-tower-get` | `server-tower`: a tower service of the probe's own on `Server::serve_on`, with no `App`; it reads nothing of the request | The `pipeline` request | `ok` |
+| `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
 | `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
@@ -359,7 +361,15 @@ without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), 
 probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`): with them each route names its word, and without them the same
 route keeps every stage, so a pull request that adds a word, or changes what one saves, is
-counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
+counted against the same request through the full stack. The two `server-` cases count
+Corten's connection with no `App` around it
+([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)):
+`server-tower-get` a service that does nothing, so what it counts is the connection and what
+`Server` adds to it, and `server-router-get` the routes `get` counts, served without their
+app, so the two are one request to the same routes, served as an app and as a service. A change to how
+`Server` is given what it serves is read in these two beside `get` and `pipeline`. A `Server`
+has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
+neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -503,7 +513,8 @@ Compiling the probe does not mean an older commit can answer every case. A commi
 cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
 configuration: a pull request's comparison has no figure for its three cases there, and a release
 comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
-as it was before those cases. For example, v0.3.0
+as it was before those cases. The two `server-` configurations are likewise only on a commit
+whose Corten has `Server` (v0.6.1 has it). For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -569,6 +580,27 @@ counters still take the remaining cases before reporting the failure. A failed k
 the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
 probe has stopped.
 
+### What a build costs
+
+A change that adds a generic layer or a second copy of the connection can leave every count
+where it was and still make the probe larger and slower to build. No job reads either, so read
+them by hand when a change could move them:
+
+```sh
+sh bench/request-cost/build-cost.sh <commit> <directory>
+```
+
+[`build-cost.sh`](build-cost.sh) runs `build.sh` in a directory that has no `target` yet and
+prints a line of JSON: the commit, the seconds the build took and the bytes of
+`<directory>/bin/<commit>`, which is not stripped. It refuses a directory that has a `target`,
+where the build would not be cold. Give each commit a directory of its own, with names of one
+length (where a crate is built is part of the binary), build one after the other on a machine
+that is doing nothing else, and download the crates first (a build of either commit does), so
+neither build's seconds hold a download. The seconds are wall time, read to the second, of
+everything `build.sh` does, the connection proofs and any build after the first included: take
+two builds of each commit before reading a difference of a few seconds as one. The bytes of two
+builds of one commit in two directories differ too, by a few hundred in 8.7 million where this
+was read, so a difference that small between two commits is none.
 ### Strict pipelining
 
 To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe
@@ -1718,7 +1750,7 @@ A stand-in tracer holds its child stopped before attachment to test that interva
 | `allocations.test.mjs` | Reading a profile |
 | `probe.test.mjs` | The client against a stand-in server: every request sent, whole batches at a depth, an answer that is not the case's refused, an answer that never comes |
 | `run.test.mjs` | `count.mjs` and `idle.mjs` against the stand-ins: the counted window and thread, per-case `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG`, observer-on allocator readings, and refusals, including what a probe without the switch leaves |
-| `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions |
+| `build.test.mjs` | `build.sh` with a stand-in Cargo: refused directories and lockfile versions, failure leaving neither binary nor capability record, and the diagnostic that permits `own-http1` to be disabled. Also pins the probe markup's source positions, and `build-cost.sh`'s line and its refusal of a directory that has a `target` |
 | `compare.test.mjs` | `compare.mjs` against two builds' directories: budgets, the four-page idle floor and larger base spans, undecidable idle readings, malformed or missing evidence, build failures and timeouts, declarations and checksums, verified switch absence and invalid head evidence, and the separate allocator report |
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 
