@@ -2660,7 +2660,15 @@ rules something out.
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
     against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
     1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
-    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`; 2026-12-26, what
+    the bounds of [Limit 35](#limit-form-nesting) cost a read, before, on `5ea50a34`, and after, on
+    `cf94cfdc` (callgrind, 1,200 reads less 200 over 1,000, three runs each, all three the same, in
+    a release program that calls the public readers on the values of the `what_reading_*_costs`
+    tests, so its figures are not comparable with those above): the seven-field form 8,638 and 8,646
+    instructions, an order with a group and three rows 25,349 and 25,400, a route's own parameters
+    4,000 and 3,972, a JSON listing through Corten's reader 3,939 and 3,930, and through serde_json
+    alone 5,466 and 5,563 (1.8% more; 0.14% more of a whole `POST` with that body, 20,780 and
+    20,810, in a copy of `bench/request-cost` whose `json-write` reads it).
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
