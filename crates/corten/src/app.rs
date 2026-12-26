@@ -4213,7 +4213,7 @@ where
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(step.wrap.clone(), io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(step.wrap.clone(), io, connection, held.http, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop, bound, alive }, tunnels: held.tunnels };
@@ -4362,7 +4362,11 @@ impl OwnConnection {
         // captured, it lies with the task's other small values (the peer, `tunnels`); a local of
         // the task's body took eight bytes of its own.
         let ending = std::sync::atomic::AtomicBool::new(false);
+        // Whether the connection was taken at shutdown, for the stop its handed-off work is
+        // given: captured as `ending` is, since `http` goes to the connection.
+        let emptied = http.closes;
         async move {
+            use crate::signal::ServerStop;
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
@@ -4392,7 +4396,10 @@ impl OwnConnection {
             ));
             // Awaited once, as the step is, so the two share the task's room (`until_done`).
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
-                offer.start(io, read);
+                // The work is given this server's stop, which the task heard of on `ends.stop`.
+                // A connection taken at shutdown hears of it only at the grace; its work at once.
+                let stop = if emptied { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                offer.start(io, read, stop);
             }
         }
     }

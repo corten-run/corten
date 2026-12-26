@@ -4781,9 +4781,13 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` when process drain begins, even for a clone kept by a task after the callback
-   returns. A callback that starts after drain has begun receives an already-aborted signal.
-   Shutdown does not wait for the callback.
+   `Abort::Shutdown` when process drain begins, or when the server that accepted the connection
+   stops (its `stop` future resolves, or its serving future is dropped) while the process goes
+   on, even for a clone kept by a task after the callback returns. A callback that starts after
+   either has begun receives an already-aborted signal. Shutdown does not wait for the callback:
+   the server returns without it, and the socket closes when the callback drops the stream.
+   Work that should outlive its server is spawned by the callback with a stop of the app's own,
+   `tokio::spawn(work(stream, own_stop))`, and does not wait on the callback's `Signal`.
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
    connection counts against `App::max_connections` until the work drops the stream, and
@@ -4908,10 +4912,12 @@ A `2xx` without admission or without that acceptance (the handler never called
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for process shutdown. This is
+timeout. Select the callback's `Signal` for shutdown: the process's, or the stop of the server
+that accepted the connection. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
-returns. Shutdown does not wait for the tunnel callback.
+returns, and a tunnel meant to outlive its server is spawned with a stop of the app's own.
+Shutdown does not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 

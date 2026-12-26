@@ -27,7 +27,7 @@ pub(crate) mod oracle;
 use oracle::{HyperCommit, HyperRequest, OnUpgrade, TokioIo, TunnelHyper, Upgraded};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{Error, Signal};
+use crate::{signal::ServerStop, Error, Signal};
 
 /// A request that asks to switch protocols (`Connection: upgrade`, `Upgrade: websocket`): the
 /// handler answers it with a [`Switch`], and its work then runs on the connection's [`Stream`].
@@ -300,18 +300,18 @@ impl Upgrade {
         let registered = match on {
             #[cfg(test)]
             On::Hyper(request, on) => {
-                let start: oracle::StartHyper = Box::new(|on| {
+                let start: oracle::StartHyper = Box::new(|on, stop| {
                     tokio::spawn(async move {
                         let Ok(upgraded) = on.await else { return };
-                        run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
+                        run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
                     });
                 });
                 request.0.register((on, start)).then_some(Registered::Hyper(request))
             }
             On::Native(native) => native
                 .0
-                .register(Box::new(|stream| {
-                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
+                .register(Box::new(|stream, stop| {
+                    tokio::spawn(async move { run(stream, Signal::handoff(stop)).await });
                 }))
                 .then_some(Registered::Native(native)),
         };
@@ -426,7 +426,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
 /// it, including one from a handler that never called this, becomes a closing `501`.
 /// The stream holds the connection permit and includes bytes read ahead. The callback gets
-/// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones.
+/// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones: it
+/// aborts at process drain or at the stop of the server that accepted the connection.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -436,8 +437,8 @@ where
         if let Some(TunnelNative(offer)) = req.extensions_mut().remove::<TunnelNative>() {
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(())) {
-                *pending = Pending::Work(Box::new(move |stream| {
-                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
+                *pending = Pending::Work(Box::new(move |stream, stop| {
+                    tokio::spawn(async move { run(stream, Signal::handoff(stop)).await });
                 }));
                 return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
             }
@@ -449,10 +450,10 @@ where
                 if let Some(on) = handle.take() {
                     *pending = Pending::Work((
                         on,
-                        Box::new(move |on| {
+                        Box::new(move |on, stop| {
                             tokio::spawn(async move {
                                 let Ok(upgraded) = on.await else { return };
-                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
+                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
                             });
                         }),
                     ));
@@ -585,7 +586,8 @@ impl WebSocketKey {
     }
 }
 
-type Start = Box<dyn FnOnce(Stream) + Send>;
+/// Starts a callback on its socket, with the stop of the server that accepted the connection.
+type Start = Box<dyn FnOnce(Stream, ServerStop) + Send>;
 enum Pending<W, H> {
     Open(H),
     Admitted(H),
@@ -639,12 +641,12 @@ impl Offered {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes)
+    pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes, stop: ServerStop)
     where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         if let Pending::Work(start) = self.native.0.close() {
-            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))));
+            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))), stop);
         }
     }
 }
@@ -910,7 +912,10 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// The connection starts the work only once the request's end is known and the 101 has been
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 /// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
-/// at process drain, even after the callback returns. Shutdown does not wait for the callback.
+/// at process drain, or when the server that accepted the connection stops (its `stop` future
+/// resolves, or its serving future is dropped), even after the callback returns. Shutdown does
+/// not wait for the callback, and work meant to outlive its server is spawned with a stop of
+/// the app's own, not run on this signal.
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
@@ -1021,8 +1026,10 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
 /// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
-/// receive a [`Signal`] that aborts at process drain, even if only a retained clone remains.
-/// Shutdown waits for neither callback.
+/// receive a [`Signal`] that aborts at process drain or at the stop of the server that accepted
+/// the connection, even if only a retained clone remains. Shutdown waits for neither callback:
+/// the socket closes, and gives back its place under [`crate::App::max_connections`], when the
+/// callback drops this stream.
 pub struct Stream(StreamIo);
 
 enum StreamIo {

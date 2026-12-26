@@ -469,8 +469,9 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
-Like the rest of the page it is a design: nothing in it is built, and the standalone `Server`
-refuses `CONNECT` and never sends a `101`
+Like the rest of the page it is a design: only its first step, the stop path, is built
+([Handoff steps](#handoff-steps)), and the standalone `Server` still refuses `CONNECT` and
+never sends a `101`
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
 `1c6cdb6586`, a bare file name being under `crates/corten/src/`, and tests are named by
 their function in `crates/corten/src/tests/`.
@@ -679,8 +680,8 @@ the gap the issue names. The contract:
    accepted its connection, which is that server's `stop` future resolving or its serving
    future being dropped.
 2. Under `App` the two are one event, so nothing an app sees changes but one case: a serving
-   future dropped without a shutdown, where today only the HTTP connections close
-   (`a_server_dropped_without_a_shutdown_closes_its_connections`) and handed-off work is not
+   future dropped without a shutdown, where before step 1 only the HTTP connections closed
+   (`a_server_dropped_without_a_shutdown_closes_its_connections`) and handed-off work was not
    told.
 3. The work is told, not waited for and not cut, as under `App`. `Server::shutdown_grace`
    bounds calls and writes in progress (`app.rs:723-725`), and a handed-off socket is
@@ -722,6 +723,15 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    the state. Either way the bound is up to one allocation more for each handed-off
    connection and the instructions that go with it (estimated). The kit's `switch-own` is
    the case that shows it, and no case that does not hand off may move.
+
+As step 1 built it: the connection's task gives the work the receiver it heard its server's
+stop on, where it starts the work, and the signal keeps that receiver among the values it
+keeps (`found`), under a type of Corten's own, so a callback's lookups neither find it nor
+lose it. `Signal::is_aborted` and `Signal::reason` read the process's drain, then the
+receiver's value and whether its sender is gone; `Signal::aborted` waits on the two. Work
+handed off once the stop has begun is given a signal that has aborted and keeps no receiver,
+and so is work on a connection a worker took from its queue at shutdown, whose task is told
+of the stop only at the grace.
 
 ### The smallest API
 

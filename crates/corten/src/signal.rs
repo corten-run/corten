@@ -96,7 +96,10 @@ pub enum Abort {
     Deadline,
     /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), the
     /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
-    /// a CONNECT tunnel's callback gets; a request's never does.
+    /// a CONNECT tunnel's callback gets; a request's never does. The callback's signal aborts
+    /// with it at the first of two: the process's shutdown ([`crate::shutdown_signal`]), or the
+    /// stop of the server that accepted its connection, which is that server's `stop` future
+    /// resolving or its serving future being dropped.
     Shutdown,
 }
 
@@ -202,8 +205,35 @@ const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
 const LOCALE_INDEX: u16 = 0x7fff;
 
-/// A handed-off connection has private signal state, but only process drain can abort it.
-const PROCESS_DRAIN: u8 = 5;
+/// A handed-off connection has private signal state, and nothing aborts it but the two stops it
+/// reads where they are kept: the process's drain ([`DRAIN_REASON`]) and its own server's stop
+/// ([`ServerStop`], among the values the signal keeps).
+const HANDED_OFF: u8 = 5;
+
+type StopWatch = tokio::sync::watch::Receiver<Option<crate::app::Closing>>;
+
+/// The stop of the server that accepted a handed-off connection, as the connection's task hears
+/// of it: a closing sent when the server's `stop` future resolves, or the channel closed when
+/// its serving future is dropped without one. Kept by the handed-off [`Signal`] among its values
+/// ([`Inner::found`]), under a type of Corten's own, so a request's signal is no larger for it
+/// and a lookup of the callback's is never taken for it.
+pub(crate) enum ServerStop {
+    /// The server was stopping when it took the connection (`crate::app::OwnHttp1::closes`):
+    /// such a connection is told of the stop only at the grace, and its work at once.
+    Begun,
+    Watched(StopWatch),
+}
+
+impl ServerStop {
+    fn begun(&self) -> bool {
+        match self {
+            Self::Begun => true,
+            // The value is read, not whether it changed: the connection that hands the receiver
+            // over may have seen the closing already.
+            Self::Watched(stop) => stop.has_changed().is_err() || stop.borrow().is_some(),
+        }
+    }
+}
 
 static DRAIN_REASON: AtomicU8 = AtomicU8::new(0);
 static DRAIN_WAKE: Notify = Notify::const_new();
@@ -219,7 +249,7 @@ pub(crate) fn draining() -> impl std::future::Future<Output = Abort> {
 
 #[derive(Default)]
 struct Inner {
-    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the process notifier.
+    /// 0 while running, else an [`Abort`] + 1; [`HANDED_OFF`] for a handed-off connection's.
     reason: AtomicU8,
     notify: Notify,
     /// Something read who is asking ([`crate::Caller`]), so the answer is theirs alone.
@@ -574,8 +604,27 @@ impl Signal {
         (signal.clone(), Shutdown(signal))
     }
 
-    pub(crate) fn handoff() -> Self {
-        Self(Arc::new(Inner { reason: AtomicU8::new(PROCESS_DRAIN), ..Inner::default() }))
+    /// The signal of work a connection is handed off to, which aborts at the process's drain or
+    /// at `stop`, its server's, and is aborted from the start where either has begun. The
+    /// server's stop costs the handoff one allocation, and no task or subscription: the signal
+    /// reads it when asked and waits on it only while code waits ([`Signal::aborted`]).
+    pub(crate) fn handoff(stop: ServerStop) -> Self {
+        if stop.begun() {
+            return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() }));
+        }
+        let found = std::sync::Mutex::new(Kept::One(Arc::new(stop)));
+        Self(Arc::new(Inner { reason: AtomicU8::new(HANDED_OFF), found, ..Inner::default() }))
+    }
+
+    /// A handed-off signal's server's stop: whether it has begun, and a receiver to wait on.
+    #[cold]
+    fn server_stop(&self) -> (bool, Option<StopWatch>) {
+        let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match found.cells().iter().find_map(|kept| kept.downcast_ref::<ServerStop>()) {
+            Some(stop) if stop.begun() => (true, None),
+            Some(ServerStop::Watched(stop)) => (false, Some(stop.clone())),
+            _ => (false, None),
+        }
     }
 
     /// The deadline stage's signal, not a task's or a caller-supplied default.
@@ -675,10 +724,19 @@ impl Signal {
 
     fn abort_code(&self) -> u8 {
         let code = self.0.reason.load(Ordering::Acquire);
-        if code == PROCESS_DRAIN {
-            DRAIN_REASON.load(Ordering::Acquire)
+        if code == HANDED_OFF {
+            self.handed_off_code()
         } else {
             code
+        }
+    }
+
+    /// A handed-off signal's code: the process's drain, or its own server's stop.
+    #[cold]
+    fn handed_off_code(&self) -> u8 {
+        match DRAIN_REASON.load(Ordering::Acquire) {
+            0 if self.server_stop().0 => Abort::Shutdown as u8 + 1,
+            code => code,
         }
     }
 
@@ -694,12 +752,29 @@ impl Signal {
 
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
-        let (reason, wake) = if self.0.reason.load(Ordering::Relaxed) == PROCESS_DRAIN {
-            (&DRAIN_REASON, &DRAIN_WAKE)
-        } else {
-            (&self.0.reason, &self.0.notify)
-        };
-        Self::wait(reason, wake).await
+        if self.0.reason.load(Ordering::Relaxed) == HANDED_OFF {
+            return self.handed_off().await;
+        }
+        Self::wait(&self.0.reason, &self.0.notify).await
+    }
+
+    /// A handed-off signal's wait: for the process's drain or its own server's stop, whichever
+    /// is first. A server gone without a stop closes the channel, which ends the wait as a
+    /// closing does.
+    async fn handed_off(&self) -> Abort {
+        let (begun, stop) = self.server_stop();
+        if begun {
+            return Abort::Shutdown;
+        }
+        let drained = Self::wait(&DRAIN_REASON, &DRAIN_WAKE);
+        match stop {
+            None => drained.await,
+            Some(mut stop) => tokio::select! {
+                biased;
+                abort = drained => abort,
+                _ = stop.wait_for(Option::is_some) => Abort::Shutdown,
+            },
+        }
     }
 
     async fn wait(reason: &AtomicU8, wake: &Notify) -> Abort {
@@ -1446,6 +1521,124 @@ mod tests {
         // Keeping Inner at 240 bytes keeps Signal's Arc allocation in jemalloc's 256-byte class.
         assert!(std::mem::size_of::<Inner>() <= 240);
         assert_eq!(std::mem::size_of::<Kept>(), 24);
+    }
+
+    /// The state every request's signal allocates, to the byte where it has been read (Linux on
+    /// x86-64; a debug build keeps more): a field added to it for one kind of signal is paid by
+    /// every request, and shows here. A handed-off connection's server's stop is kept among the
+    /// signal's values instead.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_state_a_signal_allocates_has_not_grown() {
+        let state = match (cfg!(feature = "zones"), cfg!(debug_assertions)) {
+            (false, false) => 136,
+            (true, false) => 208,
+            (false, true) => 176,
+            (true, true) => 240,
+        };
+        assert_eq!(std::mem::size_of::<Inner>(), state);
+        // A signal is a pointer to it, with or without a server's stop.
+        assert_eq!(std::mem::size_of::<Signal>(), std::mem::size_of::<usize>());
+    }
+
+    fn closing() -> crate::app::Closing {
+        let none = std::time::Duration::ZERO;
+        let drain = crate::app::Drain { grace: none, most: none, each: false };
+        crate::app::Closing { began: tokio::time::Instant::now(), drain }
+    }
+
+    /// A wait on `signal` that has not ended after the runtime has run what was ready.
+    async fn still_waits(signal: &Signal) -> bool {
+        use std::future::Future as _;
+        let mut waiting = pin!(signal.aborted());
+        for _ in 0..8 {
+            if std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx).is_ready())).await {
+                return false;
+            }
+            tokio::task::yield_now().await;
+        }
+        true
+    }
+
+    /// A handed-off signal aborts with `Shutdown` when its own server's stop is sent, for code
+    /// that waits and for a clone asked afterwards, and a signal handed off by a server that has
+    /// not stopped is left as it was.
+    #[tokio::test]
+    async fn a_handed_off_signal_aborts_at_its_own_servers_stop() {
+        let (stopped, stop) = tokio::sync::watch::channel(None);
+        let (_other_stopped, other_stop) = tokio::sync::watch::channel(None);
+        let signal = Signal::handoff(ServerStop::Watched(stop));
+        let other = Signal::handoff(ServerStop::Watched(other_stop));
+        let kept = signal.clone();
+        assert_eq!((signal.reason(), signal.is_aborted(), other.reason()), (None, false, None));
+        assert!(still_waits(&signal).await && still_waits(&other).await);
+        let waiter = tokio::spawn(async move { signal.aborted().await });
+        tokio::task::yield_now().await;
+        stopped.send(Some(closing())).unwrap();
+        assert_eq!(waiter.await.unwrap(), Abort::Shutdown);
+        assert_eq!((kept.reason(), kept.is_aborted()), (Some(Abort::Shutdown), true));
+        assert_eq!(kept.aborted().await, Abort::Shutdown);
+        assert_eq!((other.reason(), other.is_aborted()), (None, false), "the server that has not stopped");
+        assert!(still_waits(&other).await);
+    }
+
+    /// A server gone without a stop (its serving future dropped) drops the channel's sender,
+    /// which tells its handed-off work as a stop does.
+    #[tokio::test]
+    async fn a_handed_off_signal_aborts_when_its_server_is_gone() {
+        let (stopped, stop) = tokio::sync::watch::channel(None::<crate::app::Closing>);
+        let signal = Signal::handoff(ServerStop::Watched(stop));
+        let kept = signal.clone();
+        let waiter = tokio::spawn(async move { signal.aborted().await });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished() && !kept.is_aborted());
+        drop(stopped);
+        assert_eq!(waiter.await.unwrap(), Abort::Shutdown);
+        assert_eq!((kept.reason(), kept.aborted().await), (Some(Abort::Shutdown), Abort::Shutdown));
+    }
+
+    /// Work handed off once its server's stop has begun starts with a signal that has aborted:
+    /// where the closing was sent, where the receiver handed over had seen it already (as a
+    /// draining connection's has), where the server is gone, and on a connection taken at
+    /// shutdown, which hears of the stop only at the grace.
+    #[tokio::test]
+    async fn a_signal_handed_off_during_the_stop_starts_aborted() {
+        let (stopped, stop) = tokio::sync::watch::channel(None);
+        let mut seen = stop.clone();
+        stopped.send(Some(closing())).unwrap();
+        seen.borrow_and_update();
+        let (gone, left) = tokio::sync::watch::channel(None);
+        drop(gone);
+        let stops = [ServerStop::Watched(stop), ServerStop::Watched(seen), ServerStop::Watched(left), ServerStop::Begun];
+        for stop in stops {
+            let signal = Signal::handoff(stop);
+            assert_eq!((signal.reason(), signal.is_aborted()), (Some(Abort::Shutdown), true));
+            assert_eq!(signal.aborted().await, Abort::Shutdown);
+        }
+    }
+
+    /// The server's stop is kept among the values a signal keeps, where a callback's own lookups
+    /// are: a lookup neither finds it nor loses it.
+    #[tokio::test]
+    async fn a_handed_off_signals_lookups_leave_its_servers_stop() {
+        let (stopped, stop) = tokio::sync::watch::channel(None);
+        let signal = Signal::handoff(ServerStop::Watched(stop));
+        assert_eq!(*signal.found::<u32>().get_or_init(|| async { 7 }).await, 7);
+        assert_eq!(*signal.found::<u64>().get_or_init(|| async { 9 }).await, 9);
+        assert_eq!(signal.found::<u32>().get(), Some(&7));
+        assert!(!signal.is_aborted() && still_waits(&signal).await);
+        stopped.send(Some(closing())).unwrap();
+        assert_eq!((signal.reason(), signal.aborted().await), (Some(Abort::Shutdown), Abort::Shutdown));
+    }
+
+    /// What a wait on a signal holds, printed for a change that touches it: a handler that
+    /// selects on `Signal::aborted` keeps it in its own future.
+    #[tokio::test]
+    async fn the_wait_on_a_signal_is_small() {
+        let signal = Signal::untied();
+        let wait = std::mem::size_of_val(&signal.aborted());
+        eprintln!("Signal::aborted future: {wait} bytes");
+        assert!(wait <= 256, "{wait}");
     }
 
     /// A signal a `Req` was made with in a poll, other than the stages', is tied to theirs as the

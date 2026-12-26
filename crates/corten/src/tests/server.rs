@@ -4664,6 +4664,343 @@ async fn handed_off_work_observes_process_drain() {
     server.await.unwrap().unwrap();
 }
 
+/// An app served with a stop of the test's own, so the server stops with no process drain, whose
+/// switch and tunnel callbacks say how their `Signal` began and ended and hold their socket until
+/// the test lets go of it.
+mod own_stop {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::{mpsc, oneshot};
+
+    pub(super) const WS: &[u8] = b"GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    pub(super) const CONNECT: &[u8] = b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    pub(super) const WAIT: Duration = Duration::from_secs(5);
+    /// Longer than any wait here: a server that returned sooner did not wait for a callback.
+    pub(super) const GRACE: Duration = Duration::from_secs(60);
+
+    /// A callback that started: its signal's reason then, a clone of the signal, kept after the
+    /// callback has returned, and what lets the callback drop its socket.
+    pub(super) struct Started {
+        pub(super) at_start: Option<crate::Abort>,
+        pub(super) kept: crate::Signal,
+        pub(super) release: oneshot::Sender<()>,
+    }
+
+    pub(super) struct Served {
+        pub(super) addr: std::net::SocketAddr,
+        stop: Option<oneshot::Sender<()>>,
+        pub(super) server: tokio::task::JoinHandle<std::io::Result<()>>,
+        pub(super) started: mpsc::UnboundedReceiver<Started>,
+        /// What each callback's wait on its signal ended with.
+        pub(super) ended: mpsc::UnboundedReceiver<crate::Abort>,
+        /// Lets one handler, held before it answers, make its switch or accept its tunnel.
+        pub(super) answer: Arc<tokio::sync::Semaphore>,
+        /// A handler is being held.
+        pub(super) held: mpsc::UnboundedReceiver<()>,
+    }
+
+    impl Served {
+        /// Resolves the server's `stop` future; the process does not drain.
+        pub(super) fn stop(&mut self) {
+            self.stop.take().expect("stopped once").send(()).unwrap();
+        }
+    }
+
+    async fn work(
+        stream: crate::upgrade::Stream,
+        signal: crate::Signal,
+        started: mpsc::UnboundedSender<Started>,
+        ended: mpsc::UnboundedSender<crate::Abort>,
+    ) {
+        let (release, released) = oneshot::channel();
+        started.send(Started { at_start: signal.reason(), kept: signal.clone(), release }).unwrap();
+        let reason = signal.aborted().await;
+        drop(signal);
+        let _ = ended.send(reason);
+        let _ = released.await;
+        drop(stream);
+    }
+
+    /// With `hold`, a handler waits for a permit of `Served::answer` before it answers.
+    pub(super) async fn serve(per_core: bool, hold: bool, settings: impl FnOnce(App) -> App) -> Served {
+        let (started, starts) = mpsc::unbounded_channel();
+        let (ended, ends) = mpsc::unbounded_channel();
+        let (holding, held) = mpsc::unbounded_channel();
+        let answer = Arc::new(tokio::sync::Semaphore::new(if hold { 0 } else { tokio::sync::Semaphore::MAX_PERMITS }));
+        let gate = {
+            let answer = answer.clone();
+            move || {
+                let (answer, holding) = (answer.clone(), holding.clone());
+                async move {
+                    let _ = holding.send(());
+                    answer.acquire().await.unwrap().forget();
+                }
+            }
+        };
+        let routes = Table::new().route("/", get(|| async { "hi" })).route(
+            "/ws",
+            get({
+                let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
+                move |upgrade: crate::upgrade::Upgrade| {
+                    let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
+                    async move {
+                        gate().await;
+                        upgrade.websocket(move |stream, signal| work(stream, signal, started, ended))
+                    }
+                }
+            }),
+        );
+        let app = App::new(Routes::from(routes)).shutdown_grace(GRACE).connect(move |mut req: Request<Body>| {
+            let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
+            async move {
+                gate().await;
+                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended)).unwrap()
+            }
+        });
+        let app = settings(if per_core { app.per_core() } else { app });
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        Served { addr, stop: Some(stop), server, started: starts, ended: ends, answer, held }
+    }
+
+    pub(super) async fn send(addr: std::net::SocketAddr, request: &[u8]) -> tokio::net::TcpStream {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request).await.unwrap();
+        stream
+    }
+
+    pub(super) async fn head(stream: &mut tokio::net::TcpStream, status: &[u8]) {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(tokio::time::timeout(WAIT, stream.read_u8()).await.expect("an answer's head").unwrap());
+        }
+        assert!(head.starts_with(status), "{}", String::from_utf8_lossy(&head));
+    }
+
+    /// A WebSocket and a tunnel on `served`, with what their callbacks reported at their start.
+    pub(super) async fn open(served: &mut Served) -> [(tokio::net::TcpStream, Started); 2] {
+        let mut ws = send(served.addr, WS).await;
+        head(&mut ws, b"HTTP/1.1 101").await;
+        let switch = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the switch's callback").unwrap();
+        let mut tunnel = send(served.addr, CONNECT).await;
+        head(&mut tunnel, b"HTTP/1.1 200").await;
+        let tunnelled = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the tunnel's callback").unwrap();
+        [(ws, switch), (tunnel, tunnelled)]
+    }
+
+    pub(super) fn untold(served: &mut Served, work: &[(tokio::net::TcpStream, Started)], who: &str) {
+        for (_, started) in work {
+            assert_eq!((started.at_start, started.kept.reason(), started.kept.is_aborted()), (None, None, false), "{who}");
+        }
+        assert!(served.ended.try_recv().is_err(), "{who}: no callback's wait has ended");
+    }
+
+    /// Both callbacks' waits ended with `Shutdown`, and so do their kept clones, asked now.
+    pub(super) async fn told(served: &mut Served, work: &[(tokio::net::TcpStream, Started)], who: &str) {
+        for _ in work {
+            let ended = tokio::time::timeout(WAIT, served.ended.recv()).await;
+            assert_eq!(ended.unwrap_or_else(|_| panic!("{who}: a callback was not told")), Some(crate::Abort::Shutdown), "{who}");
+        }
+        for (_, started) in work {
+            assert_eq!((started.kept.reason(), started.kept.is_aborted()), (Some(crate::Abort::Shutdown), true), "{who}");
+            assert_eq!(tokio::time::timeout(WAIT, started.kept.aborted()).await.ok(), Some(crate::Abort::Shutdown), "{who}");
+        }
+    }
+
+    /// The callbacks still hold their sockets, and each closes once its callback drops it.
+    pub(super) async fn closes_when_dropped(work: [(tokio::net::TcpStream, Started); 2], who: &str) {
+        for (mut socket, started) in work {
+            let open = tokio::time::timeout(Duration::from_millis(100), socket.read(&mut [0])).await;
+            assert!(open.is_err(), "{who}: the callback holds its socket: {open:?}");
+            started.release.send(()).unwrap();
+            let closed = tokio::time::timeout(WAIT, socket.read(&mut [0])).await;
+            assert!(matches!(closed, Ok(Ok(0))), "{who}: the socket closes when the callback drops it: {closed:?}");
+        }
+    }
+
+    /// The threads of this process that tick a server's clock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn clock_threads() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|task| std::fs::read_to_string(task.path().join("comm")).is_ok_and(|name| name.trim() == "corten-clock"))
+            .count()
+    }
+}
+
+/// A server that stops while the process goes on tells the work it handed sockets to: with no
+/// process drain, each callback's `Signal` aborts with `Abort::Shutdown`, for code that waits on
+/// it and for a clone asked after the server has returned. The server returns inside its grace
+/// without the callbacks, which still hold their sockets; each socket closes when its callback
+/// drops it. A second server in the process that has not stopped leaves its own callbacks'
+/// signals as they were, until it stops in turn
+/// ([#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
+#[tokio::test]
+async fn a_stopped_server_tells_the_work_it_handed_off() {
+    a_stopped_server_tells_its_handed_off_work(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_a_stopped_server_tells_the_work_it_handed_off() {
+    a_stopped_server_tells_its_handed_off_work(true).await;
+}
+
+async fn a_stopped_server_tells_its_handed_off_work(per_core: bool) {
+    use own_stop::*;
+    let (mut first, mut second) = (serve(per_core, false, |app| app).await, serve(per_core, false, |app| app).await);
+    let (work, others) = (open(&mut first).await, open(&mut second).await);
+    untold(&mut first, &work, "before the stop");
+    let began = std::time::Instant::now();
+    first.stop();
+    tokio::time::timeout(WAIT, &mut first.server).await.expect("the server returns without its callbacks").unwrap().unwrap();
+    assert!(began.elapsed() < GRACE);
+    told(&mut first, &work, "the stopped server").await;
+    untold(&mut second, &others, "the server that has not stopped");
+    closes_when_dropped(work, "after the server returned").await;
+    // The second still serves, and its callbacks are told when it stops.
+    assert!(raw_get(second.addr, "/", "").await.ends_with("hi"));
+    untold(&mut second, &others, "the server that has not stopped, after the first's sockets closed");
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+    told(&mut second, &others, "the second server").await;
+    closes_when_dropped(others, "after the second server returned").await;
+}
+
+/// A server whose serving future is dropped without a stop tells its handed-off work as a stop
+/// does, and a second server's is left as it was.
+#[tokio::test]
+async fn a_dropped_server_tells_the_work_it_handed_off() {
+    a_dropped_server_tells_its_handed_off_work(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_a_dropped_server_tells_the_work_it_handed_off() {
+    a_dropped_server_tells_its_handed_off_work(true).await;
+}
+
+async fn a_dropped_server_tells_its_handed_off_work(per_core: bool) {
+    use own_stop::*;
+    let (mut first, mut second) = (serve(per_core, false, |app| app).await, serve(per_core, false, |app| app).await);
+    let (work, others) = (open(&mut first).await, open(&mut second).await);
+    untold(&mut first, &work, "before the drop");
+    first.server.abort();
+    assert!((&mut first.server).await.unwrap_err().is_cancelled());
+    told(&mut first, &work, "the dropped server").await;
+    untold(&mut second, &others, "the server that was not dropped");
+    closes_when_dropped(work, "after the server was dropped").await;
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+}
+
+/// A switch or a tunnel committed while its server drains still starts, with a `Signal` that has
+/// aborted already: the request was in progress when the stop came, the drain let it finish, and
+/// its answer handed the socket off.
+#[tokio::test]
+async fn work_handed_off_while_its_server_drains_starts_aborted() {
+    handed_off_during_the_drain(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_work_handed_off_while_its_server_drains_starts_aborted() {
+    handed_off_during_the_drain(true).await;
+}
+
+async fn handed_off_during_the_drain(per_core: bool) {
+    use own_stop::*;
+    use tokio::io::AsyncReadExt;
+    let mut served = serve(per_core, true, |app| app).await;
+    let (mut ws, mut tunnel) = (send(served.addr, WS).await, send(served.addr, CONNECT).await);
+    for _ in 0..2 {
+        tokio::time::timeout(WAIT, served.held.recv()).await.expect("both handlers are held").unwrap();
+    }
+    served.stop();
+    // The server tells its connections of the stop before it stops listening, so a connection
+    // refused shows the drain has begun.
+    let refused = async {
+        while tokio::net::TcpStream::connect(served.addr).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, refused).await.expect("the stopped server stops listening");
+    assert!(!served.server.is_finished(), "the drain waits for the two requests in progress");
+    served.answer.add_permits(2);
+    head(&mut ws, b"HTTP/1.1 101").await;
+    head(&mut tunnel, b"HTTP/1.1 200").await;
+    let mut work = Vec::new();
+    for socket in [ws, tunnel] {
+        let started = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the work still starts").unwrap();
+        assert_eq!(started.at_start, Some(crate::Abort::Shutdown));
+        work.push((socket, started));
+    }
+    told(&mut served, &work, "handed off during the drain").await;
+    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns once both have handed off").unwrap().unwrap();
+    for (mut socket, started) in work {
+        started.release.send(()).unwrap();
+        let closed = tokio::time::timeout(WAIT, socket.read(&mut [0])).await;
+        assert!(matches!(closed, Ok(Ok(0))), "{closed:?}");
+    }
+}
+
+/// What a stopped server leaves with a callback that still holds its socket is the socket's
+/// alone: the thread of the server's clock ends once the callback drops the stream, though a
+/// clone of its `Signal`, which keeps the server's stop, is still held. The stream is one value
+/// with the socket, its place under `App::max_connections` and its watch on the clock, so the
+/// socket's close (`a_stopped_server_tells_the_work_it_handed_off`) is the permit's release too.
+/// In a process of its own: other tests' servers have clocks.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped() {
+    use own_stop::*;
+    const CHILD: &str = "CORTEN_TEST_HANDOFF_CLOCK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::server::a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("the test's child settled")
+        .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    assert_eq!(clock_threads(), 0);
+    // A tick every 20 ms.
+    let mut served = serve(false, false, |app| app.header_timeout(Duration::from_millis(200)).max_connections(4)).await;
+    let work = open(&mut served).await;
+    assert_eq!(clock_threads(), 1);
+    served.stop();
+    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns").unwrap().unwrap();
+    told(&mut served, &work, "the stopped server").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(clock_threads(), 1, "the sockets the callbacks hold are still watched");
+    let kept: Vec<_> = work.iter().map(|(_, started)| started.kept.clone()).collect();
+    closes_when_dropped(work, "after the server returned").await;
+    let ended = async {
+        while clock_threads() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, ended).await.expect("the clock's thread ends with the last watched socket");
+    assert!(kept.iter().all(crate::Signal::is_aborted));
+}
+
 /// A `2xx` to `CONNECT` switches the connection to a tunnel, as a `101` does, so
 /// `App::header_timeout` no longer bounds it: a tunnel carrying bytes both ways stays open past
 /// twice the timeout, and so does one where neither side sends (its idle time is the route's), and
