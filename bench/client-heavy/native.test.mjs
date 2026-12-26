@@ -9,7 +9,6 @@ import { measurementOrder } from "./contract.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 import { closeObserved } from "./evidence.mjs";
 import { launchBrowser } from "./launch.mjs";
-import { readLatestStable } from "./build.mjs";
 
 const directory = process.env.CLIENT_NATIVE_DIR;
 
@@ -33,7 +32,7 @@ test("real browser deadline interruption observes context, browser and server cl
 });
 test("all six clients retain their disposition and supported native assets pass a separate measured journey", { skip: !directory && "Set CLIENT_NATIVE_DIR to a runner's native build directory", timeout: 180000 }, async (t) => {
   const dir = resolve(directory), workload = JSON.parse(await readFile(join(dir, "workload.json"), "utf8"));
-  const builds = JSON.parse(await readFile(join(dir, "build.json"), "utf8")), policy = readLatestStable();
+  const builds = JSON.parse(await readFile(join(dir, "build.json"), "utf8"));
   assert.deepEqual(Object.keys(builds), selectedApps("client-heavy"));
   const server = await serve(dir);
   let browser, launched;
@@ -44,12 +43,6 @@ test("all six clients retain their disposition and supported native assets pass 
       journey(browser, server.url, app, workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000, undefined, phase === "measurement"),
       () => {});
     for (const app of output.selectedApps) await t.test(app, async () => {
-      const disposition = policy.candidates.find((row) => row.app === app);
-      if (disposition.status === "unsupported") {
-        assert.deepEqual(builds[app], { outcome: "not-run", reason: disposition.reason });
-        await assert.rejects(readFile(join(dir, app, "app.js")), { code: "ENOENT" });
-        return;
-      }
       assert.equal(builds[app].outcome, "built");
       const cell = output.cells[app];
       assert.equal(cell.qualification.oracle.functionalPassed, true, cell.qualification.failure?.phase);

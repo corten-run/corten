@@ -20,18 +20,18 @@ const sample = {
   actions: workload.operations.map(({ id, kind }) => ({ operation: id, kind, elapsedMs: 1 })),
 };
 
-for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) test(`policy failure retains every candidate before any build (${kind})`, { timeout: 15000 }, async () => {
+for (const kind of ["invalid-lock", "missing-lock", "missing-manifest"]) test(`a version file that cannot be read retains every candidate before any build (${kind})`, { timeout: 15000 }, async () => {
   const work = resolve(here, "work");
   await mkdir(work, { recursive: true });
-  const scratch = await mkdtemp(join(work, "policy-accounting-")), out = join(scratch, "attempt");
-  const input = resolve(root, kind === "missing-manifest" ? "bench/browser/package.json" : "bench/workloads/latest-stable.json");
+  const scratch = await mkdtemp(join(work, "version-accounting-")), out = join(scratch, "attempt");
+  const input = resolve(root, "bench/browser", kind === "missing-manifest" ? "package.json" : "package-lock.json");
   const read = fs.readFileSync;
   let reads = 0;
   mock.method(fs, "readFileSync", (path, ...args) => {
     if (resolve(String(path)) !== input) return read(path, ...args);
     reads++;
-    if (kind === "invalid-policy") return Buffer.from("{");
-    throw Object.assign(new Error("private policy input diagnostic"), { code: "ENOENT" });
+    if (kind === "invalid-lock") return "{";
+    throw Object.assign(new Error("private version file diagnostic"), { code: "ENOENT" });
   });
   syncBuiltinESMExports();
   mock.method(Evidence.prototype, "source", () => "a".repeat(40));
@@ -52,7 +52,7 @@ for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) tes
     }
     const saved = JSON.parse(await readFile(join(out, "result.json"), "utf8"));
     assert.deepEqual(saved, output);
-    assert.ok(!JSON.stringify(saved).includes("private policy input diagnostic"));
+    assert.ok(!JSON.stringify(saved).includes("private version file diagnostic"));
     assert.ok(output.terminal.resources.every((row) => row.state === "not-created"));
     await assert.rejects(run([...argv.slice(0, -1), out]), { code: "EEXIST" });
   } finally {
