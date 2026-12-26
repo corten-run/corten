@@ -67,8 +67,9 @@ struct NamedTool {
     description: Option<TokenTree>,
 }
 
-/// The stages a route names in `without(..)`, the only four that have a word (docs/router-layers.md):
-/// each kept because a route that named it alone measured fewer cycles a request.
+/// What a route names in `without(..)` (docs/router-layers.md): four stages, each with a word because
+/// a route that named it alone measured fewer cycles a request, and one check of the floor's,
+/// `same_origin`, which a sign-in provider's form post from a site not known in advance cannot pass.
 #[derive(Clone)]
 struct Without {
     /// Where `without` is written.
@@ -79,7 +80,7 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
-        "host" | "same_origin" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
+        "host" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
         ),
@@ -88,7 +89,8 @@ fn unworded(word: &str, names: &str) -> String {
 }
 
 /// The words, a bit each as `corten::stage::Words` reads them.
-const WORDS: &[(&str, u8)] = &[("deadline", 1), ("error_pages", 2), ("compression", 4), ("allowed_origins", 8)];
+const WORDS: &[(&str, u8)] =
+    &[("deadline", 1), ("error_pages", 2), ("compression", 4), ("allowed_origins", 8), ("same_origin", 16)];
 
 impl Without {
     fn has(&self, word: &str) -> bool {
@@ -373,6 +375,21 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     for route in &routed {
         let Some(without) = &route.without else { continue };
         let name = &route.name;
+        // An API says which other sites may write to it, and no sign-in provider's form needs more.
+        if in_api && without.has("same_origin") {
+            return err(
+                without.word("same_origin"),
+                format!("{name} is in an API, which says itself which sites may write to it (Api::allow_origin, or Api::allow_any_origin for every one): leave same_origin out, or declare the route a sign-in provider's form posts to in a routes module outside the API"),
+            );
+        }
+        // Any site can post to it, so nothing on it may act on who the browser says is asking
+        // (guarantee 1), which a module's `caller = ..` has each handler take.
+        if without.has("same_origin") && caller.is_some() {
+            return err(
+                without.word("same_origin"),
+                format!("{name} says without(same_origin), so any site can post to it as the visitor, and this module's caller = .. holds every route to reading who that is: put it in a routes module without caller"),
+            );
+        }
         if in_api && without.has("error_pages") {
             return err(
                 without.word("error_pages"),
@@ -528,8 +545,14 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 let flag = |word| TokenTree::Ident(Ident::new(if without.has(word) { "true" } else { "false" }, at));
                 let mut check = respan(
                     q(
-                        "const _: () = ::corten::route::__private::without::<_, _, __A0, __A1, _, __A2, __A3>",
-                        &[state_ty.clone(), params.clone(), flag("deadline").into(), flag("error_pages").into()],
+                        "const _: () = ::corten::route::__private::without::<_, _, __A0, __A1, _, __A2, __A3, __A4>",
+                        &[
+                            state_ty.clone(),
+                            params.clone(),
+                            flag("deadline").into(),
+                            flag("error_pages").into(),
+                            flag("same_origin").into(),
+                        ],
                     ),
                     at,
                 );
@@ -1384,6 +1407,16 @@ fn scan(
                         }
                         if serves.handlers.is_empty() {
                             return err(without.at, format!("without(..) says which stages {name}'s handlers go without, and it has none: #[route(\"{path}\", get = .., without(compression))]"));
+                        }
+                        // A form sends a GET or a POST; another method from another site's page is a
+                        // script's, which asks first (CORS). A read never meets the check.
+                        if without.has("same_origin") {
+                            if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "post") {
+                                return err(method.span(), format!("without(same_origin) lets a form on any site post to {name}, so post = .. is its only handler: serve {method} on a route of its own, at another path"));
+                            }
+                            if let Some((_, at)) = &serves.tool.name {
+                                return err(*at, format!("{name} says without(same_origin), which takes a form post from any site and never learns who sent it, so it is no agent's tool: leave tool out"));
+                            }
                         }
                     }
                     if serves.handlers.is_empty()
