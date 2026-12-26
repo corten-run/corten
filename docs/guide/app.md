@@ -2836,13 +2836,13 @@ Leave out one and the route is a hole:
 3. This visitor's browser began it. A cookie given out at the start says so.
 
 The post makes the first two. Its handler never learns whose browser sent it, and no
-`SameSite=Lax` cookie comes with another site's post anyway. So it takes out what was kept under
-the `state`, compares the `nonce`, keeps the answer under a new key and redirects to a `get` with
+`SameSite=Lax` cookie comes with another site's post anyway. So it compares the `nonce` kept under
+the `state`, puts the answer in that sign-in's place under a new key and redirects to a `get` with
 that key. The browser asks for that one with its cookies, and it makes the third check and signs in:
 
 ```rust
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -2907,14 +2907,30 @@ impl Shared {
         Ok(())
     }
 
+    /// The `nonce` of a sign-in this app began and nobody has answered, or a refusal.
+    fn nonce(&self, state: &str) -> corten::Result<String> {
+        let kept = self.0.lock().expect("no holder panics");
+        let waiting = kept.get(state).filter(|at| at.user.is_none() && at.until > Instant::now());
+        Ok(waiting.ok_or_else(|| Error::status(StatusCode::FORBIDDEN))?.nonce.clone())
+    }
+
+    /// Puts whom the answer names in the sign-in's place, under `key`. One lock for both, so one
+    /// answer gets there and it needs no room of its own (one transaction in a database).
+    fn answer(&self, state: &str, key: &str, user: User) -> corten::Result<()> {
+        let mut kept = self.0.lock().expect("no holder panics");
+        let started = Self::take(&mut kept, state, false)?;
+        kept.insert(key.to_owned(), Started { user: Some(user), ..started });
+        Ok(())
+    }
+
+    fn answered(&self, key: &str) -> corten::Result<Started> {
+        Self::take(&mut self.0.lock().expect("no holder panics"), key, true)
+    }
+
     /// Takes it out, so each step is made once. A step that is not the next one takes nothing.
-    fn take(&self, key: String, answered: bool) -> corten::Result<Started> {
-        match self.0.lock().expect("no holder panics").entry(key) {
-            Entry::Occupied(at) if at.get().user.is_some() == answered && at.get().until > Instant::now() => {
-                Ok(at.remove())
-            }
-            _ => Err(Error::status(StatusCode::FORBIDDEN)),
-        }
+    fn take(kept: &mut HashMap<String, Started>, key: &str, answered: bool) -> corten::Result<Started> {
+        let next = kept.get(key).is_some_and(|at| at.user.is_some() == answered && at.until > Instant::now());
+        next.then(|| kept.remove(key)).flatten().ok_or_else(|| Error::status(StatusCode::FORBIDDEN))
     }
 }
 
@@ -2940,15 +2956,13 @@ async fn sign_in(req: Req, State(shared): State<Shared>) -> HtmlResult {
 
 /// Any site can send this. It signs no one in.
 async fn returned(req: Req, State(shared): State<Shared>, Form(answer): Form<Answer>) -> HtmlResult {
-    // A sign-in this app began and nobody has answered, or a refusal.
-    let started = shared.take(answer.state, false)?;
-    let Some(user) = verify(&answer.id_token, &started.nonce) else {
+    let Some(user) = verify(&answer.id_token, &shared.nonce(&answer.state)?) else {
         return Err(Error::status(StatusCode::FORBIDDEN));
     };
     // A new key, which only the browser that sent this post is given. Whoever began the sign-in
     // knows its `state`, and could ask for the answer under it before that browser does.
     let key = random_token();
-    shared.keep(&key, Started { user: Some(user), ..started })?;
+    shared.answer(&answer.state, &key, user)?;
     req.redirect(&url::Finish { key })
 }
 
@@ -2958,7 +2972,7 @@ async fn finish(
     State(shared): State<Shared>,
     headers: HeaderMap,
 ) -> HtmlResult {
-    let started = shared.take(key, true)?;
+    let started = shared.answered(&key)?;
     // The browser that sent the post, by its key, is the one that began the sign-in, by its cookie.
     let began = cookie::get(&headers, "__Host-sign-in") == Some(started.browser.as_str());
     let Some(user) = started.user.filter(|_| began) else {
@@ -2983,6 +2997,16 @@ fn verify(_id_token: &str, _nonce: &str) -> Option<User> {
 
 let app = App::new(url::router(Shared::default()));
 # let _ = app.router();
+# // An answer needs no room of its own: one sign-in more is kept here than `keep` lets in.
+# let begun = || Started {
+#     browser: String::new(), nonce: String::new(), until: Instant::now() + Duration::from_secs(600), user: None,
+# };
+# let full = Shared::default();
+# full.0.lock().unwrap().extend((0..=Shared::MOST).map(|n| (n.to_string(), begun())));
+# assert!(full.keep("more", begun()).is_err());
+# full.answer("0", "key", User { id: 7 }).unwrap();
+# assert!(full.answer("0", "again", User { id: 7 }).is_err() && full.nonce("key").is_err());
+# assert!(full.answered("key").is_ok_and(|at| at.user.unwrap().id == 7) && full.answered("key").is_err());
 ```
 
 What is tried against such a route, and what refuses it:
@@ -2991,7 +3015,7 @@ What is tried against such a route, and what refuses it:
    has another `nonce`. Posted under its own `state`, if the thief has that too, it is refused
    when the sign-in has been answered. Otherwise the answer waits for a cookie the thief does not
    have, and the visitor signs in again.
-2. **The same post again**: the first one took out what was under its `state`.
+2. **The same post again**: the first one's answer took the place of what was under its `state`.
 3. **A sign-in the visitor did not begin.** Someone has the visitor's browser post an answer
    that names themselves, to have the visitor work in their account: the browser's cookie is not
    the one kept with that answer.
@@ -2999,7 +3023,8 @@ What is tried against such a route, and what refuses it:
    provider signs an answer that names the visitor, for a sign-in the thief began. Only the
    visitor's browser is given the key, and only the thief's has the cookie, so neither finishes.
 5. **A second tab** is no attack: beginning again replaces the cookie, so the sign-in begun last
-   finishes, and the one in the earlier tab is refused and has to begin again.
+   finishes, and the one in the earlier tab is refused and has to begin again. Any site can do that
+   to a visitor by sending their browser to `/sign-in`, a nuisance that signs no one in.
 
 Beginning sign-ins until the limit is reached keeps others from signing in for ten minutes, so
 `/sign-in` belongs under the app's rate limit.
@@ -3016,7 +3041,8 @@ What the word needs and does, each checked when the crate compiles unless it say
 1. The route's only handler is `post = ..`, in a module without `caller = ..` and with no
    `tool`. A read never meets the check, and no form sends another method. It is not in an API's
    module: an API says which sites may write to it with `Api::allow_origin`, or
-   `Api::allow_any_origin` for every one.
+   `Api::allow_any_origin` for every one. Where an API's prefix is `/`, every path is the API's and
+   there is nowhere to declare such a route: give the API a prefix such as `/api`.
 2. The handler takes nothing that can tell who is asking: not `Caller` or `Option<Caller>`,
    `HeaderMap`, the whole `Request`, `ConnectionInfo`, `ClientIp`, `ClientZone`, `Upgrade`,
    `LiveSince` or `feed::Since`. It takes the route's `Params`, `State`, `Signal`, `Req` and a body.
