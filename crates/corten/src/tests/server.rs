@@ -4934,6 +4934,7 @@ async fn handed_off_during_the_drain(per_core: bool) {
     served.answer.add_permits(2);
     head(&mut ws, b"HTTP/1.1 101").await;
     head(&mut tunnel, b"HTTP/1.1 200").await;
+    // The two callbacks start in either order, so a socket here is not paired with its own.
     let mut work = Vec::new();
     for socket in [ws, tunnel] {
         let started = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the work still starts").unwrap();
@@ -4942,8 +4943,12 @@ async fn handed_off_during_the_drain(per_core: bool) {
     }
     told(&mut served, &work, "handed off during the drain").await;
     tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns once both have handed off").unwrap().unwrap();
-    for (mut socket, started) in work {
+    let mut sockets = Vec::new();
+    for (socket, started) in work {
         started.release.send(()).unwrap();
+        sockets.push(socket);
+    }
+    for mut socket in sockets {
         let closed = tokio::time::timeout(WAIT, socket.read(&mut [0])).await;
         assert!(matches!(closed, Ok(Ok(0))), "{closed:?}");
     }
