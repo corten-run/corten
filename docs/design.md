@@ -875,8 +875,9 @@ rules something out.
    redirect led to a page of a `GET` (`corten-page: 1`), its error page too, that page itself loads in
    full. A form sent on is answered as the write it is, and the page after it does; its error page says
    `corten-page: write`, since it is no page at an address. The header takes about 300 more
-   instructions (1.7%) for a small patch or a write's own page, and 2,400 to 2,800 more (11% to 13%)
-   for a patch that sets a cookie, whose value it compares. A cookie set by a
+   instructions (1.7%) for a small patch or a write's own page. A patch that sets a
+   cookie, whose value it compares, takes about 2,300 more (10%) and one more allocation than before
+   0.7.1, most of it for this. A cookie set by a
    Tower layer around the app (`App::layer`) or by the error page itself is added after this, an
    API's answer is made without the mode, and the answer of a route that says `without(error_pages)`
    goes out as it was made, so none of the four is seen. Such a route's handler takes no `Req`, so
@@ -891,8 +892,9 @@ rules something out.
    [Choice 11](#choice-corten-request-header)); platform (`fetch` gives a script no `Set-Cookie`,
    and the Cookie Store API's `change` event says nothing of an `HttpOnly` cookie); measured
    (callgrind, the shipped release profile, one round: a small patch goes from 18,725 to 19,037
-   instructions, a write's own page from 20,301 to 20,635, a patch that changes a cookie from 21,672
-   to 24,436 and one that sets it to the value it has to 24,113).
+   instructions and a write's own page from 20,301 to 20,635; the request-cost kit's
+   `patch-cookie`, three runs each: 23,631 instructions and 16 allocations at `59e7abfc65`, before
+   0.7.1's changes, and 25,889 and 17 at `b3b0f3d4a8`).
 
    Revisit when: `fetch` in a browser can read a redirect's target without following it, when the
    three cases that use `corten-location` move to `Location`; or a browser tells a page that a
@@ -907,8 +909,9 @@ rules something out.
    load reloaded in full, and the focused history smoke passed the new cases in all three engines;
    2026-12-23, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), an answer that set an `HttpOnly` cookie and one a script may read: `fetch` showed no
-   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the counts, on
-   `7b9cb39905` and with the header added to it; 2026-12-14, in Chromium 160,
+   `Set-Cookie`, and `cookieStore`'s `change` named only the second; 2026-12-25, the first two
+   counts, on `7b9cb39905` and with the header added to it; 2026-12-26, `patch-cookie`, at
+   `59e7abfc65` and `b3b0f3d4a8`; 2026-12-14, in Chromium 160,
    Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
    status 0 and no `Location`;
@@ -1055,8 +1058,9 @@ rules something out.
    an earlier request body. The historical hyper head measurements compare allocator behavior,
    not the memory budget of Corten's own connection. An app exposed directly sets the cap from
    its container's memory; a proxy in front bounds connections and heads before they reach
-   the app. The process's file-descriptor limit is not a memory budget and includes the app's own
-   files and outbound sockets. The starter does not choose a cap without a deployment budget
+   the app. The process's limit on open files is not a memory budget, includes the app's own
+   files and outbound sockets, and is raised as the app starts ([Choice 100](#choice-open-files)).
+   The starter does not choose a cap without a deployment budget
    ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
 
    Stands on: bet (an app's requests fit in 32 KiB: Corten's own headers and cookie are a few
@@ -13918,6 +13922,26 @@ rules something out.
     removal ([#2846 Decide whether to remove hyper as a runtime dependency now that Corten's own connection is the default](https://github.com/corten-run/corten/issues/2846)).
     These waivers do not change later request-path measurement rules.
 
+    `Conn::poll_head` and `Conn::poll_body` are `#[inline(always)]`. A connection loop is compiled
+    for each service type on each kind of stream. With one service in the binary each of the two
+    has one caller and the compiler inlines it; with a second service on `Server` it kept one
+    shared copy of each and called it, on `App`'s path too. On `main` at `b955dc5a11`, Request
+    Cost's probe with a tower service and a bare router on `Server` beside its `App` counted
+    `get` at 11,998 instructions a request against 11,919 without them, `pipeline` at 8,573
+    against 8,494 and `post` at 9,962 against 9,918. With both attributes the same probe counts
+    11,922, 8,496 and 9,917, and of the kit's 133 cases none is more than 0.08% above the probe
+    without the two services (`close`), with the allocations of every case equal
+    and the idle readings' live bytes equal over 5,000 connections. The connection's future is
+    632 bytes and a `Server` connection's task 1,272 with them, as the crate's tests print in a
+    debug build; the two functions are not `async`, so a future's layout does not depend on them.
+    At `d639d3f344` the attribute on `poll_head` alone left 29 of the 79 and on `poll_body`
+    alone 55, and `#[inline]` on both left all of them. The attributes add 7,968 bytes to the
+    probe's 8.8 million for its two further loops, so about 4 KB for each further service an app
+    serves on one stream type.
+    The kit's `server-tower-get` and `server-router-get` keep a second service in the probe, so
+    the figures of its other plain TCP cases show a call that comes back. The budget of 0.5% alone
+    does not always: by the counts above, losing `poll_body`'s attribute adds 27 instructions,
+    0.23% of `get` and 0.32% of `pipeline`, and losing `poll_head`'s adds 53, 0.62% of `pipeline`.
     [The earlier Choice 78 text at the immutable measured commit](https://github.com/corten-run/corten/blob/928ec03291fb177c41103ba9617edd229735cccc/docs/design.md#L14946-L16229)
     holds the run history, including superseded experiments, exact seed traces and per-pull
     measurements.
@@ -13934,6 +13958,11 @@ rules something out.
     `static-stale-range`, 333 on `switch` and 78 on
     `json-write-browser` to zero on each. Zero means no separate self count, not necessarily
     no inlined work); measured (both pinned long differential runs at `3064be1fda`);
+    measured (2026-12-26, Request Cost on one host, callgrind 3.26 and rustc 1.100.1: at
+    `b955dc5a11` the two always-inlined reads, three windows a case over the kit's 133 cases
+    with and without a second service in the probe, and the idle readings; at `d639d3f344` each
+    attribute alone over eleven cases, the cost by function of `get`, `pipeline` and `post`,
+    and the sizes the crate's tests print);
     measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
     memory in the pipelining flood,
     higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
@@ -14016,7 +14045,11 @@ rules something out.
     six idle seconds saves, which decided against the thread's lists).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
-    different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
+    different tunnel boundary; the toolchain the kit builds with changes (count `get`, `pipeline`
+    and `post` without the attributes on `Conn::poll_head` and `Conn::poll_body`, and take them
+    out if nothing moves), or the connection loop stops being compiled once for each service
+    (take them out);
+    the weekly trend run or a later HttpArena run shows a throughput
     or latency regression attributable to the connection, or the long gate fails (fix the native
     path or revert the change that introduced the failure before release); a change to when the
     connection writes, or to how much it offers a socket in one write, which takes the flood's
@@ -14102,8 +14135,9 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-26, how long a `live_watch` stream outlives its client, unmarked and
-    marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
+    Last checked: 2026-12-26, the two always-inlined reads at `b955dc5a11`, each attribute alone,
+    the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
+    outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
@@ -15532,8 +15566,8 @@ rules something out.
     ending waits would go that long without reading its sockets or its `timerfd`, starving its I/O.
     The fix polls the driver once without blocking there; it is in 1.53.0, 1.51.4 and 1.52.4
     (read in each). It makes and sets the `timerfd` through rustix's safe API (`timerfd_create`,
-    `timerfd_settime`; `rustix` 1 with only its `std` and `time` features, on Linux alone), a new
-    dependency: neither Tokio nor mio exposes a `timerfd`, and the libc calls need `unsafe`, which
+    `timerfd_settime`; `rustix` 1, of which this needs only the `std` and `time` features, on Linux
+    alone), a new dependency: neither Tokio nor mio exposes a `timerfd`, and the libc calls need `unsafe`, which
     Corten's own code does not have ([Rule 11](#rule-no-unsafe)). On x86-64 and aarch64 Linux rustix
     calls the kernel itself (`linux-raw-sys`), with no libc. It added 0.25 s (+2.5%) to a clean dev
     build of the crate (`json,compress`, 8 jobs) and 0.17 s (+0.8%) to a release one, two builds a
@@ -15818,7 +15852,8 @@ rules something out.
     option stable, with a released mio that waits until the exact deadline, or when Corten
     accepts building with `tokio_unstable`, which would need a Choice of its own. Then Corten sets
     the resolution on the per-core builder, `corten::time` becomes re-exports of Tokio's, and the
-    worker's queue, hooks, `timerfd` and the rustix dependency are removed.
+    worker's queue, hooks, `timerfd` and rustix's `time` feature are removed
+    ([Choice 100](#choice-open-files) uses the crate too).
 
     Not chosen: Corten's connection timers in the worker's queue too, the form this Choice first
     took. Measured beside this one in the same rounds, with the same safe `timerfd`, it gave async at
@@ -17544,6 +17579,68 @@ rules something out.
 
     Last checked: 2026-12-25, the `corten-cluster` integration tests on PostgreSQL 19 and NATS
     2.15.3.
+
+100. <a id="choice-open-files"></a>**On Linux, serving raises the process's soft limit on open files to its hard one.**
+     The soft limit is often 1,024 where the hard one is 524,288. An app started that way stops
+     accepting at about a thousand connections, under load and never at startup, and
+     `App::max_connections` cannot help
+     ([#3743 serve keeps the soft open-file limit it was started with, so an app in a default container stops accepting at about 1,000 connections](https://github.com/corten-run/corten/issues/3743)).
+     The low soft limit protects programs that call `select`, which cannot use a file numbered above
+     1,023. Tokio waits with `epoll`, so Corten has no use for it. systemd asks a program that does
+     not call `select` to raise its own soft limit, and Node and Go do.
+
+     One call does it, in the start that an `App` and a `Server` without one share, before the first
+     accept and before per-core workers start: two system calls at startup, nothing for a request.
+     The limit is the whole process's, which a library should not change lightly. It does here
+     because Corten is what accepts the connections, for a `Server` as much as for an `App`, and an
+     app that moved from one to the other would otherwise meet the old stop again, under load.
+     The change only goes up, never past what the system already allows the process, and happens
+     only when the app serves, not when it links the crate. An app's tasks have been spawned by
+     then, so one may run for a moment under the old limit.
+
+     A refusal is one warning with both limits, and the app starts. Only where a sandbox denies the
+     system call itself (`prlimit64`) are they wrong. rustix's `getrlimit` has no error to return, so
+     there a release build warns with meaningless numbers and serves, and a debug build panics.
+
+     What it changes for others: a child process inherits the raised limit. That breaks one that
+     calls `select`, and slows one that closes every possible file as it starts: about 20 ms at a
+     limit of 524,288 and 51 s at 1,073,741,816, where 1,024 took 0.1 ms. Go puts the old one back
+     in the programs it starts. Rust's `std::process` can do that only through `pre_exec`, which is
+     `unsafe` ([Rule 11](#rule-no-unsafe)), so the guide gives the shell's `ulimit` instead. And the
+     soft limit no longer happens to stop an app at about a thousand connections. It was never a
+     bound for memory ([Choice 19](#choice-head-size)); `App::max_connections` is. An operator who
+     wants a lower limit sets the hard one, which Corten does not touch.
+
+     Not chosen: a setting on `App` or `Server` to leave the limit alone, since the hard limit
+     already is one and no app is known to need another; the raise for an `App` only, with lines in
+     the guide for a `Server`, since the need is the same; a line at startup when the hard limit is
+     low, since that is the operator's own setting, Corten cannot tell how many files the app needs,
+     and a failed accept already logs the error; macOS, since rustix would be a new dependency
+     there, Go has to read a second limit there (`kern.maxfilesperproc`), and apps are developed on
+     it more than served.
+
+     Stands on: measured (the watchlist's release build, started with a soft limit of 256 and a hard
+     one of 524,288, then 1,000 connections opened and held, a request on each, three runs of each
+     build: 246 answered before, all 1,000 after); platform (systemd's `systemd.exec` manual, on
+     `LimitNOFILE=`; Node's and Go's startup; Linux lets any process raise its soft limit as far as
+     its hard one, unless `fs.nr_open` has since been set below that; Docker's default seccomp
+     profile and systemd's `@default` call set allow `prlimit64`); bet (few apps start programs, or
+     link C libraries, that call `select` or close every possible file, and few sandboxes deny
+     `prlimit64`); value
+     (`corten::serve` is production-ready as it is, README Values 7).
+
+     Revisit when: Tokio or the standard library raises the limit itself; the standard library can
+     set a child's limits without `unsafe`; an app is found whose child or C library broke on the
+     raised limit, or that serves with Corten inside a process whose soft limit it has to keep; or
+     Corten is served in production on another Unix with a low soft limit.
+
+     Last checked: 2026-12-26, the figures above, before on `d639d3f344` and after on
+     `a04d8782a9`, and there `serving_raises_the_soft_open_file_limit` in
+     `crates/corten/src/tests/server.rs`; 2026-12-26, systemd 259's manual, Node 26.0.0's `src/node.cc`, Go 1.25.0's
+     `syscall/rlimit.go` and `syscall/exec_linux.go`, Linux 6.12's `do_prlimit` and rustix 1.1.7,
+     read; 2026-12-26, Docker's profile as `moby/profiles` had it, and systemd's set from 245 to 255,
+     beside rustix 1.1.7's use of `prlimit64`; 2026-12-26, in the review of `6a81f4133f`, a C
+     program that closes every file number up to its soft limit, one run at each limit.
 
 ## Rules
 

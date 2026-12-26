@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS, VALUE_WIRE } from "./requests.mjs";
+import { answer as standIn } from "./test-answer.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -446,6 +447,21 @@ test("standalone head cases check exact status, body, framing and connection fie
   }
 });
 
+test("a cookie patch and a page with a layout read carry the mark of the work they count", () => {
+  const patch = standIn("patch-cookie").latin1Slice();
+  const says = "corten-cookies: changed\r\n";
+  assert.equal(unexpected("patch-cookie", Buffer.from(patch, "latin1")), null);
+  for (const instead of ["", "corten-cookies: same\r\n", says + says]) {
+    assert.equal(unexpected("patch-cookie", Buffer.from(patch.replace(says, instead), "latin1")), "the answer does not say it changed a cookie");
+  }
+  const page = standIn("page-layout").latin1Slice();
+  assert.equal(unexpected("page-layout", Buffer.from(page, "latin1")), null);
+  // The blanks a page keeps where no read looked for a caller.
+  const blank = page.replace(/(?<=corten-callers" content=")[0-9a-f]{16}/, " ".repeat(16));
+  assert.notEqual(blank, page);
+  assert.match(String(unexpected("page-layout", Buffer.from(blank, "latin1"))), /not the body of page-layout/);
+});
+
 test("each case is its request, byte for byte, to its configuration", () => {
   const host = "Host: localhost:8123\r\n";
   const browser =
@@ -476,6 +492,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "page-caller-browser": ["caller-page", `GET /page HTTP/1.1\r\n${host}${browser}Cookie: session=1\r\n\r\n`],
     "page-304-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}If-None-Match: *\r\n\r\n`],
     "page-caller-cookie": ["caller-page", `GET /page/cookie HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
+    "patch-cookie": ["cost-patch", `POST /patch HTTP/1.1\r\n${host}Cookie: theme=dark\r\nCorten: action\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n`],
+    "page-layout": ["cost-layout", `GET /page HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
     "get-any": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "unstaged-any": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "get-any-last": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${browser}${host}\r\n`, "*"],
@@ -591,6 +609,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "words-origins": ["words-cors", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "words-write": ["words-write", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "words-error-pages": ["words-pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
+    "server-tower-get": ["server-tower", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
+    "server-router-get": ["server-router", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(

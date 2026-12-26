@@ -23,15 +23,43 @@ the send timeout or, by inspection, the idle one. [Choice 25](../design.md#choic
 directly exposed app, set it before serving public traffic. Size it for the memory your app
 has under representative peak load, including in-flight request bodies and responses. A
 send timeout limits how long a write can make no progress, not the total time to deliver
-the response, and the head timeout does not cover body reads. A file-descriptor limit is a
-separate constraint: leave descriptors for listeners, files and outbound connections. Behind a
-proxy, coordinate its upstream connection limit with the app's budget.
+the response, and the head timeout does not cover body reads. The [limit on open
+files](#open-files) is a separate constraint: leave room in it for listeners, files and outbound
+connections. Behind a proxy, coordinate its upstream connection limit with the app's budget.
 
 Each listener reserves a slot while waiting to accept a connection. Set the cap at least as
 high as the number of listeners; a smaller cap can leave a listener waiting even when no
 connections are open. Within the same budget, count long-lived WebSockets, tunnels and live
 streams, and leave capacity for ordinary requests and health probes. See
 [the app guide's sizing notes](app.md#connection-budget).
+
+## Open files
+
+Each connection is an open file, and so are listeners, files and the app's own outbound
+connections. Linux gives a process two limits on them: a soft one, past which it can open no more,
+and a hard one, up to which it may raise the soft one itself. The soft one is often 1,024, kept low
+for programs that call `select`, which cannot use a file numbered above 1,023.
+
+Corten does not call `select`, so on Linux it raises the soft limit to the hard one as it starts
+to serve, an `App` or a `corten::Server`
+([design Choice 100](../design.md#choice-open-files)). If the system refuses, one warning names
+both limits and the app serves with the soft one it had. `Server` sets up no log of its own, so its
+warning reaches only a `tracing` subscriber the app has set. On other systems the limit stays as
+the app was started with it.
+
+1. **The soft limit does not cap connections.** An app that counted on 1,024 to stop at about a
+   thousand connections sets `App::max_connections` or `Server::max_connections`.
+2. **The hard limit is the one to set.** `LimitNOFILE=4096` in a systemd unit and
+   `docker run --ulimit nofile=4096` set both limits. Corten says nothing of a low hard limit at
+   startup. An app that reaches it logs
+   `corten: accepting a connection failed, trying again in a second` with `os error 24`, and
+   `/proc/<pid>/limits` shows both limits of a running process.
+3. **Programs the app starts inherit the raised limit.** One that calls `select` needs the low one
+   back, and so does one that closes every possible file as it starts, which can take a minute under
+   a hard limit of a billion: start it as `sh -c 'ulimit -Sn 1024 && exec program'`. If a C library
+   in the app itself calls `select`, set the hard limit to 1,024.
+4. **`app.router()` served by another server keeps the limit it has**: Corten raises it only when
+   Corten accepts the connections.
 
 ## Client certificates
 

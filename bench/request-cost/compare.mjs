@@ -62,7 +62,7 @@ import { parseArgs } from "node:util";
 import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { sourceExpected } from "./release-differences.mjs";
+import { normalizedReleaseAnswer, releaseMarkers, sourceExpected } from "./release-differences.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan, DISCARD_SEQUENCE, witnessedTask } from "./abandoned-upload.mjs";
@@ -708,15 +708,36 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return [...start, ...difference, whole(allowed), b.shown, h.shown, rose ? "rose" : ""];
   });
 
+  /** @type {Record<string, ReturnType<typeof releaseMarkers>> | undefined} */
+  let markers;
+  /**
+   * Whether two answers differ in the build's own markers alone: every page names its runtime by a
+   * hash, and its shell key covers that, so two builds' pages are never the same bytes. Anything
+   * that cannot be read that way stays a difference.
+   * @param {string} name @param {Buffer} base @param {Buffer} head
+   */
+  const onlyMarkers = (name, base, head) => {
+    try {
+      markers ??= { base: releaseMarkers(builds.base?.answers.get("page")?.bytes), head: releaseMarkers(builds.head.answers.get("page")?.bytes) };
+      // Pages carry no import map any more, and one is no marker: with it, they are compared as sent.
+      return markers.base.hash === null && markers.head.hash === null &&
+        normalizedReleaseAnswer(name, base, markers.base).equals(normalizedReleaseAnswer(name, head, markers.head));
+    } catch {
+      return false;
+    }
+  };
   const answers = namesOfCases.map((name) => {
     const found = { base: /** @type {ReturnType<typeof captured>} */ (builds.base?.answers.get(name)), head: /** @type {ReturnType<typeof captured>} */ (builds.head.answers.get(name)) };
     const none = observed.filter((side) => found[side].why !== null && (side !== "base" || !baseCannotRun(name)));
     lacks(`${code(name)} has no answer`, Object.fromEntries(none.map((side) => [side, /** @type {string} */ (found[side].why).split("\n")[0]])));
     if (single) return { name, state: none.length === 0 ? "observed" : "none" };
     if (waiveComparison(name, found.head.why === null)) return { name, state: "uncompared" };
-    return { name, state: none.length > 0 ? "none" : found.base.bytes.equals(found.head.bytes) ? "same" : "differ" };
+    if (none.length > 0) return { name, state: "none" };
+    if (found.base.bytes.equals(found.head.bytes)) return { name, state: "same" };
+    return { name, state: oneBinary === undefined && onlyMarkers(name, found.base.bytes, found.head.bytes) ? "marked" : "differ" };
   });
   const differ = answers.filter(({ state }) => state === "differ").map(({ name }) => code(name));
+  const marked = answers.filter(({ state }) => state === "marked").map(({ name }) => code(name));
   const unread = answers.filter(({ state }) => state === "none").map(({ name }) => code(name));
   const compared = answers.filter(({ state }) => state !== "uncompared");
   const units = native ? `${compared.length} slots (${new Set(compared.map(({ name }) => cases[name])).size} distinct configurations)` : `${compared.length} cases`;
@@ -725,7 +746,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const answered = single ? unread.length > 0 ? `No answer was recorded in ${unread.join(", ")}.` : `One answer was recorded in each of the ${units}.` : (oneBinary === undefined ? [
     differ.length > 0 ? `The two builds answer differently in ${differ.join(", ")}: a count of two builds that answer differently compares two different jobs, which the review weighs.` : "",
     unread.length > 0 ? `No answer to compare in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}${marked.length > 0 ? ", but for the build's own hash in the pages named next" : ""}.` : "",
+    marked.length > 0 ? `Compared without the build's own hash (the runtime's URL and the shell key): ${marked.join(", ")}.` : "",
   ] : [
     differ.length > 0 ? `Readings of the same binary recorded different answers in ${differ.join(", ")}.` : "",
     unread.length > 0 ? `One or both readings recorded no answer in ${unread.join(", ")}.` : "",
