@@ -135,7 +135,9 @@ where
         let switched = if *this.connect {
             crate::upgrade::oracle::finish_hyper_connect(this.offer.as_ref(), *this.version, &mut res, stop())
         } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
-            crate::upgrade::oracle::finish_hyper(this.offer.as_ref(), &mut res, stop(), |body| *body = crate::body::Body::empty());
+            crate::upgrade::oracle::finish_hyper(this.offer.as_ref(), &mut res, stop(), |body| {
+                *body = crate::body::Body::empty()
+            });
             res.status() == status
         } else {
             false

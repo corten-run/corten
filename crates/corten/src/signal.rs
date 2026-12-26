@@ -1607,7 +1607,10 @@ mod tests {
         assert!(!waiter.is_finished() && !kept.is_aborted());
         drop(stopped);
         assert_eq!(tokio::time::timeout(WAIT, waiter).await.expect("the wait ends").unwrap(), Abort::Shutdown);
-        assert_eq!((kept.reason(), tokio::time::timeout(WAIT, kept.aborted()).await.ok()), (Some(Abort::Shutdown), Some(Abort::Shutdown)));
+        assert_eq!(
+            (kept.reason(), tokio::time::timeout(WAIT, kept.aborted()).await.ok()),
+            (Some(Abort::Shutdown), Some(Abort::Shutdown))
+        );
     }
 
     /// Work handed off once its server's stop has begun starts with a signal that has aborted:
@@ -1641,7 +1644,10 @@ mod tests {
         assert_eq!(signal.found::<u32>().get(), Some(&7));
         assert!(!signal.is_aborted() && still_waits(&signal).await);
         stopped.send(Some(closing())).unwrap();
-        assert_eq!((signal.reason(), tokio::time::timeout(WAIT, signal.aborted()).await.ok()), (Some(Abort::Shutdown), Some(Abort::Shutdown)));
+        assert_eq!(
+            (signal.reason(), tokio::time::timeout(WAIT, signal.aborted()).await.ok()),
+            (Some(Abort::Shutdown), Some(Abort::Shutdown))
+        );
     }
 
     /// What a wait on a signal holds: a handler or a task that selects on `Signal::aborted`
