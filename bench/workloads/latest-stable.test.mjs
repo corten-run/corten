@@ -143,7 +143,7 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.deepEqual(result, readLatestStable());
   assert.deepEqual(result.candidates.map((r) => r.app), selectedApps("client-heavy"));
   for (const row of result.candidates) {
-    assert.deepEqual(row.roots, row.app === "solid" ? ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"] : candidateDependencies[row.app]);
+    assert.deepEqual(row.roots, candidateDependencies[row.app]);
     const held = row.app === "remix";
     assert.equal(row.measurements, null); assert.equal(row.latestStableEligible, !held);
     assert.deepEqual(row.blockers, held ? [`not-latest-stable:${row.app}`] : []);
@@ -283,7 +283,10 @@ test("Remix still needs the observed latest root bundler even with a compatible 
 });
 
 test("an actual shared compiler consumer remains blocked instead of borrowing another candidate's disposition", () => {
-  const r = evaluateLatestStable(mutateCandidate("lockfile", (p) => { p.packages["node_modules/scheduler"].dependencies = { "@babel/core": "^7.0.0" }; }));
+  const r = evaluateLatestStable(mutateCandidate("lockfile", (p) => {
+    p.packages["node_modules/scheduler"].dependencies = { "@babel/core": "^7.0.0" };
+    p.packages["node_modules/@babel/core"] = { version: "7.29.13" };
+  }));
   assert.equal(r.valid, true, JSON.stringify(r.errors));
   const react = r.candidates.find((row) => row.app === "react");
   assert.ok(react.dependencies.some((d) => d.package === "@babel/core"));

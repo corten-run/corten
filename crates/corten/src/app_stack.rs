@@ -281,9 +281,9 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// then be nothing: no middleware step, a failure that is the floor's JSON, the security and
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows, or a route that goes without them. A write is planned only where the app
-    /// counts none, and on a stack that keeps every layer: a route that names words answers reads
-    /// only. The deadline and compression slots say what the plan does of each: a route without
-    /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
+    /// counts none; its host and same-origin checks are the floor's, which have no word, so it
+    /// makes both. The deadline and compression slots say what the plan does of each: a route without
+    /// them has no deadline and no coding. `wire` is the stage future's block: a request the plan
     /// declines takes that future with the same scope and words.
     fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
@@ -309,7 +309,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let json = plan(crate::api::JSON)?;
         let text = plan(crate::response::TEXT)?;
         let write = |read: &Arc<PlannedRead>| {
-            (!self.counts_writes && self.without.is_empty()).then(|| {
+            (!self.counts_writes).then(|| {
                 Arc::new(super::PlannedWrite {
                     read: read.clone(),
                     allowed: layer.policy.allowed_origins().into(),

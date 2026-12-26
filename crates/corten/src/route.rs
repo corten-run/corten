@@ -4411,9 +4411,11 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
         Methods(self.0.named(name), self.1, self.2, std::marker::PhantomData)
     }
 
-    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked the
-    /// route's `get` handler against those words (`__private::without`): the stages the route
-    /// goes without, a bit each ([`crate::stage`]). Not a public API.
+    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked each of
+    /// the route's handlers against those words (`__private::without`): the stages the route
+    /// goes without, a bit each ([`crate::stage`]). It checks nothing itself: the handlers' types
+    /// are gone from the methods, so a call written by hand has only what startup refuses. Not a
+    /// public API.
     #[doc(hidden)]
     pub fn __without(mut self, words: u8) -> Self {
         self.0.words = crate::stage::Words::of(words);
@@ -5433,9 +5435,10 @@ pub mod __private {
     {
     }
 
-    /// `without(..)`: the route's `get` handler takes only what a route without those stages may
+    /// `without(..)`: a handler of the route takes only what a route without those stages may
     /// read (`DEADLINE`, `ERROR_PAGES`: [`crate::stage::WithoutDeadline`],
-    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body, and does not answer what keeps them
+    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body where the deadline
+    /// is gone, and does not answer what keeps them
     /// ([`crate::Answer::KEEPS_STAGES`]). A `const` that runs nothing but its assertion: the
     /// bounds are the check, at the handler's name in `#[route(..)]`, and the answer's when the
     /// const is evaluated, which `cargo check` does too.
@@ -5446,7 +5449,7 @@ pub mod __private {
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
-        T: crate::stage::ReadsNoBody,
+        (S, T): crate::stage::ReadsNoBody<DEADLINE>,
     {
         assert!(
             !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),
@@ -6075,13 +6078,52 @@ pub mod __private {
     ///     fn into_handler(self) -> Self::Handler { || ready("hello") }
     /// }
     /// ```
+    ///
+    /// So must its declared arguments, which a route's checks read (`without(..)`, `unstaged`, a
+    /// module's `caller`). One that says what its handler takes is a handler:
+    ///
+    /// ```
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = (Signal,);
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
+    ///
+    /// And one that leaves an argument out is not:
+    ///
+    /// ```compile_fail,E0271
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = ();
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
         note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
     )]
     pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
-        type Handler: Handler<T, S, Output = Self::Out>;
+        type Handler: Handler<T, S, Output = Self::Out> + crate::answer::Signature<T, Args = Self::Args>;
         fn into_handler(self) -> Self::Handler;
     }
 
@@ -6120,6 +6162,11 @@ pub mod __private {
                 fn into_handler(self) -> F {
                     self
                 }
+            }
+
+            impl<S, M: crate::stage::FromTheHead<S, $last>, $($ty,)* $last> crate::stage::ReadsNoBody<true>
+                for (S, (M, $($ty,)* $last,))
+            {
             }
         };
     }

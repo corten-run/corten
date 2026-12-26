@@ -79,7 +79,7 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
-        "host" | "same_origin" => format!("{word} is the floor's, which every route keeps: no word takes it away (without(..) names one of {names})"),
+        "host" | "same_origin" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
         ),
@@ -476,13 +476,14 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 describe.extend([TokenTree::Group(Group::new(
                     Delimiter::Parenthesis,
                     q(
-                        "&mut *__document, __A0, __A1, __A2, __A3, __A4",
+                        "&mut *__A5, __A0, __A1, __A2, __A3, __A4",
                         &[
                             TokenTree::Literal(proc_macro::Literal::string(&method.to_string())).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&id)).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&route.name.to_string())).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&route.doc)).into(),
                             reference,
+                            bound("document"),
                         ],
                     ),
                 ))]);
@@ -521,9 +522,9 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     &[call, TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into()],
                 );
             }
-            // `without(..)`: the `get` handler checked against the words, at its name as `patches` is:
-            // what it reads, that it reads no body, and what it answers.
-            if let (Some(without), "get") = (&route.without, method.to_string().as_str()) {
+            // `without(..)`: each of the route's handlers checked against the words, at its name as
+            // `patches` is: what it reads, and what it answers.
+            if let Some(without) = &route.without {
                 let flag = |word| TokenTree::Ident(Ident::new(if without.has(word) { "true" } else { "false" }, at));
                 let mut check = respan(
                     q(
@@ -589,15 +590,15 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         // An unstaged route is added apart from the others, in an area's or API's module too: the
         // app serves it outside the stages, its host check aside.
         let template = if route.unstaged.is_some() {
-            ".__unstaged_route::<__A0::__A1>(::corten::route::__private::UnstagedMethods::with_state(__A2, state.clone()))"
+            ".__unstaged_route::<__A0::__A1>(::corten::route::__private::UnstagedMethods::with_state(__A2, __A3.clone()))"
         } else if within.is_some() {
-            ".route::<__A0::__A1>(::corten::Methods::with_state(__A2, state.clone()))"
+            ".route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         } else {
-            ".__route::<__A0::__A1>(::corten::Methods::with_state(__A2, state.clone()))"
+            ".__route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         };
         calls.extend(q(
             template,
-            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(route.name.clone()).into(), methods],
+            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(route.name.clone()).into(), methods, bound("state")],
         ));
     }
     // A feed's route says what its rows are, where its handlers are named (and the rows' type
@@ -646,15 +647,15 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]),
                 )
             };
-            // The call's path and the handler point an error at `tool`; `__g`, the parameter it is
-            // given, keeps the span it is declared with, so it is found from a `macro_rules!`
-            // that passes `tool = ..` in.
+            // The call's path and the handler point an error at `tool`; the parameter it is given
+            // keeps the span it is declared with, so it is found from a `macro_rules!` that passes
+            // `tool = ..` in.
             let body = if get {
                 q("::core::option::Option::None", &[])
             } else {
                 let call = respan(q("::corten::agent::__route_body::<_, _, __A0>", std::slice::from_ref(&state_ty)), *at);
                 let handler = respan(q("&__A0", std::slice::from_ref(handler)), *at);
-                q("__A0(__A1, __g)", &[call, handler])
+                q("__A0(__A1, __A2)", &[call, handler, bound("schema")])
             };
             let mut tool_impl = q(
                 "#[automatically_derived]
@@ -667,7 +668,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     const __SCREEN: bool = ::corten::agent::__route_output_screen::<_, _, __A5, __A6>(&__A7);
                     fn __method() -> ::corten::http::Method { ::corten::http::Method::__A8 }
                     fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A9 }
-                    fn __body(__g: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__g; __A10 }
+                    fn __body(__A13: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__A13; __A10 }
                     fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A6>() }
                     fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                         <__A6 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
@@ -687,6 +688,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     body,
                     TokenTree::Ident(beside.clone()).into(),
                     which.clone(),
+                    bound("schema"),
                 ],
             );
             // A name of the tool's path or query its body also reads is an error when the crate compiles.
@@ -787,13 +789,19 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     }
     if let Some(name) = &document {
         // Built once, with the routes, from the handlers' types; titled by the app's crate.
-        let names = [TokenTree::Ident(module.clone()).into(), TokenTree::Ident(name.clone()).into(), operations];
+        let names = [
+            TokenTree::Ident(module.clone()).into(),
+            TokenTree::Ident(name.clone()).into(),
+            operations,
+            bound("built"),
+            bound("document"),
+        ];
         calls.extend(q(
             ".__openapi::<__A0::__A1>(::corten::__openapi_document!({
-                let mut __built = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
-                let __document = &mut __built;
+                let mut __A3 = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
+                let __A4 = &mut __A3;
                 __A2
-                __built
+                __A3
             }))",
             &names,
         ));
@@ -810,8 +818,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         let name = respan(q("__A0::__CortenDocument", &[TokenTree::Ident(module.clone()).into()]), at);
         calls.extend(respan(q(".__more_operations::", &[]), at));
         calls.extend(q(
-            "<__A0>(::corten::__openapi_document!(|__document: &mut ::corten::openapi::Document| { __A1 }))",
-            &[name, operations],
+            "<__A0>(::corten::__openapi_document!(|__A2: &mut ::corten::openapi::Document| { __A1 }))",
+            &[name, operations, bound("document")],
         ));
     } else if in_api && routed.iter().any(|r| !r.handlers.is_empty()) {
         // Only an API with a document says anything of it.
@@ -998,11 +1006,11 @@ fn finish(
         "#[automatically_derived]
         impl __A0::__CortenRouter<__A2> for __A0::__CortenRoutes {
             #[allow(unused_variables)]
-            fn __routes(state: __A2) -> ::corten::Routes {
+            fn __routes(__A3: __A2) -> ::corten::Routes {
                 ::corten::Routes::new() __A1
             }
         }",
-        &[TokenTree::Ident(module.clone()).into(), calls, state],
+        &[TokenTree::Ident(module.clone()).into(), calls, state, bound("state")],
     ));
     out
 }
@@ -1027,7 +1035,8 @@ fn expand_within(
     };
     let container = Ident::new(container, Span::call_site());
     let function = Ident::new(function, Span::call_site());
-    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix];
+    let at = prefix.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
+    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
     let doc = TokenTree::Literal(proc_macro::Literal::string(&format!("The routes of this module {doc}")));
     let mut item = q("#[doc = __A0]", &[doc.into()]);
     item.extend(match &state {
@@ -1040,16 +1049,18 @@ fn expand_within(
         ),
         Some(_) => q(
             "#[allow(dead_code)]
-            pub fn __A1<S>(routes: ::corten::__A0<__A2>, state: S) -> ::corten::__A0<__A2>
+            pub fn __A1<__S>(routes: ::corten::__A0<__A2>, state: __S) -> ::corten::__A0<__A2>
             where
-                __CortenRoutes: __CortenWithin<S, __A2>,
+                __CortenRoutes: __CortenWithin<__S, __A2>,
             {
-                <__CortenRoutes as __CortenWithin<S, __A2>>::__within(routes, state)
+                <__CortenRoutes as __CortenWithin<__S, __A2>>::__within(routes, state)
             }",
             &names,
         ),
     });
     items.extend(item);
+    // Named in the module, so its path is read from there, as the function's is.
+    items.extend(q("#[doc(hidden)] pub type __CortenPrefix = __A0;", &[prefix]));
     items.extend(q(
         "#[doc(hidden)]
         pub struct __CortenRoutes;
@@ -1065,17 +1076,34 @@ fn expand_within(
     *tokens.last_mut().expect("the module body") = TokenTree::Group(module_body);
     let mut out: TokenStream = tokens.into_iter().collect();
     let state = state.unwrap_or_else(|| q("()", &[]));
-    // The prefix is named where the module is declared too, so its type stays generic here; the
-    // container's own check (`Area::route`, `Api::route`) holds each route under its prefix.
+    // The container's own check (`Area::route`, `Api::route`) holds each route under its prefix,
+    // which is the module's `__CortenPrefix` here: a generic parameter has no hygiene, so a handler
+    // or a state could mean it by a type's name. The bound's place is the prefix's as written, so
+    // that is where one that is no route is an error, not at the calls below.
+    let is_prefix = respan(q("__A0::__CortenPrefix: ::corten::Prefix", &[TokenTree::Ident(module.clone()).into()]), at);
     out.extend(q(
         "#[automatically_derived]
-        impl<P: ::corten::Prefix> __A0::__CortenWithin<__A2, P> for __A0::__CortenRoutes {
+        impl __A0::__CortenWithin<__A2, __A0::__CortenPrefix> for __A0::__CortenRoutes
+        where
+            __A6,
+        {
             #[allow(unused_variables)]
-            fn __within(routes: ::corten::__A3<P>, state: __A2) -> ::corten::__A3<P> {
-                routes __A1
+            fn __within(
+                __A4: ::corten::__A3<__A0::__CortenPrefix>,
+                __A5: __A2,
+            ) -> ::corten::__A3<__A0::__CortenPrefix> {
+                __A4 __A1
             }
         }",
-        &[TokenTree::Ident(module.clone()).into(), calls, state, TokenTree::Ident(container).into()],
+        &[
+            TokenTree::Ident(module.clone()).into(),
+            calls,
+            state,
+            TokenTree::Ident(container).into(),
+            bound("routes"),
+            bound("state"),
+            is_prefix,
+        ],
     ));
     out
 }
@@ -1158,6 +1186,13 @@ pub(crate) fn prefetch_call(path: TokenStream) -> TokenStream {
     let mut block = Group::new(Delimiter::Brace, body);
     block.set_span(at);
     TokenTree::Group(block).into()
+}
+
+/// A name the generated code binds where it also writes a path of the app's, a handler's above all.
+/// Hygiene keeps it out of that path's reach: a handler called `state` is the app's function in the
+/// registration, as it is in the `const` that checked it, and not the state beside it.
+fn bound(name: &str) -> TokenStream {
+    TokenTree::Ident(Ident::new(&format!("__corten_{name}"), Span::mixed_site())).into()
 }
 
 /// The tokens with every span set to `span`, so an error in them points there.
@@ -1349,14 +1384,6 @@ fn scan(
                         }
                         if serves.handlers.is_empty() {
                             return err(without.at, format!("without(..) says which stages {name}'s handlers go without, and it has none: #[route(\"{path}\", get = .., without(compression))]"));
-                        }
-                        // Until a body has its own rules on such a route, it answers reads only
-                        // (`get`, which `HEAD` takes too), as an unstaged route does.
-                        if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "get") {
-                            return err(method.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: give it get = .. alone, and serve {method} on a route that keeps them"));
-                        }
-                        if let Some((action, _)) = serves.actions.first() {
-                            return err(action.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: serve post({action}) on a route that keeps them"));
                         }
                     }
                     if serves.handlers.is_empty()
