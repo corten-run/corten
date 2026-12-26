@@ -104,9 +104,9 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A started live feed subscription, or a body the app marked
-//! with [`Body::ends_with_client`], is cut on EOF when its producer waits and its output has
-//! flushed. A client that closed the whole connection sends
+//! an answer already begun is cut. A started live feed subscription, a [`crate::live_watch`]
+//! stream, or a body the app marked with [`Body::ends_with_client`], is cut on EOF when its
+//! producer waits and its output has flushed. A client that closed the whole connection sends
 //! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
 //! request, before any of its answer is written, has a `100 Continue` written ahead of it
 //! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
