@@ -1744,6 +1744,127 @@ fn a_prefixed_entry_the_app_no_longer_has_is_left_out() {
     assert!(err.to_string().contains("n.due: "), "the error names the parameter: {err}");
 }
 
+/// A list of itself, as a route's parameter.
+#[derive(Debug, serde::Deserialize)]
+pub struct SelfList(#[allow(dead_code)] Vec<SelfList>);
+
+/// An `Option` of itself, as a route's parameter.
+#[derive(Debug, serde::Deserialize)]
+pub struct SelfLink(#[allow(dead_code)] Option<Box<SelfLink>>);
+
+impl std::fmt::Display for SelfList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("x")
+    }
+}
+
+impl std::fmt::Display for SelfLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("x")
+    }
+}
+
+#[derive(crate::Route)]
+#[route("/self-query")]
+pub struct SelfQuery {
+    pub list: Option<SelfList>,
+    pub link: Option<SelfLink>,
+    #[route(prefix = "o.")]
+    pub links: std::collections::BTreeMap<String, SelfLink>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub max: Option<u32>,
+    pub at: Option<In31<u32>>,
+    pub past: Option<In32<u32>>,
+    #[route(prefix = "in.")]
+    pub inside: std::collections::BTreeMap<String, In<In32<u32>>>,
+}
+
+#[crate::routes]
+mod self_url {
+    #[route("/self-list/{value}", get = self_list)]
+    pub struct List {
+        pub value: super::SelfList,
+    }
+
+    #[route("/self-link/{value}", get = self_link)]
+    pub struct Link {
+        pub value: super::SelfLink,
+    }
+
+    #[route("/in-32/{value}/{named}.txt", get = inside_32)]
+    pub struct Inside32 {
+        pub value: super::In32<u32>,
+        pub named: super::In32<u32>,
+    }
+
+    #[route("/in-33/{value}", get = inside_33)]
+    pub struct Inside33 {
+        pub value: super::In<super::In32<u32>>,
+    }
+
+    #[route("/in-33-named/{named}.txt", get = named_33)]
+    pub struct Named33 {
+        pub named: super::In<super::In32<u32>>,
+    }
+}
+
+async fn self_list(_: crate::Params<self_url::List>) -> &'static str {
+    "read"
+}
+
+async fn self_link(_: crate::Params<self_url::Link>) -> &'static str {
+    "read"
+}
+
+async fn inside_32(at: crate::Params<self_url::Inside32>) -> String {
+    format!("{} {}", at.value, at.named)
+}
+
+async fn inside_33(_: crate::Params<self_url::Inside33>) -> &'static str {
+    "read"
+}
+
+async fn named_33(_: crate::Params<self_url::Named33>) -> &'static str {
+    "read"
+}
+
+/// A route's parameter read through too many types inside one another (a list or an `Option` of
+/// itself) is refused as a value that is not its type is, however short: a query parameter, a
+/// prefixed entry and a path parameter alike. Ordinary lists and `Option`s still read.
+#[tokio::test]
+async fn a_parameter_inside_too_many_types_is_refused() {
+    use crate::route::FromUrl;
+    // The types that end first: without the bound these read, and the test fails there.
+    for (query, key) in [
+        ("past=1", "past: "),
+        ("in.a=1", "in.a: "),
+        ("list=1", "list: "),
+        ("list=1&list=2", "list: "),
+        ("link=1", "link: "),
+        ("o.a=1", "o.a: "),
+    ] {
+        let err = <SelfQuery as FromUrl>::__read((), query).err().expect("refused");
+        let text = err.to_string();
+        assert!(text.contains("a value nests at most 32 types deep") && text.contains(key), "{query}: {text}");
+    }
+    let read = <SelfQuery as FromUrl>::__read((), "tags=a&tags=b&max=3&link=&at=4").unwrap();
+    assert_eq!(
+        (read.tags, read.max, read.link.is_none(), read.links.len()),
+        (vec!["a".to_string(), "b".to_string()], Some(3), true, 0)
+    );
+    assert_eq!(read.at.expect("an `Option` and 31 newtypes read").to_string(), "4");
+
+    let router = App::new(self_url::router()).router();
+    let (status, _, body) = call_with(router.clone(), "GET", "/in-32/5/6.txt", None, Some("text/plain")).await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, "5 6"));
+    for path in ["/in-33/1", "/in-33-named/1.txt", "/self-list/1", "/self-link/1"] {
+        let (status, _, body) = call_with(router.clone(), "GET", path, None, Some("text/plain")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert!(body.starts_with("Invalid URL: a value nests at most 32 types deep"), "{path}: {body}");
+    }
+}
+
 /// Every kind of parameter a route has, which its handler reads back as the link wrote it.
 #[crate::routes]
 mod params_url {

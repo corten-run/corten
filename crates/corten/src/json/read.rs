@@ -2,9 +2,10 @@
 //!
 //! The reader takes keys without escapes, the fields a type declares, and skips the others; on
 //! anything else (an escaped key, a duplicate or missing field, a struct sent as an array, nesting
-//! deeper than 100, a number it does not parse itself) it gives up, and [`from_str`] runs serde_json
-//! on the same text. So the value, and every error, is serde_json's. A value it skips is
-//! validated as serde_json validates one, so it never accepts text serde_json rejects. A whole
+//! deeper than 100, a value read through more than [`MAX_TYPES`] types, a number it does not parse
+//! itself) it gives up, and [`from_str`] runs serde_json on the same text. So the value, and every
+//! error, is serde_json's, read through the same bound on types ([`super::nest`]). A value it skips
+//! is validated as serde_json validates one, so it never accepts text serde_json rejects. A whole
 //! `serde_json::Value` (alone, or in an `Option` or `Box`) is not walked: serde_json reads the
 //! rest of the text at once, to its own recursion limit, so one 101 to 127 levels deep is taken
 //! there and not given up on.
@@ -20,6 +21,8 @@ use std::{
 
 use serde::de::DeserializeOwned;
 use serde_json::{Number, Value};
+
+use super::nest::{self, Count, MAX_TYPES};
 
 /// A type read from JSON by the reader, with serde_json as the fallback: what
 /// `#[derive(FromJson)]` implements, with the type's serde `Deserialize`. Read one with
@@ -55,23 +58,26 @@ pub trait FromJson: DeserializeOwned {
         if r.depth == 0 {
             return Err(Fallback);
         }
-        serde_json::from_str(r.span()?).map_err(|_| Fallback)
+        nest::from_str(r.span()?, &Count::new(r.types)).map_err(|_| Fallback)
     }
 }
 
-/// `s` as a `T`: the same value, or the same error, as `serde_json::from_str`.
+/// `s` as a `T`: the same value, or the same error, as `serde_json::from_str`, except that a value
+/// read through more than 128 types inside one another (an `Option` holding a value, a newtype)
+/// is refused.
 pub fn from_str<T: FromJson>(s: &str) -> serde_json::Result<T> {
     match fast(s) {
         Some(value) => Ok(value),
-        None => serde_json::from_str(s),
+        None => nest::from_str(s, &Count::new(0)),
     }
 }
 
-/// `bytes` as a `T`: the same value, or the same error, as `serde_json::from_slice`.
+/// `bytes` as a `T`: the same value, or the same error, as `serde_json::from_slice`, with
+/// [`from_str`]'s bound on types.
 pub fn from_slice<T: FromJson>(bytes: &[u8]) -> serde_json::Result<T> {
     match std::str::from_utf8(bytes) {
         Ok(s) => from_str(s),
-        Err(_) => serde_json::from_slice(bytes),
+        Err(_) => nest::from_slice(bytes),
     }
 }
 
@@ -231,11 +237,13 @@ pub struct Reader<'a> {
     b: &'a [u8],
     i: usize,
     depth: u32,
+    /// The types the value at `i` is read inside ([`MAX_TYPES`]).
+    types: u8,
 }
 
 impl<'a> Reader<'a> {
     fn new(s: &'a str) -> Self {
-        Reader { s, b: s.as_bytes(), i: 0, depth: 0 }
+        Reader { s, b: s.as_bytes(), i: 0, depth: 0, types: 0 }
     }
 
     #[inline(always)]
@@ -318,6 +326,23 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn more_items(&mut self) -> R<bool> {
         self.next(b']')
+    }
+
+    /// One type further in (an `Option` holding a value, a newtype), giving up past
+    /// [`MAX_TYPES`]; [`Reader::leave`] after the value. serde_json counts the same ones.
+    #[inline(always)]
+    pub fn enter(&mut self) -> R<()> {
+        if self.types >= MAX_TYPES {
+            return Err(Fallback);
+        }
+        self.types += 1;
+        Ok(())
+    }
+
+    /// Out of the type [`Reader::enter`] went into.
+    #[inline(always)]
+    pub fn leave(&mut self) {
+        self.types -= 1;
     }
 
     /// A key and its colon, as written. An escaped key gives up (serde_json decodes it first).
@@ -673,7 +698,10 @@ impl<T: FromJson> FromJson for Option<T> {
         if r.null() {
             Ok(None)
         } else {
-            T::__read(r).map(Some)
+            r.enter()?;
+            let value = T::__read(r)?;
+            r.leave();
+            Ok(Some(value))
         }
     }
 }
@@ -1054,12 +1082,13 @@ pub mod __private {
         fn __read(&self, r: &mut Reader<'_>) -> R<Self::Out>;
     }
 
-    /// The field's text, validated and at most 100 deep, read alone by serde_json: what serde_json
-    /// makes of it inside the whole text (a raw value is the same slice).
+    /// The field's text, validated and at most 100 deep, read alone by serde_json inside the types
+    /// the reader is in: what serde_json makes of it inside the whole text (a raw value is the
+    /// same slice).
     impl<T: DeserializeOwned> ViaDeserialize for &Read<T> {
         type Out = T;
         fn __read(&self, r: &mut Reader<'_>) -> R<T> {
-            serde_json::from_str(r.span()?).map_err(|_| Fallback)
+            super::nest::from_str(r.span()?, &super::Count::new(r.types)).map_err(|_| Fallback)
         }
     }
 }
@@ -1467,5 +1496,203 @@ mod tests {
             }
         }
         assert!(cases > 1000 && taken > 0, "{cases} cases, {taken} read by the reader");
+    }
+
+    /// Whether `result` is the refusal of a value read through more than [`MAX_TYPES`] types.
+    fn refused<T: std::fmt::Debug>(result: serde_json::Result<T>) -> bool {
+        let error = result.expect_err("refused").to_string();
+        assert!(error.contains(&format!("a value nests at most {} types deep", super::MAX_TYPES)), "{error}");
+        true
+    }
+
+    /// A value is read through at most [`MAX_TYPES`](super::MAX_TYPES) types inside one another
+    /// (an `Option` holding a value, a newtype), by the reader and by serde_json alike, so a
+    /// body's cost and depth stay proportional to its length: a type that reads a value
+    /// through itself is refused, alone, in a field and in a list.
+    #[test]
+    fn a_value_is_read_through_at_most_max_types() {
+        #[derive(Deserialize, Debug)]
+        struct L(#[allow(dead_code)] Option<Box<L>>);
+        impl FromJson for L {}
+        #[derive(Deserialize, Debug)]
+        struct W(#[allow(dead_code)] Box<W>);
+        impl FromJson for W {}
+        #[derive(Debug, FromJson)]
+        struct D(Option<Box<D>>);
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Holds {
+            l: Option<L>,
+            d: Vec<D>,
+        }
+        #[derive(Debug, FromJson)]
+        struct Tree(#[allow(dead_code)] Option<Vec<Tree>>);
+        // The type that ends first: without the bound it reads, and the test fails there.
+        let past = "[".repeat(65) + &"]".repeat(65);
+        assert!(refused(from_str::<Tree>(&past)));
+        assert!(refused(from_slice::<Tree>(past.as_bytes())));
+        let not_utf8 = [past.as_bytes(), b"\xff"].concat();
+        assert!(refused(from_slice::<Tree>(&not_utf8)), "text that is not UTF-8, read by serde_json alone");
+        for text in ["1", " 1 ", "true", "\"x\"", "[1]", "{\"a\":1}"] {
+            assert!(refused(from_str::<L>(text)), "{text}");
+            assert!(refused(from_str::<W>(text)), "{text}");
+            assert!(refused(from_str::<D>(text)), "{text}");
+            assert!(refused(from_slice::<D>(text.as_bytes())), "{text}");
+            assert!(fast::<D>(text).is_none(), "{text}");
+            assert!(refused(from_str::<Holds>(&format!(r#"{{"l":{text},"d":[]}}"#))), "{text}");
+            assert!(refused(from_str::<Holds>(&format!(r#"{{"l":null,"d":[null,{text}]}}"#))), "{text}");
+        }
+        assert!(refused(from_str::<W>("null")));
+        assert!(refused(from_slice::<L>(b"\"\xff\"")));
+        assert!(from_str::<L>("null").expect("reads").0.is_none());
+        assert!(fast::<D>("null").expect("the reader reads it").0.is_none());
+        let read: Holds = from_str(r#"{"l":null,"d":[null,null]}"#).expect("reads");
+        assert_eq!(read.d.len(), 2);
+    }
+
+    /// The types a value is inside are counted across the readers: a field serde_json reads alone,
+    /// by an empty `FromJson` or by `Deserialize` only, starts from the types Corten's reader is in.
+    #[test]
+    fn types_are_counted_from_corten_s_reader_into_serde_json_s() {
+        #[derive(Debug, Deserialize)]
+        struct Empty(#[allow(dead_code)] Option<Vec<Empty>>);
+        impl FromJson for Empty {}
+        #[derive(Debug, Deserialize)]
+        struct Only(#[allow(dead_code)] Option<Vec<Only>>);
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Outer {
+            empty: Option<Empty>,
+            only: Option<Only>,
+            next: Option<Vec<Outer>>,
+        }
+        // Ten `next`s and the field's own `Option` are 11 types, and each array is two more.
+        let at = |field: &str, arrays: usize| {
+            let inner = format!(r#"{{"{field}":{}{}}}"#, "[".repeat(arrays), "]".repeat(arrays));
+            r#"{"next":["#.repeat(10) + &inner + &"]}".repeat(10)
+        };
+        for field in ["empty", "only"] {
+            assert!(fast::<Outer>(&at(field, 58)).is_some(), "{field}: 127 types read by the reader");
+            assert!(fast::<Outer>(&at(field, 59)).is_none(), "{field}: 129 types");
+            assert!(refused(from_str::<Outer>(&at(field, 59))), "{field}");
+        }
+    }
+
+    /// Up to the bound a value reads as serde_json reads it, by the reader where it can: two
+    /// types a level (a newtype and its `Option`) read 64 levels, and a tree of optional fields
+    /// one a level reads as deep as serde_json's own limit on objects.
+    #[test]
+    fn values_inside_types_up_to_the_bound_read_as_serde_json_reads_them() {
+        #[derive(Debug, PartialEq, FromJson)]
+        struct Tree(Option<Vec<Tree>>);
+        #[derive(Debug, PartialEq, FromJson)]
+        #[serde(transparent)]
+        struct Clear(Option<Vec<Clear>>);
+        #[derive(Debug, PartialEq, FromJson)]
+        struct Chain {
+            next: Option<Box<Chain>>,
+        }
+        #[derive(Debug, PartialEq, FromJson)]
+        struct Id(u32);
+        #[derive(Debug, PartialEq, FromJson)]
+        struct Plain {
+            a: Option<u32>,
+            b: Box<u32>,
+            c: Id,
+            d: Option<Option<Box<Id>>>,
+            e: Vec<Option<Id>>,
+        }
+        let nested = |n: usize| "[".repeat(n) + &"]".repeat(n);
+        assert!(same::<Tree>(&nested(64)), "the reader reads it itself");
+        assert!(refused(from_str::<Tree>(&nested(65))));
+        assert!(refused(from_slice::<Tree>(nested(65).as_bytes())));
+        // serde_json reads a transparent type through nothing of its own; the reader counts it,
+        // and past its count serde_json reads the value as before.
+        assert!(same::<Clear>(&nested(64)));
+        assert!(!same::<Clear>(&nested(65)), "serde_json reads it");
+        let chain = |n: usize| "{\"next\":".repeat(n) + "null" + &"}".repeat(n);
+        same::<Chain>(&chain(127));
+        assert!(from_str::<Chain>(&chain(127)).is_ok());
+        assert!(from_str::<Chain>(&chain(128)).unwrap_err().to_string().contains("recursion limit"));
+        same::<Chain>(&chain(128));
+        for text in
+            [r#"{"a":1,"b":2,"c":3,"d":4,"e":[5,null]}"#, r#"{"a":null,"b":2,"c":3,"d":null,"e":[]}"#, r#"{"b":2,"c":3,"e":[]}"#]
+        {
+            assert!(same::<Plain>(text), "{text}");
+        }
+    }
+
+    /// What reading JSON costs, for callgrind: `JSON_READS` (200) reads of a listing with an
+    /// `Option`, a newtype, a nested struct and a list of rows, by Corten's reader, or with
+    /// `READ_WITH=serde` by serde_json (the same fields, read through an empty impl). Counted at
+    /// two numbers of reads, the difference over 1,000 is the cost of 1,000.
+    #[test]
+    #[ignore]
+    fn what_reading_json_costs() {
+        mod listing {
+            #[derive(Debug, serde::Deserialize)]
+            #[allow(dead_code)]
+            pub struct Sku(pub u64);
+            #[derive(Debug, serde::Deserialize)]
+            #[allow(dead_code)]
+            pub struct Seller {
+                pub id: u32,
+                pub name: Option<String>,
+            }
+            #[derive(Debug, serde::Deserialize)]
+            #[allow(dead_code)]
+            pub struct Row {
+                pub qty: u32,
+                pub gift: Option<bool>,
+            }
+            #[derive(Debug, serde::Deserialize)]
+            #[allow(dead_code)]
+            #[serde(rename_all = "camelCase")]
+            pub struct Listing {
+                pub listing_id: String,
+                pub sku: Sku,
+                pub price: f64,
+                pub note: Option<String>,
+                pub seller: Seller,
+                pub rows: Vec<Row>,
+            }
+            impl crate::json::FromJson for Listing {}
+        }
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Sku(u64);
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Seller {
+            id: u32,
+            name: Option<String>,
+        }
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Row {
+            qty: u32,
+            gift: Option<bool>,
+        }
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        #[serde(rename_all = "camelCase")]
+        struct Listing {
+            listing_id: String,
+            sku: Sku,
+            price: f64,
+            note: Option<String>,
+            seller: Seller,
+            rows: Vec<Row>,
+        }
+        let reads: usize = std::env::var("JSON_READS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+        let serde = std::env::var("READ_WITH").is_ok_and(|with| with == "serde");
+        let text = r#"{"listingId":"l1","sku":4021,"price":2.5,"note":"near mint","seller":{"id":7,"name":"Ada"},"rows":[{"qty":2,"gift":true},{"qty":1,"gift":null},{"qty":5}]}"#;
+        for _ in 0..reads {
+            if serde {
+                std::hint::black_box(from_str::<listing::Listing>(std::hint::black_box(text)).unwrap());
+            } else {
+                std::hint::black_box(from_str::<Listing>(std::hint::black_box(text)).unwrap());
+            }
+        }
     }
 }

@@ -159,6 +159,12 @@ fn read(field: &Field) -> TokenStream {
     q("(&::corten::json::__read::Read::<__A0>::new()).__read(__r)?", &[ty(field)])
 }
 
+/// Reads the field's value one type further in: a newtype's or a transparent struct's, which
+/// takes no byte of its own, so the reader bounds how many it reads a value through.
+fn read_inside(field: &Field) -> TokenStream {
+    q("{ __r.enter()?; let __v = __A0; __r.leave(); __v }", &[read(field)])
+}
+
 /// What a field the object leaves out (or a skipped one) is: its own default, the container's,
 /// or (not skipped) what serde makes of a missing field.
 fn fallback_value(container: &Container, field: &Field) -> TokenStream {
@@ -326,7 +332,7 @@ fn tuple(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
     }
     let mut build = TokenStream::new();
     if let [field] = fields {
-        build.extend(q("0: __A0,", &[read(field)]));
+        build.extend(q("0: __A0,", &[read_inside(field)]));
         return Ok(q("::core::result::Result::Ok(Self { __A0 })", &[build]));
     }
     let mut steps = TokenStream::new();
@@ -355,7 +361,7 @@ fn transparent(fields: &[Field], one: &Field) -> TokenStream {
     let mut build = TokenStream::new();
     for field in fields {
         let value = if std::ptr::eq(field, one) {
-            read(field)
+            read_inside(field)
         } else {
             match &field.default {
                 Some(DefaultValue::Path(path)) => q("__A0()", std::slice::from_ref(path)),

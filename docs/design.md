@@ -2638,7 +2638,8 @@ rules something out.
     common enough that their serde_json read shows in a measured page or API, which would ask for a
     reader that repeats serde's inferred bounds or reads past a word it does not know; or rustc stops
     reporting that `SHAPE` cycle, or those doctests stop failing on a new toolchain, which would ask
-    for another refusal of rows that reach their own type, or a depth the reader keeps to.
+    for another refusal of rows that reach their own type (the reader's depth is bounded either
+    way, [Limit 35](#limit-form-nesting)).
 
     Last checked: 2026-11-06, the form read at `8cd5934e`; 2026-11-08, the JSON read for `FromJson`
     at `a791d9ba` and `58b8c2f8`; 2026-11-09, serde_derive 1.0.229 at `b44bd54b` (the twin tests, on
@@ -18031,3 +18032,35 @@ by design; where it is known, a limit says what would lift it or why it is so.
     sequence. Revisit when deployments need raw stream ordering
     ([#1657 Measure JetStream atomic batch publish for the cluster relay, so a disconnect cannot store a feed's later patches without the earlier ones](https://github.com/corten-run/corten/issues/1657));
     see [Choice 63](#choice-cluster-feed-subjects) for other criteria.
+
+35. <a id="limit-form-nesting"></a>A form's or query string's names nest at most 32 deep: each `.`
+    or `[` a name is read through is one level (`domains[seller-portal].contact.zip` is three),
+    in a urlencoded body, a `GET`'s query string read by `Form` and an `Upload`'s text fields
+    alike; a level is counted where the type reads a group or rows, so a key under a field that
+    is neither (an `Option`'s `x.y`) is not one. One value is likewise read through at most 32
+    types inside one another (an `Option`, a newtype, a list's element) at each level of its
+    name, the count starting again at a group or a row, in a form and in a
+    route's own parameters (`Params`: its query parameters, prefixed entries and path
+    parameters), whose names do not nest. A deeper name or value refuses the request as a value
+    that does not fit its type does (a 422 for a body, a 400 for a query string or a path),
+    naming the key. A type that holds itself (rows, a `Box`, a list or an `Option` of itself) is
+    read a level at a time, so the bound keeps a request's cost and depth proportional to its
+    length. A derived form nests at most a handful of levels; 32 leaves room for more. A JSON
+    value is likewise read through at most 128 types inside one another (an `Option` holding a
+    value, a newtype), as Corten's reader and serde_json hand it to a type, in a `Json` body,
+    `corten::json::from_str` and `from_slice`, and an agent tool's input; a deeper one is
+    refused as JSON nested too deep is (a 400 for a body). The bounds count what the readers
+    hand to a type. A `Deserialize` that reads through a deserializer it makes itself is outside
+    the readers and the bounds: serde's derive for an `untagged`, internally tagged (`tag`) or
+    adjacently tagged enum, or for a struct with a `flatten` field, which keeps a copy of the
+    value and reads it again (an adjacently tagged one when its content comes before its tag),
+    and one that reads a `Value` and then `serde_json::from_value`, a string and then
+    `serde_json::from_str`, or through `IntoDeserializer`. `#[derive(FromJson)]` refuses `tag`
+    and `flatten`, so a type that uses them is read by serde, with `impl FromJson for T {}`; an
+    app that uses any of these on a type it reads from a request bounds that type's depth
+    itself. A JSON value's arrays and objects nest at most 100 levels in Corten's reader and 127
+    in serde_json, so the types bound is serde_json's own: a tree that reads one type per array
+    or object (an optional field of its own type) reads as deep as serde_json reads it, and one
+    that reads two a level (a newtype of an `Option`) half as deep. The bounds are constants
+    (`MAX_NESTING`, `form/de.rs`; `MAX_TYPES`, `json/nest.rs`), not settings: an app whose forms
+    or JSON nest deeper is one that would raise them.

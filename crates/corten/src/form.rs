@@ -3051,6 +3051,103 @@ mod tests {
         assert_eq!(picks.page, Some(4));
     }
 
+    /// A name nested past the limit is refused as fields that do not fit are: a body's a 422, a
+    /// query string's a 400, however long the name.
+    #[tokio::test]
+    async fn form_refuses_names_nested_past_the_limit_in_a_body_or_a_query() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Tree {
+            #[serde(default)]
+            a: std::collections::BTreeMap<u32, Tree>,
+            b: Option<u32>,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Chain {
+            a: Box<Chain>,
+        }
+        fn sent(method: &str, uri: &str, body: String) -> Request {
+            let limit = crate::Signal::with_body_limit(crate::extract::BODY_LIMIT);
+            let req = http::Request::builder().method(method).uri(uri).extension(limit);
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded") } else { req };
+            req.body(crate::body::Body::from(body)).unwrap()
+        }
+        async fn refused<T: DeserializeOwned + fmt::Debug>(method: &str, name: String, status: StatusCode) {
+            let req = match method {
+                "GET" => sent("GET", &format!("/?{name}"), String::new()),
+                _ => sent("POST", "/", name),
+            };
+            let error = Form::<T>::from_request(req, &()).await.unwrap_err();
+            let text = error.to_string();
+            assert!(text.contains("names nest at most 32 deep"), "{}", &text[..text.len().min(200)]);
+            assert_eq!(error.into_response().status(), status);
+        }
+        // A body as long as the default limit takes; a query string as long as a URI can be
+        // (`http` takes 64 KiB).
+        let most = crate::extract::BODY_LIMIT - 3;
+        for times in [17, 5_000, most / 5] {
+            refused::<Tree>("POST", format!("{}b=1", "a[0].".repeat(times)), StatusCode::UNPROCESSABLE_ENTITY).await;
+        }
+        for times in [33, 5_000, most / 2] {
+            refused::<Chain>("POST", format!("{}a=1", "a.".repeat(times)), StatusCode::UNPROCESSABLE_ENTITY).await;
+        }
+        for times in [17, 5_000, 7_000] {
+            refused::<Tree>("GET", format!("{}b=1", "a%5B0%5D.".repeat(times)), StatusCode::BAD_REQUEST).await;
+        }
+        for times in [33, 5_000, 32_000] {
+            refused::<Chain>("GET", format!("{}a=1", "a.".repeat(times)), StatusCode::BAD_REQUEST).await;
+        }
+        let query = format!("/?{}b=1", "a%5B0%5D.".repeat(16));
+        assert!(Form::<Tree>::from_request(sent("GET", &query, String::new()), &()).await.is_ok());
+        let at = format!("{}b=1", "a[0].".repeat(16));
+        assert!(Form::<Tree>::from_request(sent("POST", "/", at), &()).await.is_ok());
+    }
+
+    /// A value read through too many types inside one another (a list or an `Option` of itself)
+    /// is refused as fields that do not fit are, however short the request; a list and an
+    /// `Option` of ordinary values still read.
+    #[tokio::test]
+    async fn form_refuses_a_value_inside_too_many_types() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Listed(Vec<Listed>);
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Linked(Option<Box<Linked>>);
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Holds {
+            #[serde(default)]
+            r: Option<Listed>,
+            #[serde(default)]
+            o: Option<Linked>,
+            #[serde(default)]
+            tags: Vec<String>,
+            max: Option<u32>,
+            past: Option<crate::tests::In32<u32>>,
+        }
+        fn sent(method: &str, uri: &str, body: &str) -> Request {
+            let limit = crate::Signal::with_body_limit(crate::extract::BODY_LIMIT);
+            let req = http::Request::builder().method(method).uri(uri).extension(limit);
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded") } else { req };
+            req.body(crate::body::Body::from(body.to_string())).unwrap()
+        }
+        for (method, status) in [("POST", StatusCode::UNPROCESSABLE_ENTITY), ("GET", StatusCode::BAD_REQUEST)] {
+            // The type that ends first: without the bound it reads, and the test fails there.
+            for fields in ["past=1", "r=1", "r=1&r=2", "o=1"] {
+                let req = if method == "GET" { sent(method, &format!("/?{fields}"), "") } else { sent(method, "/", fields) };
+                let error = Form::<Holds>::from_request(req, &()).await.unwrap_err();
+                assert!(error.to_string().contains("a value nests at most 32 types deep"), "{method} {fields}: {error}");
+                assert_eq!(error.into_response().status(), status, "{method} {fields}");
+            }
+            let fields = "tags=a&tags=b&max=3&o=";
+            let req = if method == "GET" { sent(method, &format!("/?{fields}"), "") } else { sent(method, "/", fields) };
+            let Form(read) = Form::<Holds>::from_request(req, &()).await.unwrap();
+            assert_eq!((read.tags, read.max, read.o.is_none()), (vec!["a".to_string(), "b".to_string()], Some(3), true));
+        }
+    }
+
     #[cfg(feature = "json")]
     #[test]
     fn serializes_as_an_object() {

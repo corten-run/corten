@@ -591,6 +591,80 @@ async fn fields_that_do_not_fit_are_a_422() {
     assert_eq!(status(read(request(&bytes, 64), None).await.unwrap_err()), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+/// A text field's name nested past the limit is a 422 like any field that does not fit, up to as
+/// long a name as a part's head holds.
+#[tokio::test]
+async fn a_field_name_nested_past_the_limit_is_a_422() {
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Tree {
+        #[serde(default)]
+        a: std::collections::BTreeMap<u32, Tree>,
+        b: Option<u32>,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Chain {
+        a: Box<Chain>,
+    }
+    async fn refused<T: serde::de::DeserializeOwned + std::fmt::Debug>(name: &str) {
+        let bytes = body(&[(name, None, None, b"1")]);
+        let upload = Upload::<T>::from_request(request(&bytes, 1024), &()).await.unwrap();
+        let error = upload.fields().await.unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("names nest at most 32 deep"), "{}", &text[..text.len().min(200)]);
+        assert_eq!(status(error.into()), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for times in [17, 500, 1560] {
+        refused::<Tree>(&format!("{}b", "a[0].".repeat(times))).await;
+    }
+    for times in [33, 1_000, 3900] {
+        refused::<Chain>(&format!("{}a", "a.".repeat(times))).await;
+    }
+    let bytes = body(&[(&format!("{}b", "a[0].".repeat(16)), None, None, b"1")]);
+    let upload = Upload::<Tree>::from_request(request(&bytes, 1024), &()).await.unwrap();
+    assert!(upload.fields().await.is_ok(), "32 levels read");
+}
+
+/// A text field read through too many types inside one another (a list or an `Option` of itself)
+/// is a 422 however short it is; ordinary lists and `Option`s still read.
+#[tokio::test]
+async fn a_field_inside_too_many_types_is_a_422() {
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Listed(Vec<Listed>);
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Linked(Option<Box<Linked>>);
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Holds {
+        #[serde(default)]
+        r: Option<Listed>,
+        #[serde(default)]
+        o: Option<Linked>,
+        #[serde(default)]
+        tags: Vec<String>,
+        max: Option<u32>,
+        past: Option<crate::tests::In32<u32>>,
+    }
+    // The type that ends first: without the bound it reads, and the test fails there.
+    let cases: [&[(&str, &str)]; 4] = [&[("past", "1")], &[("r", "1")], &[("r", "1"), ("r", "2")], &[("o", "1")]];
+    for fields in cases {
+        let parts: Vec<Part<'_>> = fields.iter().map(|&(name, value)| (name, None, None, value.as_bytes())).collect();
+        let bytes = body(&parts);
+        let upload = Upload::<Holds>::from_request(request(&bytes, 1024), &()).await.unwrap();
+        let error = upload.fields().await.unwrap_err();
+        assert!(error.to_string().contains("a value nests at most 32 types deep"), "{error}");
+        assert_eq!(status(error.into()), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let bytes =
+        body(&[("tags", None, None, b"a"), ("tags", None, None, b"b"), ("max", None, None, b"3"), ("o", None, None, b"")]);
+    let upload = Upload::<Holds>::from_request(request(&bytes, 1024), &()).await.unwrap();
+    let read = upload.fields().await.unwrap();
+    assert_eq!((read.tags, read.max, read.o.is_none()), (vec!["a".to_string(), "b".to_string()], Some(3), true));
+}
+
 #[tokio::test]
 async fn a_body_that_is_not_multipart_is_a_415_and_a_broken_one_a_400() {
     let req = Request::builder()
