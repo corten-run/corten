@@ -1371,7 +1371,7 @@ nests at most 32 levels deep, each `.` or `[` it is read through one level
 (`domains[seller-portal].contact.zip` is three), in a body, a `GET`'s query string and an upload's
 fields alike, and at each level one value is read through at most 32 types inside one another (an
 `Option`, a newtype, a list's element), there and in a route's `Params`. A deeper name or value
-refuses the request as a field that does not fit does, naming the key
+refuses the request as a value that does not fit does, naming the key unless it is a path parameter
 ([design Limit 35](../design.md#limit-form-nesting)).
 
 A refusal no single field explains (a rule across fields, or a service the handler wrote to

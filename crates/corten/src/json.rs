@@ -86,8 +86,8 @@
 //! instead, through that `Deserialize`, so the value, and every error, is
 //! `serde_json::from_slice`'s, but for a value read through more than 128 types inside one another
 //! (an `Option` holding a value, a newtype), which both refuse. The benchmark's 500 responses cost
-//! about three fifths of serde_json's instructions with that bound on types (measured in
-//! `docs/design.md#choice-derived-deserialize`).
+//! about three fifths of serde_json's instructions (measured before that bound on types, in
+//! `docs/design.md#choice-derived-deserialize`, which also says what the bound costs a read).
 //!
 //! ```
 //! use corten::FromJson;
