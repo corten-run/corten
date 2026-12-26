@@ -26,3 +26,8 @@ test("a dependency resolves to the nearest copy, and a shared one to the top", (
   assert.deepEqual(dependencies.map(({ path, version }) => `${path} ${version}`), ["node_modules/@s/top 1.0.0",
     "node_modules/esbuild 1.0.0", "node_modules/esbuild/node_modules/near 2.0.0", "node_modules/near 1.0.0"]);
 });
+
+test("a package linked from a folder is refused", () => {
+  assert.throws(() => lockClosure("corten", manifest(), lock({ dependencies: { near: "1" } },
+    { "node_modules/near": { resolved: "../near", link: true } })), /not-a-published-package:node_modules\/near/);
+});

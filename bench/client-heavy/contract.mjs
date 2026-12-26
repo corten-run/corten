@@ -39,6 +39,7 @@ export function lockClosure(app, manifest, lock) {
     const path = pending.pop();
     if (closure.has(path)) continue;
     const pkg = lock.packages[path];
+    if (!pkg.version || pkg.link) throw new Error(`not-a-published-package:${path}`);
     closure.set(path, { path, package: path.slice(path.lastIndexOf("node_modules/") + 13), version: pkg.version });
     for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) {
       // Node takes the nearest node_modules on the way up.
