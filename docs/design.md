@@ -13919,6 +13919,26 @@ rules something out.
     removal ([#2846 Decide whether to remove hyper as a runtime dependency now that Corten's own connection is the default](https://github.com/corten-run/corten/issues/2846)).
     These waivers do not change later request-path measurement rules.
 
+    `Conn::poll_head` and `Conn::poll_body` are `#[inline(always)]`. A connection loop is compiled
+    for each service type on each kind of stream. With one service in the binary each of the two
+    has one caller and the compiler inlines it; with a second service on `Server` it kept one
+    shared copy of each and called it, on `App`'s path too. On `main` at `b955dc5a11`, Request
+    Cost's probe with a tower service and a bare router on `Server` beside its `App` counted
+    `get` at 11,998 instructions a request against 11,919 without them, `pipeline` at 8,573
+    against 8,494 and `post` at 9,962 against 9,918. With both attributes the same probe counts
+    11,922, 8,496 and 9,917, and of the kit's 133 cases none is more than 0.08% above the probe
+    without the two services (`close`), with the allocations of every case equal
+    and the idle readings' live bytes equal over 5,000 connections. The connection's future is
+    632 bytes and a `Server` connection's task 1,272 with them, as the crate's tests print in a
+    debug build; the two functions are not `async`, so a future's layout does not depend on them.
+    At `d639d3f344` the attribute on `poll_head` alone left 29 of the 79 and on `poll_body`
+    alone 55, and `#[inline]` on both left all of them. The attributes add 7,968 bytes to the
+    probe's 8.8 million for its two further loops, so about 4 KB for each further service an app
+    serves on one stream type.
+    The kit's `server-tower-get` and `server-router-get` keep a second service in the probe, so
+    the figures of its other plain TCP cases show a call that comes back. The budget of 0.5% alone
+    does not always: by the counts above, losing `poll_body`'s attribute adds 27 instructions,
+    0.23% of `get` and 0.32% of `pipeline`, and losing `poll_head`'s adds 53, 0.62% of `pipeline`.
     [The earlier Choice 78 text at the immutable measured commit](https://github.com/corten-run/corten/blob/928ec03291fb177c41103ba9617edd229735cccc/docs/design.md#L14946-L16229)
     holds the run history, including superseded experiments, exact seed traces and per-pull
     measurements.
@@ -13935,6 +13955,11 @@ rules something out.
     `static-stale-range`, 333 on `switch` and 78 on
     `json-write-browser` to zero on each. Zero means no separate self count, not necessarily
     no inlined work); measured (both pinned long differential runs at `3064be1fda`);
+    measured (2026-12-26, Request Cost on one host, callgrind 3.26 and rustc 1.100.1: at
+    `b955dc5a11` the two always-inlined reads, three windows a case over the kit's 133 cases
+    with and without a second service in the probe, and the idle readings; at `d639d3f344` each
+    attribute alone over eleven cases, the cost by function of `get`, `pipeline` and `post`,
+    and the sizes the crate's tests print);
     measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
     memory in the pipelining flood,
     higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
@@ -14017,7 +14042,11 @@ rules something out.
     six idle seconds saves, which decided against the thread's lists).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
-    different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
+    different tunnel boundary; the toolchain the kit builds with changes (count `get`, `pipeline`
+    and `post` without the attributes on `Conn::poll_head` and `Conn::poll_body`, and take them
+    out if nothing moves), or the connection loop stops being compiled once for each service
+    (take them out);
+    the weekly trend run or a later HttpArena run shows a throughput
     or latency regression attributable to the connection, or the long gate fails (fix the native
     path or revert the change that introduced the failure before release); a change to when the
     connection writes, or to how much it offers a socket in one write, which takes the flood's
@@ -14103,8 +14132,9 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-26, how long a `live_watch` stream outlives its client, unmarked and
-    marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
+    Last checked: 2026-12-26, the two always-inlined reads at `b955dc5a11`, each attribute alone,
+    the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
+    outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at
     `3064be1fda`, and the dedicated-host placement at `4614847263`; 2026-12-06, the differential,
     gate tightening, CONNECT and strict-order controls at `91a0cb2e9e`, `1fae14c577` and
