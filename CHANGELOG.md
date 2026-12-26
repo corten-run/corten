@@ -15,13 +15,16 @@ Pending entries are in [changelog.d/](changelog.d/).
 [GHSA-vqmm-c335-43c4 A 304 answer could add one visitor's cookie to a shared cache's copy of a public page](https://github.com/corten-run/corten/security/advisories/GHSA-vqmm-c335-43c4),
 [GHSA-5f47-8hpw-438m Deployments that share a NATS account could act on each other's live feeds](https://github.com/corten-run/corten/security/advisories/GHSA-5f47-8hpw-438m) and
 [GHSA-273r-f7c6-pwrx The offline page a service worker keeps could name the visitor who was signed in](https://github.com/corten-run/corten/security/advisories/GHSA-273r-f7c6-pwrx),
-and no API change. Versions 0.2.0 to 0.7.0 are affected. To take it, run `cargo update -p corten-run`, naming
-every other Corten crate your app depends on in the same command (`-p corten-ui`), then rebuild and
+plus other fixes and no API change. Versions 0.2.0 to 0.7.0 are affected. On a release before 0.7.0,
+first set the version of every Corten crate in `Cargo.toml` to `0.7.1` and read
+[Upgrading from 0.6](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.7.0.md#upgrading-from-06):
+`cargo update` alone does not leave your minor version. Then run `cargo update -p corten-run`, naming
+every other Corten crate your app depends on in the same command (`-p corten-ui`), and rebuild and
 redeploy every instance. Purge shared caches that hold your pages once after the update, since tags
-change. The notes on signing in and out, the offline page, `corten-cluster`, a `304`
-of your own, a WebSocket route that says `without(allowed_origins)`, and a `Route` or `Href` written by
-hand each say what an app may have to change. A patch that sets a cookie, and a full page load whose
-layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, from 18.5 KB.
+change. The notes on signing in and out, the offline page, `corten-cluster`, a `304` of your own, a
+WebSocket route that says `without(allowed_origins)`, and a `Route` or `Href` written by hand each say
+what an app may have to change. A patch that sets a cookie, and a full page load whose layout reads data,
+take more work than in 0.7.0. The runtime is 20.1 KB gzip, from 18.5 KB.
 
 - Deployments of `corten-cluster` that share a NATS stream no longer apply each other's patches or drop
   each other's as duplicates once both run this release. An instance warns when another's patch is for a
