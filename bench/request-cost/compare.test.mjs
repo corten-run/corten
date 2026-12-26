@@ -950,45 +950,46 @@ test("intentional release wire differences cannot hide unrelated headers or body
   }
 });
 
+// `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
+// when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
+// a key of its own, and the two sides' keys compress to different lengths.
+// So has the error page, whose layout is not `page`'s.
+const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
+const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
+function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
+  for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
+    const asset = `/corten/${digit.repeat(12)}/corten.js`;
+    const pageShell = digit.repeat(16);
+    const map = JSON.stringify({ imports: { corten: asset } });
+    const hash = createHash("sha256").update(map).digest("base64");
+    const withMap = mapped.includes(side);
+    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
+      const shell = name.startsWith("page-caller-") ? keys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
+      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
+      const file = join(paths[side], "answers", `${name}.http`);
+      // A build without the switch refuses the own-connection case.
+      if (!existsSync(file)) continue;
+      const raw = readFileSync(file);
+      const end = raw.indexOf("\r\n\r\n");
+      const head = raw.latin1Slice(0, end);
+      const coded = name.startsWith("page-browser") || name === "page-caller-browser";
+      const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
+      const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
+        : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
+      const checksum = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1, [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
+      const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
+      const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
+      // A revalidated page has the same two lines and no document.
+      const sent = name === "page-304-browser" ? "" : body;
+      const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
+      writeFileSync(file, side === "head" && name === altered ? alter(captured) : captured, "latin1");
+    }
+  }
+}
+
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
   // `mapped` names the sides whose pages carry an import map, as builds did before scripts
   // imported Corten's modules by URL.
-  // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
-  // when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
-  // a key of its own, and the two sides' keys compress to different lengths.
-  // So has the error page, whose layout is not `page`'s.
-  const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
-  const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
-  function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
-    for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
-      const asset = `/corten/${digit.repeat(12)}/corten.js`;
-      const pageShell = digit.repeat(16);
-      const map = JSON.stringify({ imports: { corten: asset } });
-      const hash = createHash("sha256").update(map).digest("base64");
-      const withMap = mapped.includes(side);
-      for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
-        const shell = name.startsWith("page-caller-") ? keys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
-        const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-        const file = join(paths[side], "answers", `${name}.http`);
-        // A build without the switch refuses the own-connection case.
-        if (!existsSync(file)) continue;
-        const raw = readFileSync(file);
-        const end = raw.indexOf("\r\n\r\n");
-        const head = raw.latin1Slice(0, end);
-        const coded = name.startsWith("page-browser") || name === "page-caller-browser";
-        const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
-        const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
-          : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
-        const checksum = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1, [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
-        const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
-        const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
-        // A revalidated page has the same two lines and no document.
-        const sent = name === "page-304-browser" ? "" : body;
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
-        writeFileSync(file, side === "head" && name === altered ? alter(captured) : captured, "latin1");
-      }
-    }
-  }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
   const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"];
@@ -2173,6 +2174,28 @@ test("a description that declares no way fails only when the rule does not hold,
     assert.equal(fails.status, 1);
     assert.equal(verdict(fails.markdown), `**Does not pass as counted:** \`get\` runs 1,000 more instructions a request than base's 20,000, over the budget of 100 (+0.5%). Read from the description: ${read} By CONTRIBUTING.md (Pull requests, item 2.1) such a change is measured: say \`Request path: measured\` on ${one}, and give what the measured way asks.`);
   }
+});
+
+test("pages that differ in the build's own hash alone are the same answer, and any other difference is still named", (t) => {
+  const marked = (/** @type {Parameters<typeof markPages>[1]} */ alter, /** @type {string[] | undefined} */ mapped = []) => {
+    const both = builds(t);
+    markPages(both, alter, mapped);
+    for (const side of [both.base, both.head]) {
+      for (const file of readdirSync(join(side, "answers")).filter((name) => name.endsWith(".http"))) {
+        bindAnswer(join(side, "answers", file), readFileSync(join(side, "answers", file)));
+      }
+    }
+    const { status, markdown } = compare(both.base, both.head, { description: counting });
+    assert.equal(status, 0, markdown);
+    return markdown;
+  };
+  const same = marked();
+  assert.doesNotMatch(same, /The two builds answer differently/);
+  assert.match(same, /Compared without the build's own hash \(the runtime's URL and the shell key\): `page`, `page-prose`, .*`page-browser`/);
+  const word = marked((text) => text.replace("\r\ncorten-shell:", "\r\nx-more: 1\r\ncorten-shell:"));
+  assert.match(word, /The two builds answer differently in `page`/);
+  // A map only one side has is a change to every page.
+  assert.match(marked(undefined, ["base"]), /The two builds answer differently in `page`, `page-prose`/);
 });
 
 test("builds that answer differently are said to and fail nothing; a case either build gave no whole answer to is not a pass", (t) => {

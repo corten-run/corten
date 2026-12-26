@@ -1443,7 +1443,9 @@ line of its own, and where the description speaks of the line, write it inside a
 The verdict says what was read: the way and its line's number, that there is no declaration
 line, or how many there are and at which lines. When two different binaries answer differently,
 those cases are named above the table and fail nothing: a change may be meant to change an
-answer, and the review weighs a count of two different jobs.
+answer, and the review weighs a count of two different jobs. A page names its build by a hash, in
+the runtime's URL and in its shell key. Pages that differ in that alone are the same answer, and
+the verdict lists them on their own.
 
 **One binary.** Hosted `job.sh read --reuse-identical` rehashes both probes. If their
 checked SHA-256 and exact HTTP/1 capability records match, the checkout's kit and runner use
