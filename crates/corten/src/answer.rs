@@ -2272,11 +2272,13 @@ impl LiveResponse {
     /// that closed only its sending side would lose the fragments it still waits for.
     ///
     /// ```
+    /// use corten::LiveResponse;
     /// use futures_util::{stream, StreamExt};
     ///
-    /// let first = stream::iter([String::from("<p id=\"n\">1</p>")]);
-    /// let open = corten::live(first.chain(stream::pending())).ends_with_client();
-    /// # let _ = open;
+    /// async fn open() -> LiveResponse {
+    ///     let first = stream::iter([String::from("<p id=\"n\">1</p>")]);
+    ///     corten::live(first.chain(stream::pending())).ends_with_client()
+    /// }
     /// ```
     pub fn ends_with_client(self) -> Self {
         LiveResponse(self.0.map(Body::ends_with_client))
