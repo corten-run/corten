@@ -2195,11 +2195,8 @@ test("pages that differ in the build's own hash alone are the same answer, and a
   const word = marked((text) => text.replace("\r\ncorten-shell:", "\r\nx-more: 1\r\ncorten-shell:"));
   assert.match(word, /The two builds answer differently in `page`/);
   assert.match(same, /in all \d+ cases, but for the build's own hash in the pages named next\./);
-  // A map both sides have names each one's runtime, and one that names more is a difference.
-  assert.doesNotMatch(marked(undefined, ["base", "head"]), /The two builds answer differently/);
-  assert.match(marked((text) => text.replace('{"imports":{', '{"imports":{"x":"/x.js",').replace(/content-length: (\d+)/, (_, n) => `content-length: ${Number(n) + 12}`), ["base", "head"]), /The two builds answer differently in `page`, `page-prose`/);
-  // A map only one side has is a change to every page.
-  assert.match(marked(undefined, ["base"]), /The two builds answer differently in `page`, `page-prose`/);
+  // Pages carry no import map any more: one on either side, or on both, is compared as sent.
+  for (const mapped of [["base"], ["head"], ["base", "head"]]) assert.match(marked(undefined, mapped), /The two builds answer differently in `page`, `page-prose`/);
 });
 
 test("builds that answer differently are said to and fail nothing; a case either build gave no whole answer to is not a pass", (t) => {

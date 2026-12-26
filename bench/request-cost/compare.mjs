@@ -719,9 +719,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const onlyMarkers = (name, base, head) => {
     try {
       markers ??= { base: releaseMarkers(builds.base?.answers.get("page")?.bytes), head: releaseMarkers(builds.head.answers.get("page")?.bytes) };
-      // An import map only one side has is a change to the page, not a marker. One both have can
-      // only name the runtime: `releaseMarkers` refuses any other.
-      return (markers.base.hash === null) === (markers.head.hash === null) &&
+      // Pages carry no import map any more, and one is no marker: with it, they are compared as sent.
+      return markers.base.hash === null && markers.head.hash === null &&
         normalizedReleaseAnswer(name, base, markers.base).equals(normalizedReleaseAnswer(name, head, markers.head));
     } catch {
       return false;
