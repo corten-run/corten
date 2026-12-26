@@ -43,8 +43,8 @@ performance claim.
   2026-12-18T06:47:08Z. Nuxt 4.7.1 is held because its resolved graph adds
   post-cutoff packages, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
 - Svelte moves from 5.61.1 to 5.62.0 in `bench/browser` and from 5.61.0 to 5.62.0
-  in SvelteKit. npm published it at 2026-12-19T14:05:13Z. The recorded registry
-  observation and its assertion test were refreshed with the exact
+  in SvelteKit. npm published it at 2026-12-19T14:05:13Z. The latest-stable
+  registry record and its assertion test were refreshed with the exact
   2026-12-22T14:06:23.000Z response identity.
 - Next.js moves 16.5.2 to 16.5.3, published at 2026-12-17T05:48:56Z. Its
   lock changed only the Next package family required by that release.

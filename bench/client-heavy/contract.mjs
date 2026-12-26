@@ -26,63 +26,30 @@ export const candidateDependencies = Object.freeze(Object.fromEntries(Object.ent
   svelte: ["esbuild", "svelte"], remix: ["esbuild", "remix"],
 }).map(([app, roots]) => [app, Object.freeze(roots)])));
 
-const exactVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const dependencyFields = ["dependencies", "devDependencies", "optionalDependencies"];
-const declaredVersion = (manifest, name) => dependencyFields.map((field) => manifest?.[field]?.[name]).find((value) => value !== undefined);
-
-function resolveLockPackage(packages, from, name) {
-  for (let directory = from; ; directory = posix.dirname(directory)) {
-    const path = directory === "." ? `node_modules/${name}` : `${directory}/node_modules/${name}`;
-    if (Object.hasOwn(packages, path)) return path;
-    if (directory === ".") return null;
+/** An app's roots, each pinned to one exact version, and every package the lock gives them. */
+export function lockClosure(app, manifest, lock) {
+  const roots = candidateDependencies[app], closure = new Map();
+  for (const name of roots) {
+    const version = manifest.devDependencies?.[name];
+    if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) throw new Error(`root-not-pinned:${name}`);
+    if (lock.packages[`node_modules/${name}`]?.version !== version) throw new Error(`root-differs-from-lock:${name}`);
   }
-}
-
-export function lockClosure(app, packageJson, packageLock) {
-  const roots = candidateDependencies[app];
-  assert.ok(roots, `unknown Client Heavy app: ${app}`);
-  const packages = packageLock?.packages;
-  assert.ok(packageLock?.lockfileVersion === 3 && packages && typeof packages === "object", "invalid browser package lock");
-  const lockRoot = packages[""];
-  assert.ok(lockRoot && typeof lockRoot === "object", "missing browser package lock root");
-  const dependencies = [], seen = new Map();
-  const visit = (path, optional = false) => {
-    if (!path) {
-      if (optional) return;
-      throw new Error("missing-locked-dependency");
+  const pending = roots.map((name) => `node_modules/${name}`);
+  while (pending.length) {
+    const path = pending.pop();
+    if (closure.has(path)) continue;
+    const pkg = lock.packages[path];
+    closure.set(path, { path, package: path.slice(path.lastIndexOf("node_modules/") + 13), version: pkg.version });
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) {
+      // Node takes the nearest node_modules on the way up.
+      let from = path, found;
+      while (!Object.hasOwn(lock.packages, found = posix.join(from, "node_modules", name)) && from !== ".") from = posix.dirname(from);
+      if (Object.hasOwn(lock.packages, found)) pending.push(found);
+      else if (!Object.hasOwn(pkg.optionalDependencies ?? {}, name) && !pkg.peerDependenciesMeta?.[name]?.optional)
+        throw new Error(`missing-from-lock:${name}`);
     }
-    if (seen.has(path)) {
-      const index = seen.get(path);
-      if (dependencies[index].optional && !optional) {
-        dependencies[index].optional = false;
-      } else return;
-    }
-    const record = packages[path];
-    if (!record || record.link || typeof record.version !== "string") throw new Error("missing-locked-dependency");
-    if (!seen.has(path)) seen.set(path, dependencies.length);
-    const name = path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
-    if (!dependencies[seen.get(path)]) dependencies.push({ path, package: name, version: record.version, optional });
-    const optionalDependencies = record.optionalDependencies ?? {};
-    const peerDependencies = record.peerDependencies ?? {};
-    const peerMeta = record.peerDependenciesMeta ?? {};
-    const edges = new Map(Object.entries(record.dependencies ?? {}));
-    for (const [dependency, range] of Object.entries(optionalDependencies)) edges.set(dependency, range);
-    for (const [dependency, range] of Object.entries(peerDependencies)) edges.set(dependency, range);
-    for (const dependency of edges.keys()) {
-      const isOptional = Object.hasOwn(optionalDependencies, dependency) || peerMeta[dependency]?.optional === true;
-      visit(resolveLockPackage(packages, path, dependency), isOptional);
-    }
-  };
-  for (const root of roots) {
-    const version = declaredVersion(packageJson, root);
-    const lockVersion = declaredVersion(lockRoot, root);
-    assert.ok(typeof version === "string" && exactVersion.test(version), `root is not an exact version: ${root}`);
-    if (version !== lockVersion) throw new Error("root-version-differs-from-lock");
-    const path = `node_modules/${root}`;
-    if (packages[path]?.version !== version) throw new Error("root-version-differs-from-lock");
-    visit(path);
   }
-  return { app, roots: [...roots], dependencies };
+  return { roots, dependencies: [...closure.values()].sort((a, b) => a.path.localeCompare(b.path, "en")) };
 }
 export function options(args, root = localRoot) {
   const [round, profileFlag, profile, outFlag, out] = args;

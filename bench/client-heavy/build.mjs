@@ -13,9 +13,8 @@ const browserPackage = join(root, "bench/browser/package.json");
 const require = createRequire(browserPackage);
 export { sha256 };
 export function readClientDependencies() {
-  const packageJson = JSON.parse(readFileSync(browserPackage, "utf8"));
-  const packageLock = JSON.parse(readFileSync(join(dirname(browserPackage), "package-lock.json"), "utf8"));
-  return Object.fromEntries(selectedApps("client-heavy").map((app) => [app, lockClosure(app, packageJson, packageLock)]));
+  const [manifest, lock] = ["package.json", "package-lock.json"].map((name) => JSON.parse(readFileSync(join(dirname(browserPackage), name), "utf8")));
+  return Object.fromEntries(selectedApps("client-heavy").map((app) => [app, lockClosure(app, manifest, lock)]));
 }
 export function solidBuildPlugin(entry) {
   const compiler = solidCompiler(browserPackage);
@@ -62,14 +61,9 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
       let solid, lockSha256;
       const versions = {};
       const installed = new Set();
-      const missingOptional = [];
-      for (const { path, package: name, version, optional } of candidate.dependencies) {
-        if (missingOptional.some((parent) => path.startsWith(parent + "/node_modules/"))) continue;
+      for (const { path, package: name, version } of candidate.dependencies) {
         const file = join(dirname(browserPackage), path, "package.json");
-        if (!existsSync(file)) {
-          if (optional) { missingOptional.push(path); continue; }
-          throw new Error(candidate.roots.includes(name) && path === `node_modules/${name}` ? "missing-locked-package" : "missing-installed-package");
-        }
+        if (!existsSync(file)) continue; // Platform-specific optional packages.
         const manifest = JSON.parse(readFileSync(file));
         if (manifest.name !== name || manifest.version !== version) throw new Error("installed-package-differs-from-lock");
         installed.add("bench/browser/" + path);

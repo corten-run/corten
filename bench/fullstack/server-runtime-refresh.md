@@ -20,7 +20,7 @@ read at `4966977c8b8a7a367c0ed9087e1ae4e0b938f288` on 2026-11-13. Author-local
 revision identities remain in retained operator receipts, not published commit citations.
 This is the server-runtime portion of
 [#1393 bench/fullstack builds on .NET 10, Java 25, Ruby 3.4, PHP 8.4, Python 3.14, Elixir 1.19/OTP 28 and Node 24 while each runtime's newest stable is a line ahead](https://github.com/corten-run/corten/issues/1393).
-The issue and every REST comment were read, including the stable-version correction in
+The issue and every REST comment were read, including the latest-stable correction in
 [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384).
 Stable, not LTS status, selects the target. New runtimes are comparison inputs,
 not speedups over historical results or qualification of old images.

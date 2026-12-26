@@ -32,8 +32,8 @@ checks browser and server shutdown before writing the result.
 ## Reading results
 
 `results/result.json` records the measured commit, versions, workload, build
-outcomes, per-app samples and cleanup under `client-heavy-native/v4`. A missing,
-failed app remains visible. Only a full set of three successful
+outcomes, per-app samples and cleanup under `client-heavy-native/v4`. A missing
+or failed app remains visible. Only a full set of three successful
 measurements passes a cell. The published table shows the count of passing
 samples and their median [minimum–maximum] for mount-ready and large create.
 The browser clock runs from mount or dispatch through settling, not through
@@ -47,16 +47,15 @@ different fixtures and are not comparable.
 ## Browser inputs
 
 Client Heavy takes its framework and compiler versions from
-[`bench/browser/package.json`](../browser/package.json) and its lock. To raise a version,
-edit that manifest, run `npm install --package-lock-only` or `npm install`, and run the
-Client Heavy tests. The build checks each app's exact roots and the locked package closure;
-`npm ci` checks the archive integrity. The [compiler checks](compiler.mjs) also bind the
-Solid package manifests, native addon and runtime files in esbuild's production input list.
+[`bench/browser/package.json`](../browser/package.json) and its lock, and from nowhere else.
+To raise a version, edit that manifest, run `npm install` in `bench/browser`, and run the checks
+below. A new Solid version also needs its digests in [`compiler.mjs`](compiler.mjs).
 
-The build uses Svelte 5.63.0, published on 2026-12-20 and eligible after the
-three-day freshness wait. The separate [Svelte check](https://registry.npmjs.org/svelte)
-on 2026-12-23 recorded that release, so the freshness check no longer reports
-Svelte as behind. This changes no earlier result.
+The build stops when an app's framework is not pinned to one version, when an installed
+package is not the version the lock names, or when a bundle or compiler loads a package the
+lock does not give that app. `npm ci` checks each archive against the lock's digest. The
+[compiler checks](compiler.mjs) also compare Solid's package manifests, native addon and
+runtime files with the published archives.
 
 ## Checks
 
