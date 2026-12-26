@@ -607,7 +607,8 @@ impl Signal {
     /// The signal of work a connection is handed off to, which aborts at the process's drain or
     /// at `stop`, its server's, and is aborted from the start where either has begun. The
     /// server's stop costs the handoff one allocation, and no task or subscription: the signal
-    /// reads it when asked and waits on it only while code waits ([`Signal::aborted`]).
+    /// reads it when asked and waits on it only while code waits ([`Signal::aborted`]), with
+    /// one allocation for each such wait.
     pub(crate) fn handoff(stop: ServerStop) -> Self {
         if stop.begun() {
             return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() }));
@@ -753,28 +754,37 @@ impl Signal {
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
         if self.0.reason.load(Ordering::Relaxed) == HANDED_OFF {
-            return self.handed_off().await;
+            return match self.handed_off() {
+                Some(wait) => wait.await,
+                None => Abort::Shutdown,
+            };
         }
         Self::wait(&self.0.reason, &self.0.notify).await
     }
 
-    /// A handed-off signal's wait: for the process's drain or its own server's stop, whichever
-    /// is first. A server gone without a stop closes the channel, which ends the wait as a
-    /// closing does.
-    async fn handed_off(&self) -> Abort {
-        let (begun, stop) = self.server_stop();
-        if begun {
-            return Abort::Shutdown;
-        }
-        let drained = Self::wait(&DRAIN_REASON, &DRAIN_WAKE);
-        match stop {
-            None => drained.await,
-            Some(mut stop) => tokio::select! {
-                biased;
-                abort = drained => abort,
-                _ = stop.wait_for(Option::is_some) => Abort::Shutdown,
-            },
-        }
+    /// A handed-off signal's wait, or `None` where its server's stop has begun: for the
+    /// process's drain or its own server's stop, whichever is first. A server gone without a
+    /// stop closes the channel, which ends the wait as a closing does. In a box, an allocation
+    /// for each wait of handed-off work: held in place, the two waits made the future of every
+    /// wait on a signal, a handler's and a task's too, 344 bytes where it was 128 (a debug
+    /// build, Linux on x86-64).
+    #[cold]
+    fn handed_off(&self) -> Option<Pin<Box<dyn std::future::Future<Output = Abort> + Send>>> {
+        let stop = match self.server_stop() {
+            (true, _) => return None,
+            (false, stop) => stop,
+        };
+        Some(Box::pin(async move {
+            let drained = Self::wait(&DRAIN_REASON, &DRAIN_WAKE);
+            match stop {
+                None => drained.await,
+                Some(mut stop) => tokio::select! {
+                    biased;
+                    abort = drained => abort,
+                    _ = stop.wait_for(Option::is_some) => Abort::Shutdown,
+                },
+            }
+        }))
     }
 
     async fn wait(reason: &AtomicU8, wake: &Notify) -> Abort {
@@ -1541,6 +1551,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<Signal>(), std::mem::size_of::<usize>());
     }
 
+    /// Longer than a wait a stop ends takes; a wait that is not ended fails its test by it.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
     fn closing() -> crate::app::Closing {
         let none = std::time::Duration::ZERO;
         let drain = crate::app::Drain { grace: none, most: none, each: false };
@@ -1575,9 +1588,9 @@ mod tests {
         let waiter = tokio::spawn(async move { signal.aborted().await });
         tokio::task::yield_now().await;
         stopped.send(Some(closing())).unwrap();
-        assert_eq!(waiter.await.unwrap(), Abort::Shutdown);
+        assert_eq!(tokio::time::timeout(WAIT, waiter).await.expect("the wait ends").unwrap(), Abort::Shutdown);
         assert_eq!((kept.reason(), kept.is_aborted()), (Some(Abort::Shutdown), true));
-        assert_eq!(kept.aborted().await, Abort::Shutdown);
+        assert_eq!(tokio::time::timeout(WAIT, kept.aborted()).await.ok(), Some(Abort::Shutdown));
         assert_eq!((other.reason(), other.is_aborted()), (None, false), "the server that has not stopped");
         assert!(still_waits(&other).await);
     }
@@ -1593,8 +1606,8 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished() && !kept.is_aborted());
         drop(stopped);
-        assert_eq!(waiter.await.unwrap(), Abort::Shutdown);
-        assert_eq!((kept.reason(), kept.aborted().await), (Some(Abort::Shutdown), Abort::Shutdown));
+        assert_eq!(tokio::time::timeout(WAIT, waiter).await.expect("the wait ends").unwrap(), Abort::Shutdown);
+        assert_eq!((kept.reason(), tokio::time::timeout(WAIT, kept.aborted()).await.ok()), (Some(Abort::Shutdown), Some(Abort::Shutdown)));
     }
 
     /// Work handed off once its server's stop has begun starts with a signal that has aborted:
@@ -1613,7 +1626,7 @@ mod tests {
         for stop in stops {
             let signal = Signal::handoff(stop);
             assert_eq!((signal.reason(), signal.is_aborted()), (Some(Abort::Shutdown), true));
-            assert_eq!(signal.aborted().await, Abort::Shutdown);
+            assert_eq!(tokio::time::timeout(WAIT, signal.aborted()).await.ok(), Some(Abort::Shutdown));
         }
     }
 
@@ -1628,17 +1641,19 @@ mod tests {
         assert_eq!(signal.found::<u32>().get(), Some(&7));
         assert!(!signal.is_aborted() && still_waits(&signal).await);
         stopped.send(Some(closing())).unwrap();
-        assert_eq!((signal.reason(), signal.aborted().await), (Some(Abort::Shutdown), Abort::Shutdown));
+        assert_eq!((signal.reason(), tokio::time::timeout(WAIT, signal.aborted()).await.ok()), (Some(Abort::Shutdown), Some(Abort::Shutdown)));
     }
 
-    /// What a wait on a signal holds, printed for a change that touches it: a handler that
-    /// selects on `Signal::aborted` keeps it in its own future.
+    /// What a wait on a signal holds: a handler or a task that selects on `Signal::aborted`
+    /// keeps it in its own future, so a handed-off signal's second wait is kept in a box
+    /// (`Signal::handed_off`) and not here.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
-    async fn the_wait_on_a_signal_is_small() {
+    async fn the_wait_on_a_signal_is_no_larger_for_a_handed_off_one() {
         let signal = Signal::untied();
         let wait = std::mem::size_of_val(&signal.aborted());
         eprintln!("Signal::aborted future: {wait} bytes");
-        assert!(wait <= 256, "{wait}");
+        assert!(wait <= 128, "{wait}");
     }
 
     /// A signal a `Req` was made with in a poll, other than the stages', is tied to theirs as the

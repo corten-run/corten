@@ -18089,7 +18089,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     stopped leaves it as it was. The signal keeps its server's stop among the values it keeps:
     one allocation for a connection that hands off, and nothing on a request, whose `Signal` is
     no larger. It subscribes only while code waits for shutdown, not simply because a connection
-    switches, and no task is spawned to tell it.
+    switches, and no task is spawned to tell it. Each such wait of handed-off work allocates
+    once, for the two waits it holds, so the future of a wait on any other signal stays the
+    size it was; work that waits in a loop keeps one wait across it (`tokio::pin!`).
     A retained copy still sees either after the callback returns; receiving it late
     does not hide one that has already begun, and work handed off while its server drains
     starts with a signal that has aborted. The server's future returns inside its grace

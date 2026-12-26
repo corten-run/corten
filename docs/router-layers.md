@@ -728,7 +728,10 @@ As step 1 built it: the connection's task gives the work the receiver it heard i
 stop on, where it starts the work, and the signal keeps that receiver among the values it
 keeps (`found`), under a type of Corten's own, so a callback's lookups neither find it nor
 lose it. `Signal::is_aborted` and `Signal::reason` read the process's drain, then the
-receiver's value and whether its sender is gone; `Signal::aborted` waits on the two. Work
+receiver's value and whether its sender is gone; `Signal::aborted` waits on the two, in a box
+(an allocation for each wait of handed-off work), since held in place the two waits made the
+future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
+measured at `da85123b9d` and on this step). Work
 handed off once the stop has begun is given a signal that has aborted and keeps no receiver,
 and so is work on a connection a worker took from its queue at shutdown, whose task is told
 of the stop only at the grace.
