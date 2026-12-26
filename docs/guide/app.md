@@ -1261,31 +1261,33 @@ app.ready(move || {
 **On SQLx 0.8, turn off the pool's two limits.** A task of the pool wakes every 10 minutes by
 default to close connections past `idle_timeout` or `max_lifetime`. In SQLx 0.8 a connection given
 back at that moment can make it read a wrapped count and loop without end, which holds one of the
-server's threads at 100% CPU until a restart. With both limits off the task never starts:
+server's threads at 100% CPU until a restart. With both limits off the task never starts. This
+checks the same limits as a connection is taken:
 
 ```rust,ignore
+use sqlx::{Connection, postgres::PgPoolOptions};
+
 let db = PgPoolOptions::new()
     .acquire_timeout(Duration::from_secs(5))
     .idle_timeout(None)
     .max_lifetime(None)
-    .connect(&url)
-    .await?;
-```
-
-The pool then keeps the connections it opened, up to `max_connections`, and replaces one the
-database closed when it is next taken. That is not enough where the database's address can move, or
-where a proxy between them drops a quiet connection without a word. There, check the same limits as
-a connection is taken, before the ping that would wait on a dead one:
-
-```rust,ignore
     .test_before_acquire(false) // the ping below, after the limits
     .before_acquire(|conn, was| Box::pin(async move {
         if was.idle_for > Duration::from_secs(600) || was.age > Duration::from_secs(1800) {
             return Ok(false); // closed, and a new one opened in its place
         }
-        conn.ping().await.map(|()| true) // sqlx::Connection
+        conn.ping().await.map(|()| true)
     }))
+    .connect(&url)
+    .await?;
 ```
+
+An idle connection past a limit stays open until a request takes it, so the pool can hold
+`max_connections` open through a quiet night. The two calls about `before_acquire` can go where
+nothing needs the limits, as with a SQLite file: SQLx then pings each connection as it is taken and
+replaces one that fails. Keep them for a database server. SQLx advises retiring connections, since
+a session's memory there can grow, and behind a proxy that drops a quiet connection without a
+word, the ping waits out `acquire_timeout`.
 
 SQLx 0.9.1 fixes the loop and needs Rust 1.94; an app on `corten-cluster` shares its SQLx 0.8
 ([Choice 51](../design.md#choice-msrv)).

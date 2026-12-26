@@ -19,7 +19,7 @@ use std::{
 
 use corten::http::HeaderValue;
 use corten_cluster::{Cluster, Error, Options};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{Connection, PgPool, postgres::PgPoolOptions};
 
 use crate::app::{Instance, Listings, Market, Shared};
 
@@ -38,9 +38,19 @@ async fn main() -> Result<(), Error> {
     let lease = Duration::from_millis(env("LEASE_MS", "2000").parse()?);
 
     let pool = retry("postgres", || async {
-        // Both limits off, so the pool starts no sweep: SQLx 0.8's can spin (docs/guide/app.md#sqlx-pool-sweep).
-        let options = PgPoolOptions::new().max_connections(16).idle_timeout(None).max_lifetime(None);
-        Ok(options.acquire_timeout(Duration::from_secs(5)).connect(&db).await?)
+        // Both limits off, so the pool starts no sweep, which can spin in SQLx 0.8; they are checked
+        // as a connection is taken instead (docs/guide/app.md#sqlx-pool-sweep).
+        let options = PgPoolOptions::new().max_connections(16).acquire_timeout(Duration::from_secs(5));
+        let options = options.idle_timeout(None).max_lifetime(None).test_before_acquire(false);
+        let options = options.before_acquire(|conn, was| {
+            Box::pin(async move {
+                if was.idle_for > Duration::from_secs(600) || was.age > Duration::from_secs(1800) {
+                    return Ok(false);
+                }
+                conn.ping().await.map(|()| true)
+            })
+        });
+        Ok(options.connect(&db).await?)
     })
     .await;
     corten_cluster::migrate(&pool).await?;

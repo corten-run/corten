@@ -178,7 +178,7 @@ impl Store {
             .busy_timeout(Duration::from_secs(5))
             // Readers do not wait for a writer, and a bid's write waits for the one before it.
             .journal_mode(if memory { SqliteJournalMode::Memory } else { SqliteJournalMode::Wal });
-        // Both limits off, so the pool starts no sweep: SQLx 0.8's can spin (docs/guide/app.md#sqlx-pool-sweep).
+        // Both limits off, so the pool starts no sweep, which can spin in SQLx 0.8 (docs/guide/app.md#sqlx-pool-sweep).
         let pool = SqlitePoolOptions::new().idle_timeout(None).max_lifetime(None);
         // An in-memory database is one connection's: keep that one, always.
         let pool = if memory { pool.max_connections(1).min_connections(1) } else { pool.max_connections(8) }

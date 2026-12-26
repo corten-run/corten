@@ -6284,8 +6284,9 @@ rules something out.
     ([#1673 SQLx 0.8.6 can spin a listings-feed worker in pool maintenance](https://github.com/corten-run/corten/issues/1673)).
     Only that maintenance loops on the count, and a pool with neither an idle nor a lifetime
     limit never starts it. So listings-feed, auction-room and the start pages open their pools
-    with both limits off, and [the guide](guide/app.md#sqlx-pool-sweep) tells an app to, with a
-    check as a connection is taken for one that needs the limits. That costs an app two lines,
+    with both limits off, and [the guide](guide/app.md#sqlx-pool-sweep) tells an app to. For a
+    database server it checks the limits as a connection is taken instead, so an idle one past
+    them stays open until then. That costs an app a few lines,
     where the fixed release would cost every app a newer compiler and a private fork would be
     Corten's to maintain. SQLx 0.9.1 or later, once the floor can move to Rust 1.94, or a
     backport that builds on the floor, takes those lines out again.
