@@ -2,18 +2,13 @@
 
 This directory holds the [Client Heavy](../client-heavy/README.md) locked npm
 install and the [Rust generator](gen/src/bin/client.rs) for Corten's screen.
-The current comparison uses the adapters in `bench/client-heavy/apps`, not
-the historical apps here.
-
-`npm --prefix bench/browser ci` installs the compiler dependencies. The locked
-dependency smoke runs `node bench/browser/build.mjs --check-legacy-solid` to
-compile the Solid 1 server, hydration and handwritten entries. This is not the
-Solid 2 comparison adapter. Without that argument the build generates the
-declarations for `npx tsc -p bench/browser/jsconfig.json`.
+The adapters are in `bench/client-heavy/apps`.
+`npm --prefix bench/browser ci` installs the compiler dependencies.
 
 The following notes explain the [historical figures](../../docs/performance.md#client-heavy-screens).
 The [archived browser rounds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/browser/results)
-measured a different workload.
+measured a different workload, with [apps](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/browser/apps)
+that are no longer built.
 
 ## On Linux, against the most used frameworks (round browser-4)
 

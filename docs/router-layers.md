@@ -4,8 +4,8 @@
 
 Missing stage context fails with its reason, fixed text reads can use a startup plan, an
 `unstaged` answer carries `Strict-Transport-Security` under `hsts`, `App` builds each
-route's stack as one value, and a read names the stages it goes without, of four
-([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
+route's stack as one value, and a route, a read or a write, names the stages it goes without, of
+four ([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
 lands on its own reading, moves the
@@ -35,9 +35,9 @@ What every route keeps is not a stage, and no word removes it:
 1. The host check: a name the server does not answer to gets `421`, a request HTTP does not
    allow `400`.
 2. The same-origin check on a write: every method but `GET`, `HEAD` and `OPTIONS`, so `TRACE`
-   and a method Corten does not name as well. A word for it could only ever be a mistake (it
-   does nothing on a read, and a write may not lose it), so there is none. An API's allowed
-   origins widen the check; nothing replaces it.
+   and a method Corten does not name as well. It has no word: one would do nothing on a read,
+   and every write keeps the check today. An API's allowed origins widen the check, except on a
+   route that names `allowed_origins`; nothing replaces it.
 3. A panic logged and answered `500`.
 4. `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` on an answer the
    security headers stage does not finish. The maintainer decided on 2026-12-11 that these
@@ -173,7 +173,7 @@ bound a reader; in an API, where `error_pages` is no word, it is `deadline` alon
 | `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
 | `HeaderMap` | Nothing | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule |
 | `Signal` | `deadline` | Yes | The stage makes it |
-| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)); until step 6 a named stack takes no body reader at all (guarantee 2) |
+| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)), so a route without `deadline` takes none (guarantee 2) |
 | `Violations` | `deadline` | No | A body; the reports are a page's policy's |
 | `Request` | Both | Yes | The whole request: its body, its headers and every extension a stage put there |
 | `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
@@ -225,11 +225,15 @@ row fails `cargo test`.
 ### The guarantees
 
 1. A write meets the same-origin check. It is the floor's and has no word, so nothing has to
-   be bounded. `unstaged` stays reads only, and so does a named stack until step 6.
-2. A body is read under a deadline and a limit: the `deadline` rows of the reader table.
-   Until step 6 a route that names any word takes no body reader at all: the macro requires the
-   handler's last argument to be read from the request's head (`stage::FromTheHead`), so a body
-   reader there is a compile error that says so.
+   be bounded: a route with any method names words. `unstaged`, which has no such check, stays
+   reads only.
+2. A body is read under a deadline and a limit: the `deadline` rows of the reader table. The
+   limit is the scope's and has no word. Where a route names `deadline`, the macro also requires
+   each handler's last argument to be read from the request's head, as a `FromRequestParts`,
+   which is never given the body (`stage::FromTheHead`, sealed), so an app's own extractor that
+   is given the whole request is refused there whatever trait or marker the app implements for
+   it: that this one stage ends every read of a body is the compiler's to hold, not the
+   documented obligation's.
 3. A reader's context comes from the stage that makes it: the `Signal`, `Nonce`, `Req`,
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
@@ -291,14 +295,18 @@ row fails `cargo test`.
     them from, so `Router::of` starts from the defaults `App::new` has (30 seconds and
     2 MiB): no API served alone runs without a deadline it did not ask to remove.
 
-Doctests, in `corten::stage`: each of `post`, `put`, `patch`, `delete`, `trace` and `any`, and
-`unstaged`, beside `without`; a body reader; each word that is not one
+Doctests, in `corten::stage`: `unstaged` beside `without`; a body reader without `deadline`, in an
+API and outside one, and an app's own extractor of the whole request there; an action whose
+reader needs a stage its route names (each handler is held to the words, not the `get` alone);
+each word that is not one
 (`security_headers`, `cache_rule`, `middleware`, `host`, `same_origin`), a word twice and
 `without()`; `error_pages` in an API and `allowed_origins` outside one; `deadline` alone
 outside an API (guarantee 6); each reader the two traits refuse that a handler can name
 (`Signal`, `ClientIp`, `Option<ClientZone>`, `Nonce`, `Req`, `Upgrade` and `LiveSince` against
 `deadline`; `Caller<T>`, `Req`, `Upgrade` and `LiveSince` against `error_pages`), and the
-`KEEPS_STAGES` assertion for a page, with passing examples beside them. Guarantee 10's are
+`KEEPS_STAGES` assertion for a page, with passing examples beside them, among them `post`, `put`,
+`patch`, `delete`, `trace`, `any` and a named post, and a body reader that keeps `deadline`.
+Guarantee 10's are
 step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
 
@@ -366,10 +374,10 @@ from 391 bytes to an estimated 185) is not available, and step 5 corrected it he
 | Route | Goes without | Keeps beyond the floor |
 |---|---|---|
 | `GET /pipeline` | `unstaged` | Nothing |
-| `GET` and `POST /baseline11`, the body a `String` | Nothing until step 6, since its handler reads a body | Every stage |
+| `GET` and `POST /baseline11`, the body a `String` | `compression` | Every other stage: its handler reads a body, so it keeps the deadline |
 | `GET /delay/{ms}` | `compression` | Every other stage: its handler waits, so it keeps the deadline |
 | `GET /json/{count}` | `deadline`, where its handler answers at once | Every other stage: compression, which the compressed profile asks for |
-| `POST /echo`, the body `Bytes`; `GET`, `POST` and `OPTIONS /spec`; `GET` and `POST /spec/headers` | Nothing until step 6 (bodies, and methods other than `GET`) | Every stage |
+| `POST /echo`, the body `Bytes`; `GET`, `POST` and `OPTIONS /spec`; `GET` and `POST /spec/headers` | `compression`, and `deadline` where none of the route's handlers reads a body | Every other stage |
 
 Every route keeps the floor and the stages that have no word: the security headers and the
 cache rule, so every answer keeps the lines the stages give it today, less `Vary` on a route
@@ -1422,7 +1430,7 @@ Smallest first, each pull request reviewable and readable alone.
    assertions now refuse a value that keeps other than every stage less a route's words; and a
    route without `allowed_origins` reads its plan through its own value, where step 4's gate by
    scope gave no route of an API that names origins a plan. A planned write is made only for a
-   value that keeps every stage, which no named stack is before step 6. Tests: each word's
+   value that keeps every stage, which no named stack was before step 6. Tests: each word's
    answer against the same route keeping it (`tests::words`), the doctests, the startup
    refusals, and a route without `allowed_origins` reading its plan. The smoke check in
    `examples/card-market` that the step named was not added: no route of that app goes without
@@ -1462,12 +1470,47 @@ Smallest first, each pull request reviewable and readable alone.
    future, 2,848 bytes (2,184 in a release build, as on base), and the job's own command, under
    `/usr/bin/time -v`, peaks at 16,533,532 KB and takes 15 m 52 s against base's 16,210,336 KB and
    15 m 13 s.
-6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
-   (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
-   only. Tests: the doctests; a cross-site write refused on a route without security headers,
-   with the full lines on the refusal; the body limit and the deadline while a body arrives
-   on a named stack; a write on a named stack dropping the kept page at its path, answered or
-   dropped. Reading: counted (`post` unchanged, a kit case for a named write).
+6. Built: writes and bodies on a named stack. `without(..)` goes with every method and with
+   actions, and a body reader compiles on a stack that keeps `deadline` (guarantee 2).
+   `unstaged` still answers reads only. No stage changed: the same-origin check, the body limit
+   and the kept answers' write count were read from the route's value or from no word at all, so
+   what kept a write off a named stack was the macro's refusal and the bound on a body reader.
+   The macro now checks each of a route's handlers against its words, where step 5 had one to
+   check, and the bound that a handler's last argument is read from the head
+   (`stage::ReadsNoBody`) holds only where `deadline` is named.
+
+   Three things the step did not say, decided as built:
+
+   1. `without(allowed_origins)` on a write takes away the API's origins from the same-origin
+      check as it does from the answer's lines, so a write from one of them is the 403 any other
+      site's is.
+   2. A planned write is made for a value that names words, as a planned read is
+      ([Choice 28](design.md#choice-fixed-stages)). Step 5's condition on it, a value that keeps
+      every stage, held because no other value could write; kept, it would have made a planned
+      `POST` that names a word cost more than the same `POST` naming none.
+   3. The step asked for a cross-site write refused "on a route without security headers". There
+      is no such route since step 5 left that stage without a word, so the test refuses one on
+      routes naming each word alone and several at once, and holds the refusal's lines to those of
+      the route that names none.
+
+   Tests: the doctests in `corten::stage`; in `tests::words`, the refusal above, a write from an
+   API's origin with and without the word, each method's handlers held to the words, the body
+   limit and the deadline while a body arrives on a named stack, and a write on one dropping
+   what is kept at its path, answered or dropped; in `tests::h1`, a planned named write against
+   the same request through the stages.
+
+   Reading: counted, the kit's whole plan at `90e7ad2517` against `18247eb5ea` on a shared
+   machine. `words-write`, a text `POST` without `allowed_origins`, went from 16,686 instructions
+   a request to 9,866 (-40.9%) and from 10 allocations to 5, since it then takes the planned
+   write; its answer no longer says `Vary: origin`. `post` went from 9,865 to 9,864 and `get` from
+   11,862 to 11,863, no other case on a kept connection rose by more than 0.054%, and every other
+   allocation row and the idle readings were the same. The plan did not pass as counted: four
+   cases that open a connection a request, whose windows on one build differ by up to 411
+   instructions there, read over the +0.5% budget (`close` +310, `connect-tunnel` +259,
+   `post-long-method-byte` +289, `empty-leading-lines` +66). Read again in six alternated rounds
+   of three windows a build, their medians were 18,067.5 to 18,021, 17,891 to 17,888.5, 42,138 to
+   42,144.5 and 12,443 to 12,437: the largest rise is 6.5 (0.015%), `post-long-method-byte`'s. The
+   second reading explains the first and does not replace it: the hosted count decides.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for
@@ -1635,3 +1678,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     not repeated; the maintainer's decision on `compression` and `error_pages` as given that
     day; the readers, their word-trait impls and the `Answer` impls held to the tables by
     `tests::words`; the build and the kit's counts against `e5d11d62f9` in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).
+11. 2026-12-24, step 6: `App::secure`, the kept answers' write count, `App::plans` and the
+    macro's checks read at `18247eb5ea`, the merge this step was built on, and the kit's plan
+    counted at `90e7ad2517` against it.

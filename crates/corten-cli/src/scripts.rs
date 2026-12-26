@@ -674,8 +674,6 @@ mod tests {
         let repo = read("../../jsconfig.json");
         let app = jsconfig(Path::new("/apps/shop"), Path::new("/reg/corten-0.1.0/js"));
         assert_eq!(options(&app), options(&repo), "the generated config and jsconfig.json differ");
-        // The browser benchmark's view apps are scripts as an app writes them.
-        assert_eq!(options(&read("../../bench/browser/jsconfig.json")), options(&repo), "bench/browser/jsconfig.json differs");
         assert!(options(&repo).iter().any(|(name, _)| name == "noUncheckedIndexedAccess"));
         // The paths point at each side's own files, but name the same modules.
         let aliases = |text: &str| match json::parse(text).unwrap().get("compilerOptions").and_then(|o| o.get("paths")) {
