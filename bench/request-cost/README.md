@@ -114,7 +114,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `patch-cookie` | `cost-patch` | `POST /patch` with `Cookie: theme=dark` and `Corten: action`: a patch that sets a session cookie the browser did not have, as a sign-in does | The saved patch and exactly one `Set-Cookie` |
-| `page-layout` | `cost-layout` | `GET /page`: a full load whose layout reads a count beside the handler | The items page with `Count 7` in its layout |
+| `page-layout` | `cost-layout` | `GET /page` with `Cookie: session=1`: a full load whose layout reads a count for the caller beside the handler | The items page with `Count 7` in its layout |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
 | `page-prose` | `prose` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
 | `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |

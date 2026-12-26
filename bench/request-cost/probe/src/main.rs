@@ -790,17 +790,23 @@ async fn cost_patch(req: Req) -> HtmlResult {
         .with_cookie(corten::security::cookie::SetCookie::new("session", "1")))
 }
 
+/// A header's count for whoever is signed in, as the guide's cart count is read.
 struct CostRead;
 
 impl corten::LayoutRead for CostRead {
-    type Value = u32;
+    type Value = Option<u32>;
 
-    fn start(&self, _: &corten::http::request::Parts) -> Option<impl std::future::Future<Output = Self::Value> + Send + 'static> {
-        Some(std::future::ready(7))
+    fn start(&self, parts: &corten::http::request::Parts) -> Option<impl std::future::Future<Output = Self::Value> + Send + 'static> {
+        let parts = parts.clone();
+        Some(async move { corten::Caller::<Visitor>::find(&parts, &()).await.is_ok().then_some(7) })
     }
 
     fn view(value: &Self::Value) -> impl Render + '_ {
-        html! { {value} }
+        html! {
+            if let Some(count) = value {
+                {*count}
+            }
+        }
     }
 }
 
@@ -826,18 +832,9 @@ async fn cost_layout_page(req: Req) -> HtmlResult {
     req.page(html! {
         <CostLayout req={&req}>
             <h1>"Items"</h1>
-            <p>
-                "The oak writing desk has two shallow drawers and a shelf under the top for notebooks. There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even."
-            </p>
-            <p>
-                "This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it."
-            </p>
-            <p>
-                "The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the boxes nest inside one another for transport. The largest has a small ink mark on the lining."
-            </p>
-            <p>
-                "I used this folding chair at a sewing table for several years. The hinges move freely and the seat still has its original blue canvas. The paper label underneath reads \"Hale & Sons\"."
-            </p>
+            for description in crate::prose::descriptions() {
+                <p>{description}</p>
+            }
         </CostLayout>
     })
 }

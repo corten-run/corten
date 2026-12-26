@@ -477,7 +477,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "page-304-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}If-None-Match: *\r\n\r\n`],
     "page-caller-cookie": ["caller-page", `GET /page/cookie HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
     "patch-cookie": ["cost-patch", `POST /patch HTTP/1.1\r\n${host}Cookie: theme=dark\r\nCorten: action\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n`],
-    "page-layout": ["cost-layout", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "page-layout": ["cost-layout", `GET /page HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
     "get-any": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "unstaged-any": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "get-any-last": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${browser}${host}\r\n`, "*"],

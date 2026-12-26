@@ -292,7 +292,7 @@ const off = {
     body: /^<p id="[^"]+">saved<\/p>$/,
     setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure",
   },
-  "page-layout": { configuration: "cost-layout", request: get("/page"), body: LAYOUT_PAGE },
+  "page-layout": { configuration: "cost-layout", request: get("/page", ["Cookie: session=1"]), body: LAYOUT_PAGE },
   // `get` and `unstaged` to an app that answers to any host, which reads a `Host` by itself and
   // not against names: with `Host` first, and last of a browser's eight lines.
   "get-any": { configuration: "api", hosts: "*", request: get("/baseline11?a=1&b=2"), body: "3" },
