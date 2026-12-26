@@ -670,7 +670,8 @@ measurement of the current prompt retry.
 
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
-async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
+async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why). Give it a pool
+without idle and lifetime limits: [SQLx 0.8's sweep for them can spin](app.md#sqlx-pool-sweep).
 An app upgrading `corten-cluster` must set async-nats 0.53 in its own `Cargo.toml` too, since
 `Cluster::start` takes its `async_nats::Client`. Take the features the cluster takes, not
 async-nats's defaults, which Cargo would otherwise turn back on for the whole build:
