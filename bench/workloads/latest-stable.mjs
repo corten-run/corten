@@ -38,7 +38,6 @@ const reviewedSolid2 = Object.freeze({
   observedAt: "2026-12-23T10:34:14.121Z",
   version: solidCompilerVersion,
 });
-const solid2Roots = Object.freeze(["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"]);
 // Transitive executable runtime of the Solid 2 adapter, not a new latest target.
 const solidSignals = {
   version: "2.0.6",
@@ -133,7 +132,7 @@ export function evaluateLatestStable(input = {}) {
       need(metadata.name === name && metadata.version === version && /^\d+\.\d+\.\d+$/.test(metadata.version), "policy:registry-version-mismatch");
       observations[name] = metadata;
     }
-    const roots = { ...candidateDependencies, solid: solid2Roots };
+    const roots = candidateDependencies;
     need(canonical(record.candidates) === canonical(roots), "policy:candidate-membership-mismatch");
     need(record.unsupported === null, "policy:unreviewed-unsupported-disposition");
     const compiler = "@solidjs/compiler", response = record.solid2;
