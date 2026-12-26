@@ -167,7 +167,10 @@ room to spare and measures peak memory under its own traffic, not just the first
 Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
 keeps open within the same cap, each holding what its route keeps for it (a WebSocket
 library's read and write buffers, which these floods did not measure), so it sizes the cap
-from that too, with room left
+from that too. A feed's live stream that resumes from an old cursor holds its own copy of the
+patches it missed, up to 8 MiB, until its client reads them or `send_timeout` ends it: count that
+for each stream of a feed whose replay log can fill, and cap how many of them one user opens on an
+instance with `corten::feed::Limiter`, whose permit `Feed::live_with` holds for the stream. Leave room
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
 connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
@@ -259,7 +262,9 @@ head tags and `<main>`'s children. Every page carries a key hashed from the
 caller its handler read (if any), the deploy and the [layout](views.md#the-document) that
 rendered it. When a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document.
+document. A caller only a [layout read](views.md#the-document) found is not in the key; the page
+names them beside it. Where the layout has a `<corten-live>` or an `on:connect` of the app's own, the
+page after a write that changed a cookie loads in full, and so does one that names others.
 
 The deploy includes the runtime, assets, configured head and the application build,
 read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
@@ -2632,9 +2637,10 @@ that sets a cookie is `private, no-cache` (`private, no-store` when it says `no-
 caching it says, and it and a `NoStore` one (a `NoStore<Relay>`'s upstream headers included) lose
 any `*-cache-control` header and the other caching headers a CDN reads first that
 [Caching](#caching) lists (`Surrogate-Control`, `Edge-Control`, ...), so no shared cache hands one
-visitor's cookie or one-time answer to another. One that sets a cookie carries that with it, as a
-staged answer does: another app of Corten's whose staged middleware relays it inline and takes
-the cookie off still sends it as that visitor's ([Caching](#caching)).
+visitor's cookie or one-time answer to another; a `304`, a `206` or the answer to a `HEAD` that does
+not say `private` or `no-store` itself goes out without the cookie
+([why](#the-pages-the-app-keeps)). One that sets a cookie carries that with it, as a staged answer
+does: another app of Corten's whose staged middleware relays it inline and takes the cookie off still sends it as that visitor's ([Caching](#caching)).
 In an app whose policy says `Policy::hsts`, every answer from an unstaged route's path carries
 `Strict-Transport-Security` as a staged answer does: its handler's, the host check's `421` and
 `400`, the router's `404`, `405` and `501`, and a panic's `500` (the API's JSON under its prefix
@@ -2711,7 +2717,8 @@ it alone measured fewer cycles a request than the same route keeping it
 4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
    route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
    the route's 405), so only a page of the app's own origin, or a client that is not a browser,
-   reads it. Such a route can take the API's planned read
+   reads it. The WebSocket it answers opens for those and for the sites `Policy::allow_origin`
+   names, not for the API's. Such a route can take the API's planned read
    ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
    otherwise gives none of its routes.
 
@@ -3098,10 +3105,17 @@ or `no-store` on a failure also holds for [the error page in its place](#error-p
 so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
 stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
-`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
+`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. A `Public` text or JSON answer whose handler reads `req.mode` does not name the headers that choose it, as a page does: have a middleware add `Vary: corten, accept`. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
-`NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
-`async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
+`NoStore<..>` keeps an answer out of every cache:
+`async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
+off the document as the visitor leaves it, so what they typed there and the place they had scrolled
+to are gone. For a page the browser loaded in full itself, the browser's back/forward cache decides:
+Firefox asks again, and Chromium may show the page as it was left until a cookie of the site
+changes, `HttpOnly` or not. So have a sign-out change one: after a sign-out that changes no cookie in
+this browser (a session ended on the server alone), such a page may be shown again. It goes out
+`private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
 staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
 line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
@@ -3117,7 +3131,8 @@ and so is a request its extractors refuse before the handler runs (a path that d
 `Caller` that is not signed in). A route whose page is ordinary and whose write's answer
 carries the secret (a new key shown once) names the methods instead,
 `#[route("/account/key", get = page, post = rotate, no_store(post))]`: only `rotate`'s answers
-and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward cache).
+and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward
+cache, until it shows one of those answers).
 Use `no_store` in a routes module and `NoStore<..>` for a handler added by hand (`Api::route`,
 `Area::route`). Some failures never reach either: a handler that panics, one past its deadline,
 and, for `NoStore<..>`, a request refused before the handler runs. Each sends the app's error page,
@@ -3177,11 +3192,11 @@ included, go out as its handler made them, since no stage runs the cache rule th
 cannot mark an answer public any other way: a response it builds by hand is not an answer a route
 can name, and if anything read a caller the answer is private whatever its header says.
 
-A `Cache-Control` written by hand counts for what it plainly says: a `no-store` on any of its
-lines, and a `private` only when the header is one line of plain text with no quoted value (with
-more lines, a quoted value or a byte that is not text, a cache could read it another way) and no
-`no-store` (`no-store=1` too) sits beside `must-understand` (a browser that knows the status
-could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
+<a id="cache-control-by-hand"></a>A `Cache-Control` written by hand counts for what it plainly says:
+a `no-store` on any of its lines, and a `private` only when the header is one line of plain text
+with no quoted value (with more lines, a quoted value or a byte that is not text, a cache could read
+it another way) and no `no-store` (`no-store=1` too) sits beside `must-understand` (a browser that
+knows the status could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
@@ -3256,15 +3271,16 @@ it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to 
 - Within `.stale_while_revalidate(..)` a request is given the kept answer at once, and the handler
   makes it again in the background, once at a time for each copy. That run has the request as your
   middleware left it, on a `Signal` of its own, and your middleware does not run for it, so a
-  handler that reads a task-local your middleware sets should not use this directive. It ends at
-  the route's deadline, at the window's end, at shutdown or when the copy leaves the store,
+  task-local your middleware sets is not there for the handler. It ends at the route's deadline,
+  at the window's end, at shutdown or when the copy leaves the store,
   whichever is first. When it fails, the kept answer stays, and the next run for that copy starts a
   second later at the earliest.
 - After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
   answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
   that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
-  with none of the caching headers a CDN reads first. A failure in your own middleware is sent as
-  the failure it is. A handler's failure is also sent as it is once another request has made the
+  with none of the caching headers a CDN reads first, whatever a middleware writes on it. A failure
+  in your own middleware is sent as the failure it is. A handler's failure is also sent as it is
+  once another request has made the
   page again and ended the old answer; if the new page was kept, the next request is given it. Where
   a middleware polls the rest of the request in a `FuturesUnordered`, a passed deadline is answered
   `503` even within the window, since the deadline cannot reach the handler through it.
@@ -3284,6 +3300,11 @@ coding's bytes are made once and stay with the page. On the catalog benchmark's 
 `Public` for a minute, a kept page took 14.5% fewer CPU cycles a request where nothing is compressed
 and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 ([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
+
+What a middleware does to the answer after the handler is for that request alone: a `private` it
+writes there does not keep the page out of the store, so an answer that is one visitor's must not
+be `Public`. A task-local your middleware sets is not part of what a page is kept for, so what a
+`Public` handler reads from one is given to everyone.
 
 A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
 request rules, for pages, JSON, text and files. Its handler does not run on a hit. It sends
@@ -3359,7 +3380,9 @@ not `/items`. Where the request's language chooses the page's (`App::messages`, 
 with `req.t()` without it, before or after the page was built) it is also kept for the `Accept-Language` it was asked with, as the
 header was sent, so `fr` and `fr-FR` are two copies of one page, and a copy given for it names
 `accept-language` in `Vary` as it leaves the app, whatever `Vary` a middleware put on it; a page whose locale is in its
-URL ([Views](views.md#a-locale-in-the-url)) is one. A URL has at most eight copies, and a new
+URL ([Views](views.md#a-locale-in-the-url)) is one. A locale a middleware chose (`req.set_locale`
+before the handler ran) has a copy of its own too, so an app whose middleware sets one on every
+request keeps a page once for each locale. A URL has at most eight copies, and a new
 one takes the place of one not read since it was kept or since room was last made (the oldest
 of those, else the oldest of all), so a way of asking seen once does not push out one seen
 often.
@@ -3525,11 +3548,46 @@ WebKit asked without a tag, which is taken to mean it keeps no HTTP cache there,
 [design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
-whoever is asking, since the tag is the hash of the answer this request would be sent; it still
+whoever is asking, since the tag is made from the answer this request would be sent; it still
 carries the answer's headers and cookies. The runtime's headers count because a cache keeps a
 stored header the `304` leaves out: a copy that came with a notice must not stand in for an
-answer without one. The
-tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
+answer without one.
+
+Whether a shared cache may hold the answer counts too, since a cache also adds every header a
+`304` brings to the copy its tag names. So the same `Public` page has one tag as everyone's and
+another as one visitor's (the request has a cookie or an `Authorization`, or the answer sets a
+cookie). A cache that asks for a signed-in visitor with the tag of everyone's copy gets the whole
+page, `private`, which it does not keep; the visitor's own browser gets a `304` for its copy, with a
+renewed session cookie if the app sets one. The first `Public` page after signing in or out is sent
+whole. An answer that is private for everyone has one tag, whoever asks. A `private` counts here as
+[in a `Cache-Control` written by hand](#cache-control-by-hand): one on a header line of its own, or
+after a quoted value, does not.
+
+An answer without a tag of Corten's cannot be told apart that way: one with an `ETag` of the app's
+own, a static file, a relayed or `unstaged` answer, an API's. A `304`, a `206` and the answer to a
+`HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie:
+
+- If it says, apart from that cookie, that a shared cache may hold it, it goes out without the
+  cookie. The cookie goes with the visitor's other answers, a whole one at the same URL included.
+- A `304` or a `200` that loses its cookie so has the `Cache-Control` everyone's has, unless Corten
+  keeps it private for another reason: it is a `Public` answer to a request with credentials, a
+  caller was read for it, or it is a `HEAD`'s `200` that gets no tag after all (`no-store` beside
+  `must-understand`). Any other status goes out `private`, an app's own `206` with its bytes included.
+- If it says `private` or `no-store` itself, in one line, it keeps the cookie. So does one that says
+  nothing where the default is `private, no-cache`: not on an `unstaged` route or under
+  `without_default_cache_control`.
+
+An app that makes its own tag gives an answer for one visitor another tag than everyone's, since
+Corten does not change it. Its own `304` has to repeat the `Cache-Control`, `Vary`, `ETag`, `Expires`
+and `Content-Location` its `200` would have had
+([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)). Corten takes
+one that leaves out a `public` for an answer that says nothing, so it goes out `private` with its
+cookie, and a cache adds that `304`, its cookie included, to the copy it holds under the tag.
+
+A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
+or a `Cache-Control` it adds to an answer everyone shares.
+
+The tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
 and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
 `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: on a fresh page the
 hash would cost about a third of the render. A proxy in front of the app must pass the browser's `Accept-Encoding` on
@@ -4010,6 +4068,8 @@ Under the prefix:
    with another header the script needs names it in that header itself. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
+   Make it a bearer token, not HTTP Basic: a browser can send a Basic sign-in it remembers by
+   itself, and that is not a cookie, so the refusal does not cover it.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
    cookies) does: a scheme, a host (a name, an IPv4 address or a bracketed IPv6 one) and a
    port. Both keep it as a browser writes it in `Origin` (RFC 6454) and compare a request's
@@ -4302,7 +4362,9 @@ value (with `JSON.stringify`'s form, `2` reads as an integer and `2.5` as a floa
    which is a `ToJson` and so can be one field of a derived response or of an agent tool's output
    (its schema is any JSON value). `Raw` has no `Serialize`, so a feed row, which serde writes,
    holds `Box<serde_json::value::RawValue>` instead (serde_json's `raw_value` feature; for
-   generated types its schema is any JSON value). JavaScript's number form comes from
+   generated types its schema is any JSON value). A patch is one line, so it leaves out the line
+   breaks between that JSON's tokens. A follower (`Feed::follow`, `corten-cluster`) refuses a patch
+   whose row has a `RawValue` field, so use one in a feed of one process. JavaScript's number form comes from
    `serde_json::Serializer::with_formatter` over a type that derives `Serialize`, with a
    `Formatter` whose `write_f64` and `write_f32` write it (`-0.0` as `0`, digits below `1e21` and
    down to `1e-6`, an exponent outside that), sent with `Raw::new`.
@@ -5372,8 +5434,11 @@ the least any of them allows, and like a CSP source a changed policy gives the a
 own shell key. An `App::api` under the area sends its stricter policy too. An answer that brings a
 policy of its own (a relayed service's redirect, a handler's response) sends the least of its and
 the area's, read as the browser reads it (every line, the last token it knows): `no-referrer` is
-kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A `<meta name="referrer">`
-in the page applies only from where the parser reaches it, after the layout's own requests, so use
+kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A handler's own policy
+counts only when the browser loads its page in full: a page reached by a link the runtime follows
+is drawn into the document already open, which keeps the policy it was loaded with. A link into an
+area with another policy loads in full, for its other shell key. A `<meta name="referrer">`
+in the page applies only from where the parser reaches it, after the layout's own requests. So use
 the area:
 
 ```rust,ignore
@@ -5415,7 +5480,11 @@ its upstream sent, as it keeps its CSP; one that brought none gets Corten's. A l
 middleware or a handler sets goes after Corten's, and the browser reads the lines as one list in which a
 feature's last entry counts, so the middleware denies more than `Feature` names
 (`fullscreen=()`); one that names a feature Corten denies (`camera=(self)`) allows it there, so
-allow a feature with `allow_feature` instead. A line must be valid structured-field syntax
+allow a feature with `allow_feature` instead. The browser holds a document to the line it was loaded
+with. So a line that only some pages send does not count for one the runtime draws after a followed
+link or a form's redirect, and one it was loaded with still counts for the pages drawn next: mark the
+links to such pages and the links on them `data-reload`, and do not rely on the line after a form's
+redirect. A line must be valid structured-field syntax
 (`feature=()` or `feature=(self "https://a.example")`): Chromium drops the whole header when one
 line does not parse (the old `Feature-Policy` form `fullscreen 'none'`, say), every denial with
 it, and logs "Parse of permissions policy failed".
@@ -5517,7 +5586,24 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Failed { status, detail }` | the handler returned an `Error`, or the deadline passed while it waited for the client to send the body | 500, or its status; 408 for the body |
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
-| `Offline` | the PWA's offline page | 200, so the worker keeps it |
+| `Offline` | the PWA's offline page | 200, so the worker keeps it; its own failure's where the page cannot be drawn |
+
+The service worker asks for the offline page without cookies or HTTP credentials, since it shows
+the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
+the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page and its layout,
+whoever a middleware found before, and no layout read is drawn. One that must have a caller cannot
+be drawn there: after a refusal the worker is installed without an offline page. After one with
+`429`, or a lookup that failed (`503`), it is not installed, on any load until that is mended, and
+an earlier worker that is active stays. Take `Option<Caller<..>>`. The request still passes the
+app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do
+not draw a visitor's name or address from either on that page. A route of your own at the page's path is drawn as any
+page is. Behind a login proxy, or a bot check
+that answers a request without cookies with a `403`, let the page's path through: where a request
+without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
+without a client certificate, or the network fails the new connection the request needs while the
+page's own still answers, the worker is installed with no offline page, and offline the browser
+shows its own error until the next deploy's worker asks again. Chromium offers a client certificate
+it has even here, so do not draw on that page who holds one.
 
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
@@ -5570,8 +5656,10 @@ at startup.
 The error page keeps the headers the failed response had (a request id, `Retry-After`,
 `WWW-Authenticate`, `Server-Timing`, `Allow`), so what a handler or a middleware said about a
 failure still reaches the client. The ones that described the old body (`Content-*`, `ETag`,
-`Last-Modified`) and `Cache-Control` are the error page's own, and a header the error page sets
-wins, except where the failure names `private` or `no-store`: in its `Cache-Control` or a [CDN caching
+`Last-Modified`) and `Cache-Control` are the error page's own. Every `Set-Cookie` of both goes out,
+the page's last, so where both set the same cookie a browser keeps the page's. Any other header the
+error page sets wins, except where the failure names `private` or `no-store`: in its
+`Cache-Control` or a [CDN caching
 header](#caching), on any line and however a cache could find it (`private="set-cookie"`, and a
 `private` beside `public`, included). Whoever wrote that said no shared cache may keep the failure,
 so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime
@@ -5639,10 +5727,11 @@ its page should say instead of silently drawing a catch-all page for a new statu
 named variants in one arm with `failure.default_text()` to use the default page's English
 title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
 
-Its extractors see the request's URL, `Cookie`, `Authorization`, `Accept-Language` and mode,
-not its body (a body extractor does not compile). A `HeaderMap` compiles there and holds those
-headers alone: any other, one the client sent (`Host`) or one a layer or a middleware added to the
-request (`X-Request-Id`), is missing from it, and nothing says so. The caller is looked up only when the error
+Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offline`, which has
+neither), `Accept-Language` and mode, not its body (a body extractor does not compile). A
+`HeaderMap` compiles there and holds those headers alone: any other, one the client sent (`Host`) or
+one a layer or a middleware added to the request (`X-Request-Id`), is missing from it, and nothing
+says so. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
