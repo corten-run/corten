@@ -125,10 +125,11 @@ all-features = true
 # A per-core worker's own timer for an app's `corten::time` waits (timerfd_create,
 # timerfd_settime): neither Tokio nor mio exposes a timerfd, and Corten's own code has no `unsafe`
 # to call libc for one (docs/design.md#rule-no-unsafe, docs/design.md#choice-worker-timer), so it
-# takes rustix's safe API. `time` alone: on x86_64 and aarch64 Linux it calls the kernel directly
+# takes rustix's safe API. `process` for the open-file limit serving raises (getrlimit, setrlimit;
+# docs/design.md#choice-open-files). On x86_64 and aarch64 Linux both call the kernel directly
 # (linux-raw-sys), with no libc.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "time"] }
+rustix = { version = "1", default-features = false, features = ["process", "std", "time"] }
 
 [dev-dependencies]
 # The HTTP/1.1 differential gate and its Tokio adapter. The gate's expectations are hyper 1.13.1's,
