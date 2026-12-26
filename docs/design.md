@@ -1126,12 +1126,13 @@ rules something out.
    address changes ([Choice 15](#choice-corten-answer-headers)). Back and forward ask the server for a
    page drawn before such a write, in any layout, streaming or not
    ([Choice 91](#choice-no-page-snapshot)). While the page opened anew is on its way no page reads
-   itself again, since WebKit drops the load for that navigation (checked by a page 3.5 s on its
-   way). So it is for a link after such a write that the browser follows itself, where the answer the
-   runtime could not draw is a page; a download or a `204`, which leaves the page as it is, holds
-   nothing back. The wait
-   ends when the browser says the load was given up or another navigation takes its place (an address
-   a script changes does not), and after 5 minutes at the latest. After 30 seconds it ends for a load
+   itself again, since WebKit drops the load for that navigation, and every engine does where that read
+   is itself a full load, as after a sign-out (checked by a page 3.5 s on its way). So it is for every
+   link the runtime leaves to the browser because it leads to a page in another layout, with or without
+   a write and whatever the layout holds; a download or a `204`, which leaves the page as it is, holds
+   nothing back. The wait ends when the browser says the load was given up, when another navigation
+   takes its place (an address a script changes does not), when Back shows the page left, from a
+   document the browser kept, and after 5 minutes at the latest. After 30 seconds it ends for a load
    nothing may say was given up: a plain reload, any load without the Navigation API, and one an
    app's `beforeunload` may prompt about, since Firefox does not say that the user stayed. The
    runtime cannot tell a theme, or the same visitor's session with a new value, from a sign-out, and
@@ -16316,7 +16317,7 @@ rules something out.
     of 72 tries in Firefox where the browser does. Where local storage has no room, the session storage
     tells the tab that wrote alone; another tab, and that one too where neither has room, asks nothing.
     And since the page opened is a navigation, one sent with a `max-age` of its own can still come from
-    the browser's cache until that has passed. It costs the whole runtime 1,216 bytes and the handlers
+    the browser's cache until that has passed. It costs the whole runtime 1,225 bytes and the handlers
     runtime 1,340 before compression.
     Not built: a mark in the document alone, which a document made again does not have, and which
     leaves out a page left before the document that sent the write; a count for each tab, which needs

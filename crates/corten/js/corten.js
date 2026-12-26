@@ -3524,10 +3524,11 @@ function go(url, options) {
  * @param {Headers} [headers] the answer's, where there was one
  */
 function fullNavigation(url, history, notice, source, headers) {
-  // WebKit drops a page on its way when this one reads itself. An answer that is no page (a download,
-  // a `204`) holds nothing back: this one stays.
-  const page = /html/i.test(headers?.get("content-type") ?? "") && !/attachment/i.test(headers?.get("content-disposition") ?? "");
-  if (saveReload(notice, new URL(url, location.href).pathname) && page) leaveTo(url, history, source);
+  saveReload(notice, new URL(url, location.href).pathname);
+  // A page on its way is dropped when this one reads itself: by WebKit always, elsewhere where that
+  // read is a full load (after a sign-out). An answer that is no page (a download, a `204`) holds
+  // nothing back: this one stays.
+  if (/html/i.test(headers?.get("content-type") ?? "") && !/attachment/i.test(headers?.get("content-disposition") ?? "")) leaveTo(url, history, source);
   else go(url, { history, info: { [LEAVE_TO_BROWSER]: () => {}, [SOURCE]: source } }).catch(() => {});
 }
 
@@ -3989,6 +3990,8 @@ if (!EMBED && ALONE) {
     else addEventListener("visibilitychange", empty, { once: true });
   });
   addEventListener("pageshow", ({ persisted }) => {
+    // The page this one was left for came: this one reads itself again.
+    if (FULL && persisted) leaving = { until: 0 };
     if (persisted && asksAgain()) askAgain();
   });
   // A document the browser made again for Back or forward, from its HTTP cache unless it asked: a

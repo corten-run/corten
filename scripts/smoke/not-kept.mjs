@@ -33,7 +33,7 @@ export async function notKept(browser, signsIn) {
   await withCleanup(async () => {
     await cases(keeping, type.name() === "chromium");
     // The driver cannot read a document Firefox kept: `cases` reads those.
-    if (type.name() === "chromium") await drawnBefore(keeping, "kept by the browser");
+    if (type.name() === "chromium") await drawnBefore(keeping, "kept by the browser"), await readsOnceBack(keeping);
   }, () => keeping.close());
 }
 
@@ -196,8 +196,8 @@ async function drawnBefore(browser, how) {
 /**
  * A page that reads itself again goes on doing so once a link the runtime left to the browser turned
  * out to lead to no page: a download, or an answer with nothing (204). So it does once a write
- * changed a cookie, where its layout streams; and there a page the link does lead to comes, though it
- * is slow and the page that is left reads itself each second.
+ * changed a cookie, where its layout streams. A page the link does lead to comes, whatever the layout
+ * holds and with no write too, though it is slow and the page that is left reads itself each second.
  * @param {import("@playwright/test").Browser} browser
  */
 async function notHeldBack(browser) {
@@ -221,27 +221,69 @@ async function notHeldBack(browser) {
       check(`a page that reads itself again goes on after a link to ${what}`, reads >= 2 && page.url() === `${base}${path}`, `${reads} reads in 4 s at ${page.url()}, after ${answers} answers to the link`);
     });
   }
-  await withContext(browser, "not held back: a slow page, after a sign-out", async (context) => {
-    await driverStep("a slow page: set the guest", context.addCookies([{ name: "guest", value: "ann", url: base }]));
-    const page = await openPage(context, "a slow page");
-    await page.goto(`${base}${path}`);
-    let asked = 0;
-    // The browser's own read alone, long enough for the page that is left to read itself.
-    await page.route("**/smoke/kept", async (route) => {
-      if (route.request().isNavigationRequest()) (asked += 1), await new Promise((done) => setTimeout(done, 3500));
-      await route.continue();
+  for (const [layout, path] of [["a layout that streams", "/smoke/guest/in/none-again"], ["a layout that streams nothing", "/smoke/kept/again"]]) for (const signsOut of [true, false]) {
+    const to = path === "/smoke/kept/again" ? "/smoke/guest/everyone" : "/smoke/kept", what = `a slow page, from ${layout}, ${signsOut ? "after a sign-out" : "with no write"}`;
+    await withContext(browser, `not held back: ${what}`, async (context) => {
+      await driverStep(`${what}: set the guest`, context.addCookies([{ name: "guest", value: "ann", url: base }]));
+      const page = await openPage(context, what);
+      await page.goto(`${base}${path}`);
+      let asked = 0;
+      // The browser's own read alone, long enough for the page that is left to read itself.
+      await page.route(`**${to}`, async (route) => {
+        if (route.request().isNavigationRequest()) (asked += 1), await new Promise((done) => setTimeout(done, 3500));
+        await route.continue();
+      });
+      if (signsOut) await signOut(page);
+      await followTo(page, to);
+      const came = await page.waitForFunction((to) => location.pathname === to && !(/** @type {any} */ (window).left) && document.querySelector("main"), to, { timeout: 12_000 }).then(() => true, () => false);
+      check(`a link from a page that reads itself again leads to ${what}`, came, `asked ${asked} times, at ${page.url()}`);
     });
-    await signOut(page);
-    await page.evaluate(() => void (/** @type {HTMLAnchorElement} */ (document.querySelector("main a")).href = "/smoke/kept"));
-    await page.click("main a");
-    const came = await page.waitForFunction(() => location.pathname === "/smoke/kept" && document.querySelector("#to-kept"), null, { timeout: 12_000 }).then(() => true, () => false);
-    check("a slow page a link leads to comes, from a page that reads itself again and after a sign-out", came, `asked ${asked} times, at ${page.url()}`);
+  }
+}
+
+/**
+ * A page that reads itself again goes on doing so once the browser shows the document it kept, though
+ * the link it was left by, to a page in another layout, held back its reads until that page came.
+ * @param {import("@playwright/test").Browser} browser one that keeps documents, and that the driver can read them in
+ */
+async function readsOnceBack(browser) {
+  const path = "/smoke/guest/in/none-again", what = "Back to a page that reads itself again";
+  await withContext(browser, what, async (context) => {
+    const page = await openPage(context, what);
+    await page.goto(`${base}${path}`);
+    await followTo(page, "/smoke/kept");
+    await page.waitForFunction(() => location.pathname === "/smoke/kept" && !(/** @type {any} */ (window).left) && document.readyState === "complete", null, { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await page.evaluate(() => void setTimeout(() => window.history.back()));
+    const kept = await page.waitForFunction(() => location.pathname.endsWith("/none-again") && /** @type {any} */ (window).left, null, { timeout: 8000 }).then(() => true, () => false);
+    const before = await askedFor(context, path);
+    await page.waitForTimeout(4000);
+    const reads = (await askedFor(context, path)) - before;
+    check("a page that reads itself again goes on once Back shows the document the browser kept", kept && reads >= 2, `${reads} reads in 4 s, the document ${kept ? "" : "not "}kept`);
   });
 }
 
-/** Signs out by the page's own form, whose answer is a patch. @param {import("@playwright/test").Page} page */
+/**
+ * Follows the page's first link in `main`, to a page in another layout, and marks the document left. In
+ * one step: a page that reads itself draws the link anew.
+ * @param {import("@playwright/test").Page} page @param {string} to
+ */
+const followTo = (page, to) => page.evaluate((to) => {
+  const link = /** @type {HTMLAnchorElement} */ (document.querySelector("main a"));
+  link.href = to;
+  /** @type {any} */ (window).left = true;
+  setTimeout(() => link.click());
+}, to);
+
+/** Signs out by the page's first patch form, whose answer is a patch. @param {import("@playwright/test").Page} page */
 async function signOut(page) {
-  await page.click('main button:text-is("out-in-place")');
+  await page.evaluate(() => {
+    const form = /** @type {HTMLFormElement} */ (document.querySelector("main form[data-patch]"));
+    form.action = "/smoke/guest/write/out-in-place";
+    // What the patch takes the place of, in a page that has none.
+    if (!document.querySelector("#guest-said")) form.after(Object.assign(document.createElement("p"), { id: "guest-said" }));
+    form.requestSubmit();
+  });
   await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Signed out in place", null, { timeout: 8000 });
 }
 
