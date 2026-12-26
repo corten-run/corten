@@ -140,7 +140,7 @@ pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static 
 
 pub const TRAILING: [(Workload, &str, Behind); 1] = [(
     Workload::LiveDelivery,
-    "In Live Delivery at 1,000 clients, Drogon had a shorter p50 delay (8.4 ms against Corten's 9.1) and a shorter p99 delay (18.1 ms against Corten's 19.0).",
+    "In Live Delivery at 1,000 clients, Drogon had a shorter p50 delay (8.4 ms against Corten's 9.1); Drogon had a shorter p99 delay (18.1 ms against Corten's 19.0).",
     &[
         ("1,000 clients", "Delay p50 ms", "Drogon had a shorter p50 delay", &["drogon"]),
         ("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"]),
