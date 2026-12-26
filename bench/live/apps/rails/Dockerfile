@@ -3,7 +3,7 @@ WORKDIR /app
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends build-essential libyaml-dev >/dev/null && rm -rf /var/lib/apt/lists/*
 ENV BUNDLE_WITHOUT=development BUNDLE_DEPLOYMENT=1
 COPY Gemfile Gemfile.lock ./
-RUN gem install bundler --version 4.0.24 --no-document && bundle _4.0.24_ install --jobs 2 --retry 2
+RUN gem install bundler --version 4.1.4 --no-document && bundle _4.1.4_ install --jobs 2 --retry 2
 COPY . .
 RUN bundle exec ruby assets.rb
 

@@ -5,7 +5,7 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
-## Weekly refresh, 2026-12-29
+## Weekly refresh, 2026-12-26
 
 This batch takes only versions that cleared the repository's 72-hour waiting
 period. Earlier results keep their measured inputs. These are future build inputs
@@ -14,8 +14,9 @@ only and make no performance claim.
 - ntex moves from 4.12.4 to 4.13.4 (2026-12-21T18:51:56Z) and its exact Tokio pin
   from 1.54.1 to 1.55.0 (2026-12-20T19:49:08Z). ntex 4.13 no longer brings in
   `sonic-rs`, so that crate and the ones only it used leave the lock.
-- The ntex and proa locks take what Cargo 1.101.0's three-day resolver allows,
-  among them ntex-h2 4.10.0, fearless_simd 1.4.0 and Tokio 1.55.0.
+- The ntex, proa, axum + Maud, Leptos and Topcoat locks, and Live's Leptos and Topcoat
+  locks, take what Cargo's three-day resolver allows, among them Tokio 1.55.0,
+  thiserror 2.0.24, uuid 1.30.0, ntex-h2 4.10.0 and fearless_simd 1.4.0.
 - Astro moves from 7.5.2 to 7.5.3 (2026-12-21T21:27Z) and `@astrojs/node` from
   11.2.1 to 11.2.2 (2026-12-21T21:26Z).
 - Nuxt moves from 4.6.4 to 4.7.1 (2026-11-30T16:09Z). It was held for packages in its
@@ -23,7 +24,14 @@ only and make no performance claim.
 - SvelteKit's app moves Kit from 3.5.3 to 3.7.0 (2026-12-22T22:26:47Z), the Node adapter
   from 6.0.7 to 6.0.8, the Vite plugin from 7.3.3 to 7.4.0 and Svelte from 5.62.0 to
   5.63.0 (2026-12-20T17:11Z).
-- Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router and SvelteKit.
+- TanStack Router moves from 1.171.0 to 1.172.1 (2026-12-23T18:20Z), Start from 1.170.1 to
+  1.170.3 (2026-12-23T18:19Z), the Vite React plugin from 6.3.1 to 6.4.0
+  (2026-12-22T10:20Z) and Nitro from 3.0.261103-rc to 3.0.26122300
+  (2026-12-23T17:56Z).
+- Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router, SvelteKit and
+  TanStack Start.
+- Both Rails apps move Bootsnap from 1.26.2 to 1.27.1 (2026-12-23T09:19Z) and Bundler to
+  4.1.4 (2026-12-23T05:05Z).
 - FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
 - ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
   parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
@@ -37,6 +45,9 @@ only and make no performance claim.
   ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686),
   [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
   the newest node-pre-gyp and archiver still ask for them.
+- Both Laravel apps wait for FrankenPHP 1.14.3 and Carbon 3.17.0, which fix published
+  advisories and are still inside the waiting period
+  ([#3725 Both Laravel benchmark apps build on FrankenPHP 1.14.2 while 1.14.3 is a security release for seven advisories that also hangs less on reloads and does less work per request](https://github.com/corten-run/corten/issues/3725)).
 
 ## Language images and Puma, 2026-12-26
 
