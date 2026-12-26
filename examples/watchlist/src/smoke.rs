@@ -1676,7 +1676,7 @@ async fn idle_feed_readers() -> Json<usize> {
 
 /// One large event and then nothing: the browser must show it without more of the stream coming.
 async fn large() -> LiveResponse {
-    corten::live(stream::once(async { LargeList {}.to_html() }).chain(stream::pending()))
+    corten::live(stream::once(async { LargeList {}.to_html() }).chain(stream::pending())).ends_with_client()
 }
 
 #[derive(Id)]

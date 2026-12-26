@@ -973,6 +973,8 @@ pub(crate) fn commands_path() -> &'static str {
 /// When `fragments` ends, the element closes its connection instead of reconnecting, so a stream
 /// of one item is a part of the page sent when it is ready. When the server shuts down the stream
 /// ends without that, and the browser reconnects (to another instance, or this one restarted).
+/// A stream that never ends by itself is marked with [`LiveResponse::ends_with_client`], or it
+/// can stay open about 30 seconds after its client closes.
 ///
 /// A fragment is text, so it carries no note of a form's new submit key (`SubmitKey::field`) it
 /// holds, and the stream's headers go out before it is rendered: Corten cannot make the stream
@@ -1073,11 +1075,13 @@ impl LiveShared {
 /// page already showing the current one (`since`, [`LiveSince`]) gets nothing until the next
 /// change, and one that is behind gets the current value first. Values the browser missed in
 /// between are skipped: it only ever needs the latest. The stream ends when the channel's sender
-/// is dropped. Each change is cloned out for each page before it renders, so the sender never
-/// waits on a render; a large value goes in an `Arc`. `view` runs for each page, as what a page
-/// is sent may depend on its request; a part that is the same on every page is rendered once by
-/// the task that sends the value, sent with it (`(cursor, Arc<value>, Arc<str>)`), and `view`
-/// copies it out, while the page renders its own from the value (see the live data guide).
+/// is dropped, or when its client closes, even its sending side alone, which then gets no later
+/// value ([`LiveResponse::ends_with_client`]). Each change is cloned out for each page before it
+/// renders, so the sender never waits on a render; a large value goes in an `Arc`. `view` runs for
+/// each page, as what a page is sent may depend on its request; a part that is the same on every
+/// page is rendered once by the task that sends the value, sent with it
+/// (`(cursor, Arc<value>, Arc<str>)`), and `view` copies it out, while the page renders its own
+/// from the value (see the live data guide).
 ///
 /// ```
 /// use corten::{prelude::*, LiveResponse, LiveSince};
@@ -1115,6 +1119,7 @@ where
         let value = values.borrow_and_update().clone();
         Some((Fragment::new(view(&value)).cursor(cursor(&value).to_string()), (values, cursor, view)))
     }))
+    .ends_with_client()
 }
 
 /// One item of a [`live`] stream: rendered HTML, and the app's cursor after it.
