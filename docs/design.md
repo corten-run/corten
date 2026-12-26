@@ -17498,10 +17498,11 @@ rules something out.
      accept and before per-core workers start: two system calls at startup, nothing for a request.
      The limit is the whole process's, which a library should not change lightly. It does here
      because Corten is what accepts the connections, for a `Server` as much as for an `App`, and an
-     app that moved to `Server` would otherwise meet the old stop under load with nothing to say why.
+     app that moved from one to the other would otherwise meet the old stop again, under load.
      The change only goes up, never past what the system already allows the process, and happens
      only when the app serves, not when it links the crate. An app's tasks have been spawned by
      then, so one may run for a moment under the old limit.
+
      A refusal is one warning with both limits, and the app starts. Only where a sandbox denies the
      system call itself (`prlimit64`) are they wrong. rustix's `getrlimit` has no error to return, so
      there a release build warns with meaningless numbers and serves, and a debug build panics.
@@ -17517,10 +17518,10 @@ rules something out.
      Not chosen: a setting on `App` or `Server` to leave the limit alone, since the hard limit
      already is one and no app is known to need another; the raise for an `App` only, with lines in
      the guide for a `Server`, since the need is the same; a line at startup when the hard limit is
-     low, since that is the operator's own setting, Corten cannot tell how many files
-     the app needs, and a failed accept already logs the error; macOS, since rustix would be a new
-     dependency there, Go has to read a second limit there (`kern.maxfilesperproc`), and apps are
-     developed on it more than served.
+     low, since that is the operator's own setting, Corten cannot tell how many files the app needs,
+     and a failed accept already logs the error; macOS, since rustix would be a new dependency
+     there, Go has to read a second limit there (`kern.maxfilesperproc`), and apps are developed on
+     it more than served.
 
      Stands on: measured (the watchlist's release build, started with a soft limit of 256 and a hard
      one of 524,288, then 1,000 connections opened and held, a request on each, three runs of each
@@ -17533,7 +17534,8 @@ rules something out.
 
      Revisit when: Tokio or the standard library raises the limit itself; the standard library can
      set a child's limits without `unsafe`; an app is found whose child or C library broke on the
-     raised limit, or that serves with Corten inside a process whose soft limit it has to keep; or Corten is served in production on another Unix with a low soft limit.
+     raised limit, or that serves with Corten inside a process whose soft limit it has to keep; or
+     Corten is served in production on another Unix with a low soft limit.
 
      Last checked: 2026-12-26, on `d639d3f344` with this change, the figures above and
      `serving_raises_the_soft_open_file_limit` in `crates/corten/src/tests/server.rs`;
