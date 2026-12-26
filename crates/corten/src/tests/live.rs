@@ -269,9 +269,10 @@ impl From<LateForm> for crate::Fragment {
 /// key in one cannot make the stream private as it makes a page. Under `corten dev` a stream whose
 /// headers, as sent, let a shared cache keep it (no plain `private`, which its default `no-cache`
 /// lacks, or a CDN's own header beside one) is logged when a fragment it gives draws one, in the
-/// stream or when the item becomes a fragment, one marked to end with its client too. A stream sent private (one whose middleware says so,
-/// a `Public` one asked with a cookie), one whose fragments draw no key, and a key drawn by a
-/// stream that then ends without a fragment are not logged.
+/// stream or when the item becomes a fragment, one marked to end with its client too. A stream
+/// sent private (one whose middleware says so, a `Public` one asked with a cookie), one whose
+/// fragments draw no key, and a key drawn by a stream that then ends without a fragment are not
+/// logged.
 #[cfg(all(debug_assertions, feature = "log"))]
 #[tokio::test]
 async fn a_shared_live_stream_that_draws_a_submit_key_is_logged_under_corten_dev() {

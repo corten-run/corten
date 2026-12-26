@@ -80,6 +80,8 @@ A job another process runs (a worker writing to a shared database, a third party
 no channel to watch, only a read to repeat. When many pages can follow the same job, one task
 of the app's ([`App::task`](app.md#tasks)) reads it on an interval into a `watch` channel, and
 each page's stream is `live_watch` over it: one read per interval however many pages are open.
+A page keeps its sending side open until it leaves, so it gets the settled state. A client that
+closes that side while it still waits for the state needs an unmarked `corten::live` stream.
 A job only one page follows reads in its own stream, with `corten::live` over a loop that reads,
 sends the part only when its version moved, ends after the state that settles it, and after a
 few failed reads in a row draws that the job could not be read before it ends:
