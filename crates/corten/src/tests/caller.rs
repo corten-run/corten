@@ -1089,7 +1089,11 @@ async fn a_refused_caller_gets_the_error_page_in_its_mode() {
     assert!(res["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not allowed"), "{body}");
     let (status, res, _) = guarded(&router, "POST", "/admin", Some("eve"), &[("corten", "action")]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(res.contains_key("corten-page"), "a form patch gets the error page to swap in");
+    assert_eq!(res["corten-page"], "write", "a form patch gets the error page to swap in, no page at an address");
+    for mode in ["action", "nav"] {
+        let (status, res, _) = guarded(&router, "GET", "/admin", Some("eve"), &[("corten", mode)]).await;
+        assert_eq!((status, &res["corten-page"]), (StatusCode::FORBIDDEN, &"1".parse().unwrap()), "{mode}: the address's own");
+    }
     let (status, _, body) = guarded(&router, "GET", "/admin", Some("eve"), &[("accept", "application/json")]).await;
     assert_eq!((status, &body[..]), (StatusCode::FORBIDDEN, r#"{"title":"Forbidden","status":403}"#));
     let (status, _, body) = guarded(&router, "GET", "/admin", Some("down"), &[("accept", "text/html")]).await;
@@ -1207,6 +1211,33 @@ async fn a_caller_with_nowhere_to_sign_in_is_a_401_page() {
     assert_eq!(res["www-authenticate"], r#"Bearer realm="partners""#, "and so does the page swapped in");
     let (status, _, body) = guarded(&router, "GET", "/partner", None, &[("authorization", "Bearer k1")]).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, "acme"));
+}
+
+/// The error page is told a refusal of who is asking from a handler's own failure at its status.
+#[tokio::test]
+async fn the_error_page_tells_a_refusal_from_a_failure_at_the_same_status() {
+    async fn names_it(failure: Failure, req: Req) -> HtmlResult {
+        let kind = match &failure {
+            Failure::Refused { .. } => "refused",
+            Failure::Failed { .. } => "failed",
+            _ => "other",
+        };
+        req.test_page("No", html! { <p>{kind}</p> })
+    }
+    async fn refuses() -> crate::Result<&'static str> {
+        Err(crate::Refused::forbidden().into())
+    }
+    async fn fails() -> crate::Result<&'static str> {
+        Err(Error::status(StatusCode::FORBIDDEN))
+    }
+    let router = App::new(Routes::from(Table::new().route("/refuses", get(refuses)).route("/fails", get(fails))))
+        .error_page(names_it, ())
+        .router();
+    for (uri, named) in [("/refuses", "<p>refused</p>"), ("/fails", "<p>failed</p>")] {
+        let (status, _, body) = guarded(&router, "GET", uri, None, &[("accept", "text/html")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert!(body.contains(named), "{uri}: {body}");
+    }
 }
 
 #[tokio::test]

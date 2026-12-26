@@ -51,6 +51,11 @@ pub(crate) const PAGE_HEADER: HeaderName = HeaderName::from_static("corten-page"
 pub(crate) const PATCH_HEADER: HeaderName = HeaderName::from_static("corten-patch");
 pub(crate) const LOCATION_HEADER: HeaderName = HeaderName::from_static("corten-location");
 pub(crate) const SHELL_HEADER: HeaderName = HeaderName::from_static("corten-shell");
+/// On the answer to a form the runtime sent, when it changed a cookie the browser sends back
+/// ([`note_cookies`]).
+pub(crate) const COOKIES_HEADER: HeaderName = HeaderName::from_static("corten-cookies");
+/// A constant, so its name is not parsed for each write.
+const CLEAR_SITE_DATA: HeaderName = HeaderName::from_static("clear-site-data");
 /// A navigation's page with a notice: `m=<text>`, form-encoded, and `&d` when the page drew it.
 pub(crate) const NOTICE_HEADER: HeaderName = HeaderName::from_static("corten-notice");
 /// The cookie a redirect's notice rides in: `__Host-`, so no other site on the domain can set it.
@@ -600,7 +605,7 @@ impl<R: crate::Route> crate::view::Attrs for Nav<'_, R> {
     fn render_attrs(&self, out: &mut String) {
         let start = out.len() + r#" href=""#.len();
         out.push_str(r#" href=""#);
-        crate::Route::write_href(self.to, out, true);
+        crate::Route::__write_href_html(self.to, out);
         // A derived route's path holds no character escaping changes, and the comparison stops
         // before the query, so the written text is compared. A hand-written route whose path was
         // escaped is compared as its unescaped URL.
@@ -1371,7 +1376,9 @@ pub enum Failure {
     /// for the client's body (that is [`Failure::Failed`] with 408).
     TimedOut,
     /// The PWA's offline page, which the service worker shows when the network is down (sent
-    /// with 200 so the worker keeps it).
+    /// with 200 so the worker keeps it, or the page's own failure where it cannot be drawn). A
+    /// [`crate::Caller`] lookup finds no one on it, and no layout read is drawn; what a middleware
+    /// provides ([`crate::Signal::provide`]) is drawn as on any page.
     Offline,
 }
 
@@ -1573,8 +1580,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// ```
 ///
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
-/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler),
-/// `Accept-Language` and its mode; not its other headers or its body. An extractor's rejection
+/// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
+/// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
+/// mode; not its other headers or its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1654,7 +1662,18 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
+    let target = asked.target;
+    let for_no_one = matches!(failure, Failure::Offline);
+    if for_no_one {
+        asked.signal.draw_for_no_one();
+    }
     let mut parts = asked.parts();
+    if for_no_one {
+        // Nor does an extractor that reads the headers itself, or parts without the signal, find
+        // one. Taken from the parts, since a `mut asked` is held twice in every page's stages.
+        parts.headers.remove(header::COOKIE);
+        parts.headers.remove(header::AUTHORIZATION);
+    }
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
@@ -1662,6 +1681,9 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     // calling the page, so they run beside its own reads.
     if !shared.layout_reads.is_empty() {
         if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
+            if for_no_one {
+                here.for_no_one();
+            }
             here.at_error_page(&mut parts, failure.request_at_fault());
         }
     }
@@ -1683,6 +1705,8 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
         // plain text, so a broken error page cannot fail again, kept from a CDN as the failed page
         // was (an extractor's rejection is).
         tracing::error!(status = res.status().as_u16(), "corten: the error page failed");
+        // The service worker would keep this text as the offline page if it were sent with its `200`.
+        let status = if for_no_one { res.status() } else { status };
         let plain = match detail {
             Some(detail) => (status, format!("The page could not be shown.\n\n{detail}")).into_response(),
             None => (status, "The page could not be shown.").into_response(),
@@ -1690,6 +1714,11 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
         res = crate::cache::unshared_in_place_of(res.extensions(), plain);
         // A request for data gets the failure as Problem Details instead ([`vary_as_the_page`]).
         vary_as_the_page(res.headers_mut());
+    }
+    // A refused write's page is none at that address, which the runtime could not tell from a `GET`'s
+    // once `fetch` followed a redirect to it.
+    if !matches!(target.method, http::Method::GET | http::Method::HEAD) && res.headers().contains_key(PAGE_HEADER) {
+        res.headers_mut().insert(PAGE_HEADER, HeaderValue::from_static("write"));
     }
     // Keep the observation even on the plain fallback when the render refused or failed.
     if drew_key {
@@ -1710,7 +1739,7 @@ pub(crate) struct Credentials {
 
 /// Saved before dispatch for the panic/deadline log, error page and dev cache warning.
 pub(crate) struct RequestTarget {
-    method: http::Method,
+    pub method: http::Method,
     pub uri: Uri,
 }
 
@@ -1922,6 +1951,10 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// The routes that say `without(allowed_origins)`: a protocol switch's origin is checked where
+    /// its handler takes it, after the stages, so it finds here that its API's origins are not its
+    /// route's ([`crate::upgrade::Upgrade`]).
+    pub own_origin: Box<[String]>,
     /// The routes that say `without(deadline)`: a kept answer made again past its lifetime runs
     /// apart from the stages, so it finds its route's deadline here and in `scopes`.
     pub untimed: Box<[String]>,
@@ -2135,6 +2168,12 @@ fn xxh64_finish(lanes: [u64; 4], len: u64, tail: &[u8]) -> u64 {
 }
 
 impl Shared {
+    /// `callers`, the mixed hashes of who a page is for, as the page's key holds them: the name of
+    /// who the layout's reads found (`crate::layout::CALLERS`).
+    pub(crate) fn callers_key(&self, callers: u64) -> u64 {
+        self.key_base ^ callers.rotate_left(1)
+    }
+
     pub(crate) fn new(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String) -> Self {
         Self::with_build(error_page, assets, head_extra, application_build())
     }
@@ -2200,6 +2239,7 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            own_origin: Box::default(),
             untimed: Box::default(),
             text_after: Box::default(),
         }
@@ -2503,7 +2543,10 @@ impl Notice {
                     _ => {}
                 }
             }
-            if to.is_some_and(|to| *to == *path_key(path)) {
+            // The runtime, which gives a notice back for a page it loads in full in place of the one
+            // that drew it, names the page by its path.
+            let key = path_key(path);
+            if to.is_some_and(|to| *to == *key || (to.starts_with('/') && *path_key(&to) == *key)) {
                 return Some(Notice { text: text.unwrap_or_default().into(), signal: signal.clone(), gone });
             }
         }
@@ -2714,7 +2757,7 @@ impl Req {
         // A locale the URL chose: a page in another one is drawn around another layout. One
         // `Accept-Language` chose is the browser's, the same from page to page.
         let locale = self.signal.locale().map_or(0, |index| (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        self.shared.key_base ^ self.signal.callers().rotate_left(1) ^ shell ^ area ^ locale
+        self.shared.callers_key(self.signal.callers()) ^ shell ^ area ^ locale
     }
 
     /// When the work for this request should stop, and why: the server's `request.signal`. See
@@ -3008,12 +3051,17 @@ impl Req {
         let mut digits = [0; 16];
         let key = crate::ascii::hex(self.key(crate::view::SHELL.get()), &mut digits);
         let mut tags = String::new();
+        let mut places = places;
         if swap {
             self.section_links(&mut tags);
             self.swap_preloads(&modules, &mut tags);
         } else {
             tags.reserve(1024 + vars.len());
             self.head_tags(&modules, key, runtime, &mut tags);
+            if !places.slots.is_empty() {
+                places.callers = at + tags.len();
+                tags.push_str(crate::layout::CALLERS);
+            }
             // After every stylesheet the page links, so its values win a tie as an inline style would.
             if !vars.is_empty() {
                 tags.push_str("<style>");
@@ -3026,7 +3074,6 @@ impl Req {
         }
         // Each place for a layout read, where it is now; filled after the handler answers, or
         // removed now for a page Corten does not fill.
-        let mut places = places;
         if !places.slots.is_empty() {
             // A place noted before `</head>` (an expression there renders through a string of its
             // own, so its offset is small) is in the head.
@@ -4874,6 +4921,53 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late, said)
 }
 
+/// Says on `res`, the answer to a form the runtime sent with the cookies `sent`, that it changed one the
+/// browser sends back ([`COOKIES_HEADER`]): the browser lets no script read `Set-Cookie`, and who is
+/// asking may have changed with it, which the runtime asks where the layout holds a stream. A cookie
+/// set to the value it has (a session kept alive), one removed that was not there and a redirect's
+/// notice change nothing.
+fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
+    // Once over the headers, which a small patch has few of, rather than a lookup of each name.
+    let changed = res.headers().iter().any(|(key, set)| {
+        if *key == CLEAR_SITE_DATA {
+            return set.to_str().is_ok_and(|set| set.split(',').any(|what| matches!(what.trim(), r#""cookies""# | r#""*""#)));
+        }
+        if *key != header::SET_COOKIE {
+            return false;
+        }
+        let Ok(set) = set.to_str() else { return true };
+        let (pair, attributes) = set.split_once(';').unwrap_or((set, ""));
+        let (name, value) = pair.split_once('=').unwrap_or(("", pair));
+        let (name, value) = (name.trim(), value.trim());
+        if name == NOTICE_COOKIE || name == PLAIN_NOTICE_COOKIE {
+            return false;
+        }
+        let had = crate::security::cookie::get_in(sent.iter(), name).unwrap_or_default();
+        removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
+    });
+    if changed {
+        res.headers_mut().insert(COOKIES_HEADER, HeaderValue::from_static("changed"));
+    }
+}
+
+/// Whether a `Set-Cookie`'s attributes remove the cookie (RFC 6265, 5.3): the last `Max-Age` is zero
+/// or less, or with none, the last `Expires` (an HTTP date, or one with dashes) has passed. `None`
+/// when that one cannot be read, or is out of range.
+fn removes(attributes: &str) -> Option<bool> {
+    let last = |name: &str| {
+        attributes.rsplit(';').find_map(|attribute| {
+            let (key, value) = attribute.split_once('=')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    };
+    if let Some(age) = last("max-age") {
+        return age.parse::<i64>().ok().map(|age| age <= 0);
+    }
+    let Some(at) = last("expires") else { return Some(false) };
+    let at = httpdate::parse_http_date(at).or_else(|_| httpdate::parse_http_date(&at.replace('-', " "))).ok()?;
+    Some(at <= std::time::SystemTime::now())
+}
+
 /// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
 /// but not empty: one with no body (the router's `501` for a method no route has, a bare status)
 /// says its status in plain text, as an `Error` does without the page. A relayed one, or one sent
@@ -5002,6 +5096,11 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
     let asked = Asked::new(req, shared, page, signal);
+    // Every line: a browser may send its cookies on several over HTTP/2.
+    let cookies: Vec<HeaderValue> = match asked.mode {
+        Mode::Action => req.headers().get_all(header::COOKIE).iter().cloned().collect(),
+        _ => Vec::new(),
+    };
     let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
@@ -5022,6 +5121,9 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     let mut res = redirect_outside_form_action(res, check.as_ref(), shared.dev);
     #[cfg(not(debug_assertions))]
     let mut res = res;
+    if asked.mode == Mode::Action {
+        note_cookies(&cookies, &mut res);
+    }
     let status = res.status();
     let error = status.is_client_error() || status.is_server_error();
     // A refusal goes out as it was made (a `200` an extractor's rejection chose, a redirect, a
@@ -5170,7 +5272,9 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// described its body or that Corten sets for the answer it sends (`Cache-Control`, its own
 /// `corten-` headers); a header `res` has already wins, but for `Vary`, whose names are added to
 /// its own (each one it does not name already, in any case), since what the failed answer varied
-/// on still decides this one. A failed answer that names `private` or `no-store`
+/// on still decides this one, and `Set-Cookie`, each of which is a cookie of its own: the failed
+/// answer's go before `res`'s, since a browser keeps the last of two for the same cookie. A failed
+/// answer that names `private` or `no-store`
 /// ([`crate::cache::kept_from_shared`]) makes `res` `private, no-cache`, whatever `res` says, with
 /// none of the caching headers a CDN reads first, its own or the failed answer's: whoever set it
 /// said no shared cache may keep the answer, a failure included. It is `private, no-store` where
@@ -5202,6 +5306,7 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
     }
     // Allocates only for a failure that varied on something.
     let vary: Vec<HeaderValue> = kept.get_all(header::VARY).iter().cloned().collect();
+    let mut cookies: Vec<HeaderValue> = Vec::new();
     let mut kept_name = None;
     // A name comes with its first value only; the values after it have `None`.
     for (key, value) in kept {
@@ -5223,8 +5328,12 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
                     | header::VARY
             ) || (key == header::CONTENT_RANGE && !range_refusal)
                 || matches!(key.as_str(), "content-digest" | "repr-digest")
-                || key.as_str().starts_with("corten-");
+                || (key.as_str().starts_with("corten-") && key != COOKIES_HEADER);
             if !replaced {
+                if key == header::SET_COOKIE {
+                    cookies.extend(headers.get_all(&key).iter().cloned());
+                    headers.remove(&key);
+                }
                 if let Entry::Vacant(entry) = headers.entry(key) {
                     kept_name = Some(entry.insert_entry(value));
                 }
@@ -5232,6 +5341,9 @@ fn carried(mut kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -
         } else if let Some(entry) = &mut kept_name {
             entry.append(value);
         }
+    }
+    for cookie in cookies {
+        headers.append(header::SET_COOKIE, cookie);
     }
     // Each name once: a name the answer varies on already, on any of its lines, or earlier on the
     // same line, is not added again. A value that is not text is kept as it came: a cache is safer
@@ -6059,7 +6171,7 @@ impl<R: crate::route::Route> Render for ReadAgainFrom<R> {
         use std::fmt::Write;
         drew_whole(Drew::ReadFrom);
         let _ = write!(out, r#"<template data-corten-read-again="{}" data-from=""#, self.again.seconds());
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }
@@ -6079,7 +6191,7 @@ impl<R: crate::route::Route> Render for ReadNow<R> {
         crate::script::uses(crate::script::PART_MODULE);
         drew_whole(Drew::ReadNow);
         out.push_str(r#"<template data-corten-read-now data-from=""#);
-        self.route.write_href(out, true);
+        self.route.__write_href_html(out);
         out.push_str(r#""></template>"#);
     }
 }

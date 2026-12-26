@@ -1239,6 +1239,30 @@ async fn an_area_adds_to_the_policy_of_its_pages_only() {
     assert_eq!(csp_and_shell(&same, "/pay/card").await, (StatusCode::OK, home, home_shell));
 }
 
+/// A document keeps the opener policy and the referrer policy it loaded with. So two areas that
+/// both differ from the app, and from each other in one of those alone, have a shell key each: a
+/// client navigation from one to the other loads the document in full.
+#[tokio::test]
+async fn areas_that_differ_in_a_header_that_is_not_the_csp_have_a_shell_key_each() {
+    use crate::security::{Referrer, Sources};
+    type Set = fn(Sources) -> Sources;
+    let pairs: [(&str, Set, Set); 2] = [
+        ("the opener policy", |p| p.allow_popups(), |p| p.allow_cross_origin_opener()),
+        ("the referrer policy", |p| p.referrer(Referrer::StrictOrigin), |p| p.referrer(Referrer::NoReferrer)),
+    ];
+    for (what, outer, inner) in pairs {
+        let router = App::new(policy_url::router())
+            .area(move |area| pay_url::area(area).policy(outer))
+            .area(move |area| charts_url::area(area).policy(inner))
+            .router();
+        let (_, app_csp, app) = csp_and_shell(&router, "/").await;
+        let (_, card_csp, card) = csp_and_shell(&router, "/pay/card").await;
+        let (_, week_csp, week) = csp_and_shell(&router, "/pay/charts/week").await;
+        assert!(app_csp == card_csp && card_csp == week_csp, "{what} is not in the CSP");
+        assert!(app != card && card != week && app != week, "{what}: {app} {card} {week}");
+    }
+}
+
 /// An area that lets a script make its own Trusted Types policy names it on its pages only, which
 /// therefore have another shell key; every page requires Trusted Types and allows the runtime's.
 #[tokio::test]
@@ -1916,12 +1940,17 @@ async fn an_area_or_an_answer_makes_the_referrer_policy_stricter_only() {
     // An API inside the area keeps its own CSP and sends the area's referrer policy, an unknown URL
     // in it too.
     let api = App::new(policy_url::router())
-        .area(|area| pay_url::area(area).policy(|p| p.referrer(Referrer::NoReferrer)))
+        .area(|area| pay_url::area(area).policy(|p| p.referrer(Referrer::NoReferrer).allow_popups()))
         .api::<PayApi>(|api| api.route::<PayApiGo>(crate::Methods::reads(get(|| async { "go" }))))
         .router();
     assert_eq!(referrer(&api, "/pay/api/go").await, "no-referrer");
     assert_eq!(referrer(&api, "/pay/api/nope").await, "no-referrer");
     assert_eq!(referrer(&api, "/").await, "strict-origin-when-cross-origin");
+    // The area's opener policy is its pages' alone: its API's answers keep the app's.
+    for (path, opener) in [("/pay/card", "same-origin-allow-popups"), ("/pay/api/go", "same-origin"), ("/", "same-origin")] {
+        let (_, headers, _) = call_with(api.clone(), "GET", path, None, None).await;
+        assert_eq!(headers["cross-origin-opener-policy"], opener, "{path}");
+    }
     // Two that each send less somewhere send the least of both: strict-origin to this site and
     // nothing to others has no name, so it is nothing.
     let nested = App::new(policy_url::router())
@@ -3729,7 +3758,7 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
 async fn tag_sent(res: Response, has: &[http::HeaderValue], given: Option<crate::cache::BesideATag>) -> LinesSent {
-    let (parts, body) = crate::cache::tag(res, has, given.as_ref(), crate::stage::Words::NONE).await.into_parts();
+    let (parts, body) = crate::cache::tag(res, has, given.as_ref(), crate::stage::Words::NONE, false).await.into_parts();
     (parts.status, lines_of(&parts.headers), body.collect().await.unwrap().to_bytes().to_vec())
 }
 

@@ -21,8 +21,9 @@
 //!    tag a page's answer, as it is for a route that keeps the stage.
 //! 4. `allowed_origins`: the API's allowed origins are not read for this route, so Corten answers
 //!    no preflight for it (the `OPTIONS` gets the route's `405`, or runs its `any` or `options`
-//!    handler), adds no `Access-Control-Allow-Origin`, and refuses a write from one of them as it
-//!    refuses any other site's. In an API's module only.
+//!    handler), adds no `Access-Control-Allow-Origin`, refuses a write from one of them as it
+//!    refuses any other site's, and opens no WebSocket for a page of theirs. In an API's module
+//!    only.
 //! 5. `same_origin`: any site can have a visitor's browser post a form to this route, as a sign-in
 //!    provider returns the visitor (OAuth 2.0's `form_post`, SAML's POST binding) from an address
 //!    that is not known in advance. On a route whose one handler is `post = ..`, and the handler

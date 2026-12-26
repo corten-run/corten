@@ -1,8 +1,9 @@
 //! [`crate::App::header_timeout`]: how long a connection may wait for a request's head, and
 //! [`crate::App::send_timeout`]: how long a write may wait for the client to take more of an
 //! answer. A [`Watch`] tracks when a connection went idle (from accept, and after flushing an
-//! answer; it is busy from a head's service call until then), and when
-//! a write found the socket full or the socket last reported room while it waited.
+//! answer; it is busy from a head's service call until then, and from when it begins to shut its
+//! write side), and when a write found the socket full or the socket last reported room while it
+//! waited.
 //! One thread per server ticks a coarse clock a few times a second and expires connections idle
 //! or stalled past their timeout. The connection's next watched read (for the next head, or of
 //! a body work still reads after its answer) or stalled send then fails. While Corten serves
@@ -36,7 +37,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// A connection between a request's head and the end of its answer.
+/// A connection between a request's head and the end of its answer, or one that is closing.
 const BUSY: u64 = u64::MAX;
 /// A connection idle past the timeout.
 const EXPIRED: u64 = u64::MAX - 1;
@@ -570,9 +571,15 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
     }
 
     /// Watched too: over TLS, closing writes a last record, which waits on the client as any
-    /// write does.
+    /// write does. A connection that closes its side waits for no other head, so the header timeout
+    /// ends here, even one that has expired: the reads behind it, which keep unread input from
+    /// resetting the last answer (`crate::h1::Drain`), have their own bound.
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut().send(cx, false, true, |io, cx| io.poll_shutdown(cx))
+        let this = self.get_mut();
+        if let Some(watch) = &this.watch {
+            watch.since.store(BUSY, Relaxed);
+        }
+        this.send(cx, false, true, |io, cx| io.poll_shutdown(cx))
     }
 }
 
@@ -1181,6 +1188,90 @@ mod tests {
         clock.tick_at(30_000, TICK);
         assert!(watch.expired() && !watch.to_free(), "expired at the timeout from going idle");
         assert_eq!(wakes.register(&watch), 2, "woken again to expire");
+    }
+
+    /// An answer whose body is let go of after the next request's head arrived leaves that request
+    /// its connection: the header timeout starts at the end of the last one's answer.
+    #[test]
+    fn an_answer_let_go_after_the_next_head_does_not_start_the_header_timeout() {
+        let clock = still(Some(Duration::from_secs(30)));
+        let watch = clock.watch();
+        let (first, second) = (watch.busy(), watch.busy());
+        watch.idle(first);
+        watch.flushed();
+        clock.tick_at(60_000, 1_000);
+        assert!(!watch.expired(), "the second request is being answered");
+        watch.idle(second);
+        watch.flushed();
+        clock.tick_at(120_000, 1_000);
+        assert!(watch.expired());
+    }
+
+    /// An expiry whose wake comes as a read finds nothing, before it leaves its waker, wakes
+    /// nobody: that read looks again and ends at it, rather than wait for a wake that has passed.
+    #[test]
+    fn an_expiry_while_a_read_leaves_its_waker_ends_that_read() {
+        struct Expires(Arc<Clock>);
+        impl AsyncRead for Expires {
+            fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+                self.0.tick_at(30_000, 1_000);
+                Poll::Pending
+            }
+        }
+        let clock = still(Some(Duration::from_secs(30)));
+        let mut io = Watched { io: Expires(clock.clone()), watch: Some(clock.watch()), _open: None };
+        let read = Pin::new(&mut io).poll_read(&mut Context::from_waker(Waker::noop()), &mut ReadBuf::new(&mut [0; 8]));
+        assert!(matches!(read, Poll::Ready(Err(error)) if header_timed_out(&error)));
+    }
+
+    /// The header timeout does not cut the closing drain, whichever way the connection came to it: a
+    /// refused head, an answer that closes, or a head the timeout itself ended. The drain goes on
+    /// reading past the timeout, and ends by its own bound though the client never closes.
+    #[tokio::test(start_paused = true)]
+    async fn the_header_timeout_does_not_cut_the_closing_drain() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const TICK: u64 = 1_000;
+        const HTTP: crate::app::OwnHttp1 = crate::app::OwnHttp1 { head: 32 * 1024, clock: true, ahead: 16, closes: false };
+        async fn turn<F: Future>(mut serving: Pin<&mut F>) -> Poll<F::Output> {
+            std::future::poll_fn(|cx| Poll::Ready(serving.as_mut().poll(cx))).await
+        }
+        let unread = "GET /unread HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(180);
+        let mut cut = Vec::new();
+        'ways: for (way, sent, reply) in [
+            ("a refusal", format!("GET / HTTP/1.1\r\nHost: localhost\r\nno colon\r\n\r\n{unread}"), "HTTP/1.1 400 "),
+            ("a last answer", format!("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n{unread}"), "HTTP/1.1 200 "),
+            ("an unfinished head", "GET / HTTP/1.1\r\nHost: loc".to_owned(), ""),
+        ] {
+            let clock = still(Some(Duration::from_secs(30)));
+            let watch = clock.watch();
+            let (mut client, io) = tokio::io::duplex(16 * 1024);
+            client.write_all(sent.as_bytes()).await.unwrap();
+            let service = tower::service_fn({
+                let watch = watch.clone();
+                move |_: http::Request<Body>| {
+                    let inner = std::future::ready(Ok(crate::response::Response::new(Body::from("closing"))));
+                    Answer { inner, watch: Some((watch.clone(), watch.busy())), connect: false }
+                }
+            });
+            let io = Watched { io, watch: Some(watch), _open: None };
+            let closing = AtomicBool::new(false);
+            let mut serving = std::pin::pin!(crate::h1::serve(io, service, HTTP, None, false, &closing));
+            assert!(turn(serving.as_mut()).await.is_pending(), "{way}: the client has not closed");
+            for now in [30_000, 60_000] {
+                clock.tick_at(now, TICK);
+                client.write_all(b"late").await.unwrap();
+                if turn(serving.as_mut()).await.is_ready() {
+                    cut.push((way, now));
+                    continue 'ways;
+                }
+            }
+            tokio::time::advance(Duration::from_millis(51)).await;
+            assert!(matches!(turn(serving.as_mut()).await, Poll::Ready(None)), "{way}: the drain's own bound ends it");
+            let mut got = String::new();
+            client.read_to_string(&mut got).await.unwrap();
+            assert!(got.starts_with(reply) && got.is_empty() == reply.is_empty(), "{way}: {got}");
+        }
+        assert!(cut.is_empty(), "the header timeout cut the drain: {cut:?}");
     }
 
     /// A head that arrives clears the mark, and the next wait is marked again only once it has

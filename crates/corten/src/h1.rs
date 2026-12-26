@@ -104,8 +104,9 @@
 //! remembered, complete requests are answered in order under the usual connection-ending
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
-//! an answer already begun is cut. A started live feed subscription is cut on EOF when its
-//! producer waits and its output has flushed. A client that closed the whole connection sends
+//! an answer already begun is cut. A started live feed subscription, or a body the app marked
+//! with [`Body::ends_with_client`], is cut on EOF when its producer waits and its output has
+//! flushed. A client that closed the whole connection sends
 //! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
 //! request, before any of its answer is written, has a `100 Continue` written ahead of it
 //! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
@@ -1145,13 +1146,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Standalone admission holds one complete request, without asking the service for a permit yet.
     /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
-    fn receive(&mut self, held: &mut impl PendingHead, watch: Option<&crate::watch::Watch>) -> Result<bool, Refusal> {
+    fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
         if let Some((asked, received)) = self.parse::<_, false>(&mut ReceiveHead)? {
             let Ok(req) = received.into_inner();
             if let Some(status) = crate::security::transport_refusal(&req) {
-                if let Some(watch) = watch {
-                    watch.busy();
-                }
                 let mut headers = HeaderMap::new();
                 headers.insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
                 self.write_last(status, asked.http11, &mut headers);
@@ -2119,11 +2117,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(flushed)
     }
 
-    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, _body: &Body, _coding: &Coding) -> io::Result<()> {
-        // A feed's producer is pending here, not just its writer. Keep it alive until all
+    fn bound_body_wait(&mut self, cx: &mut Context<'_>, flushed: bool, body: &Body, coding: &Coding) -> io::Result<()> {
+        // A marked producer is pending here, not just its writer. Keep it alive until all
         // produced bytes have flushed, and do not arm a quiet timer just to cut it now.
-        #[cfg(feature = "feed")]
-        if flushed && self.eof && self.gone > self.begun && !matches!(_coding, Coding::Length(_)) && _body.is_live_feed() {
+        if flushed && self.eof && self.gone > self.begun && !matches!(coding, Coding::Length(_)) && body.is_ends_with_client() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         self.bound_wait(cx, flushed)
@@ -3185,7 +3182,7 @@ where
                 let mut held = R::Held::default();
                 let (asked, answering) = loop {
                     if R::MAY_WAIT {
-                        match conn.receive(&mut held, R::watch(&service)) {
+                        match conn.receive(&mut held) {
                             Ok(true) => break 'closed conn.close().await,
                             Ok(false) => {}
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
@@ -3472,7 +3469,7 @@ mod tests {
         let mut conn = Conn::new(io, 32 * 1024, None, true);
         assert!(poll_fn(|cx| conn.inbox.poll_fill(&mut conn.io, cx, conn.limit)).await.unwrap() > 0);
         let mut held = HeldHead::default();
-        assert!(!conn.receive(&mut held, Some(&service.0)).unwrap() && held.occupied());
+        assert!(!conn.receive(&mut held).unwrap() && held.occupied());
         // A tick may land after the transport saw the complete head but before dispatch.
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -3515,7 +3512,7 @@ mod tests {
             client.write_all(tail).await.unwrap();
             client.shutdown().await.unwrap();
             let mut held = HeldHead::default();
-            assert!(conn.receive(&mut held, Some(&watch)).unwrap() && !held.occupied());
+            assert!(conn.receive(&mut held).unwrap() && !held.occupied());
             let DrainLeft(Some(left)) = conn.close().await else { panic!("{status} left the idle watch on") };
             Drain::new(&mut conn.io, left).await;
             assert_eq!(conn.io.io.read(&mut [0]).await.unwrap(), 0, "the refusal left unread bytes");
@@ -3813,6 +3810,21 @@ mod tests {
             tokio::time::advance(timeout + Duration::from_millis(1)).await;
             assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    /// [`Conn::piece`] and [`Conn::end`] say of an answer's body whether the connection can go on:
+    /// not where it is shorter than its `Content-Length`, whether its last piece says it is the last
+    /// or the body ends behind it, and so where it is as long.
+    #[tokio::test]
+    async fn a_body_shorter_than_its_length_is_told_from_a_whole_one() {
+        let mut conn = Conn::new(tokio::io::duplex(64).0, 32 * 1024, None, true);
+        let piece = || Bytes::from_static(b"hi");
+        assert_eq!(conn.piece(piece(), true, &mut Coding::Length(5)), Some(false));
+        let mut coding = Coding::Length(5);
+        assert_eq!(conn.piece(piece(), false, &mut coding), None);
+        assert!(conn.end(coding).is_err());
+        assert_eq!(conn.piece(piece(), true, &mut Coding::Length(2)), Some(true));
+        assert!(conn.end(Coding::Length(0)).unwrap());
     }
 
     /// The note of a head's names lasts while the service is called with its request, and goes

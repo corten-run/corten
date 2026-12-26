@@ -254,6 +254,13 @@ jobs:
       # Check the published crate's default feature set on its own, including its test targets.
       - name: Clippy corten-run with default features
         run: cargo clippy --locked -p corten-run --all-targets -- -D warnings
+      # Apps are developed on Windows and macOS, where the framework compiles other code than on
+      # Linux. A library check links nothing, and compression in Rust alone needs no C compiler.
+      - name: Clippy corten-run and corten-cli for Windows and macOS
+        run: |
+          rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin
+          cargo clippy --locked -p corten-run -p corten-cli --target x86_64-pc-windows-msvc --target aarch64-apple-darwin \
+            --no-default-features --features compress-rust,json,feed,types,agent,zones,log -- -D warnings
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -396,7 +403,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked --release --workspace --all-features
+      # Every test program. The doc tests run in rust-checks alone: thin LTO links each of them on
+      # its own, which took eight minutes here.
+      - run: cargo test --locked --release --workspace --all-features --all-targets
         env:
           # Keep the build override out of nested Cargo fixtures such as link_clash.
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS

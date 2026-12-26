@@ -171,7 +171,10 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     let (status, headers, body) = words_call(&router, "GET", "/api/own", &from).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
     assert!(!headers.contains_key("access-control-allow-origin"), "{headers:?}");
+    let varies = |headers: &http::HeaderMap| headers.get_all("vary").iter().any(|v| v.to_str().unwrap().contains("origin"));
+    assert!(!varies(&headers), "its answer is the same for every origin: {headers:?}");
     let (_, headers, _) = words_call(&router, "GET", "/api/near", &from).await;
+    assert!(varies(&headers), "{headers:?}");
     assert_eq!(headers["access-control-allow-origin"], "https://near.example", "the route beside it keeps the API's origins");
     let preflight = [("origin", "https://near.example"), ("access-control-request-method", "GET")];
     let (status, headers, _) = words_call(&router, "OPTIONS", "/api/own", &preflight).await;
@@ -189,6 +192,73 @@ async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origi
     }
 }
 
+/// An API's WebSockets: one a site the API names may open, and one for the app's own pages.
+#[crate::routes(api = WordsSockets)]
+mod words_sockets {
+    #[route("/live")]
+    pub struct WordsSockets;
+
+    #[route("/live/near", get = words_socket)]
+    pub struct Near;
+
+    #[route("/live/own/{room}", get = words_room, without(allowed_origins))]
+    pub struct Own {
+        pub room: u32,
+    }
+}
+
+async fn words_socket(upgrade: crate::upgrade::Upgrade) -> crate::Result<crate::upgrade::Switch> {
+    upgrade.websocket(|stream, _| async move { drop(stream) })
+}
+
+async fn words_room(
+    _: crate::Params<words_sockets::Own>,
+    upgrade: crate::upgrade::Upgrade,
+) -> crate::Result<crate::upgrade::Switch> {
+    words_socket(upgrade).await
+}
+
+/// A WebSocket's handshake is checked where its handler takes it, after the stages: a route without
+/// the API's allowed origins switches for the app's own pages and those of the sites its policy
+/// names, not for the API's.
+#[tokio::test]
+async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::new())
+        .policy(crate::security::Policy::new().allow_origin("https://house.example"))
+        .api(|api| words_sockets::api(api.allow_origin("https://near.example")));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let near = "origin: https://near.example\r\nsec-fetch-site: cross-site\r\n";
+    let house = "origin: https://house.example\r\nsec-fetch-site: cross-site\r\n";
+    let other = "origin: https://other.example\r\nsec-fetch-site: cross-site\r\n";
+    let same = "origin: http://localhost\r\nsec-fetch-site: same-origin\r\n";
+    for (path, from, expected) in [
+        ("/live/near", near, "101"),
+        ("/live/near", other, "403"),
+        ("/live/own/7", near, "403"),
+        ("/live/own/7", other, "403"),
+        ("/live/own/7", house, "101"),
+        ("/live/own/7", same, "101"),
+        ("/live/own/7", "", "101"),
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let handshake = format!(
+            "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n{from}\r\n"
+        );
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).await.unwrap();
+        assert_eq!(std::str::from_utf8(&status).unwrap(), format!("HTTP/1.1 {expected}"), "{path} {from:?}");
+    }
+    let _ = stop.send(());
+    let _ = server.await;
+}
+
 #[tokio::test]
 async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_floor() {
     let router = words_app();
@@ -204,6 +274,37 @@ async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_
     // A panic is still the floor's 500.
     let (status, _, _) = words_call(&router, "GET", "/boom-plain", &html).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A write the runtime sends has its page filled late where the layout has a read. On a route
+/// without the error page its failure goes out as made too: the refusal of a method no route of the
+/// app takes (a `501`), and what the route's own write answers.
+#[tokio::test]
+async fn a_write_to_a_route_without_the_error_page_fails_as_made_in_a_layout_with_reads() {
+    struct Three;
+
+    impl crate::LayoutRead for Three {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    let router = App::new(words_pages::router()).error_page(test_error_page, ()).layout_read(Three).router();
+    let whole = [("accept", "text/html"), ("corten", "action"), ("prefer", "corten-draws=whole")];
+    let (status, _, body) = words_call(&router, "POST", "/gone-plain", &whole).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
+    let router = App::new(words_forms::router()).error_page(test_error_page, ()).layout_read(Three).router();
+    let (status, _, body) = words_call(&router, "POST", "/note-plain?do=gone", &whole).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"));
+    let (status, _, body) = words_call(&router, "POST", "/note?do=gone", &whole).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("<h1>Not found</h1>"), "the route beside it draws the error page: {body}");
 }
 
 #[cfg(feature = "json")]
@@ -276,6 +377,30 @@ fn a_word_named_by_hand_outside_its_scope_does_not_start() {
 fn the_same_origin_word_named_by_hand_in_an_api_does_not_start() {
     let posts = crate::Methods::writes(crate::router::post(|| async { "ok" })).__without(16);
     let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api.route::<ApiPost>(posts)).router();
+}
+
+/// A bit that is no word's is refused where the route is made.
+#[test]
+#[should_panic(expected = "names a stage that has no word")]
+fn a_word_that_does_not_exist_is_refused() {
+    let _: crate::Methods = crate::Methods::reads(get(|| async { "ok" })).__without(1 << 7);
+}
+
+/// A startup refusal quotes a route's words as its author wrote them.
+#[test]
+fn a_routes_words_are_written_as_the_route_says_them() {
+    use crate::stage::Words;
+    for (word, name) in [
+        (Words::DEADLINE, "deadline"),
+        (Words::ERROR_PAGES, "error_pages"),
+        (Words::COMPRESSION, "compression"),
+        (Words::ALLOWED_ORIGINS, "allowed_origins"),
+        (Words::SAME_ORIGIN, "same_origin"),
+    ] {
+        assert_eq!(Words::of(word).written(), format!("without({name})"));
+    }
+    let all = Words::DEADLINE | Words::ERROR_PAGES | Words::COMPRESSION | Words::ALLOWED_ORIGINS | Words::SAME_ORIGIN;
+    assert_eq!(Words::of(all).written(), "without(deadline, error_pages, compression, allowed_origins, same_origin)");
 }
 
 #[crate::routes(area = WordsShop)]

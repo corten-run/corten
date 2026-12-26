@@ -21,6 +21,7 @@ const checksSteps = [
   "Run cargo run -q -p corten-cli -- fmt --check crates examples bench",
   "Run cargo clippy --workspace --all-features --all-targets -- -D warnings",
   "Clippy corten-run with default features",
+  "Clippy corten-run and corten-cli for Windows and macOS",
   "Build public Rust documentation without warnings",
   "Run cargo test --workspace --all-features",
   "Run cargo test -p corten-run --no-default-features",
@@ -37,7 +38,7 @@ const checksSteps = [
   "Verify the matching workspace crates from their package tarballs",
 ];
 const releaseSteps = [
-  "Run cargo test --locked --release --workspace --all-features",
+  "Run cargo test --locked --release --workspace --all-features --all-targets",
   "Run the full HTTP/1.1 differential gate",
   "Run the HTTP/1.1 differential gate at more seeds",
 ];

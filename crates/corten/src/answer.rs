@@ -1731,9 +1731,12 @@ impl Answer for StatusCode {
 /// was written for (its scripts' nonces and hosts). Without one, the app's applies. Corten does
 /// not compress it: its encoding is the upstream's (forward the client's `Accept-Encoding` to
 /// have the upstream compress, with an HTTP client that does not decode the body: for reqwest,
-/// without its `gzip`, `brotli` and `zstd` features). When the client
-/// leaves, the body is dropped, and with it the upstream request. What else to drop
-/// (`Set-Cookie`, say) is the route's to decide before it builds the answer.
+/// without its `gzip`, `brotli` and `zstd` features). When the client leaves, a body marked with
+/// [`Body::ends_with_client`] is dropped once its output has flushed, and with it the upstream
+/// request; an unmarked body keeps the ordinary half-close rule. Mark an open stream, such as an
+/// event stream, and not a file or another answer that ends by itself, which a client may still be
+/// reading after it closes its sending side. What else to drop (`Set-Cookie`, say) is the route's
+/// to decide before it builds the answer.
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};
@@ -2694,8 +2697,9 @@ impl<A: Answer + Shareable> Answer for Public<A> {
 
 /// An answer nothing may keep, not even the browser's own cache (`Cache-Control: private, no-store`,
 /// `private` for a CDN that ignores a bare `no-store`): a statement, a one-time code.
-/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. The browser's back/forward cache may not
-/// restore the page either. It applies to a failure the handler returns too: the error page that
+/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+/// holds one the runtime drew; for one the browser loaded in full, its back/forward cache decides
+/// (Chromium may show it again until a cookie changes). It applies to a failure the handler returns too: the error page that
 /// replaces it is `private, no-store`. A request refused before the handler runs
 /// (a path that does not parse), a handler that panics and one past its deadline never reach it:
 /// their error page is never shared either, but is `private, no-cache` unless a middleware's
@@ -3430,6 +3434,54 @@ mod tests {
             let value = disposition("inline", name);
             assert!(value.bytes().all(|b| (0x20..0x7f).contains(&b)), "{value}");
             assert!(http::HeaderValue::try_from(value).is_ok());
+        }
+    }
+
+    /// An apostrophe separates the parts of `filename*` (RFC 8187), so one in the name is encoded.
+    #[test]
+    fn an_apostrophe_in_an_encoded_name_does_not_end_its_language() {
+        assert_eq!(
+            super::disposition("attachment", "Ash's café.csv"),
+            r#"attachment; filename="Ash's caf_.csv"; filename*=UTF-8''Ash%27s%20caf%C3%A9.csv"#
+        );
+    }
+
+    /// A relayed answer keeps what the upstream says of the answer, and none of what it says of its
+    /// connection: the hop-by-hop headers, and each one its `Connection` names, on any line.
+    #[test]
+    fn a_relayed_answer_leaves_every_hop_by_hop_header_behind() {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in [
+            ("connection", "close, X-Hop"),
+            ("connection", "x-other-hop"),
+            ("x-hop", "1"),
+            ("x-other-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-authenticate", "Basic"),
+            ("proxy-authorization", "Basic YTpi"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
+            ("etag", "\"1\""),
+            ("x-kept", "1"),
+        ] {
+            headers.append(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
+        }
+        let relay = super::Relay::new(http::StatusCode::OK, headers, crate::body::Body::from("x"));
+        let mut kept: Vec<&str> = relay.0.headers().keys().map(http::HeaderName::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["etag", "x-kept"]);
+    }
+
+    /// A stream that makes fewer or more bytes than it said ends as a failure, never as a whole body.
+    #[tokio::test]
+    async fn a_stream_that_does_not_keep_its_stated_size_fails() {
+        for (said, whole) in [(6, true), (7, false), (5, false), (0, false)] {
+            let chunks = futures_util::stream::iter(["abc", "def"].map(|part| Ok::<_, std::io::Error>(bytes::Bytes::from(part))));
+            let res = super::IntoResponse::into_response(super::Media::stream_sized("text/csv", said, chunks));
+            let read = http_body_util::BodyExt::collect(res.into_body()).await;
+            assert_eq!(read.is_ok(), whole, "it said {said}");
         }
     }
 

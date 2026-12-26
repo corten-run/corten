@@ -86,6 +86,8 @@
 use std::{
     future::Future,
     hash::{Hash, Hasher},
+    pin::Pin,
+    task::Poll,
 };
 
 use crate::extract::{FromRequestParts, OptionalFromRequestParts};
@@ -142,6 +144,13 @@ impl<T> std::ops::Deref for Caller<T> {
 /// state (a session store); implement it for every `S` when the lookup needs none.
 pub trait Identify<S>: Clone + Hash + Send + Sync + 'static {
     /// Who is asking, or why the request may not go on.
+    ///
+    /// On the PWA's offline page ([`crate::Failure::Offline`]) `parts` is a request without headers or
+    /// extensions, only its method and URL: one copy is kept for whoever uses the browser, so it is
+    /// drawn for no one. A lookup that needs what is not there refuses, as for any request without
+    /// it. One that panics is logged, and an optional caller is none there, unless an extractor
+    /// before it took the request's [`Signal`] away: such a panic is not caught, as on any error
+    /// page.
     fn identify(parts: &Parts, state: &S) -> impl Future<Output = Result<Self, Refused>> + Send;
 }
 
@@ -655,6 +664,9 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         }
         return T::identify(parts, state).await.map_err(|Refused(why)| why);
     };
+    if signal.draws_for_no_one() {
+        return no_one(parts, state, signal).await;
+    }
     // One cell per type for the request: readers at the same time (a middleware's two derived
     // types joined) wait for the one lookup, which alone marks the page's key.
     let cell = signal.found::<(Found<T>, u64, std::sync::atomic::AtomicBool)>();
@@ -679,11 +691,19 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
             (Found(found), hasher.finish(), std::sync::atomic::AtomicBool::new(false))
         })
         .await;
+    if signal.draws_for_no_one() {
+        // The offline page began while this lookup ran: it finds no one, and the page's key takes
+        // nothing from it. `T` is not asked again: `state` kept over the wait for that would make
+        // every lookup's future larger.
+        mark_no_one(parts, signal);
+        return Err(Why::Unavailable("the offline page is drawn for no one".into()));
+    }
     // Marked by the first reader that is not a layout read, so the handler's read keys the page
     // even when a layout read looked the caller up first. A layout read's (`crate::LayoutRead`)
-    // is noted on the read instead, since a client navigation does not start it.
+    // is noted on the read instead, since a client navigation does not start it, and the page
+    // names it beside its key (`crate::layout::CALLERS`).
     match parts.extensions.get::<crate::layout::Asking>() {
-        Some(asking) => asking.mark(),
+        Some(asking) => asking.mark_caller(*hash, found.is_ok()),
         None => {
             if !marked.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 signal.mark_caller(*hash);
@@ -691,6 +711,45 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         }
     }
     found.clone()
+}
+
+/// The caller on the PWA's offline page: what `T` makes of a request without headers or extensions,
+/// so not who a cookie, a header, a middleware or an earlier lookup says is asking. A `T` that takes
+/// visitors it does not know still has its value for one, and one that panics without what the
+/// request lacks cannot be looked up, so the page is drawn all the same. Boxed, so every other
+/// lookup's future stays the size it is.
+#[cold]
+fn no_one<'a, S: Sync, T: Identify<S>>(
+    parts: &'a Parts,
+    state: &'a S,
+    signal: &'a Signal,
+) -> Pin<Box<impl Future<Output = Result<T, Why>> + Send + 'a>> {
+    Box::pin(async move {
+        let (mut bare, ()) = http::Request::new(()).into_parts();
+        bare.method = parts.method.clone();
+        bare.uri = parts.uri.clone();
+        let mut lookup = std::pin::pin!(async { T::identify(&bare, state).await });
+        let found = std::future::poll_fn(|cx| {
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lookup.as_mut().poll(cx)));
+            polled.unwrap_or_else(|panic| {
+                let (name, message) = (std::any::type_name::<T>(), crate::task::panic_message(&*panic));
+                tracing::error!("corten: the lookup of {name} panicked on the offline page, whose request has no headers or extensions: {message}");
+                Poll::Ready(Err(Refused::unavailable("its lookup panicked")))
+            })
+        })
+        .await
+        .map_err(|Refused(why)| why);
+        mark_no_one(parts, signal);
+        found
+    })
+}
+
+/// The offline page's key says it was drawn for no one, so the runtime loads the next page in full.
+fn mark_no_one(parts: &Parts, signal: &Signal) {
+    match parts.extensions.get::<crate::layout::Asking>() {
+        Some(asking) => asking.mark(),
+        None => signal.mark_caller(1),
+    }
 }
 
 impl<T> Caller<T> {
@@ -722,6 +781,9 @@ impl<T> Caller<T> {
     ///     }
     /// }
     /// ```
+    ///
+    /// On the PWA's offline page ([`crate::Failure::Offline`]) it finds no one: `identify` is given
+    /// a request without headers or extensions, whoever a middleware found before.
     ///
     /// A refusal of `T`'s is the derived type's too, unless it maps it. Outside an
     /// [`crate::App`] (a bare router in a test) each `find` looks `T` up again.

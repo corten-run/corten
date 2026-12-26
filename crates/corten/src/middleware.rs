@@ -54,11 +54,12 @@
 //! added to the MCP request). The MCP request that asked for it met the app's middleware before,
 //! so the call carries `agent::ToolCall` in its extensions, which only Corten constructs. A limit
 //! the MCP request went through too (a rate limit of each client's requests) may skip counting
-//! the call, and a concurrency limit whose place the MCP request holds should not take a second
-//! one for it; a limit of a route's or a method's requests, which never counted the MCP request,
-//! counts and limits the call. One that only adds headers to its answer may pass the call on,
-//! since a tool's result takes nothing of them. The mark is no authorization. An [`crate::App::layer`] does not
-//! see the call, so a check by path or method belongs here, in middleware.
+//! the call only where it counted the MCP request against the same client, and a concurrency
+//! limit whose place the MCP request holds until it is answered should not take a second one for
+//! it; a limit of a route's or a method's requests, which never counted the MCP request, counts
+//! and limits the call. One that only adds headers to its answer may pass the call on, since a
+//! tool's result takes nothing of them. The mark is no authorization. An [`crate::App::layer`]
+//! does not see the call, so a check by path or method belongs here, in middleware.
 //!
 //! Whatever a middleware answers (a 429) leaves through 7 and 8 like a handler's answer. A header
 //! it sets on a failure (a request id, `Retry-After`) stays on the error page. A middleware that

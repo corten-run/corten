@@ -9,18 +9,26 @@
 //! classes (`corten/views`) whose holes are in a form, past one and a form's whole text, beside
 //! controls named after the members their paths read, a nav whose entry is current at an older
 //! address of its page, one whose entry names an older address holding a raw NUL, navs whose
-//! entries lead off the site, and a page that says it loads the handlers runtime, with a page with
-//! a form that loads the whole one.
-use std::sync::OnceLock;
+//! entries lead off the site, a page that says it loads the handlers runtime, with a page with
+//! a form that loads the whole one, and pages whose layout alone knows who is asking, by a layout
+//! read, or reads nothing of them, with that guest's own stream beside `<main>`, and answers nothing
+//! may keep, drawn into the document of a page the browser may.
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, OnceLock},
+};
 
 use corten::{
-    Error, LiveResponse, NavTo,
+    Error, LayoutRead, LiveResponse, LiveSince, NavTo,
     feed::{Cursor, Feed, FeedResponse, Since},
+    http::{StatusCode, request::Parts},
     prelude::*,
     script::{Ref, script},
+    security::cookie::{self, SetCookie},
 };
 use futures_util::{StreamExt, stream};
 
+use crate::account::Viewer;
 use crate::layout::Layout;
 
 #[corten::routes(area = Smoke, state = crate::app::Shared)]
@@ -94,6 +102,98 @@ pub mod url {
     pub struct Shelf {
         pub size: Option<u32>,
     }
+
+    /// A page whose handler does not take who is asking: its layout shows them, by a layout read,
+    /// and streams their own line beside `<main>`.
+    #[route("/smoke/guest", get = guest_page)]
+    pub struct GuestPage;
+
+    /// A page for everyone in that layout, which so shows no one but streams all the same.
+    #[route("/smoke/guest/everyone", get = everyone_page)]
+    pub struct EveryonePage;
+
+    /// The page for everyone, reading itself again each second (`ReadAgain`).
+    #[route("/smoke/guest/again", get = again_page)]
+    pub struct AgainPage;
+
+    /// A page in another layout, by what it reads and what stays connected in it (`Around`).
+    #[route("/smoke/guest/in/{around}", get = around_page)]
+    pub struct GuestIn<'a> {
+        pub around: &'a str,
+    }
+
+    #[route("/smoke/guest/line", get = guest_line, post = next_line)]
+    pub struct GuestLine;
+
+    /// A write from any of those pages, by what it does (`GUEST_WRITES`), and the layout of the page
+    /// it leads to where that is not the guest's page.
+    #[route("/smoke/guest/write/{what}", post = guest_write)]
+    pub struct GuestWrites<'a> {
+        pub what: &'a str,
+        pub around: Option<&'a str>,
+    }
+
+    /// A sign-out to a page in one of those layouts, by a redirect the handler makes itself. The
+    /// layout `missing` has no page (404), and `failing` one that fails (500).
+    #[route("/smoke/guest/out/{to}", get = out_by_hand, post = out_by_hand)]
+    pub struct OutByHand<'a> {
+        pub to: &'a str,
+    }
+
+    /// How many times the server was asked for the page at `of`, for those that count it (`count`):
+    /// a page the browser takes from its own cache is not asked for.
+    #[route("/smoke/asked", get = asked)]
+    pub struct Asked<'a> {
+        pub of: &'a str,
+    }
+
+    /// Links that leave the page on screen: a download, and an answer with nothing (204).
+    #[route("/smoke/file", get = file)]
+    pub struct FileLink;
+
+    #[route("/smoke/nothing", get = nothing)]
+    pub struct NothingLink;
+
+    /// A page whose write is sent on (`Req::resend_to`) to one that refuses it, with the app's error
+    /// page, in the same layout and for the same viewer.
+    #[route("/smoke/refused", get = refused_page, post = refused)]
+    pub struct Refused {
+        pub sent: Option<bool>,
+    }
+
+    /// A page the browser may keep, with links to those below and the forms of `StatementWrites`; with
+    /// `live`, beside a live region. Its write answers that the statement is read again as a part.
+    #[route("/smoke/kept", get = kept_page, post = statement_later)]
+    pub struct KeptPage {
+        pub live: Option<bool>,
+    }
+
+    /// The guest's statement: a page nothing may keep.
+    #[route("/smoke/kept/statement", get = statement_page, no_store)]
+    pub struct StatementPage;
+
+    /// The same, reading itself again each second (`ReadAgain`).
+    #[route("/smoke/kept/again", get = statement_again_page, no_store)]
+    pub struct StatementAgainPage;
+
+    /// A page the browser may keep, whose statement is a part it waits for.
+    #[route("/smoke/kept/part", get = statement_part_page)]
+    pub struct StatementPartPage;
+
+    /// That part, which nothing may keep.
+    #[route("/smoke/kept/part/now", get = statement_part, patches, no_store)]
+    pub struct StatementPart;
+
+    /// A write whose answer, which nothing may keep, says the statement as `what` says
+    /// (`STATEMENT_WRITES`).
+    #[route("/smoke/kept/write/{what}", post = statement_write, no_store)]
+    pub struct StatementWrites<'a> {
+        pub what: &'a str,
+    }
+
+    /// Signs the guest out, by a form the browser sends itself.
+    #[route("/smoke/kept/out", post = kept_out)]
+    pub struct KeptOut;
 
     /// The page's `<details>` drawn open, as the answer to a form that asks for it.
     #[route("/smoke/sheet/more", get = open_more)]
@@ -403,6 +503,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     ScopedPage,
     SharedRefsPage,
     ShelfPart,
+    GuestFollower,
     shared_ref_scope::COMPONENT,
     HandlersOnly,
     HandlersRow,
@@ -528,6 +629,7 @@ fn WithForm() -> impl Document {
 }
 
 async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
+    count(&req);
     if page.form.unwrap_or(false) {
         return req.page(WithForm {});
     }
@@ -743,6 +845,502 @@ async fn open_sheet(req: Req) -> HtmlResult {
 /// Answers with the `<details>` drawn open; without JavaScript, the sheet's page with it open.
 async fn open_more(req: Req) -> HtmlResult {
     req.patch_or(More {}, || async { sheet(&req, false, true) }).await
+}
+
+/// Who is asking, by the `guest` cookie the smoke's forms set, less what a rolling session adds.
+#[derive(Clone, Hash)]
+struct Guest(String);
+
+impl<S: Sync> Identify<S> for Guest {
+    async fn identify(parts: &Parts, _: &S) -> std::result::Result<Self, Refused> {
+        let name = cookie::get(&parts.headers, "guest");
+        name.map(|name| Guest(guest_in(name).to_string())).ok_or_else(|| Refused::sign_in(&url::GuestPage))
+    }
+}
+
+/// The guest a session names: `ann`, and `ann.7` once it was sent anew.
+fn guest_in(session: &str) -> &str {
+    session.split_once('.').map_or(session, |(name, _)| name)
+}
+
+/// A line for everyone in a guest page's layout: a layout read that looks no one up.
+pub struct GuestBanner;
+
+impl LayoutRead for GuestBanner {
+    type Value = &'static str;
+
+    fn start(&self, _: &Parts) -> Option<impl Future<Output = Self::Value> + Send + 'static> {
+        Some(async { "Open today" })
+    }
+
+    fn view(said: &Self::Value) -> impl Render + '_ {
+        html! { <i>{*said}</i> }
+    }
+}
+
+/// The shop every guest is in: a caller they share.
+#[derive(Clone, Hash)]
+struct GuestShop;
+
+impl<S: Sync> Identify<S> for GuestShop {
+    async fn identify(_: &Parts, _: &S) -> std::result::Result<Self, Refused> {
+        Ok(GuestShop)
+    }
+}
+
+/// The shop in a guest page's layout: a layout read that looks up a caller who is not the guest.
+pub struct GuestTenant;
+
+impl LayoutRead for GuestTenant {
+    type Value = bool;
+
+    fn start(&self, parts: &Parts) -> Option<impl Future<Output = Self::Value> + Send + 'static> {
+        let parts = parts.clone();
+        Some(async move { Caller::<GuestShop>::find(&parts, &()).await.is_ok() })
+    }
+
+    fn view(open: &Self::Value) -> impl Render + '_ {
+        html! {
+            if *open {
+                <i>"The shop"</i>
+            }
+        }
+    }
+}
+
+/// Who the guest pages' layout says is asking.
+pub struct GuestName;
+
+impl LayoutRead for GuestName {
+    type Value = Option<String>;
+
+    fn start(&self, parts: &Parts) -> Option<impl Future<Output = Self::Value> + Send + 'static> {
+        // As the guide's cart count: nothing to look up without a cookie, nor on any other page.
+        parts.headers.get(corten::http::header::COOKIE).filter(|_| parts.uri.path().starts_with("/smoke/guest"))?;
+        let parts = parts.clone();
+        Some(async move { Caller::<Guest>::find(&parts, &()).await.ok().map(|Caller(Guest(name))| name) })
+    }
+
+    fn view(name: &Self::Value) -> impl Render + '_ {
+        // Nothing for no one, as where the read did not start: the header is then the same.
+        html! {
+            if let Some(name) = name {
+                <b>{name}</b>
+            }
+        }
+    }
+}
+
+/// How many lines were said: each guest's stream then says its own.
+static LINES: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+#[derive(Id)]
+struct GuestLineId;
+
+#[component]
+fn Line(text: &str) -> impl Patch {
+    html! { <p id={GuestLineId}>{text}</p> }
+}
+
+/// The asking guest's own lines, as an app streams each visitor's notices.
+async fn guest_line(guest: Option<Caller<Guest>>, since: LiveSince) -> LiveResponse {
+    let name = guest.map_or_else(|| "no one".to_string(), |Caller(Guest(name))| name);
+    corten::live_watch(LINES.subscribe(), since, |n| *n, move |n| Line { text: &format!("Line {n} for {name}") }.to_html())
+}
+
+/// Says the next line to every stream that is open.
+async fn next_line(req: Req) -> HtmlResult {
+    LINES.send_modify(|n| *n += 1);
+    req.redirect(&url::GuestPage)
+}
+
+#[derive(Id)]
+struct GuestSaidId;
+
+#[derive(Id)]
+struct GuestLinesId;
+
+#[derive(Id)]
+struct GuestFootId;
+
+/// What the guest pages' buttons do ([`guest_write`]).
+const GUEST_WRITES: [&str; 17] = [
+    "ann",
+    "bob",
+    "out",
+    "out-to-everyone",
+    "out-in-place",
+    "out-with-page",
+    "out-resent",
+    "out-said",
+    "to-place",
+    "save-resent",
+    "theme",
+    "theme-in-place",
+    "roll",
+    "roll-in-place",
+    "to-everyone",
+    "to-again",
+    "save",
+];
+
+/// What the layout around a guest page reads, and what in it stays connected.
+#[derive(Clone, Copy)]
+struct Around {
+    /// `who` is asking, the `tenant` they share, a `banner` for everyone, or `none`.
+    reads: &'static str,
+    /// A `live` region, one `again` on a page that reads itself again, one `inside` `<main>`, a
+    /// script's own `connect`ion, or `still`: none.
+    holds: &'static str,
+}
+
+impl Around {
+    const GUEST: Self = Around { reads: "who", holds: "live" };
+
+    /// `banner-live`, as [`url::GuestIn`] names it.
+    fn named(name: &str) -> Option<Self> {
+        let (reads, holds) = name.split_once('-')?;
+        let of = |all: &[&'static str], one: &str| all.iter().copied().find(|said| *said == one);
+        Some(Around {
+            reads: of(&["who", "tenant", "banner", "none"], reads)?,
+            holds: of(&["live", "again", "inside", "connect", "still"], holds)?,
+        })
+    }
+}
+
+/// Follows the asking guest's lines itself, from the layout, as an app's own script subscribes.
+#[component(js)]
+fn GuestFollower() -> impl Render {
+    html! { <div on:connect={js::follow(target, url::GuestLine, signal)}><Line text="" /></div> }
+}
+
+/// The guest pages' document: none of what is around `<main>` differs from guest to guest but the
+/// name the layout read draws, where it reads who is asking. `said` is the notice of the write that
+/// led here, and `around` names its layout where it is not the guest's page's.
+#[component]
+fn GuestLayout<'a>(
+    title: &'a str,
+    said: Option<&'a corten::Notice>,
+    around: Option<(&'a str, Around)>,
+    again: Option<ReadAgain>,
+) -> impl Document {
+    let Around { reads, holds } = around.map_or(Around::GUEST, |(_, around)| around);
+    let around = around.map(|(name, _)| name);
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>{title}</title>
+                {again}
+                <Corten />
+            </head>
+            <body>
+                <header>
+                    "Guest "
+                    if reads == "who" {
+                        {corten::later::<GuestName>()}
+                    }
+                    if reads == "tenant" {
+                        {corten::later::<GuestTenant>()}
+                    }
+                    if reads == "banner" {
+                        {corten::later::<GuestBanner>()}
+                    }
+                </header>
+                if matches!(holds, "live" | "again") {
+                    <corten-live src={url::GuestLine} role="status"><Line text="" /></corten-live>
+                }
+                if holds == "connect" {
+                    <GuestFollower />
+                }
+                <main>
+                    <h1>{title}</h1>
+                    if holds == "inside" {
+                        <corten-live src={url::GuestLine} role="status"><Line text="" /></corten-live>
+                    }
+                    if again.is_some() {
+                        <p id={GuestLinesId}>{*LINES.borrow()}" lines"</p>
+                    }
+                    <p id={GuestSaidId}>{said}</p>
+                    <form><textarea name="draft" aria-label="Draft"></textarea></form>
+                    <a href={url::GuestPage}>"The guest's page"</a>
+                    <a href={url::EveryonePage}>"The page for everyone"</a>
+                    <a href={url::AgainPage}>"The page for everyone, read again"</a>
+                    if let Some(around) = around {
+                        <a href={url::GuestIn { around }}>"This page"</a>
+                    }
+                    for to in [around.unwrap_or("none-live"), "missing", "failing"] {
+                        <form method="post" action={url::OutByHand { to }} data-patch><button>{to}</button></form>
+                    }
+                    for what in GUEST_WRITES {
+                        <form method="post" action={url::GuestWrites { what, around }} data-patch><button>{what}</button></form>
+                    }
+                    <p id={GuestFootId}>"The foot"</p>
+                </main>
+            </body>
+        </html>
+    }
+}
+
+static ASKED: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+/// Counts an answer of the page `req` asks for ([`url::Asked`]).
+fn count(req: &Req) {
+    *ASKED.lock().unwrap().entry(req.path().to_string()).or_default() += 1;
+}
+
+async fn asked(Params(at): Params<url::Asked<'_>>) -> Json<u64> {
+    Json(ASKED.lock().unwrap().get(&at.of).copied().unwrap_or(0))
+}
+
+async fn file() -> corten::Media {
+    corten::Media::new("text/csv", "a,b\n").attachment("lines.csv")
+}
+
+async fn nothing() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn guest_page(req: Req) -> HtmlResult {
+    count(&req);
+    req.page(GuestLayout { title: "Guest", said: req.notice(), around: None, again: None })
+}
+
+async fn around_page(req: Req, Params(at): Params<url::GuestIn<'_>>) -> HtmlResult {
+    count(&req);
+    if at.around == "failing" {
+        return Err(Error::status(corten::http::StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    let around = Around::named(&at.around).ok_or_else(Error::not_found)?;
+    let again = (around.holds == "again").then_some(ReadAgain { after: std::time::Duration::from_secs(1) });
+    req.page(GuestLayout { title: "In", said: req.notice(), around: Some((&at.around, around)), again })
+}
+
+async fn everyone_page(req: Req) -> Public<HtmlResult> {
+    let page = GuestLayout { title: "Everyone", said: None, around: None, again: None };
+    Public::new(std::time::Duration::from_secs(60), req.page(page))
+}
+
+async fn again_page(req: Req) -> Public<HtmlResult> {
+    count(&req);
+    let again = Some(ReadAgain { after: std::time::Duration::from_secs(1) });
+    let page = GuestLayout { title: "Again", said: None, around: None, again };
+    Public::new(std::time::Duration::from_secs(60), req.page(page))
+}
+
+/// Signs a guest in or out, with each kind of answer, or changes nothing about who is asking:
+/// `theme` keeps another cookie, `roll` sends the session anew, and `save` leaves a notice.
+async fn guest_write(req: Req, headers: corten::http::HeaderMap, Params(at): Params<url::GuestWrites<'_>>) -> HtmlResult {
+    static TURNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let turn = TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let back = |cookie: SetCookie| match &at.around {
+        Some(around) => Ok(req.redirect(&url::GuestIn { around })?.with_cookie(cookie)),
+        None => Ok(req.redirect(&url::GuestPage)?.with_cookie(cookie)),
+    };
+    let back_saying = |text: &str| match &at.around {
+        Some(around) => req.redirect_with_notice(&url::GuestIn { around }, text),
+        None => req.redirect_with_notice(&url::GuestPage, text),
+    };
+    let said = |said: &'static str| html! { <p id={GuestSaidId}>{said}</p> };
+    let out = SetCookie::remove("guest");
+    let theme = SetCookie::new("guest-theme", &turn.to_string());
+    let guest = guest_in(cookie::get(&headers, "guest").unwrap_or("ann"));
+    let rolled = SetCookie::new("guest", &format!("{guest}.{turn}"));
+    match at.what.as_str() {
+        "out" => back(out),
+        "out-to-everyone" => Ok(req.redirect(&url::EveryonePage)?.with_cookie(out)),
+        "out-in-place" => {
+            Ok(req.patch_or(said("Signed out in place"), || async { req.redirect(&url::GuestPage) }).await?.with_cookie(out))
+        }
+        "out-with-page" => {
+            let page = GuestLayout { title: "Signed out", said: None, around: None, again: None };
+            Ok(req.page(page)?.with_cookie(out))
+        }
+        "out-resent" => Ok(req.resend_to(&url::GuestWrites { what: "out-with-page", around: None })?.with_cookie(out)),
+        "theme" => back(theme),
+        "theme-in-place" => {
+            Ok(req.patch_or(said("Kept in place"), || async { req.redirect(&url::GuestPage) }).await?.with_cookie(theme))
+        }
+        "roll" => back(rolled),
+        "roll-in-place" => {
+            Ok(req.patch_or(said("Kept in place"), || async { req.redirect(&url::GuestPage) }).await?.with_cookie(rolled))
+        }
+        "to-everyone" => req.redirect(&url::EveryonePage),
+        "to-again" => req.redirect(&url::AgainPage),
+        "to-place" => match &at.around {
+            Some(around) => Ok(req.redirect(&url::GuestIn { around }.at(GuestFootId))?.with_cookie(theme)),
+            None => Ok(req.redirect(&url::GuestPage.at(GuestFootId))?.with_cookie(theme)),
+        },
+        "save" => back_saying("Saved"),
+        "save-resent" => req.resend_to(&url::GuestWrites { what: "save", around: at.around.as_deref() }),
+        "out-said" => Ok(back_saying("Signed out")?.with_cookie(out)),
+        name => back(SetCookie::new("guest", name)),
+    }
+}
+
+/// A `303` of the app's own making, not `Req::redirect`'s.
+struct ByHand(String);
+
+impl corten::http::IntoResponse for ByHand {
+    fn into_response(self) -> corten::http::Response {
+        let out = SetCookie::remove("guest").header();
+        let to = corten::http::HeaderValue::try_from(self.0).expect("a route's address");
+        let headers = [(corten::http::header::LOCATION, to), (corten::http::header::SET_COOKIE, out)];
+        (corten::http::StatusCode::SEE_OTHER, headers).into_response()
+    }
+}
+
+impl corten::Answer for ByHand {
+    const FORMAT: corten::answer::Format = corten::answer::Format::Html;
+    type Inputs = corten::answer::AnyInputs;
+    type Rows = corten::answer::NotAFeed;
+    type Kind = corten::AnyAnswer;
+}
+
+async fn out_by_hand(Params(at): Params<url::OutByHand<'_>>) -> ByHand {
+    ByHand(url::GuestIn { around: &at.to }.to_string())
+}
+
+async fn refused_page(req: Req, viewer: Option<Caller<Viewer>>) -> HtmlResult {
+    req.page(html! {
+        <Layout req={&req} title="Refused" viewer={viewer.as_deref()} head="">
+            <form method="post" action={url::Refused { sent: None }} data-patch><button id="refused">"Send"</button></form>
+        </Layout>
+    })
+}
+
+async fn refused(req: Req, Params(at): Params<url::Refused>) -> HtmlResult {
+    match at.sent {
+        Some(true) => Err(Error::status(corten::http::StatusCode::FORBIDDEN)),
+        _ => req.resend_to(&url::Refused { sent: Some(true) }),
+    }
+}
+
+/// The ways a form gets a statement: a patch `in-main` or `beside` it, the same `slowly`, the
+/// write's own page, the same `page-slowly`, or a redirect to the statement.
+const STATEMENT_WRITES: [&str; 6] = ["in-main", "beside", "slowly", "with-page", "page-slowly", "to-statement"];
+
+#[derive(Id)]
+struct StatementId;
+
+#[derive(Id)]
+struct BesideId;
+
+#[derive(Id)]
+struct KeptNavId;
+
+/// The guest's statement, or that there is none to show.
+fn statement_of(guest: Option<&Guest>) -> String {
+    guest.map_or_else(|| "No one's statement".to_string(), |Guest(name)| format!("Balance of {name}: 1,234.56"))
+}
+
+/// The page, with `head` in its `<head>`, `beside` beside `<main>`, its name in an element of the
+/// layout that is the page's, and a live region where `live`.
+#[component]
+fn KeptLayout(title: &str, head: impl Render, beside: &str, live: bool, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>{title}</title>
+                {head}
+                <Corten />
+            </head>
+            <body>
+                <header>
+                    <p id={BesideId}>{beside}</p>
+                    <nav page id={KeptNavId}>{title}</nav>
+                    <form method="post" action={url::KeptOut}><button id="out">"Sign out"</button></form>
+                </header>
+                if live {
+                    <corten-live src={url::GuestLine} role="status"><Line text="" /></corten-live>
+                }
+                <main>
+                    <h1>{title}</h1>
+                    {children}
+                    <form><textarea name="draft" aria-label="Draft"></textarea></form>
+                    <a id="to-kept" href={url::KeptPage { live: None }}>"A page"</a>
+                    <a id="to-statement" href={url::StatementPage}>"The statement"</a>
+                    <a id="to-again" href={url::StatementAgainPage}>"The statement, read again"</a>
+                    <a id="to-part" href={url::StatementPartPage}>"A page that waits for it"</a>
+                    <a id="leave" href={url::ScopePage} data-reload>"Leave"</a>
+                    <a id="download" href={url::StatementPage} download>"Download it"</a>
+                    <form method="post" action={url::KeptPage { live: None }} data-patch><button>"later"</button></form>
+                    for what in STATEMENT_WRITES {
+                        <form method="post" action={url::StatementWrites { what }} data-patch><button>{what}</button></form>
+                    }
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// Each of these pages looks the guest up, or a link between them would load in full.
+async fn kept_page(req: Req, _guest: Option<Caller<Guest>>, Params(at): Params<url::KeptPage>) -> HtmlResult {
+    count(&req);
+    req.page(html! {
+        <KeptLayout title="A page" head={html! {}} beside="" live={at.live == Some(true)}><p id={StatementId}></p></KeptLayout>
+    })
+}
+
+async fn statement_page(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult {
+    let said = statement_of(guest.as_deref());
+    req.page(html! {
+        <KeptLayout title="Statement" head={html! {}} beside="" live={false}><p id={StatementId}>{&said}</p></KeptLayout>
+    })
+}
+
+async fn statement_again_page(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult {
+    let said = statement_of(guest.as_deref());
+    let again = ReadAgain { after: std::time::Duration::from_secs(1) };
+    req.page(html! {
+        <KeptLayout title="Again" head={again} beside="" live={false}><p id={StatementId}>{&said}</p></KeptLayout>
+    })
+}
+
+async fn statement_part_page(req: Req, _guest: Option<Caller<Guest>>) -> HtmlResult {
+    req.page(html! {
+        <KeptLayout title="In a part" head={html! {}} beside="" live={false}>
+            <p id={StatementId}>{ReadAgain::now(url::StatementPart)}</p>
+        </KeptLayout>
+    })
+}
+
+async fn statement_part(req: Req, guest: Option<Caller<Guest>>) -> HtmlResult<Patches> {
+    let said = statement_of(guest.as_deref());
+    req.patch_or(html! { <p id={StatementId}>{&said}</p> }, || async { req.redirect(&url::StatementPartPage) }).await
+}
+
+async fn statement_later(req: Req) -> HtmlResult {
+    let again = ReadAgain { after: std::time::Duration::from_secs(1) }.from(url::StatementPart);
+    let later = html! {
+        <p id={StatementId}>"It is on its way."</p>
+        {again}
+    };
+    req.patch_or(later, || async { req.redirect(&url::KeptPage { live: None }) }).await
+}
+
+async fn statement_write(req: Req, guest: Option<Caller<Guest>>, Params(at): Params<url::StatementWrites<'_>>) -> HtmlResult {
+    let said = &statement_of(guest.as_deref());
+    let home = || async { req.redirect(&url::KeptPage { live: None }) };
+    let what = at.what.as_str();
+    if what.ends_with("slowly") {
+        corten::time::sleep(std::time::Duration::from_millis(1500)).await;
+    }
+    match what {
+        "beside" => req.patch_or(html! { <p id={BesideId}>{said}</p> }, home).await,
+        "with-page" | "page-slowly" => req.page(html! {
+            <KeptLayout title={said} head={html! { <meta name="description" content={said}> }} beside={said} live={false}>
+                <p id={StatementId}>{said}</p>
+            </KeptLayout>
+        }),
+        "to-statement" => req.redirect(&url::StatementPage),
+        _ => req.patch_or(html! { <p id={StatementId}>{said}</p> }, home).await,
+    }
+}
+/// To another page: Chromium keeps no document whose own address the browser goes to again.
+async fn kept_out(req: Req) -> HtmlResult {
+    Ok(req.redirect(&url::ScopePage)?.with_cookie(SetCookie::remove("guest")))
 }
 
 #[derive(Id)]
