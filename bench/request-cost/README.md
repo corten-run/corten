@@ -74,6 +74,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
 | `words-write` | `words-write`: an API that names one allowed origin, with a route tree of its own | The `post` request, with no `Origin` and a handler that reads the typed query and the body as a `String`, to a route that, where the commit lets a write name the stages it goes without, says `without(allowed_origins)`: with the word it takes the planned write, which an API that names an origin gives none of its routes | `23` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `server-tower-get` | `server-tower`: a tower service of the probe's own on `Server::serve_on`, with no `App`; it reads nothing of the request | The `pipeline` request | `ok` |
+| `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
 | `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
@@ -361,7 +363,17 @@ probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
 word, and without them the same route keeps every stage, so a pull request that adds a word, or
 changes what one saves, is
-counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
+counted against the same request through the full stack. The two `server-` cases count
+Corten's connection with no `App` around it
+([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)):
+`server-tower-get` a service that does nothing, so what it counts is the connection and what
+`Server` adds to it, and `server-router-get` the request and the routes `get` counts, served as
+a service. What the second reads above `get` is not `Server`'s alone: the router `App::router`
+gives away keeps the app's stages but not the direct way to the wire that `serve` gives it. A
+change to how `Server` is given what it serves is read in these two beside `get` and
+`pipeline`. A `Server`
+has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
+neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -505,7 +517,8 @@ Compiling the probe does not mean an older commit can answer every case. A commi
 cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
 configuration: a pull request's comparison has no figure for its three cases there, and a release
 comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
-as it was before those cases. For example, v0.3.0
+as it was before those cases. The two `server-` configurations are likewise only on a commit
+whose Corten has `Server`. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -571,6 +584,13 @@ counters still take the remaining cases before reporting the failure. A failed k
 the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
 probe has stopped.
 
+### What a build costs
+
+A generic layer or a second copy of the connection can leave every count where it was and still
+make the probe larger or slower to build. No job reads either. Read them by hand: `time` a
+`build.sh` of each commit into a new directory, with no compiler cache and the crates already
+downloaded, and `wc -c` on each `<directory>/bin/<commit>`. Two builds of one commit differ too,
+by a few hundred bytes and by tens of seconds on a busy machine.
 ### Strict pipelining
 
 To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe

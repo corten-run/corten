@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -358,6 +358,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (app, own) = switched(App::new(rebuilt::router()), own_http1()?)?;
         let listener = listen(port, "rebuilt", own, false)?;
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
+    }
+    #[cfg(corten_server)]
+    if let Some(name @ ("server-tower" | "server-router")) = args.get(2).map(String::as_str) {
+        return server::serve(port, name).await;
     }
     #[cfg(corten_words)]
     if args.get(2).is_some_and(|name| name == "error-pages") {
@@ -479,6 +483,9 @@ mod words;
 // words has no such configuration.
 #[cfg(corten_words)]
 mod error_pages;
+// server-tower, server-router: a tower service and a bare router on `Server`, with no `App`.
+#[cfg(corten_server)]
+mod server;
 
 #[corten::routes]
 mod answers {
