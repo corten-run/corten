@@ -113,7 +113,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
         run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
-        corten: "With 10,000 clients on one core, 99,920 updates delivered a second of the 100,000 sent, a p99 delay of 251.9 ms against Leptos's 287.5 and Gin's 573.8, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,086 ms with nothing missed, against Leptos's 2,294 ms. Medians of five passes.",
+        corten: "With 10,000 clients on one core, 99,865 updates delivered a second of the 100,000 sent, a p99 delay of 255.4 ms against Leptos's 296.0 and Gin's 687.5, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,078 ms with nothing missed, against Leptos's 2,416 ms. Medians of five passes.",
     },
     Group {
         workload: Workload::RecoverableLive,
@@ -139,8 +139,11 @@ pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static 
 
 pub const TRAILING: [(Workload, &str, Behind); 1] = [(
     Workload::LiveDelivery,
-    "In Live Delivery at 1,000 clients, Drogon had a shorter p99 delay (17.4 ms against Corten's 19.1).",
-    &[("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"])],
+    "In Live Delivery at 1,000 clients, Drogon had shorter p50 and p99 delays (8.4 and 18.1 ms against Corten's 9.1 and 19.0).",
+    &[
+        ("1,000 clients", "Delay p50 ms", "Drogon had a shorter p50 delay", &["drogon"]),
+        ("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"]),
+    ],
 )];
 
 #[allow(dead_code)]
