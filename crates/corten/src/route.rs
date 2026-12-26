@@ -1799,6 +1799,26 @@ impl<R: Route + __private::AnswersPatch + ?Sized> PatchRoute for R {}
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A type that is no route has no path to be under, so an area or an API of it does not compile,
+/// also where no app has it yet:
+///
+/// ```compile_fail,E0277
+/// pub struct Docs; // no #[route("/docs")]
+///
+/// #[corten::routes(area = Docs)]
+/// mod docs {
+///     use super::Docs;
+///
+///     #[route("/docs/all", get = all)]
+///     pub struct All;
+/// }
+///
+/// async fn all() -> &'static str {
+///     "all of them"
+/// }
+/// # fn main() {}
+/// ```
 pub trait Prefix {
     /// The path, plain (no `{param}`): `"/docs"`.
     const PREFIX: &'static str;
@@ -3834,6 +3854,26 @@ impl fmt::Write for Encode<'_> {
 ///
 /// async fn relay<R: FromUrl>(_: Params<R>, _: Request) -> &'static str {
 ///     "upstream"
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A handler that is a type's own is named by the type. `Self` names none, since the module is in no
+/// `impl`, so it does not compile, even where every type has a handler of that name:
+///
+/// ```compile_fail
+/// use std::future::{ready, Ready};
+///
+/// trait Shown {
+///     const SHOW: fn() -> Ready<&'static str> = || ready("shown");
+/// }
+///
+/// impl<T> Shown for T {}
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/", get = Self::SHOW)]
+///     pub struct Home;
 /// }
 /// # fn main() {}
 /// ```

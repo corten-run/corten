@@ -1552,6 +1552,16 @@ mod words_named {
         pub struct Typed;
     }
 
+    /// An API whose prefix has the name a state's type parameter might have.
+    #[crate::routes(api = __S, state = P)]
+    mod stated {
+        #[route("/stated")]
+        pub struct __S;
+
+        #[route("/stated/answer", get = P::answer)]
+        pub struct Answer;
+    }
+
     /// A type named as a generic parameter around the registration would be.
     #[derive(Clone)]
     #[allow(non_camel_case_types)]
@@ -1596,6 +1606,7 @@ mod words_named {
             .area(|area| letters::area(area, P))
             .area(|area| nested::area(area, __P))
             .api(|api| api::api(api, taker))
+            .api(|api| stated::api(api, P))
             .router();
         // `Takes` is one a handler could be taken from.
         assert_eq!(<P as Takes>::HANDLER("a body".into()).await, "every type's read a body");
@@ -1607,6 +1618,7 @@ mod words_named {
             ("POST", "/api/own", "its own"),
             ("GET", "/s", "P::answer"),
             ("GET", "/s/inside/typed", "__P::answer"),
+            ("GET", "/stated/answer", "P::answer"),
         ] {
             let (status, _, body) = words_send(&router, method, path, &[], if method == "POST" { "a body" } else { "" }).await;
             assert_eq!((status, body.as_str()), (StatusCode::OK, answer), "{method} {path}");

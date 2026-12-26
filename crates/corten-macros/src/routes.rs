@@ -1072,11 +1072,11 @@ fn expand_within(
         ),
         Some(_) => q(
             "#[allow(dead_code)]
-            pub fn __A1<__S>(routes: ::corten::__A0<__A2>, state: __S) -> ::corten::__A0<__A2>
+            pub fn __A1<__CortenState>(routes: ::corten::__A0<__A2>, state: __CortenState) -> ::corten::__A0<__A2>
             where
-                __CortenRoutes: __CortenWithin<__S, __A2>,
+                __CortenRoutes: __CortenWithin<__CortenState, __A2>,
             {
-                <__CortenRoutes as __CortenWithin<__S, __A2>>::__within(routes, state)
+                <__CortenRoutes as __CortenWithin<__CortenState, __A2>>::__within(routes, state)
             }",
             &names,
         ),
@@ -2054,7 +2054,8 @@ fn check_tools(serves: &Serves) -> Result<(), Error> {
     Ok(())
 }
 
-/// A handler as `key = ..` names it: a function's path, without type arguments.
+/// A handler as `key = ..` names it: a function's path, without type arguments, and not through
+/// `Self`, which where the macro writes the path would be a type of the macro's own.
 fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStream, Error> {
     if handler.iter().any(|t| is_punct(Some(t), '<')) {
         return err(
@@ -2065,6 +2066,12 @@ fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStrea
     if handler.is_empty() || !is_path(handler) {
         let span = handler.first().map_or(at, TokenTree::span);
         return err(span, format!("name a handler function: {key} = show (a path, not a closure)"));
+    }
+    if handler[0].to_string() == "Self" {
+        return err(
+            handler[0].span(),
+            format!("Self names no type here, since a module of routes is in no impl: name the handler's type itself, {key} = Shop::show"),
+        );
     }
     Ok(stream(handler.iter().cloned()))
 }
