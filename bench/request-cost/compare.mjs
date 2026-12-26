@@ -719,7 +719,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const onlyMarkers = (name, base, head) => {
     try {
       markers ??= { base: releaseMarkers(builds.base?.answers.get("page")?.bytes), head: releaseMarkers(builds.head.answers.get("page")?.bytes) };
-      // An import map only one side has is a change to the page, not a marker.
+      // An import map only one side has is a change to the page, not a marker. One both have can
+      // only name the runtime: `releaseMarkers` refuses any other.
       return (markers.base.hash === null) === (markers.head.hash === null) &&
         normalizedReleaseAnswer(name, base, markers.base).equals(normalizedReleaseAnswer(name, head, markers.head));
     } catch {
@@ -746,7 +747,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const answered = single ? unread.length > 0 ? `No answer was recorded in ${unread.join(", ")}.` : `One answer was recorded in each of the ${units}.` : (oneBinary === undefined ? [
     differ.length > 0 ? `The two builds answer differently in ${differ.join(", ")}: a count of two builds that answer differently compares two different jobs, which the review weighs.` : "",
     unread.length > 0 ? `No answer to compare in ${unread.join(", ")}.` : "",
-    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}.` : "",
+    differ.length + unread.length === 0 ? `Both builds give the same answer, byte for byte ${captureRule}, in ${where}${marked.length > 0 ? ", but for the build's own hash in the pages named next" : ""}.` : "",
     marked.length > 0 ? `Compared without the build's own hash (the runtime's URL and the shell key): ${marked.join(", ")}.` : "",
   ] : [
     differ.length > 0 ? `Readings of the same binary recorded different answers in ${differ.join(", ")}.` : "",
