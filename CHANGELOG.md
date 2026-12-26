@@ -36,7 +36,7 @@ layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, fr
   line breaks between that JSON's tokens, so every browser on a feed of one process gets the row whole. A
   follower (`Feed::follow`, `corten-cluster`) still refuses such a row.
 
-- Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading. For this the runtime keeps the links followed from `<main>` with the focus on them (address and place on the page) in the tab's session storage, under `corten-followed` ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).
+- Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading. For this the runtime keeps the address of each link followed with the focus on it, in `<main>` or not, and its place among the links of `<main>`, in the tab's session storage, under `corten-followed` ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).
 
 - A kept page has a copy for each locale a middleware chose with `Req::set_locale`, so a visitor gets it
   in the locale chosen for them, not the one chosen for whoever asked first.
@@ -61,7 +61,7 @@ layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, fr
   wherever a page holds it, so a `&` or a quote in it is written as `&amp;` or `&quot;`, as in any other
   attribute. A type that writes its URL escaped even with `html` false is now escaped again: write it plain.
 
-- Back and forward now ask the server for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part), and for each page drawn before a `data-patch` form changed a cookie, or may have; before, the browser could show it as it was left. What was typed on such a page, and its scroll place, are gone. A `NoStore` page the browser loaded in full is not covered: Chromium may show it again until a cookie of the site changes, so have a sign-out change one ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching), [Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
+- Back and forward now ask the server for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part), and for each page drawn before a `data-patch` form changed a cookie, or may have; before, the browser could show it as it was left. What was typed on such a page is gone, and so is its scroll place when the page loads in full. A `NoStore` page the browser loaded in full is not covered: Chromium may show it again until a cookie of the site changes, so have a sign-out change one ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching), [Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
 - Once a `data-patch` form changed a cookie, or may have, the runtime stores `corten-asker`: in local storage the form's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it does not write this key ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
@@ -95,9 +95,10 @@ layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, fr
   ([guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-pages-the-app-keeps)).
 
 - A WebSocket route that says `without(allowed_origins)` no longer opens for a page of the sites its
-  API's `allow_origin` names: such a page gets a `403`. To let it in, name its site with
-  `Policy::allow_origin`, or take the word off the route. The app's own pages, the sites
-  `Policy::allow_origin` names and clients that are not browsers open it as before.
+  API's `allow_origin` names: such a page gets a `403`. To let it in, take the word off
+  the route: its handshake must carry no cookies, as before. `Policy::allow_origin` lets it in too, but
+  also lets that site send writes with your users' cookies to the whole app. The app's own pages, the
+  sites `Policy::allow_origin` names and clients that are not browsers open it as before.
 
 ## Release archive
 
