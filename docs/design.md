@@ -13758,7 +13758,8 @@ rules something out.
     stream is not marked, since it may be finite (a part sent when it is ready); an app marks an
     endless one with `LiveResponse::ends_with_client`, which keeps the response's extensions,
     and any other body with `Body::ends_with_client`. A generic body replacement does not inherit
-    the mark. Declared-length, whole, empty and `HEAD` bodies are unaffected. A client that closes the whole plain TCP connection on Linux
+    the mark. Declared-length, whole, empty and `HEAD` bodies are unaffected. A client that
+    closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
     longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
     of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
