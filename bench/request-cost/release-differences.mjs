@@ -223,11 +223,11 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "prefill-f32-exact",
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
   "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
 // Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
-// the probe's error page has a layout of its own.
-const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "error-page", "error-page-private", "error-page-relayed"]);
+// the probe's error page and its layout that reads a count have layouts of their own.
+const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "page-layout", "error-page", "error-page-private", "error-page-relayed"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
 const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
 const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
@@ -399,8 +399,8 @@ export class MarkerError extends Error {}
 export const mapRemoved = ([base, head]) => base.hash !== null && head.hash === null;
 
 /**
- * Normalize only the verified build markers: the shell meta, the runtime's URL and, on a build
- * with an import map, the map and its hash, which are taken out, so a release with the map and a
+ * Normalize only the verified build markers: the shell meta, the name of whom a layout's reads
+ * found, the runtime's URL and, on a build with an import map, the map and its hash, which are taken out, so a release with the map and a
  * candidate without it compare equal when nothing else differs ([`IMPORT_MAP_REMOVED`]).
  */
 export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, hash }, removed = false) {
@@ -437,6 +437,10 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, 
     }
     let html = body.latin1Slice();
     html = once(html, `<meta name="corten-shell" content="${shell}">`, '<meta name="corten-shell" content="build">');
+    // Both this name and the shell key have the build's own key mixed in by XOR (`callers_key` in
+    // `crates/corten/src/page.rs`), so what the two differ by is the page's and the visitor's alone.
+    html = html.replace(/(?<=<meta name="corten-callers" content=")[0-9a-f]{16}(?=">)/, (callers) =>
+      (BigInt(`0x${callers}`) ^ BigInt(`0x${shell}`)).toString(16).padStart(16, "0"));
     if (hash) {
       const tag = `<script type="importmap">{"imports":{"corten":"${asset}"}}</script>`;
       html = once(html, tag, "");

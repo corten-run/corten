@@ -4943,8 +4943,7 @@ fn note_cookies(sent: &[HeaderValue], res: &mut Response) {
             return false;
         }
         let had = crate::security::cookie::get_in(sent.iter(), name).unwrap_or_default();
-        // Another value than the one it had is a change whether the line sets it or removes it.
-        (!had.is_empty() && had != value) || removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
+        removes(attributes).is_none_or(|removes| had != if removes { "" } else { value })
     });
     if changed {
         res.headers_mut().insert(COOKIES_HEADER, HeaderValue::from_static("changed"));
