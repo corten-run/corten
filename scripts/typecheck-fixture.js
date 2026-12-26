@@ -8,7 +8,7 @@ import { keep, patch, subscribe } from "corten";
 import { shortcut } from "corten/keys";
 import { read, ReadError } from "corten/read";
 import { field } from "../crates/corten/js/field.js";
-import { PickedRow, rows, view } from "corten/views";
+import { InventoryRow, ListingLine, PickedRow, rows, view } from "corten/views";
 import { call as callTool, shown } from "corten/host";
 // @ts-expect-error noUncheckedSideEffectImports: an import run only for its effects names a module that exists.
 import "./no-such-module.js";
@@ -265,6 +265,51 @@ export function picked(list, template) {
   picks.replace(models);
   // @ts-expect-error Nor a .map() result.
   picks.push(models.map(({ id, label, selected }) => ({ id, label, selected })));
+}
+
+// A row is its component's: its holes and their types, the element that holds it and the template
+// it is cloned from.
+/**
+ * @param {import("corten/views").Holds<ListingLine, HTMLTableSectionElement>} body
+ * @param {import("corten/views").Holds<ListingLine, HTMLTemplateElement>} template
+ * @param {import("corten/views").Holds<PickedRow, HTMLUListElement>} picks @param {HTMLTableSectionElement} plain
+ */
+export function listed(body, template, picks, plain) {
+  const lines = rows(body, ListingLine, template);
+  const line = lines.get("1");
+  if (line) {
+    line.price = "$2.00";
+    // @ts-expect-error A view has its component's holes: this is a typo of price.
+    line.prise = "$2.00";
+    // @ts-expect-error A hole keeps its Rust type: price is text.
+    line.price = 2;
+  }
+  lines.push([{ id: "1", seller: "Ada", condition: "NM", price: "$2.00" }]);
+  // @ts-expect-error A new row's data has every hole: condition is missing.
+  lines.push([{ id: "1", seller: "Ada", price: "$2.00" }]);
+  // @ts-expect-error And nothing but its holes, so not a ref.
+  lines.push([{ id: "1", seller: "Ada", condition: "NM", price: "$2.00", remove: null }]);
+  // @ts-expect-error Another view's data does not have these holes.
+  lines.push([{ id: "1", label: "a" }]);
+  // @ts-expect-error The element holds listings, not picked rows.
+  rows(body, PickedRow);
+  // @ts-expect-error An element typed only as an element does not say which view its rows are.
+  rows(plain, ListingLine);
+  // @ts-expect-error The template's row is a listing, not a picked row.
+  rows(picks, PickedRow, template);
+}
+
+// InventoryRow's key is also shown outside its holes, so only the server makes its rows.
+/** @param {import("corten/views").Holds<InventoryRow, HTMLTableSectionElement>} body */
+export function inventory(body) {
+  const stock = rows(body, InventoryRow);
+  stock.get("a")?.el.remove();
+  const data = { name: "Lamp", set: "One", condition: "NM", qty: 1, sold_out: false };
+  InventoryRow.fill(body, data);
+  // @ts-expect-error A script cannot make such a row.
+  stock.push([data]);
+  // @ts-expect-error Nor replace the rows.
+  stock.replace([data]);
 }
 
 /** @param {Element} host @param {import("corten/views").Holds<Cell, HTMLTemplateElement>} template @param {HTMLTemplateElement} plain */

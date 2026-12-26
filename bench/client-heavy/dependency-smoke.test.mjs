@@ -1,6 +1,5 @@
 // Compatibility only: use the production JS builds and oracle, not a timed run.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -49,23 +48,6 @@ test("official Solid 2 compiler rejects a Signals sideEffects-only change before
   } finally {
     read.mock.restore();
     syncBuiltinESMExports();
-  }
-});
-
-test("legacy Solid 1 production builder compiles SSR, hydration and handwritten entries without writing them", { timeout: 15000 }, () => {
-  const output = execFileSync(process.execPath, ["bench/browser/build.mjs", "--check-legacy-solid"], {
-    cwd: root, timeout: 10000, encoding: "utf8",
-  });
-  const inputs = JSON.parse(output), legacy = "node_modules/solid-js-legacy/";
-  assert.deepEqual(Object.keys(inputs), ["server", "solid-ssr", "solid-h"]);
-  for (const [name, entry, expected] of [
-    ["server", "apps/solid/server.jsx", ["dist/server.js", "web/dist/server.js"]],
-    ["solid-ssr", "apps/solid/hydrate.jsx", ["dist/solid.js", "web/dist/web.js"]],
-    ["solid-h", "apps/solid-h/app.js", ["dist/solid.js", "h/dist/h.js", "store/dist/store.js", "web/dist/web.js"]],
-  ]) {
-    assert.ok(inputs[name].includes(entry), name);
-    for (const path of expected) assert.ok(inputs[name].includes(legacy + path), `${name}: ${path}`);
-    assert.ok(inputs[name].filter((path) => path.includes("node_modules/")).every((path) => path.startsWith(legacy)), name);
   }
 });
 

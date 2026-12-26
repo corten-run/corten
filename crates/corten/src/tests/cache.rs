@@ -1723,7 +1723,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
 
 /// An extractor of the app's own that takes the request's signal away. A reader of the scope's
 /// context then fails.
-struct DropsSignal;
+pub(super) struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
     type Rejection = std::convert::Infallible;
@@ -3463,9 +3463,10 @@ pub(super) async fn from_ann(
 /// The router's own answer for a request no route's handler takes (the `404` of an unknown URL, the
 /// `405` of a method the route lacks, the `501` of one no route has, and the PWA's offline page in
 /// place of its `404`) becomes the app's error page, which can greet Ann by her cookie without
-/// reading a caller. No handler said what it is, so it is never shared, as for a failure no handler
-/// answered: `private` whatever a staged middleware made of its `Cache-Control` (`private,
-/// no-store` where it names `no-store`), and none of the caching headers a CDN reads first. A
+/// reading a caller (but on the offline page, drawn for no one, which is given no cookie). No
+/// handler said what it is, so it is never shared, as for a failure no handler answered: `private`
+/// whatever a staged middleware made of its `Cache-Control` (`private, no-store` where it names
+/// `no-store`), and none of the caching headers a CDN reads first. A
 /// handler's own `404` is the handler's answer, settled by the usual rules: it keeps them, unless
 /// the middleware said `no-store` of it.
 #[tokio::test]
@@ -3483,15 +3484,15 @@ async fn the_router_s_own_failure_page_is_not_shared() {
         let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
         let router =
             App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).error_page(greeting_error_page, ()).pwa(pwa).router();
-        for (method, uri, status) in [
-            ("GET", "/nowhere", StatusCode::NOT_FOUND),
-            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-            ("GET", "/offline", StatusCode::OK),
+        for (method, uri, status, name) in [
+            ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+            ("GET", "/offline", StatusCode::OK, "stranger"),
         ] {
             let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
             assert_eq!(got, status, "{method} {uri} {cache:?}");
-            assert!(body.contains("Sorry, ann."), "{method} {uri} {cache:?}: {body}");
+            assert!(body.contains(&format!("Sorry, {name}.")), "{method} {uri} {cache:?}: {body}");
             for what in kept_from_cdns(&headers, sent) {
                 wrong.push(format!("{method} {uri}, {cache:?}: {what}"));
             }
@@ -3667,15 +3668,15 @@ async fn the_router_s_own_failure_page_is_not_shared_when_a_middleware_rebuilds_
             let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
             let steps = (CdnRecaches(cache), AnswersShort, how);
             let router = App::new(Routes::from(routes())).middleware(steps).error_page(greeting_error_page, ()).pwa(pwa).router();
-            for (method, uri, status) in [
-                ("GET", "/nowhere", StatusCode::NOT_FOUND),
-                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-                ("GET", "/offline", StatusCode::OK),
+            for (method, uri, status, name) in [
+                ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+                ("GET", "/offline", StatusCode::OK, "stranger"),
             ] {
                 let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
                 assert_eq!(got, status, "{how:?} {method} {uri} {cache:?}");
-                assert!(body.contains("Sorry, ann."), "{how:?} {method} {uri} {cache:?}: {body}");
+                assert!(body.contains(&format!("Sorry, {name}.")), "{how:?} {method} {uri} {cache:?}: {body}");
                 for what in kept_from_cdns(&headers, sent) {
                     wrong.push(format!("{how:?} {method} {uri}, {cache:?}: {what}"));
                 }
@@ -5549,8 +5550,13 @@ async fn cache_stages_keep_incoming_headers_while_the_handler_sees_middleware_ed
     let send = |req: http::request::Builder| router.clone().oneshot(req.body(Body::empty()).unwrap());
     let first = send(Request::head("/")).await.unwrap();
     assert_eq!(first.headers()[header::CACHE_CONTROL], "public, max-age=60", "the incoming mode was a document");
-    let tag = first.headers()[header::ETAG].clone();
-    let cached = send(Request::get("/").header(header::COOKIE, "session=abc").header(header::IF_NONE_MATCH, tag)).await.unwrap();
+    let everyone = first.headers()[header::ETAG].clone();
+    let signed_in = || Request::get("/").header(header::COOKIE, "session=abc");
+    let whole = send(signed_in().header(header::IF_NONE_MATCH, &everyone)).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK, "everyone's copy is not this visitor's");
+    let tag = whole.headers()[header::ETAG].clone();
+    assert_ne!(tag, everyone);
+    let cached = send(signed_in().header(header::IF_NONE_MATCH, tag)).await.unwrap();
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(cached.headers()[header::CACHE_CONTROL], "private, no-cache", "the incoming request carried a cookie");
     assert_eq!(cached.headers()["x-saw-answer"], "yes");
@@ -8607,6 +8613,38 @@ async fn a_kept_page_stands_in_for_a_failure_within_stale_if_error() {
     assert_eq!(age_of(&fetch(&router, "GET", "/?late", &[]).await.1), Some(0), "and kept");
 }
 
+/// The kept page given for a handler that panicked or passed its deadline is for that request alone,
+/// whatever a middleware then makes of its caching headers; one given for a failure the handler
+/// answered with keeps what the middleware wrote, as the handler's answer would.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_given_for_a_panic_is_never_shared_whatever_a_middleware_writes() {
+    struct Shares;
+    impl crate::Middleware for Shares {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=600"));
+            res
+        }
+    }
+    let steps = Steps::new();
+    let routes = steps.routes(|page| page.stale_if_error(Duration::from_secs(60)));
+    let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(300)).middleware(Shares).router();
+    let (_, _, made) = fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (own, cdn) = ("public, max-age=600", Some("max-age=600"));
+    for (failure, says, cdn) in
+        [(Does::Fails, own, cdn), (Does::Panics, "private, no-store", None), (Does::Waits, "private, no-store", None)]
+    {
+        steps.then(failure);
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert!(status == StatusCode::OK && age_of(&headers).is_some() && body == made, "{failure:?}: {headers:?}");
+        let said =
+            (headers[header::CACHE_CONTROL].to_str().unwrap(), headers.get("cdn-cache-control").map(|v| v.to_str().unwrap()));
+        assert_eq!(said, (says, cdn), "{failure:?}");
+    }
+}
+
 /// A failure that drew a key for its request, as its answer's own mark says, or that read who asks
 /// is that request's: the kept page does not take its place, and stays for the next plain failure.
 #[tokio::test(start_paused = true)]
@@ -9185,6 +9223,83 @@ async fn a_page_made_again_is_kept_for_the_language_a_middleware_read() {
     let (_, headers, body) = fetch(&router, "GET", "/", &french).await;
     assert_eq!((age_of(&headers), said(&body)), (Some(0), "Annonces".to_owned()), "and kept in French: {headers:?}");
     assert!(headers[header::VARY].to_str().unwrap().to_ascii_lowercase().contains("accept-language"), "{headers:?}");
+}
+
+/// A page or a body made after a middleware chose a locale (`Req::set_locale`, here from the country a
+/// proxy names) is kept for the visitors it chooses that locale for: each locale has a copy of its
+/// own, which stands beside the others, is given to a `HEAD`, and is made again in its own locale.
+#[tokio::test(start_paused = true)]
+async fn a_locale_a_middleware_chose_has_a_kept_copy_of_its_own() {
+    use crate::i18n::Messages as _;
+    crate::i18n::messages! { struct CountryMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    struct ByCountry;
+
+    impl crate::Middleware for ByCountry {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            use crate::extract::FromRequestParts;
+            let (mut parts, body) = req.into_parts();
+            // A visitor of no country is negotiated with, as in an app with no such middleware.
+            let tag = parts.headers.get("x-country").map(|country| if country == "FR" { "fr" } else { "en" });
+            if let Some(tag) = tag {
+                let chosen = Req::from_request_parts(&mut parts, &()).await.unwrap();
+                chosen.set_locale(crate::i18n::Locale::of(CountryMsg::for_locale(tag)));
+            }
+            let mut res = next.run(Request::from_parts(parts, body)).await;
+            res.headers_mut().append(header::VARY, HeaderValue::from_static("x-country"));
+            res
+        }
+    }
+
+    let runs = Runs::default();
+    let (page, text) = (runs.clone(), runs.clone());
+    let page = move |req: Req| {
+        page.ran();
+        async move {
+            let listings = req.t::<CountryMsg>().item_listings().to_string();
+            let page = req.test_page_for("Words", html! { <p>{listings}</p> });
+            Public::new(Duration::from_secs(10), page).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let text = move |req: Req| {
+        text.ran();
+        async move {
+            let words = format!("{} ", req.t::<CountryMsg>().item_listings()).repeat(200);
+            Public::new(Duration::from_secs(10), words).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let routes = Table::new().route("/", crate::route::get(page).0).route("/text", crate::route::get(text).0);
+    let app = App::new(Routes::from(routes)).messages::<CountryMsg>().middleware(ByCountry);
+    let finishing = app.finishing();
+    let router = app.router();
+    let french = |body: &[u8]| String::from_utf8_lossy(body).contains("Annonces");
+    // Asked with one `Accept-Language`, so only the country tells the three apart.
+    let from = |country: &'static str| [("accept-language", "en"), ("x-country", country)];
+    let nowhere = [("accept-language", "en")];
+    for path in ["/", "/text"] {
+        let before = runs.count();
+        for age in [None, Some(0)] {
+            for (sent, expected) in [(&from("FR")[..], true), (&from("GB")[..], false), (&nowhere[..], false)] {
+                let (status, headers, body) = fetch(&router, "GET", path, sent).await;
+                assert_eq!((status, age_of(&headers), french(&body)), (StatusCode::OK, age, expected), "{path} {sent:?}");
+            }
+        }
+        assert_eq!(runs.count() - before, 3, "{path}: one run for each");
+        for (country, tag) in [("FR", "fr"), ("GB", "en")] {
+            let (_, head, _) = fetch(&router, "HEAD", path, &from(country)).await;
+            // A page says its language; a text answer says none.
+            let said = head.get(header::CONTENT_LANGUAGE).map(|tag| tag.to_str().unwrap());
+            assert_eq!((age_of(&head), said), (Some(0), (path == "/").then_some(tag)), "{path} {country}: a HEAD");
+        }
+        // Past its lifetime each is given to its own visitors, and made again for them.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for age in [Some(10), Some(0)] {
+            for (country, expected) in [("FR", true), ("GB", false)] {
+                let (_, headers, body) = fetch(&router, "GET", path, &from(country)).await;
+                assert_eq!((age_of(&headers), french(&body)), (age, expected), "{path} {country}");
+            }
+            assert_eq!(settled(&finishing).await, 0);
+        }
+    }
 }
 
 /// A page made again draws a nonce of its own: the request given the old page meanwhile, whose
@@ -12330,8 +12445,8 @@ async fn tag_canonicalizes_a_drained_whole_body() {
     assert!(body.held().unwrap().is_empty());
     assert_ne!(body.boxed_size(), 0);
 
-    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE).await;
-    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE, false).await;
+    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.headers()[header::ETAG], empty.headers()[header::ETAG]);
     assert_eq!(tagged.body().boxed_size(), 0);
 }
@@ -12342,13 +12457,13 @@ async fn tag_an_empty_body() {
 
     let fresh = || Response::new(Body::empty());
     assert!(fresh().body().held().unwrap().is_empty());
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.status(), StatusCode::OK);
     assert!(tagged.body().is_end_stream());
     assert_eq!(tagged.body().size_hint().exact(), Some(0));
     assert_eq!(tagged.body().boxed_size(), 0);
     let tag = tagged.headers()[header::ETAG].clone();
-    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE).await;
+    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE, false).await;
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(again.headers()[header::ETAG], tag);
     assert_eq!(again.body().size_hint().exact(), None);
@@ -12384,17 +12499,17 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     assert_eq!(frames().size_hint().exact(), Some(11));
     assert!(frames().held().is_none());
     // Only a request that names a tag has a body Corten does not hold read for one (#2560).
-    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE).await;
+    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE, false).await;
     assert!(!unread.headers().contains_key(header::ETAG));
     assert!(unread.body().held().is_none());
     let other = [HeaderValue::from_static("W/\"0000000000000000\"")];
-    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE).await;
-    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE).await;
+    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE, false).await;
+    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE, false).await;
     assert_eq!(multi.headers(), whole.headers());
     assert!(multi.body().held().is_none(), "what the tag read stays out of compression");
     assert_eq!(multi.headers()[header::ETAG], whole.headers()[header::ETAG]);
 
-    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE).await;
+    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE, false).await;
     assert_ne!(whole.headers()[header::ETAG], distinct.headers()[header::ETAG]);
     for response in [whole, multi] {
         let mut body = response.into_body();
@@ -13022,7 +13137,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
     let sent = finish(tagged, accepts, None, None);
