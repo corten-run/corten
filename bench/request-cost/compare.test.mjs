@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 135 slots \(113 distinct configurations\)/);
+  assert.match(found.markdown, /all 137 slots \(115 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -956,6 +956,9 @@ test("intentional release wire differences cannot hide unrelated headers or body
 // So has the error page, whose layout is not `page`'s.
 const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
 const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
+// And the page whose layout reads data, which also names whom the read found, by the same build key.
+const layoutKeys = { base: "3f0b7c1d5e6a9284", head: "81c4d2e6f7093b5a" };
+const callers = (shell) => (BigInt(`0x${shell}`) ^ 0x0123456789abcdefn).toString(16).padStart(16, "0");
 function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
   for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
     const asset = `/corten/${digit.repeat(12)}/corten.js`;
@@ -963,8 +966,8 @@ function markPages(paths, alter = (text) => text, mapped = ["base", "head"], wor
     const map = JSON.stringify({ imports: { corten: asset } });
     const hash = createHash("sha256").update(map).digest("base64");
     const withMap = mapped.includes(side);
-    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie"]) {
-      const shell = name.startsWith("page-caller-") ? keys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
+    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"]) {
+      const shell = name.startsWith("page-caller-") ? keys[side] : name === "page-layout" ? layoutKeys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
       const file = join(paths[side], "answers", `${name}.http`);
       // A build without the switch refuses the own-connection case.
@@ -973,7 +976,8 @@ function markPages(paths, alter = (text) => text, mapped = ["base", "head"], wor
       const end = raw.indexOf("\r\n\r\n");
       const head = raw.latin1Slice(0, end);
       const coded = name.startsWith("page-browser") || name === "page-caller-browser";
-      const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
+      const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice()
+        .replace(`content="${"0".repeat(16)}"`, () => `content="${callers(shell)}"`);
       const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
         : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
       const checksum = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1, [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
@@ -992,7 +996,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   // imported Corten's modules by URL.
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie"];
+  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"];
   assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), marked);
   assert.equal(report.importMap, undefined);
   // The same document but for the caller's key, and yet a different length on the wire.
@@ -1019,6 +1023,13 @@ test("release comparisons normalize only build markers proved by each side's pag
     return text.slice(0, at) + String.fromCharCode(text.charCodeAt(at) | 0x10) + text.slice(at + 1);
   }, undefined, false, "page-browser") });
   assert.throws(() => releaseReport(reframed.root, RELEASE), /page-browser: unexplained wire difference/);
+  // A layout's reads that found someone else on the candidate.
+  const other = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+    const changed = text.replace(callers(layoutKeys.head), "cccccccccccccccc");
+    assert.notEqual(changed, text);
+    return changed;
+  }, undefined, false, "page-layout") });
+  assert.throws(() => releaseReport(other.root, RELEASE), /page-layout: unexplained wire difference/);
   // The own connection's compressed page is compared the same way when both builds have it.
   const both = releaseReport(releaseBuilds(t, { baseOwn: true, beforeAnswers: markPages }).root, RELEASE);
   assert.ok(both.buildMarkerDifferences.some((row) => row.case === "page-browser-own"));
@@ -1140,9 +1151,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 248 is the current larger part: 233 kept runs of its own plus 15 moved allocations. A larger
+  // 252 is the current larger part: 237 kept runs of its own plus 15 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 248);
+  assert.ok(Math.max(kept.length, turnover.length) <= 252);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);

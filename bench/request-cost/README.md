@@ -113,6 +113,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
+| `patch-cookie` | `cost-patch` | `POST /patch` with `Cookie: theme=dark` and `Corten: action`: a patch that sets a session cookie the browser did not have, as a sign-in does | The saved patch, exactly one `Set-Cookie` and `corten-cookies: changed` |
+| `page-layout` | `cost-layout` | `GET /page` with `Cookie: session=1`: a full load whose layout reads a count for the caller beside the handler | The items page with `Count 7` in its layout and a name for whom it was read (`corten-callers`) |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
 | `page-prose` | `prose` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
 | `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
@@ -735,8 +737,10 @@ unexplained difference fails. Other cases must give the same complete answer wit
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. A page that reads
-its `Caller`, and an error page, has a key of its own, checked against its own document. It reports
-those differences only when every other header and body byte matches. The key alone
+its `Caller`, an error page and `page-layout`, which have layouts of their own, have keys of their
+own, each checked against its own document. The name of whom a layout's reads found
+(`corten-callers`) is compared by how it differs from that key, since both have the build in them.
+It reports those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
 the build sent beyond the kit's own zstd of the same document, and the frame's
 descriptor must match. Every
