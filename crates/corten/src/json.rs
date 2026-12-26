@@ -85,9 +85,10 @@
 //! key, a missing or duplicate field, a number it does not parse itself) serde_json reads the text
 //! instead, through that `Deserialize`, so the value, and every error, is
 //! `serde_json::from_slice`'s, but for a value read through more than 128 types inside one another
-//! (an `Option` holding a value, a newtype), which both refuse. The benchmark's 500 responses cost
-//! about three fifths of serde_json's instructions (measured before that bound on types, in
-//! `docs/design.md#choice-derived-deserialize`, which also says what the bound costs a read).
+//! (an `Option` holding a value, a newtype), or into more than 128 KiB of them past 8 levels, which
+//! both refuse. The benchmark's 500 responses cost about three fifths of serde_json's instructions
+//! (measured before those bounds, in `docs/design.md#choice-derived-deserialize`, which also says
+//! what they cost a read).
 //!
 //! ```
 //! use corten::FromJson;
@@ -1578,8 +1579,8 @@ pub mod __private {
 /// limit ([`crate::App::body_limit`], 2 MiB unless set), read by
 /// Corten's reader, or by serde_json where that reader gives up, which also says why one does not
 /// read: a 415 for another content type, a 400 for JSON that does not parse or reads a value
-/// through more than 128 types inside one another, and a 422 naming the field for JSON that does
-/// not fit `T` ([`BodyRejection`]).
+/// through more than 128 types inside one another, or into more than 128 KiB of them past 8
+/// levels, and a 422 naming the field for JSON that does not fit `T` ([`BodyRejection`]).
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
@@ -1715,19 +1716,17 @@ fn is_json(value: &str) -> bool {
 }
 
 /// `bytes` read by serde_json, or why not: a 422 naming the field (`target: invalid value ..`)
-/// for a value that does not fit `T`, a 400 for JSON that does not parse or a value read through
-/// more than [`nest::MAX_TYPES`] types, refused as serde_json refuses arrays nested too deep.
+/// for a value that does not fit `T`, a 400 for JSON that does not parse or a value past the bounds
+/// on nesting ([`nest`]), refused as serde_json refuses arrays nested too deep.
 fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, BodyRejection> {
     let mut json = serde_json::Deserializer::from_slice(bytes);
-    let count = nest::Count::new(0);
-    let value = serde_path_to_error::deserialize(nest::Bounded::new(&mut json, &count)).map_err(|error| {
-        match error.inner().classify() {
-            serde_json::error::Category::Data if !nest::refused(error.inner()) => {
-                let text = format!("Failed to deserialize the JSON body into the target type: {error}");
-                BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text)
-            }
-            _ => syntax(error),
+    let bounded = nest::Bounded::new(&mut json, nest::Inside::default());
+    let value = serde_path_to_error::deserialize(bounded).map_err(|error| match error.inner().classify() {
+        serde_json::error::Category::Data if !nest::refused(error.inner()) => {
+            let text = format!("Failed to deserialize the JSON body into the target type: {error}");
+            BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text)
         }
+        _ => syntax(error),
     })?;
     json.end().map_err(syntax)?;
     Ok(value)
