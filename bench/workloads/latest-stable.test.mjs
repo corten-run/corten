@@ -283,7 +283,10 @@ test("Remix still needs the observed latest root bundler even with a compatible 
 });
 
 test("an actual shared compiler consumer remains blocked instead of borrowing another candidate's disposition", () => {
-  const r = evaluateLatestStable(mutateCandidate("lockfile", (p) => { p.packages["node_modules/scheduler"].dependencies = { "@babel/core": "^7.0.0" }; }));
+  const r = evaluateLatestStable(mutateCandidate("lockfile", (p) => {
+    p.packages["node_modules/scheduler"].dependencies = { "@babel/core": "^7.0.0" };
+    p.packages["node_modules/@babel/core"] = { version: "7.29.13" };
+  }));
   assert.equal(r.valid, true, JSON.stringify(r.errors));
   const react = r.candidates.find((row) => row.app === "react");
   assert.ok(react.dependencies.some((d) => d.package === "@babel/core"));
