@@ -40,8 +40,8 @@ connections. Linux gives a process two limits on them: a soft one, past which it
 and a hard one, up to which it may raise the soft one itself. The soft one is often 1,024, kept low
 for programs that call `select`, which cannot use a file numbered above 1,023.
 
-Corten does not call `select`, so on Linux `serve`, `serve_on`, `serve_wrapped` and
-`serve_wrapped_with` raise the soft limit to the hard one as they start
+Corten does not call `select`, so on Linux it raises the soft limit to the hard one as it starts
+to serve, an `App` or a `corten::Server`
 ([design Choice 100](../design.md#choice-open-files)). If the system refuses, one warning names
 both limits and the app serves with the soft one it had. On other systems the limit stays as the
 app was started with it.
@@ -56,15 +56,8 @@ app was started with it.
 3. **Programs the app starts inherit the raised limit.** One that calls `select` needs the low one
    back: start it as `sh -c 'ulimit -Sn 1024 && exec program'`. If a C library in the app itself
    calls `select`, set the hard limit to 1,024.
-4. **`corten::Server` leaves the limit alone**, as does `app.router()` served another way: that
-   process is the app's. To raise it there, with the `rustix` crate and its `process` feature:
-
-```rust,ignore
-use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
-
-let limits = getrlimit(Resource::Nofile);
-setrlimit(Resource::Nofile, Rlimit { current: limits.maximum, ..limits })?;
-```
+4. **`app.router()` served by another server keeps the limit it has**: Corten raises it only when
+   Corten accepts the connections.
 
 ## Client certificates
 

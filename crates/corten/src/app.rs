@@ -647,7 +647,8 @@ impl Default for Connections {
 /// checks, response security, cache policy, error handling, and any request deadline. The server
 /// enforces HTTP framing and checks the request target and authority without restricting which
 /// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
-/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
+/// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
 /// By default there is no connection cap, body-read limit, or request deadline. A slow client
 /// can occupy a connection or a service permit. Set [`Server::max_connections`] and enforce
@@ -956,12 +957,29 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
     Connection<S>: NativeService,
     R: FnOnce(&[L], usize),
 {
+    #[cfg(target_os = "linux")]
+    raise_open_files(rustix::process::getrlimit(rustix::process::Resource::Nofile));
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback))
             .await;
     } else {
         serve_router(listeners, wrap, service, connections, stop).await;
+    }
+}
+
+/// Raises the soft limit on open files to the hard one, given the process's `limits`: the low soft
+/// limit is for programs that call `select`, and Corten does not. An [`App`] and a [`Server`] both
+/// pass the one call above (`docs/design.md#choice-open-files`).
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let Rlimit { current, maximum } = limits;
+    if current == maximum {
+        return;
+    }
+    if let Err(error) = setrlimit(Resource::Nofile, Rlimit { current: maximum, maximum }) {
+        tracing::warn!(%error, soft = current, hard = maximum, "corten: could not raise the soft limit on open files to the hard one; keeping it");
     }
 }
 
@@ -2541,8 +2559,8 @@ impl<M: Middleware> From<App<M>> for Router {
 /// loopback addresses, `127.0.0.1` and `[::1]`, so `http://localhost:PORT` answers at once
 /// however the system resolves `localhost`; `PORT` defaults to 3000. With feature `log`, prints
 /// logs to stdout (`RUST_LOG` style filtering is the app's choice: set its own subscriber first).
-/// On Linux, raises the process's soft limit on open files to its hard limit, as [`serve_on`] and
-/// [`serve_wrapped`] do too; a child process inherits it
+/// On Linux, raises the process's soft limit on open files to its hard limit, as every way to serve
+/// an `App` or a [`Server`] does; a child process inherits it
 /// ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#open-files)).
 ///
 /// Shutdown, on the first Ctrl-C or `SIGTERM`: the app's [tasks](App::task) are told to stop,
@@ -2563,7 +2581,8 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     println!("corten: listening on http://{shown}:{}", listeners[0].local_addr()?.port());
     #[cfg(target_os = "linux")]
     if app.connections.per_core {
-        start();
+        #[cfg(feature = "log")]
+        crate::log::init();
         // These are the only listeners for which we own the sockets, not just their descriptors.
         return Box::pin(run_with_fallback(
             listeners,
@@ -2581,31 +2600,6 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     serve_on(listeners, app).await
 }
 
-/// What each function that serves an [`App`] sets for the whole process as it starts: a subscriber
-/// for the log if the app has none, and the open-file limit. A [`Server`] sets neither, since the
-/// process around it is the app's.
-fn start() {
-    #[cfg(feature = "log")]
-    crate::log::init();
-    #[cfg(target_os = "linux")]
-    raise_open_files(rustix::process::getrlimit(rustix::process::Resource::Nofile));
-}
-
-/// Raises the soft limit on open files to the hard one, given the process's `limits`: the low soft
-/// limit is for programs that call `select`, and Corten does not
-/// (`docs/design.md#choice-open-files`).
-#[cfg(target_os = "linux")]
-pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
-    use rustix::process::{setrlimit, Resource, Rlimit};
-    let Rlimit { current, maximum } = limits;
-    if current == maximum {
-        return;
-    }
-    if let Err(error) = setrlimit(Resource::Nofile, Rlimit { current: maximum, maximum }) {
-        tracing::warn!(%error, soft = current, hard = maximum, "corten: could not raise the soft limit on open files to the hard one; keeping it");
-    }
-}
-
 #[cfg(target_os = "linux")]
 pub(crate) async fn serve_after_bind<M: Middleware>(
     listeners: Vec<tokio::net::TcpListener>,
@@ -2613,7 +2607,8 @@ pub(crate) async fn serve_after_bind<M: Middleware>(
     stop: impl Future<Output = ()>,
     bind_depth: u32,
 ) -> std::io::Result<()> {
-    start();
+    #[cfg(feature = "log")]
+    crate::log::init();
     if let Err(error) = raise_shared_backlog(&listeners, runtime_workers(), bind_depth) {
         tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog; keeping the bind-time depth");
     }
@@ -2661,7 +2656,8 @@ where
     L::Addr: std::fmt::Debug + 'static,
     M: Middleware,
 {
-    start();
+    #[cfg(feature = "log")]
+    crate::log::init();
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_on: no listeners to serve on"));
     }
@@ -2694,7 +2690,8 @@ where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     M: Middleware,
 {
-    start();
+    #[cfg(feature = "log")]
+    crate::log::init();
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped: no listeners to serve on"));
     }
@@ -2745,7 +2742,8 @@ where
     T: Clone + Send + Sync + 'static,
     M: Middleware,
 {
-    start();
+    #[cfg(feature = "log")]
+    crate::log::init();
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped_with: no listeners to serve on"));
     }

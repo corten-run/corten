@@ -2348,18 +2348,12 @@ fn a_framework_listener_raises_its_shared_queue() {
     println!("skipping raised backlog probe: Linux listen backlog resizing is unavailable");
 }
 
-/// Serving an `App` raises the process's soft open-file limit to its hard one before the app's tasks
-/// start, whichever function serves it. A `Server` leaves the limit alone, and so does an app whose
-/// two limits are equal already.
+/// Serving raises the process's soft open-file limit to its hard one, whichever function serves the
+/// `App` and for a `Server` too. Limits that are equal already stay as they are, with no warning.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn serving_an_app_raises_the_soft_open_file_limit() {
+async fn serving_raises_the_soft_open_file_limit() {
     use rustix::process::{getrlimit, Resource};
-    use tokio::io::AsyncWriteExt;
-
-    fn soft() -> u64 {
-        getrlimit(Resource::Nofile).current.unwrap()
-    }
 
     // The limit is the process's: each way to serve gets a child of its own, started with a low one.
     const CHILD: &str = "CORTEN_TEST_OPEN_FILES_CHILD";
@@ -2371,12 +2365,12 @@ async fn serving_an_app_raises_the_soft_open_file_limit() {
             ("serve_wrapped", "ulimit -Sn 256 && ulimit -Hn 1024", 1024),
             ("serve_wrapped_with", "ulimit -Sn 256 && ulimit -Hn 1024", 1024),
             ("serve_on", "ulimit -Sn 256 && ulimit -Hn 256", 256),
-            ("server", "ulimit -Sn 256 && ulimit -Hn 1024", 256),
+            ("server", "ulimit -Sn 256 && ulimit -Hn 1024", 1024),
         ] {
             let child = tokio::process::Command::new("sh")
                 .args(["-c", &format!("{limits} && exec \"$0\" \"$@\"")])
                 .arg(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::server::serving_an_app_raises_the_soft_open_file_limit", "--nocapture"])
+                .args(["--exact", "tests::server::serving_raises_the_soft_open_file_limit", "--nocapture"])
                 .envs([(CHILD, way), ("HOST", "127.0.0.1"), ("PORT", "0")])
                 .kill_on_drop(true)
                 .output();
@@ -2390,23 +2384,9 @@ async fn serving_an_app_raises_the_soft_open_file_limit() {
         return;
     };
 
-    let before = soft();
+    let before = getrlimit(Resource::Nofile);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    if way == "server" {
-        let service = tower::service_fn(|_: Request<Body>| async {
-            Ok::<_, std::convert::Infallible>(crate::http::Response::new("ok".into()))
-        });
-        let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, std::future::pending()));
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\n\r\n").await.unwrap();
-        assert_eq!(read_answer(&mut client).await.1, "ok");
-        println!("open files: {before} then {}", soft());
-        server.abort();
-        return;
-    }
-    let (started, limit) = tokio::sync::oneshot::channel();
-    let app = App::new(Routes::from(Table::new())).task("limit", move |_| async move { started.send(soft()).unwrap() });
+    let app = App::new(Routes::from(Table::new()));
     let server = match way.as_str() {
         "serve" => tokio::spawn(crate::serve(app)),
         "per_core" => tokio::spawn(crate::serve(app.per_core())),
@@ -2415,26 +2395,38 @@ async fn serving_an_app_raises_the_soft_open_file_limit() {
         "serve_wrapped_with" => {
             tokio::spawn(crate::serve_wrapped_with(vec![listener], |tcp| async { Ok::<_, std::io::Error>((tcp, ())) }, app))
         }
+        "server" => {
+            let service = tower::service_fn(|_: Request<Body>| async {
+                Ok::<_, std::convert::Infallible>(crate::http::Response::new("ok".into()))
+            });
+            tokio::spawn(crate::Server::default().serve_on(vec![listener], service, crate::shutdown_signal()))
+        }
         _ => unreachable!("{way}"),
     };
-    println!("open files: {before} then {}", limit.await.unwrap());
+    let raised = async {
+        while getrlimit(Resource::Nofile).current != before.maximum {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), raised).await;
     crate::shutdown();
     server.await.unwrap().unwrap();
+    println!("open files: {} then {}", before.current.unwrap(), getrlimit(Resource::Nofile).current.unwrap());
 }
 
-/// A refused raise is one warning that names both limits, and leaves the limit as it was. The hard
-/// limit asked for is past what Linux gives any process, root included, so the shared test process
-/// keeps its own.
+/// A refused raise is one warning that names both limits. The hard limit asked for is past what Linux
+/// gives any process, root included, so the shared test process keeps its own. Its soft one is not
+/// compared: a test beside this one may raise it by serving.
 #[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
 #[test]
 fn a_refused_open_file_limit_is_one_warning() {
     use rustix::process::{getrlimit, Resource, Rlimit};
-    let before = getrlimit(Resource::Nofile);
+    let hard = getrlimit(Resource::Nofile).maximum;
     let lines = Lines(Arc::default());
     let logging = log_to(&lines);
     crate::app::raise_open_files(Rlimit { current: Some(256), maximum: Some(1 << 40) });
     drop(logging);
-    assert_eq!(getrlimit(Resource::Nofile), before);
+    assert_eq!(getrlimit(Resource::Nofile).maximum, hard);
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.contains("WARN") && text.contains("soft=256") && text.contains("hard=1099511627776"), "{text}");
