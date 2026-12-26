@@ -220,16 +220,26 @@ async fn words_room(
 
 /// A WebSocket's handshake is checked where its handler takes it, after the stages: a route without
 /// the API's allowed origins switches for the app's own pages and those of the sites its policy
-/// names, not for the API's.
+/// names, not for the API's, nor for any site where the API allows every one.
 #[tokio::test]
 async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
+    words_switches(|api| api.allow_origin("https://near.example"), "403").await;
+    words_switches(|api| api.allow_any_origin(), "101").await;
+}
+
+/// Asks for each switch as a page of each site does, in an API that `allows` them; `other_near`
+/// is what a site nothing names gets where the route reads the API's origins.
+async fn words_switches(
+    allows: fn(crate::Api<words_sockets::WordsSockets>) -> crate::Api<words_sockets::WordsSockets>,
+    other_near: &str,
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let app = App::new(Routes::new())
         .policy(crate::security::Policy::new().allow_origin("https://house.example"))
-        .api(|api| words_sockets::api(api.allow_origin("https://near.example")));
+        .api(move |api| words_sockets::api(allows(api)));
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
@@ -239,7 +249,7 @@ async fn a_route_without_allowed_origins_does_not_switch_for_its_api_s_sites() {
     let same = "origin: http://localhost\r\nsec-fetch-site: same-origin\r\n";
     for (path, from, expected) in [
         ("/live/near", near, "101"),
-        ("/live/near", other, "403"),
+        ("/live/near", other, other_near),
         ("/live/own/7", near, "403"),
         ("/live/own/7", other, "403"),
         ("/live/own/7", house, "101"),
