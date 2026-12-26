@@ -12,13 +12,16 @@ Pending entries are in [changelog.d/](changelog.d/).
 0.7.1 is 0.7.0 with fixes and no API change. To take it, run `cargo update -p corten-run`, naming
 every other Corten crate your app depends on in the same command (`-p corten-ui`), then rebuild and
 redeploy every instance. The notes on signing in and out, the offline page, `corten-cluster`, a `304`
-of your own and a `Route` or `Href` written by hand each say what an app may have to change. A patch
-that sets a cookie, and a full page load whose layout reads data, take more work than in 0.7.0.
+of your own, a WebSocket route that says `without(allowed_origins)`, and a `Route` or `Href` written by
+hand each say what an app may have to change. A patch that sets a cookie, and a full page load whose
+layout reads data, take more work than in 0.7.0. The runtime is 20.1 KB gzip, from 18.5 KB.
 
 - Deployments of `corten-cluster` that share a NATS stream no longer apply each other's patches or drop
-  each other's as duplicates once both run this release. An instance warns when one is for a feed it
-  serves. Give each its own account, or its own `stream` and `subject_prefix`. Allow 152 bytes, not 135,
-  beside the feed key in `MaxMsgSize`
+  each other's as duplicates once both run this release. An instance warns when another's patch is for a
+  feed it serves; no warning does not prove the stream is yours alone. Give each deployment its own NATS
+  account, or its own `stream` (a new name) and its own `subject_prefix`, both. All instances on one
+  database must use the same two, so stop them all to change these. Allow 152 bytes, not 135, beside the
+  feed key in `MaxMsgSize`
   ([Live data](https://github.com/corten-run/corten/blob/main/docs/guide/live-data.md#cluster-deployments)).
 
 - `corten-cluster`'s relay now holds a lock in its Postgres session, and needs Postgres 13 or later. Give
@@ -33,7 +36,7 @@ that sets a cookie, and a full page load whose layout reads data, take more work
   line breaks between that JSON's tokens, so every browser on a feed of one process gets the row whole. A
   follower (`Feed::follow`, `corten-cluster`) still refuses such a row.
 
-- Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).
+- Back now returns focus to the link you followed when the browser loads the page in full again, as it does for a link followed before the page finished loading. For this the runtime keeps the links followed from `<main>` with the focus on them (address and place on the page) in the tab's session storage, under `corten-followed` ([#3613 Back loses keyboard focus when the link was followed before the page finished loading](https://github.com/corten-run/corten/issues/3613)).
 
 - A kept page has a copy for each locale a middleware chose with `Req::set_locale`, so a visitor gets it
   in the locale chosen for them, not the one chosen for whoever asked first.
@@ -43,23 +46,24 @@ that sets a cookie, and a full page load whose layout reads data, take more work
 
 - Where the layout has a `<corten-live>`, or any `on:connect` of the app's own, stream or not, the
   page after a form that changed a cookie (a sign-out, a theme) loads in full, for a new stream. So
-  does one after a write whose layout reads find someone else. A new session value on each write
-  always pays
+  does one after a write whose layout reads find someone else. An app that gives the session a new value
+  on every write gets a full load after each one
   ([Views: The document](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
 - Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or a `204`, the
   last visitor's stream goes on until the next navigation. Have it change a cookie too. One that changes
-  none, such as a session ended on the server, is found only at a later write, and only if a layout read
-  looks up the caller whose stream the layout holds. Sign out with a `POST` form: a link that signs out, or
-  a script's own `fetch`, is not seen.
+  none, such as a session ended on the server, is found only by the page a write leads to, that one or a
+  later one, and only if a layout read looks up the caller whose stream the layout holds. Sign out with a
+  `data-patch` `POST` form: a link that signs out, or a script's own `fetch`, is not seen, and after a form
+  the browser sends itself Back can still show pages as they were left.
 
 - A `Route` or `Href` written by hand writes its URL plain and may leave `html` unread: Corten escapes it
   wherever a page holds it, so a `&` or a quote in it is written as `&amp;` or `&quot;`, as in any other
   attribute. A type that writes its URL escaped even with `html` false is now escaped again: write it plain.
 
-- Back and forward now ask the server for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part), and for each page drawn before a `data-patch` form changed a cookie, or may have; before, the browser could show it as it was left. Other pages come back as they were left ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching), [Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
+- Back and forward now ask the server for a page that holds a `NoStore` answer the runtime drew (a followed link's page, a patch, a part), and for each page drawn before a `data-patch` form changed a cookie, or may have; before, the browser could show it as it was left. What was typed on such a page, and its scroll place, are gone. A `NoStore` page the browser loaded in full is not covered: Chromium may show it again until a cookie of the site changes, so have a sign-out change one ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching), [Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
-- Once a `data-patch` form changed a cookie, or may have, the runtime stores `corten-asker`: in local storage the form's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it stores nothing ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
+- Once a `data-patch` form changed a cookie, or may have, the runtime stores `corten-asker`: in local storage the form's time with a random part, and in the tab's session storage the same with the addresses of the pages drawn since. Before that it does not write this key ([Views](https://github.com/corten-run/corten/blob/main/docs/guide/views.md#the-document)).
 
 - On the PWA's offline page (`Failure::Offline`) a `Caller` lookup finds no one, whoever a middleware found:
   `Identify::identify` gets a request without headers or extensions, the page's request has no `Cookie` or
@@ -91,8 +95,9 @@ that sets a cookie, and a full page load whose layout reads data, take more work
   ([guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-pages-the-app-keeps)).
 
 - A WebSocket route that says `without(allowed_origins)` no longer opens for a page of the sites its
-  API's `allow_origin` names. The app's own pages, the sites `Policy::allow_origin` names and clients
-  that are not browsers open it as before.
+  API's `allow_origin` names: such a page gets a `403`. To let it in, name its site with
+  `Policy::allow_origin`, or take the word off the route. The app's own pages, the sites
+  `Policy::allow_origin` names and clients that are not browsers open it as before.
 
 ## Release archive
 
