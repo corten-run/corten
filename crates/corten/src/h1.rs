@@ -1445,6 +1445,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
     /// that fails there is not followed by a send: the answers are offered once, by what ends the
     /// connection ([`Conn::offer`]).
+    // Always inlined: with a second service on `Server` in the binary this has two callers for
+    // one IO, and left to itself becomes a shared call on every request's path.
+    #[inline(always)]
     fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
         let waited = self.stalled;
         if !waited {
@@ -2650,6 +2653,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// handler already looked in [`Conn::poll_answer`]. The ordinary path pays for the flag
     /// check (historically counted at 3 instructions a request, 10 for a 12 KB page) rather than
     /// polling the read side twice.
+    // Always inlined, as `poll_head` is and for the same reason.
+    #[inline(always)]
     fn poll_body(
         &mut self,
         cx: &mut Context<'_>,
