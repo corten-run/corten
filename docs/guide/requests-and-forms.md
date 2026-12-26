@@ -2265,8 +2265,8 @@ when the client leaves or the deadline passes ([Cancellation](cancellation.md)),
 after it never runs, and the connection goes back to the pool still holding the lock. A take on
 any other connection then finds it held (`pg_try_advisory_lock` refuses every user, and
 `pg_advisory_lock` waits until the deadline's 503) until the pool retires that connection
-(sqlx's `max_lifetime`, 30 minutes unless set, or its `idle_timeout`, 10 minutes idle); a take
-that gets the same connection succeeds, as a session's advisory locks are its own to take again.
+(sqlx's `max_lifetime`, 30 minutes unless set, or its `idle_timeout`, 10 minutes idle; with
+[both off](app.md#sqlx-pool-sweep), only a check as it is next taken does); a take that gets the same connection succeeds, as a session's advisory locks are its own to take again.
 The same holds for any state a connection keeps past its transaction: a `SET` without `LOCAL`, a
 temporary table, a `LISTEN`. So the connection that takes a session lock
 never goes back: `close_on_drop()` before the lock makes a dropped hold close it, which ends the

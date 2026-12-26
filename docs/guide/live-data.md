@@ -678,8 +678,9 @@ measurement of the current prompt retry.
 
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
-async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
-The pool given to `Cluster::start` connects to Postgres directly or through a pooler in session
+async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why). Give it a pool
+without idle and lifetime limits: [SQLx 0.8's sweep for them can spin](app.md#sqlx-pool-sweep).
+That pool connects to Postgres directly or through a pooler in session
 mode: the relay keeps session state (`LISTEN`, which 0.7.0 used too, and a lock), so behind one in
 transaction mode, such as PgBouncer's, it loses its lease again and again and patches arrive late.
 A lost lease can also leave a lock on one of the pooler's server connections until that closes.

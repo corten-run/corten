@@ -255,6 +255,9 @@ impl<S: Source> Cluster<S> {
     /// `pool` connects to Postgres directly or through a pooler in session mode, because the relay
     /// keeps session state (`LISTEN`, and the lock of its term). In transaction mode it loses its
     /// lease again and again, and patches arrive late.
+    ///
+    /// Build `pool` with `idle_timeout(None)` and `max_lifetime(None)`: SQLx 0.8's sweep for those
+    /// limits [can spin](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#sqlx-pool-sweep).
     pub async fn start(pool: PgPool, nats: async_nats::Client, source: S, options: Options) -> Result<Self, Error> {
         if !literal(&options.subject_prefix, MAX_PREFIX_BYTES) {
             return Err(format!(
