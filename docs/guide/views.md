@@ -518,10 +518,10 @@ or a write a script sends with its own `fetch`, does not count.
 
 From the first such form on, the runtime stores under `corten-asker` its time with a random part in
 local storage, and in the tab's session storage the same with the addresses of the pages drawn since.
-Before it nothing is stored. An app may clear both as it signs a visitor out: pages from before the
-form still ask. Where the browser refuses storage (a sandboxed frame), every Back to a page in another
-document asks, with or without such a form. Where local storage is full, only the tab that sent the
-form asks, and where the session storage is full too, none does.
+Before it this key is not written. An app may clear both as it signs a visitor out: pages from
+before the form still ask. Where the browser refuses storage (a sandboxed frame), every Back to a page
+in another document asks, with or without such a form. Where local storage is full, only the tab that
+sent the form asks, and where the session storage is full too, none does.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So
