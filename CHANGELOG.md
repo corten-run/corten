@@ -50,7 +50,8 @@ that sets a cookie, and a full page load whose layout reads data, take more work
 - Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or a `204`, the
   last visitor's stream goes on until the next navigation. Have it change a cookie too. One that changes
   none, such as a session ended on the server, is found only at a later write, and only if a layout read
-  looks up the caller whose stream the layout holds.
+  looks up the caller whose stream the layout holds. Sign out with a `POST` form: a link that signs out, or
+  a script's own `fetch`, is not seen.
 
 - A `Route` or `Href` written by hand writes its URL plain and may leave `html` unread: Corten escapes it
   wherever a page holds it, so a `&` or a quote in it is written as `&amp;` or `&quot;`, as in any other
