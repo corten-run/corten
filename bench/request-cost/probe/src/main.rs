@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|cost-patch|cost-layout|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -381,6 +381,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("caller-page") => App::new(caller_pages::router()),
+        Some("cost-patch") => App::new(cost_patch::router()),
+        Some("cost-layout") => App::new(cost_layout::router()).layout_read(CostRead),
         Some("answers") => App::new(answers::router()),
         Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
@@ -764,4 +766,67 @@ mod prose_routes {
 
     #[route("/json-prose", get = crate::prose::json)]
     pub struct JsonValue;
+}
+
+#[corten::routes]
+mod cost_patch {
+    #[route("/patch", post = crate::cost_patch)]
+    pub struct Patch;
+}
+
+#[corten::routes]
+mod cost_layout {
+    #[route("/page", get = crate::cost_layout_page)]
+    pub struct Page;
+}
+
+#[derive(Id)]
+struct CostPatchId;
+
+async fn cost_patch(req: Req) -> HtmlResult {
+    let action = req.action().ok_or_else(corten::Error::not_found)?;
+    Ok(action
+        .patch(html! { <p id={CostPatchId}>"saved"</p> })?
+        .with_cookie(corten::security::cookie::SetCookie::new("session", "1")))
+}
+
+struct CostRead;
+
+impl corten::LayoutRead for CostRead {
+    type Value = u32;
+
+    fn start(&self, _: &corten::http::request::Parts) -> Option<impl std::future::Future<Output = Self::Value> + Send + 'static> {
+        Some(std::future::ready(7))
+    }
+
+    fn view(value: &Self::Value) -> impl Render + '_ {
+        html! { {value} }
+    }
+}
+
+#[component]
+fn CostLayout(req: &Req, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Items"</title>
+                <Corten />
+            </head>
+            <body><header>"Count "{corten::later::<CostRead>()}</header><main>{children}</main></body>
+        </html>
+    }
+}
+
+async fn cost_layout_page(req: Req) -> HtmlResult {
+    req.page(html! {
+        <CostLayout req={&req}>
+            <h1>"Items"</h1>
+            <p>"The oak writing desk has two shallow drawers and a shelf under the top for notebooks. There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even."</p>
+            <p>"This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it."</p>
+            <p>"The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the boxes nest inside one another for transport. The largest has a small ink mark on the lining."</p>
+            <p>"I used this folding chair at a sewing table for several years. The hinges move freely and the seat still has its original blue canvas. The paper label underneath reads \"Hale & Sons\"."</p>
+        </CostLayout>
+    })
 }
