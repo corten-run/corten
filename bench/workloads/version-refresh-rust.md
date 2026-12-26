@@ -432,6 +432,7 @@ Both Leptos builds move from cargo-leptos 0.3.12 to
 [0.3.14](https://github.com/leptos-rs/cargo-leptos/releases/tag/v0.3.14) (2026-12-23T18:03Z), with the
 same locked crates.io install. 0.3.13 deprecates `site-pkg-dir` for Leptos 0.9; both apps are on 0.8
 and set it to its default, `pkg`. It is a build tool: earlier results keep the one they recorded.
+
 ## Cookie 0.18.3
 
 The fullstack Leptos and Topcoat apps and the live Topcoat app now lock `cookie` 0.18.3
