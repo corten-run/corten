@@ -60,12 +60,17 @@ async function drawnBefore(browser, how) {
    * A tab at `path` as `ann`, left by `leave` with a draft typed, and Back.
    * @param {string} what @param {string} path
    * @param {(tab: { page: import("@playwright/test").Page, press: (action: string) => Promise<unknown>, link: (to: string, reload?: boolean) => Promise<void> }) => Promise<unknown>} leave
-   * @param {{ asks: boolean, signedOut?: boolean, stores?: boolean, from?: string, itself?: boolean, place?: string }} then `from`: the page the
-   *   tab starts at, `leave` going to `path` itself; `itself`: the browser may ask as it makes the document again; `place`: the address's `#id`
+   * @param {{ asks: boolean, signedOut?: boolean, stores?: boolean, from?: string, itself?: boolean, place?: string, clock?: number }} then `from`: the page the
+   *   tab starts at, `leave` going to `path` itself; `itself`: the browser may ask as it makes the document again; `place`: the address's `#id`;
+   *   `clock`: how far the machine's was moved forward since the browser started, in ms: `performance.timeOrigin` stays behind in Firefox
    */
-  const back = (what, path, leave, { asks, signedOut = asks, stores = true, from = path, itself = false, place = "" }) => withContext(browser, `drawn before a write (${how}): ${what}`, async (context) => {
+  const back = (what, path, leave, { asks, signedOut = asks, stores = true, from = path, itself = false, place = "", clock = 0 }) => withContext(browser, `drawn before a write (${how}): ${what}`, async (context) => {
     await driverStep(`${what}: set the guest`, context.addCookies([{ name: "guest", value: "ann", url: base }]));
     if (!stores) await context.addInitScript(() => Object.defineProperty(window, "sessionStorage", { get: () => { throw new DOMException("refused", "SecurityError"); } }));
+    if (clock) await context.addInitScript((clock) => {
+      const now = Date.now;
+      Date.now = () => now() + clock;
+    }, clock);
     const page = await openPage(context, what);
     await page.goto(`${base}${from}${place}`);
     const typed = from === path && (await page.$("textarea")) !== null;
@@ -131,13 +136,15 @@ async function drawnBefore(browser, how) {
     await back(`${layout}, a sign-out by a patch, then a link the browser follows itself`, path, async ({ press, link }) => (await press(out), link(other, true)), { asks: true });
     await back(`${layout}, a sign-out answered with its own page, then a link`, path, async ({ press, link }) => (await press("/smoke/guest/write/out-with-page"), link(other)), { asks: true });
     await back(`${layout}, a link alone`, path, ({ link }) => link(other), { asks: false });
-    await back(`${layout}, a link from a page loaded after the write`, path, async ({ page, press, link }) => {
-      await press("/smoke/guest/write/roll-in-place");
-      await link(path);
-      await page.fill("textarea", "a draft");
-      await link(other);
-      // WebKit asks, with any runtime, and puts back what was typed.
-    }, { asks: false, from: other, itself: browser.browserType().name() === "webkit" });
+    for (const [when, clock] of /** @type {const} */ ([["", 0], [", once the machine's clock was moved forward", 3_600_000]])) {
+      await back(`${layout}, a link from a page loaded after the write${when}`, path, async ({ page, press, link }) => {
+        await press("/smoke/guest/write/roll-in-place");
+        await link(path);
+        await page.fill("textarea", "a draft");
+        await link(other);
+        // WebKit asks, with any runtime, and puts back what was typed.
+      }, { asks: false, from: other, itself: browser.browserType().name() === "webkit", clock });
+    }
   }
   const path = "/smoke/guest/in/who-still";
   await withContext(browser, `drawn before a write (${how}): what is stored`, async (context) => {
@@ -188,15 +195,20 @@ async function drawnBefore(browser, how) {
 
 /**
  * A page that reads itself again goes on doing so once a link the runtime left to the browser turned
- * out to lead to no page: a download, or an answer with nothing (204).
+ * out to lead to no page: a download, or an answer with nothing (204). So it does once a write
+ * changed a cookie, where its layout streams; and there a page the link does lead to comes, though it
+ * is slow and the page that is left reads itself each second.
  * @param {import("@playwright/test").Browser} browser
  */
 async function notHeldBack(browser) {
   const path = "/smoke/guest/in/none-again";
-  for (const [what, to] of [["a download", "/smoke/file"], ["an answer with nothing", "/smoke/nothing"]]) {
+  const links = [["a download", "/smoke/file"], ["an answer with nothing", "/smoke/nothing"]];
+  for (const [what, to, signsOut] of [...links, ...links.map(([what, to]) => [`${what}, after a sign-out`, to, "signs out"])]) {
     await withContext(browser, `not held back: ${what}`, async (context) => {
+      await driverStep(`${what}: set the guest`, context.addCookies([{ name: "guest", value: "ann", url: base }]));
       const page = await openPage(context, what);
       await page.goto(`${base}${path}`);
+      if (signsOut) await signOut(page);
       await page.evaluate((to) => void (/** @type {HTMLAnchorElement} */ (document.querySelector("main a")).href = to), to);
       // The runtime's fetch, then the browser's own.
       let answers = 0;
@@ -209,6 +221,28 @@ async function notHeldBack(browser) {
       check(`a page that reads itself again goes on after a link to ${what}`, reads >= 2 && page.url() === `${base}${path}`, `${reads} reads in 4 s at ${page.url()}, after ${answers} answers to the link`);
     });
   }
+  await withContext(browser, "not held back: a slow page, after a sign-out", async (context) => {
+    await driverStep("a slow page: set the guest", context.addCookies([{ name: "guest", value: "ann", url: base }]));
+    const page = await openPage(context, "a slow page");
+    await page.goto(`${base}${path}`);
+    let asked = 0;
+    // The browser's own read alone, long enough for the page that is left to read itself.
+    await page.route("**/smoke/kept", async (route) => {
+      if (route.request().isNavigationRequest()) (asked += 1), await new Promise((done) => setTimeout(done, 3500));
+      await route.continue();
+    });
+    await signOut(page);
+    await page.evaluate(() => void (/** @type {HTMLAnchorElement} */ (document.querySelector("main a")).href = "/smoke/kept"));
+    await page.click("main a");
+    const came = await page.waitForFunction(() => location.pathname === "/smoke/kept" && document.querySelector("#to-kept"), null, { timeout: 12_000 }).then(() => true, () => false);
+    check("a slow page a link leads to comes, from a page that reads itself again and after a sign-out", came, `asked ${asked} times, at ${page.url()}`);
+  });
+}
+
+/** Signs out by the page's own form, whose answer is a patch. @param {import("@playwright/test").Page} page */
+async function signOut(page) {
+  await page.click('main button:text-is("out-in-place")');
+  await page.waitForFunction(() => document.querySelector("#guest-said")?.textContent === "Signed out in place", null, { timeout: 8000 });
 }
 
 /** @param {import("@playwright/test").Browser} browser @param {boolean} chromium */

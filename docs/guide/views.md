@@ -488,8 +488,8 @@ the next page, and so does a stream it opened for whoever was asking. So where t
 (corten-ui's do not count, nor does anything inside `<main>` or a frame), the page after a form that
 changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens
 at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
-So does the page Back returns to first after a form answered with a patch that changed a cookie,
-where the browser would otherwise restore the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
+So does a page Back returns to that was drawn before the cookie changed (below), where the browser
+would otherwise restore the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
 the page and its stream stay, under the new address (in Firefox without its `#id`) or, where the next
 page has another key, under their own, and the next navigation loads in full. With such a prompt, a load that takes over 30 seconds may be given up for
 a read of a page that [reads itself again](requests-and-forms.md#a-read-that-has-not-caught-up-yet).
@@ -504,20 +504,24 @@ did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in
 and removes as it reads it is not shown, since the page was read once before it.
 
 A page in another layout, or with another key, opens in a document of its own. After a link, Back
-shows the page left as it was. Once a `data-patch` form changed a cookie, or may have (its answer did not come, or came by a redirect
+shows the page left as it was.
+Once a `data-patch` form changed a cookie, or may have (its answer did not come, or came by a redirect
 `fetch` follows), Back and forward ask the server for each page drawn before it, whichever page or tab
 sent the form and whether the browser kept the page or makes it again from its cache, and what was
 typed there is gone. So in an app that sets a cookie on every write, each write does that to the pages
-left in every tab. A page drawn since, with its layout, comes back as it was left; a patch, or a page drawn
-into `<main>` alone, leaves the layout from before. A page made again from the cache can be on the
-screen for a frame or two before the runtime starts. A form the browser sends itself, and a write a
-script sends with its own `fetch`, do not count.
+left in every tab. A page drawn since, with its layout, comes back as it was left; a patch, or a page
+drawn into `<main>` alone, leaves the layout from before. Four things that does not cover: a page sent
+with a `max-age` of the app's own can still come from the browser's cache until that has passed; a page
+made again from the cache can be on the screen for a frame or two before the runtime starts; a page
+opened by a link that cut the form off counts as drawn after it; and a form the browser sends itself,
+or a write a script sends with its own `fetch`, does not count.
 
 From the first such form on, the runtime stores under `corten-asker` its time with a random part in
 local storage, and in the tab's session storage the same with the addresses of the pages drawn since.
 Before it nothing is stored. An app may clear both as it signs a visitor out: pages from before the
-form still ask. Where the browser refuses storage (a sandboxed frame), or local storage is full, each
-such Back asks.
+form still ask. Where the browser refuses storage (a sandboxed frame), every Back to a page in another
+document asks, with or without such a form. Where local storage is full, only the tab that sent the
+form asks, and where the session storage is full too, none does.
 
 Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
 `204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So

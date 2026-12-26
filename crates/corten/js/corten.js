@@ -2854,7 +2854,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       const target = new URL(res.url);
       target.hash ||= new URL(url).hash;
       if (precommit && pageKey(target) !== pageKey(new URL(location.href))) {
-        fullNavigation(target.href, precommit.history, notice, source);
+        fullNavigation(target.href, precommit.history, notice, source, res.headers);
         return;
       }
       // The address must be this page's before reload when the target is only a fragment away.
@@ -3521,10 +3521,13 @@ function go(url, options) {
 /**
  * Leaves an answer that cannot be drawn to the browser, keeping it in a document of its own.
  * @param {string} url @param {"push" | "replace"} history @param {Notice} notice @param {Element | null | undefined} source
+ * @param {Headers} [headers] the answer's, where there was one
  */
-function fullNavigation(url, history, notice, source) {
-  if (saveReload(notice, new URL(url, location.href).pathname)) leaveTo(url, history, source);
-  // One that does not come (a download, a `204`) holds nothing back.
+function fullNavigation(url, history, notice, source, headers) {
+  // WebKit drops a page on its way when this one reads itself. An answer that is no page (a download,
+  // a `204`) holds nothing back: this one stays.
+  const page = /html/i.test(headers?.get("content-type") ?? "") && !/attachment/i.test(headers?.get("content-disposition") ?? "");
+  if (saveReload(notice, new URL(url, location.href).pathname) && page) leaveTo(url, history, source);
   else go(url, { history, info: { [LEAVE_TO_BROWSER]: () => {}, [SOURCE]: source } }).catch(() => {});
 }
 
@@ -3994,9 +3997,10 @@ if (!EMBED && ALONE) {
   const how = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType("navigation")[0]);
   const here = pageKey(new URL(location.href));
   if (how?.type !== "back_forward") {
-    // Asked for before the mark was left (a write answered, or cut off, as this page was on its way):
-    // it may be from before the write.
-    if (Number(drawnUnder) > performance.timeOrigin + (how?.requestStart ?? 0)) drawnUnder = NaN;
+    // Asked for before the mark was left (a write answered as this page was on its way): it may be from
+    // before the write. By the clock the mark is by: `performance.timeOrigin` is by one Firefox sets as
+    // it starts, which stays behind when the machine's is moved forward.
+    if (Number(drawnUnder) > Date.now() - performance.now() + (how?.requestStart ?? 0)) drawnUnder = NaN;
     else drawnAfter(here);
   } else {
     /** @type {string[]} */
