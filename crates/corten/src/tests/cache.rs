@@ -470,6 +470,13 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
             }),
         )
         .route(
+            "/private-must-understand-valued",
+            get(|| async {
+                let lines = [(header::CACHE_CONTROL, "private, no-store, must-understand=1"), (header::SET_COOKIE, "seen=1")];
+                (appended(lines), "private")
+            }),
+        )
+        .route(
             "/private-valued-must-understand",
             get(|| async {
                 let lines = [(header::CACHE_CONTROL, "private, no-store=1, must-understand"), (header::SET_COOKIE, "seen=1")];
@@ -539,6 +546,7 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
         ("/must-understand-shared", "max-age=60, must-understand, no-store"),
         ("/must-understand-valued", "private, no-store"),
         ("/private-must-understand", "private, no-store"),
+        ("/private-must-understand-valued", "private, no-store"),
         ("/private-valued-must-understand", "private, no-store"),
         ("/upper-valued", "private, no-store"),
         ("/private-then-no-store", "private, max-age=600, no-store"),
@@ -5768,6 +5776,7 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
         .route("/plain-patch", get(plain_patch))
         .route("/same", get(|| async { html(&[]) }))
         .route("/noticed", get(|| async { html(&[("corten-notice", "m=Saved")]) }))
+        .route("/measured", get(|| async { html(&[("content-length", "11")]) }))
         .route("/own-tag", get(|| async { html(&[("etag", "\"own\"")]) }))
         .route("/encoded", get(|| async { html(&[("content-encoding", "gzip")]) }))
         .route("/whole", get(|| async { html(&[("cache-control", "no-transform")]) }))
@@ -5826,6 +5835,12 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
     let (_, first, _) = send(router(), "GET", "/cookie", &[]).await;
     let (status, headers, _) = send(router(), "GET", "/cookie", &[("if-none-match", &tag_of(&first).unwrap())]).await;
     assert_eq!((status, &headers["set-cookie"]), (StatusCode::NOT_MODIFIED, &first["set-cookie"]));
+
+    // A length the handler wrote is of the body, which the `304` does not have.
+    let (_, first, _) = send(router(), "GET", "/measured", &[]).await;
+    let (status, headers, _) = send(router(), "GET", "/measured", &[("if-none-match", &tag_of(&first).unwrap())]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(!headers.contains_key("content-length"), "{headers:?}");
 
     // A navigation is another body, so another tag; the document's does not match it.
     let (_, nav, _) = send(router(), "GET", "/", &[("corten", "nav")]).await;
@@ -7397,8 +7412,9 @@ impl crate::answer::Anonymous for Device {}
 /// What is not kept: an answer that is not for everyone, sets a cookie, drew this request's
 /// nonce, failed, is not a page or a whole body (a status alone), is a body the app does not
 /// compress (a picture, a short text), has no lifetime or is
-/// too large for the bound; one whose handler takes an input of the app's own; and nothing in an
-/// app that keeps none, or under `corten dev`.
+/// too large for the bound; one whose handler takes an input of the app's own, or one of Corten's
+/// that reads what the key does not have (`LiveSince`); and nothing in an app that keeps none, or
+/// under `corten dev`.
 #[tokio::test]
 async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
     use crate::route::get as typed;
@@ -7469,6 +7485,13 @@ async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
                 .0,
             )
             .route(
+                "/since",
+                typed(
+                    move |_: crate::LiveSince, req: Req| async move { Public::new(minute, req.test_page_for("Since", home())) },
+                )
+                .0,
+            )
+            .route(
                 "/keyed",
                 typed(move |req: Req| async move {
                     let form = html! { <form method="post">{crate::SubmitKey::field(KeyedWrite::FIELDS.submit)}</form> };
@@ -7520,6 +7543,7 @@ async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
         ("/placed", "a submit key drawn before the page's render and placed in it as markup"),
         ("/recovered", "a submit key drawn before a page whose render failed, placed in the page given instead"),
         ("/device", "an input of the app's own, which may read a header no key covers"),
+        ("/since", "an input of Corten's that reads a header no key covers"),
         ("/missing", "no route"),
     ] {
         assert!(!kept(router.clone(), uri).await, "{uri}: {why}");
