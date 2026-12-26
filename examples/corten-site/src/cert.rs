@@ -58,6 +58,7 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
+const LOCALIZED_MARKETPLACE_RUN: Run = Run { measures: "", commit: "59e7abfc65a6", date: "2026-12-26", host: "c-8" };
 const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "59e7abfc65a6", date: "2026-12-26", host: "c-8" };
 /// Recoverable Live is a weekly group and remains on its last run.
 const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
@@ -77,8 +78,8 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
-        run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,747 against Topcoat's 2,171, HTML over HTTP 3,723 against Topcoat's 1,651, JSON from memory 19,889 against ASP.NET's 5,757, JSON over HTTP 6,876 against ASP.NET's 2,988. The report marks other adapters' failed 256-user profiles.",
+        run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 14,411 against Topcoat's 2,892, HTML over HTTP 5,757 against ASP.NET's 1,718, JSON from memory 25,854 against ASP.NET's 7,566, JSON over HTTP 9,751 against ASP.NET's 3,702. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
