@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS, VALUE_WIRE } from "./requests.mjs";
+import { answer as standIn } from "./test-answer.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -444,6 +445,21 @@ test("standalone head cases check exact status, body, framing and connection fie
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
+});
+
+test("a cookie patch and a page with a layout read carry the mark of the work they count", () => {
+  const patch = standIn("patch-cookie").latin1Slice();
+  const says = "corten-cookies: changed\r\n";
+  assert.equal(unexpected("patch-cookie", Buffer.from(patch, "latin1")), null);
+  for (const instead of ["", "corten-cookies: same\r\n", says + says]) {
+    assert.equal(unexpected("patch-cookie", Buffer.from(patch.replace(says, instead), "latin1")), "the answer does not say it changed a cookie");
+  }
+  const page = standIn("page-layout").latin1Slice();
+  assert.equal(unexpected("page-layout", Buffer.from(page, "latin1")), null);
+  // The blanks a page keeps where no read looked for a caller.
+  const blank = page.replace(/(?<=corten-callers" content=")[0-9a-f]{16}/, " ".repeat(16));
+  assert.notEqual(blank, page);
+  assert.match(String(unexpected("page-layout", Buffer.from(blank, "latin1"))), /not the body of page-layout/);
 });
 
 test("each case is its request, byte for byte, to its configuration", () => {

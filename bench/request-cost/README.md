@@ -737,9 +737,10 @@ unexplained difference fails. Other cases must give the same complete answer wit
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
 and the import-map hash in its CSP against that page's actual map. A page that reads
-its `Caller`, one whose layout reads data, and an error page, has a key of its own, checked against
-its own document. The name of whom the layout's reads found (`corten-callers`) is compared by how it
-differs from that key, since both have the build in them. It reports those differences only when every other header and body byte matches. The key alone
+its `Caller`, an error page and `page-layout`, which have layouts of their own, have keys of their
+own, each checked against its own document. The name of whom a layout's reads found
+(`corten-callers`) is compared by how it differs from that key, since both have the build in them.
+It reports those differences only when every other header and body byte matches. The key alone
 moves a compressed page's length by a few bytes, so that length is compared as what
 the build sent beyond the kit's own zstd of the same document, and the frame's
 descriptor must match. Every
