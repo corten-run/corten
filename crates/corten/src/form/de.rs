@@ -1662,9 +1662,10 @@ mod tests {
         #[allow(dead_code)]
         struct Listed(Vec<Framed<Listed>>);
         type Four = In<Framed<In<Framed<In<Framed<In<Framed<u32>>>>>>>>;
+        type Eight = In<Framed<In<Framed<In<Framed<In<Framed<Four>>>>>>>>;
         #[derive(Debug, Deserialize)]
         #[allow(dead_code)]
-        struct Eleven(In<Framed<In<Framed<In<Framed<In<Framed<In<Framed<In<Framed<In<Framed<Four>>>>>>>>>>>>>>);
+        struct Eleven(In<Framed<In<Framed<In<Framed<Eight>>>>>>);
 
         let test = || {
             let stack = |error: FormError, key: &str| {
