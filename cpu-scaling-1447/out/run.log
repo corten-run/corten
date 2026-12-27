@@ -1,0 +1,15 @@
+siblings [(41, 0.802), (22, 0.859), (26, 0.878), (1, 0.885)]
+check corten bytes 8357 same True threads 15
+check corten-per-core bytes 8357 same True threads 23
+check axum bytes 8357 same True threads 10
+check ntex bytes 8357 same True threads 11
+check proa bytes 8357 same True threads 9
+check drogon bytes 8357 same True threads 49
+check gin bytes 8357 same True threads 6
+check aspnet-minimal bytes 8357 same True threads 74
+check express bytes 8357 same True threads 63
+check fastapi bytes 8457 same True threads 53
+check spring-boot bytes 8357 same True threads 57
+round 1 done 16:49:28
+round 2 done 17:13:46
+round 3 done 17:38:07

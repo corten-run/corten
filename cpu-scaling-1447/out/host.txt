@@ -1,0 +1,63 @@
+arena 3ac680ccf916007f59b6ac64cdb870aef9d76641
+gcannon a7ab6f907f87688652931cf04a0e2d9cf79e8a4a
+Linux server 7.0.0-48-generic #48-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 13:12:37 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+48
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           40 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  48
+On-line CPU(s) list:                     0-47
+Vendor ID:                               GenuineIntel
+Model name:                              Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz
+CPU family:                              6
+Model:                                   85
+Thread(s) per core:                      1
+Core(s) per socket:                      48
+Socket(s):                               1
+Stepping:                                7
+BogoMIPS:                                5387.34
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx pdpe1gb rdtscp lm arch_perfmon rep_good nopl xtopology cpuid tsc_known_freq pni pclmulqdq vmx ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch cpuid_fault ssbd ibrs ibpb ibrs_enhanced tpr_shadow flexpriority ept vpid ept_ad fsgsbase bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 arat vnmi pku ospke avx512_vnni arch_capabilities
+Virtualization:                          VT-x
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               1.5 MiB (48 instances)
+L1i cache:                               1.5 MiB (48 instances)
+L2 cache:                                192 MiB (48 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0-47
+Vulnerability Gather data sampling:      Unknown: Dependent on hypervisor status
+Vulnerability Ghostwrite:                Not affected
+Vulnerability Indirect target selection: Mitigation; Aligned branch/return thunks
+Vulnerability Itlb multihit:             KVM: Mitigation: Split huge pages
+Vulnerability L1tf:                      Not affected
+Vulnerability Mds:                       Not affected
+Vulnerability Meltdown:                  Not affected
+Vulnerability Mmio stale data:           Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown
+Vulnerability Old microcode:             Not affected
+Vulnerability Reg file data sampling:    Not affected
+Vulnerability Retbleed:                  Mitigation; Enhanced IBRS
+Vulnerability Spec rstack overflow:      Not affected
+Vulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl
+Vulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+Vulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; PBRSB-eIBRS SW sequence; BHI SW loop, KVM SW loop
+Vulnerability Srbds:                     Not affected
+Vulnerability Tsa:                       Not affected
+Vulnerability Tsx async abort:           Not affected
+Vulnerability Vmscape:                   Not affected
+29.1.3
+i1447-aspnet-minimal sha256:a8c78407ae659bd9893a911c812b63dac03d93239e8511877d29c611442e7a37
+i1447-spring-boot sha256:c97ad039cd1a8c0efa89ece04d249f27936e3940afcd775a2afa7cad63964010
+i1447-fastapi sha256:47d3694c647324ed1295e5d2c781b66feb05ed6a0f82e37f9ef6aa3451c7af01
+i1447-express sha256:bad99db0197ad071ffa3e1e8669eb39c223d28878266cc72750745302256e7c4
+i1447-gin sha256:994104726d6f18d35ab8f8f7d93c17fc2a9c95c2306915f4c0fe0cac0bbde53d
+i1447-drogon sha256:0e993d2cf82f04ac7662822827beb96494cee46a9887a491eac921e282bf5a90
+i1447-proa sha256:28872416794b3e228c69f2a0f18d57ea4012f5bdbe7f4da22809266995560a55
+i1447-ntex sha256:82be78d54d58674c7d39dcb45790f55a6b8300ff8b1409613980e6085a151b28
+i1447-axum sha256:d121a0911e2f8e8d3ae18394f21de833607a4461c3546c72b10b5d5220b83492
+i1447-corten sha256:82b21f3aaecc144b1041d742fb5c197290f032729b71764d43d015ad8c41ee8f
+net.core.somaxconn = 65535
+net.ipv4.tcp_max_syn_backlog = 65535
+net.ipv4.ip_local_port_range = 1024 65535
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.ip_local_reserved_ports = 8080,8081,8082,8443
