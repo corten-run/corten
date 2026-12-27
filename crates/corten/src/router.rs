@@ -1094,7 +1094,8 @@ impl AsRead {
     /// Whether `read` is a path of the relay at `pattern` and may be of no route that Corten checks. A
     /// server may take a last `/` for none. And from the first segment that is there for some servers
     /// alone, the path may be any that begins as it does before that: none of those is to be such a
-    /// route's, but for a route the relay's own text comes before.
+    /// route's. One that is wider than the relay's own text is not asked: the router picks the relay
+    /// before it.
     pub(crate) fn finds(&self, pattern: &str, read: &crate::relay::Reading<'_>) -> bool {
         use crate::api::{can_match_under, under};
         let path = match read.path.bytes().any(|byte| byte.is_ascii_uppercase()) {

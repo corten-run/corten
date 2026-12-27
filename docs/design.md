@@ -3677,15 +3677,18 @@ rules something out.
     standard); reasoned (the guide's checks follow OpenID Connect Core 1.0, 3.2.2.11 and
     15.5.2, the `nonce` compared and bound to the browser; RFC 9700, 2.1, a `state` used once and bound to
     the browser, and 4.4.2, the provider asked kept with it); bet (an app that names `same_origin` makes
-    the checks the guide shows, which Corten cannot see); measured (`unchecked_origin`'s paths, read
-    by its own code and a model of 1,536 ways to read a path, apart from an app: of every path of up
-    to four of 17 pieces chosen to be hard, 171,634, 91,888 are passed on, none of which any reader
-    finds in another scope; 52,711 are refused though every reader agrees, 30,153 with a `\`, 11,415
-    with a name of dots and spaces, 7,200 with an encoded slash after a `;` and 3,943 with a `%25`
-    before two hex digits, which a server that decodes once reads as text; the pieces say nothing of
-    how often a real path has one; and what the word costs a relay, 2,058 instructions and two
-    allocations a request over the same relay without it, `relay-unchecked` 19,928 to 21,986 at
-    `dd02aa53b8`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
+    the checks the guide shows, which Corten cannot see); measured (`unchecked_origin`'s paths,
+    asked of apps and read by a model of 1,536 ways to read a path, by a run outside the tree over
+    every path of up to four of 17 pieces chosen to be hard, a part of which the tree's tests read:
+    of 171,634 beside an area, 49,112 are passed on, and of 687,412 beside routes of the app's own
+    that begin alike, 79,256, none of which any reader finds in another scope or at another route
+    that Corten checks. Of the first, 56,970 are refused though every reader agrees: 28,508 with a
+    segment that is there for some servers alone, 20,147 with a `\`, 3,384 with a name of dots and
+    spaces, 2,112 with an encoded slash after a `;` and 2,819 with a `%25` before two hex digits,
+    which a server that decodes once reads as text; the pieces say nothing of how often a real path
+    has one; and what the word costs a relay whose path is plain, 2,717 instructions and two
+    allocations a request over the same relay without it, `relay-unchecked` 19,929 to 22,646 at
+    `e5c106e197`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
     does not want, on every method, as the guide's first warning asks, and reads a path in no way
     the list above leaves out);
     value (one way to do each thing, Value 5, and good defaults with easy
@@ -3859,7 +3862,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
-    `corten::stage` at `dd02aa53b8`, its paths read by a model of 1,536 readers and its form of `..`
+    `corten::stage` at `e5c106e197`, its paths read by a model of 1,536 readers and its form of `..`
     by the `url` crate 2.5.9, with no other server and no browser run;
     2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;

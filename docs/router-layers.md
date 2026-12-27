@@ -1871,7 +1871,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 8. A route needs another site's post and the visitor in one request (a provider whose answer can
    be read only once, with no store to keep it in), which `same_origin` refuses, other than to pass
    it on (`unchecked_origin`); a server behind such a relay is found reading a path that was passed
-   on as another scope's; an API has a post
+   on as another scope's or as a route's that Corten checks; an API has a post
    only a form on a site not known in advance can send; an app that names
    `same_origin` is found acting for the visitor by a way the page does not list; or browsers stop
    sending `Sec-Fetch-Site` or start sending a `Lax` cookie on a cross-site post.
@@ -1934,7 +1934,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     draft-ietf-httpbis-rfc6265bis-20 (5.6.7: not on a cross-site `POST`, sent on the top-level
     `GET` a redirect makes of it), OpenID Connect Core 1.0 (3.2.2.11, 15.5.2) and RFC 9700 (2.1,
     4.4.2), read; SAML's POST binding not read, and no browser or provider run.
-13. 2026-12-27, `unchecked_origin`, at `dd02aa53b8`: what a relay passes on and what it leaves to a `404`, by
+13. 2026-12-27, `unchecked_origin`, at `e5c106e197`: what a relay passes on and what it leaves to a `404`, by
     `tests::relay`; the readers held to the `Relay` column by `tests::words`; the path the `url`
     crate 2.5.9 makes of the model's paths, compared with the model's; no other server run, so that
     Tomcat cuts parameters before it decodes and that Windows leaves off last dots and spaces are
