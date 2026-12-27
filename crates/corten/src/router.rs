@@ -1651,8 +1651,8 @@ impl Router {
         <L::Service as tower_service::Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as tower_service::Service<Request>>::Future: Send + 'static,
     {
-        #[cfg_attr(not(feature = "agent"), allow(unused_mut))]
         let kept = self.kept().cloned();
+        #[cfg_attr(not(feature = "agent"), allow(unused_mut))]
         let mut layered = self.around(true, |inside| Arc::new(Around(layer.layer(inside), kept)));
         // The layer is the app's own code, which may answer from another router with such a tool.
         #[cfg(feature = "agent")]
