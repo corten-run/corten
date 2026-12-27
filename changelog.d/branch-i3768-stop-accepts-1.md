@@ -1,0 +1,1 @@
+- **At shutdown, connections waiting in a listener you supplied stay there** for the next process. Under many open connections a stopping server could still take some and close them unanswered ([#3768 A connection queued at shutdown is now and then gone from a per-core listener](https://github.com/corten-run/corten/issues/3768)).
