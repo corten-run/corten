@@ -29,7 +29,7 @@ pub(crate) const MAX_TYPES: u8 = 128;
 /// of them. Reading a value takes several times its size of stack, so this bounds what a type
 /// that holds itself takes, whatever it weighs. A value's size is known when the crate compiles,
 /// so a debug build refuses what a release build does.
-const MAX_SIZE: u32 = 128 * 1024;
+const MAX_SIZE: u32 = 96 * 1024;
 
 /// The levels never refused for their size: a type that does not hold itself is read as it was.
 const FREE_LEVELS: u8 = 8;
@@ -42,7 +42,7 @@ const SMALL: usize = 128;
 const TOO_DEEP: &str = "a value nests at most 128 types deep";
 
 /// The refusal past [`MAX_SIZE`].
-const TOO_LARGE: &str = "a value nested more than 8 levels deep is read into at most 128 KiB of types";
+const TOO_LARGE: &str = "a value nested more than 8 levels deep is read into at most 96 KiB of types";
 
 /// What the value being read is inside, counted the same way by Corten's reader and serde_json's.
 /// Eight bytes handed down by value: nothing is put back when a value ends, which would hold each
@@ -439,6 +439,9 @@ mod tests {
         assert!(!refused(&theirs));
     }
 
+    /// How many levels of 4,096 bytes are read.
+    const FITS: usize = MAX_SIZE as usize / 4096;
+
     /// `N` bytes a type carries and JSON does not name.
     #[derive(Debug)]
     struct Pad<const N: usize>(#[allow(dead_code)] [u8; N]);
@@ -574,7 +577,7 @@ mod tests {
         assert!(rejection.body_text().contains(TOO_LARGE), "{name}: {}", rejection.body_text());
     }
 
-    /// The values inside one another take at most 128 KiB in all: a struct read from an object
+    /// The values inside one another take at most [`MAX_SIZE`] in all: a struct read from an object
     /// or an array, one with a `flatten` field, a tuple, and an enum, which its variant's fields
     /// are read through a second time.
     #[test]
@@ -584,22 +587,22 @@ mod tests {
                 TOO_LARGE.contains(&format!("{} KiB", MAX_SIZE / 1024)) && TOO_LARGE.contains(&format!("{FREE_LEVELS} levels"))
             );
             assert_eq!([size_of::<Object>(), size_of::<Flat>(), size_of::<Row>()], [4096; 3]);
-            assert!((3_972..=4_096).contains(&size_of::<Shape>()), "32 of them fit, or 16 read twice");
-            reads_at_most::<Object>(32, "{\"next\":", "}");
-            reads_at_most::<Object>(32, "[", "]");
-            reads_at_most::<Flat>(32, "{\"next\":", "}");
-            reads_at_most::<Row>(32, "[", ",1]");
-            reads_at_most::<Shape>(32, "{\"Next\":", "}");
-            reads_at_most::<Shape>(16, "{\"Fields\":{\"next\":", "}}");
-            reads_at_most::<Shape>(16, "{\"Items\":[", ",1]}");
+            assert!((3_935..=4_096).contains(&size_of::<Shape>()), "as many fit, or half of them read twice");
+            reads_at_most::<Object>(FITS, "{\"next\":", "}");
+            reads_at_most::<Object>(FITS, "[", "]");
+            reads_at_most::<Flat>(FITS, "{\"next\":", "}");
+            reads_at_most::<Row>(FITS, "[", ",1]");
+            reads_at_most::<Shape>(FITS, "{\"Next\":", "}");
+            reads_at_most::<Shape>(FITS / 2, "{\"Fields\":{\"next\":", "}}");
+            reads_at_most::<Shape>(FITS / 2, "{\"Items\":[", ",1]}");
             assert_eq!(size_of::<By<0>>(), 4096);
-            reads_at_most::<By<0>>(32, "{\"next\":", "}");
-            reads_at_most::<By<0>>(32, "[", "]");
-            reads_at_most::<By<1>>(32, "[", "]");
-            reads_at_most::<By<2>>(32, "[", "]");
-            reads_at_most::<By<3>>(32, "{\"next\":", "}");
-            reads_at_most::<By<4>>(32, "[", "]");
-            reads_at_most::<By<5>>(32, "[", "]");
+            reads_at_most::<By<0>>(FITS, "{\"next\":", "}");
+            reads_at_most::<By<0>>(FITS, "[", "]");
+            reads_at_most::<By<1>>(FITS, "[", "]");
+            reads_at_most::<By<2>>(FITS, "[", "]");
+            reads_at_most::<By<3>>(FITS, "{\"next\":", "}");
+            reads_at_most::<By<4>>(FITS, "[", "]");
+            reads_at_most::<By<5>>(FITS, "[", "]");
         });
     }
 
