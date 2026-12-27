@@ -4995,7 +4995,10 @@ async fn a_switch_with_an_unread_body_starts_unaborted_or_is_refused() {
         let answered = tokio::time::timeout(Duration::from_millis(500), socket.read_exact(&mut status)).await;
         let switched = matches!(answered, Ok(Ok(_))) && matches!(&status, b"HTTP/1.1 101" | b"HTTP/1.1 200");
         if switched {
-            let work = tokio::time::timeout(WAIT, served.started.recv()).await.unwrap_or_else(|_| panic!("{case}: no callback")).unwrap();
+            let work = tokio::time::timeout(WAIT, served.started.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{case}: no callback"))
+                .unwrap();
             assert_eq!((work.at_start, work.kept.reason(), work.kept.is_aborted()), (None, None, false), "{case}");
             assert!(served.ended.try_recv().is_err(), "{case}: the callback's wait has not ended");
             started += 1;

@@ -1080,9 +1080,9 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
 /// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
 /// receive a [`Signal`] that aborts at process drain, or when the serving future that accepted
-/// the connection is dropped, even if only a retained clone remains. Shutdown waits for neither callback:
-/// the socket closes, and gives back its place under [`crate::App::max_connections`], when the
-/// callback drops this stream.
+/// the connection is dropped, even if only a retained clone remains. Shutdown waits for neither
+/// callback: the socket closes, and gives back its place under
+/// [`crate::App::max_connections`], when the callback drops this stream.
 pub struct Stream(StreamIo);
 
 enum StreamIo {

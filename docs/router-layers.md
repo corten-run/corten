@@ -745,8 +745,8 @@ Otherwise the receiver handed over has not seen the stop, so `Signal::is_aborted
 `Signal::reason` read the process's drain and then whether the receiver's channel changed or
 its sender is gone: the signal's own lock and one load, with no write to anything the
 server's sockets share, where reading the channel's value took a lock they all share and
-cloning the receiver to read it wrote counters they all share. `Signal::aborted` waits on the two, in a box
-(an allocation for each wait of handed-off work), since held in place the two waits made the
+cloning the receiver to read it wrote counters they all share. `Signal::aborted` waits on
+the two, in a box (an allocation for each wait of handed-off work), since held in place the two waits made the
 future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
 measured at `da85123b9d` and on this step). Work that waits in a loop keeps one wait across
 it, as the guide's WebSocket example and the `Upgrade` example do. An app meets all of this
@@ -981,7 +981,8 @@ to the issue that stays open for them.
    connection is given the same stop (`app.rs:3180`), so the tests that hold the two
    connections equal still do, and one stop test runs on it
    (`the_reference_connection_tells_the_work_it_handed_off`). Reading: counted. The cases
-   that do not hand off (the kit's `close-own` and `closing-drain-own`, and `get`, `unstaged` and `pipeline`) inside
+   that do not hand off (the kit's `close-own` and `closing-drain-own`, and `get`,
+   `unstaged` and `pipeline`) inside
    [design Choice 76](design.md#choice-counted-or-measured)'s budget, allocations and idle
    live bytes unchanged, with the future sizes `router::tests::staged_page_future_sizes`
    asserts and the size the connection's task records (`app.rs:3225`) unchanged. Estimated
@@ -1005,7 +1006,8 @@ to the issue that stays open for them.
    `switch-own` +0.38% twice, `close-own` +0.08% and +0.16%, `get` +9 instructions, no
    allocation count moved), instructions a request as the median of five windows of
    1,000: `switch-own` 33,968 to 34,094 (+126, +0.37%; +0.41% and +0.34% counted twice
-   more) with 28 allocations on both, so the handoff allocates nothing; `close-own` 18,039 to 18,063 (+0.13%; +0.21% and +0.16%
+   more) with 28 allocations on both, so the handoff allocates nothing; `close-own`,
+   18,039 to 18,063 (+0.13%; +0.21% and +0.16%
    counted twice more); `closing-drain-own` 21,342 to 21,355 (+0.06%; +0.12% and +0.08%),
    beside a spread of 55 to 95 instructions in the base's own windows, so it bounds a change
    under 0.5% and shows none past its spread; `get` 11,950 to 11,959 (+0.08%), `unstaged`
@@ -1030,7 +1032,8 @@ to the issue that stays open for them.
    own test build). An `Option` emptied at the handoff needs no such note and kept that
    task at 1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the
    budget's edge, and was not kept. An earlier head kept the stop in an allocation of its
-   own and asked at the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
+   own and asked at the handoff whether it had begun: `switch-own` then read +1.05% with
+   29 allocations
    (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
    A later one read the channel's value where the work asked, under a lock every socket of
    a server shares, and the one after it cloned the receiver for each check, which writes
