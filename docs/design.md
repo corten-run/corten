@@ -2668,7 +2668,14 @@ rules something out.
     instructions, an order with a group and three rows 25,349 and 25,400, a route's own parameters
     4,000 and 3,972, a JSON listing through Corten's reader 3,939 and 3,930, and through serde_json
     alone 5,466 and 5,563 (1.8% more; 0.14% more of a whole `POST` with that body, 20,780 and
-    20,810, in a copy of `bench/request-cost` whose `json-write` reads it).
+    20,810, in a copy of `bench/request-cost` whose `json-write` reads it); 2026-12-26, the bound on
+    what a JSON value's types take, `f0c8ad12` and `63ab5609` (the same way, against `5ea50a34`):
+    the listing through Corten's reader 3,923 and 3,924 instructions, and through serde_json alone
+    5,561 and 5,559; a search filter that holds itself, of seven values of 3,896 bytes, through
+    Corten's reader 20,836 and 21,020, against 20,544 before either bound, and through serde_json
+    alone 32,346 and 32,600, against 31,695. A whole `POST` with the listing's body read by
+    serde_json alone costs 20,810 and 20,830, against 20,780, and one with the filter's 52,899 and
+    52,387, against 52,762.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
