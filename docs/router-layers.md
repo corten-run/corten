@@ -1400,8 +1400,10 @@ runs.
 A router is `Clone` and may be on two servers at once, or on one after another. So what a
 stop tells belongs to the server that accepted the request, not to the router: the work a
 handler finishes, a kept page made again apart from its request, and a live stream. A
-connection is lent its server's number beside its peer's address (two bytes, in the padding
-of what a poll already lent), and the three ask by it for their server's work and stop. A
+connection is lent its server's number beside its peer's address (two bytes, in what was
+padding: after the peer in the service and the request's future, and after the flags in
+what a server gives each connection, so the connection's task is no larger), and the three
+ask by it for their server's work and stop. A
 server given a router alone counts that work itself, tells it of its own stop and waits for
 it; a server given the app uses the app's, as `serve` does. A request a layer moved to
 another task has no number there and falls back to the app's work, which a router's server

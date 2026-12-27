@@ -3458,13 +3458,13 @@ impl Connections {
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,
-            server: self.server,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
                 head: self.head,
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
                 closes: false,
+                server: self.server,
             },
             #[cfg(test)]
             reference: self.reference,
@@ -4287,8 +4287,6 @@ struct Held {
     #[cfg(test)]
     reference: bool,
     tunnels: bool,
-    /// The server's number, which each connection carries beside its peer ([`Accepted`]).
-    server: Serves,
 }
 
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
@@ -4306,6 +4304,10 @@ pub(crate) struct OwnHttp1 {
     /// so one whose client has not sent its request yet waits for it rather than closing as an
     /// idle one does.
     pub closes: bool,
+    /// The server's number, which a connection lends beside its peer ([`Accepted`]). Here, in
+    /// what was padding after the flags, and not beside the peer in the connection's task,
+    /// where its two bytes took eight (an optimized task read 1,032 bytes for 1,024).
+    pub server: Serves,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -4573,12 +4575,12 @@ where
             None if addr.is::<tokio::net::unix::SocketAddr>() => Peer::Local,
             None => Peer::Unknown,
         };
-        let peer = Accepted { peer, server: held.server };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let (alive, stop, step) = (alive.clone(), tell(&stop), step.clone());
         #[cfg(test)]
         if held.reference {
+            let peer = Accepted { peer, server: held.http.server };
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
             oracle::spawn(step.wrap.clone(), io, connection, held.http, held.tunnels, watch, bound, permit, alive, stop);
             continue;
@@ -4686,7 +4688,7 @@ impl OwnConnection {
     // one of the two and the connection after the step is the same code for both: a second
     // `spawn` for the turns would make `serve`, and what it awaits, twice for every listener.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<W, Raw, F, Io, E, D, S>(self, step: Arc<Step<W>>, io: Raw, service: S, peer: Accepted)
+    fn spawn<W, Raw, F, Io, E, D, S>(self, step: Arc<Step<W>>, io: Raw, service: S, peer: Peer)
     where
         Raw: Send + 'static,
         W: Fn(Raw) -> F + Send + Sync + 'static,
@@ -4715,7 +4717,7 @@ impl OwnConnection {
     /// The step is made inside the task and lives in a scope of its own, so the task keeps room
     /// for the step's state (a TLS handshake holds a whole TLS connection) or for the connection
     /// served after it, not for both: a step the task captured would be kept for its whole life.
-    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Accepted) -> impl Future<Output = ()>
+    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Peer) -> impl Future<Output = ()>
     where
         M: FnOnce() -> F + Send + 'static,
         F: Future<Output = Option<(Io, D)>> + Send + 'static,
@@ -4747,6 +4749,7 @@ impl OwnConnection {
                     None => return,
                 }
             };
+            let peer = Accepted { peer, server: http.server };
             let connection = Connection { service, peer, watch: watch.clone(), bound: ends.bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };

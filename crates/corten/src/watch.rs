@@ -1231,7 +1231,8 @@ mod tests {
     async fn the_header_timeout_does_not_cut_the_closing_drain() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         const TICK: u64 = 1_000;
-        const HTTP: crate::app::OwnHttp1 = crate::app::OwnHttp1 { head: 32 * 1024, clock: true, ahead: 16, closes: false };
+        const HTTP: crate::app::OwnHttp1 =
+            crate::app::OwnHttp1 { head: 32 * 1024, clock: true, ahead: 16, closes: false, server: crate::task::Serves::NONE };
         async fn turn<F: Future>(mut serving: Pin<&mut F>) -> Poll<F::Output> {
             std::future::poll_fn(|cx| Poll::Ready(serving.as_mut().poll(cx))).await
         }

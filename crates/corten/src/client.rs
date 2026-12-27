@@ -404,7 +404,9 @@ pub(crate) enum Peer {
 
 /// A connection's peer with the number of the server that accepted it: what its task lends
 /// the thread while it polls a request. The number is two bytes after the peer's seventeen,
-/// in what was padding in the connection, the request's future and the task.
+/// in what was padding in the connection's service and the request's future. The task itself
+/// keeps the peer alone and takes the number from what its server gives every connection
+/// ([`crate::app::OwnHttp1`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Accepted {
     pub(crate) peer: Peer,
