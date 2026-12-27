@@ -101,10 +101,10 @@ test("a pre-read absent PID plus matching Docker exit permits only the unneeded 
   }
 });
 
-test("the same process already at exit can omit only an optional final acquisition", async () => {
+test("the same process at exit before or during a read can omit only an optional final acquisition", async () => {
   const participant = { pid: 42, processObject: "1:2", startTicks: "3", groupObject: "4:5",
     path: `/system.slice/docker-${id}.scope`, mount: "36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw", populated: true };
-  for (const [label, identity, ending, accepted] of [
+  for (const during of [false, true]) for (const [label, identity, ending, accepted] of [
     ["optional tail", {}, { finishedAt: stamp(3004) }, true],
     ["missing full slot", {}, { finishedAt: stamp(4000) }, false],
     ["different process object", { processObject: "1:9" }, { finishedAt: stamp(3004) }, false],
@@ -117,6 +117,7 @@ test("the same process already at exit can omit only an optional final acquisiti
       const clock = { at, monotonic };
       if (args.sequence < 2) return { sequence: args.sequence, begin: clock, end: clock, before: participant, after: participant,
         usageUsec: 1000 * args.sequence, memoryCurrent: 4096, inactiveFile: 0 };
+      let stats = 0;
       return acquireLoadResources(args, {
         clock: () => clock,
         withProcess(pid, read) {
@@ -124,12 +125,18 @@ test("the same process already at exit can omit only an optional final acquisiti
           return read({
             identity: () => identity.processObject ?? participant.processObject,
             read(file) {
+              if (during && file === "cgroup") return `0::${participant.path}\n`;
               assert.equal(file, "stat", "no cgroup or counters can be read");
-              return `42 (exiting k6) Z ${Array(18).fill(0).join(" ")} ${identity.startTicks ?? participant.startTicks} 0\n`;
+              const state = during && !stats++ ? "S" : "Z";
+              return `42 (exiting k6) ${state} ${Array(18).fill(0).join(" ")} ${identity.startTicks ?? participant.startTicks} 0\n`;
             },
           });
         },
-        withGroup() { assert.fail("the opening process read failed before any counters"); },
+        withGroup(_parts, read) {
+          assert.ok(during, "the opening process read failed before any counters");
+          return read({ mount: () => participant.mount, identity: () => participant.groupObject, read: (file) => ({
+            "cgroup.events": "populated 1\n", "cpu.stat": "usage_usec 9000\n", "memory.current": "4096\n", "memory.stat": "inactive_file 0\n" })[file] });
+        },
       });
     } });
     await new Promise(setImmediate);

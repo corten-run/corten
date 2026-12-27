@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inspect } from "node:util";
-import { acquireLoadResources, clockDelta, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, loadResourceInterval, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
+import { acquireLoadResources, clockDelta, LoadProcessAbsentBeforeRead, LoadProcessExited, LoadResourceLifetimeEnded, loadResourceCaptureSchema, loadResourceFirstSlot, loadResourceInterval, pairedLoadClock, replayLoadResources, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 
 const id = "a".repeat(64), pid = 42, path = `/system.slice/docker-${id}.scope`;
 const mount = "36 27 0:29 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw";
@@ -23,6 +23,7 @@ function capture(sequence, edits = {}) {
         identity() { return proc++ && edits.processObject || "1:2"; },
         read(name) {
           assert.ok(openProc); calls.push(name);
+          if (name === "stat" && edits.statFault?.(tick)) { tick++; throw edits.statFault(tick - 1); }
           if (name === "stat") return tick++ ? edits.statAfter ?? stat() : edits.statBefore ?? stat();
           assert.equal(name, "cgroup");
           return `0::${member++ ? edits.pathAfter ?? path : edits.pathBefore ?? path}\n`;
@@ -37,6 +38,7 @@ function capture(sequence, edits = {}) {
         identity() { return group++ && edits.groupObject || "3:4"; },
         read(name) {
           assert.ok(openGroup); calls.push(name);
+          if (edits.groupFault?.[name]) throw edits.groupFault[name];
           if (name === "cgroup.events") return live++ ? edits.eventsAfter ?? "populated 1\nfrozen 0\n" : "populated 1\nfrozen 0\n";
           if (name === "cpu.stat") return edits.cpu ?? `usage_usec ${1000 + sequence * 250000}\nuser_usec 10\n`;
           if (name === "memory.current") return edits.memory ?? "10485760\n";
@@ -227,9 +229,27 @@ test("missing, zero, at-budget, reset, and inconsistent clock evidence cannot qu
   assert.equal(replayLoadResources(idle, fixture()).cpuMaxPctUpper, 0, "zero CPU delta is a real idle interval");
 });
 
-test("a process exiting after counters were read is not an opening exit", () => {
-  assert.throws(() => capture(0, { statAfter: stat("1234", "Z") }), (error) =>
-    error.constructor === LoadResourceLifetimeEnded && error.message === "load process identity unavailable at exit");
+test("a read is excused only when the same process ended during it", () => {
+  const fault = (code) => Object.assign(new Error(`synthetic ${code}`), { code });
+  const exited = (error) => error instanceof LoadProcessExited && error.processObject === "1:2" && error.startTicks === "1234";
+  const zombie = stat("1234", "Z"), removed = fault("ENODEV"), unpopulated = "populated 0\n";
+  assert.throws(() => capture(0, { statAfter: zombie }), exited, "exit after the counters were read");
+  for (const statAfter of [zombie, stat("1234", "X")]) {
+    assert.throws(() => capture(0, { groupFault: { "cpu.stat": removed }, statAfter }), exited, "cgroup removed");
+    assert.throws(() => capture(0, { eventsAfter: unpopulated, statAfter }), exited, "cgroup emptied");
+  }
+  for (const code of ["ENOENT", "ESRCH"])
+    assert.throws(() => capture(0, { groupFault: { "memory.stat": removed }, statFault: (n) => n === 1 && fault(code) }), exited, "process reaped");
+  // The process is alive, is another process, or cannot be judged: the first failure stands.
+  for (const edits of [{ statAfter: stat() }, { statAfter: stat("1235", "Z") }, { statFault: (n) => n === 1 && fault("EIO") }]) {
+    assert.throws(() => capture(0, { groupFault: { "cpu.stat": removed }, ...edits }), (error) => error === removed);
+    assert.throws(() => capture(0, { eventsAfter: unpopulated, ...edits }), (error) => error.constructor === LoadResourceLifetimeEnded);
+  }
+  // An exit does not excuse a counter that was read and is wrong.
+  assert.throws(() => capture(0, { cpu: "user_usec 10\n", statAfter: zombie }), /missing\/malformed.*usage_usec/);
+  for (const code of ["ENOENT", "ESRCH"])
+    assert.throws(() => capture(0, { statFault: (n) => n === 0 && fault(code) }), LoadProcessAbsentBeforeRead);
+  assert.throws(() => capture(0, { statFault: (n) => n === 0 && fault("EIO") }), /synthetic EIO/);
 });
 
 test("refuses PID reuse, process movement, cgroup replacement and an unrelated container", () => {
