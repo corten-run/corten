@@ -1080,7 +1080,11 @@ impl<M: Middleware> App<M> {
     /// # }
     /// ```
     pub fn server(&self) -> Server {
-        Server(Connections { drain: Drain { grace: self.grace, most: self.grace, each: false }, tunnels: false, ..self.connections })
+        Server(Connections {
+            drain: Drain { grace: self.grace, most: self.grace, each: false },
+            tunnels: false,
+            ..self.connections
+        })
     }
 
     /// Takes `server`'s connection settings as its own, for [`Server`] to serve it under. A

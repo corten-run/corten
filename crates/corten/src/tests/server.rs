@@ -8190,8 +8190,14 @@ async fn an_app_given_to_a_server_with_another_setting_is_refused_as_it_starts()
     says(refused(app().shutdown_grace(Duration::from_secs(1)), default()).await, "shutdown_grace");
     says(refused(app().strict_pipelining(true), default()).await, "strict_pipelining");
     // Named and the same, unnamed and different, and the app's own server with one more setting.
-    assert_eq!(refused(app().shutdown_grace(Duration::from_secs(1)), default().shutdown_grace(Duration::from_secs(1))).await, None);
-    assert_eq!(refused(app(), default().header_timeout(None).max_connections(3).shutdown_grace(Duration::from_secs(1))).await, None);
+    assert_eq!(
+        refused(app().shutdown_grace(Duration::from_secs(1)), default().shutdown_grace(Duration::from_secs(1))).await,
+        None
+    );
+    assert_eq!(
+        refused(app(), default().header_timeout(None).max_connections(3).shutdown_grace(Duration::from_secs(1))).await,
+        None
+    );
     let named = app().max_connections(5).send_timeout(None);
     let server = named.server().header_timeout(Duration::from_secs(9));
     assert_eq!(refused(named, server).await, None);
@@ -8243,7 +8249,10 @@ async fn a_server_runs_an_apps_tasks_and_says_that_a_bare_routers_do_not_run() {
         }
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text.matches("which do not run here").count(), 1, "{text}");
-        assert!(text.contains("Give this Server the App itself") && text.contains("a second listener of an app served elsewhere"), "{text}");
+        assert!(
+            text.contains("Give this Server the App itself") && text.contains("a second listener of an app served elsewhere"),
+            "{text}"
+        );
     }
 }
 
@@ -8316,11 +8325,12 @@ async fn serve_tcp_serves_an_app() {
 /// client writes about itself, the visitor's address and the body are read the same on each.
 #[tokio::test]
 async fn a_relay_reads_the_same_request_however_its_app_is_served() {
-    use own_stop::WAIT;
     use http_body_util::BodyExt;
+    use own_stop::WAIT;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
-    const REQUEST: &[u8] = b"POST /old/path?q=1 HTTP/1.1\r\nhost: localhost\r\nconnection: close, x-named\r\nx-named: 1\r\nte: trailers\r\n\
+    const REQUEST: &[u8] =
+        b"POST /old/path?q=1 HTTP/1.1\r\nhost: localhost\r\nconnection: close, x-named\r\nx-named: 1\r\nte: trailers\r\n\
         x-forwarded-for: 203.0.113.9\r\nx-forwarded-host: other.example\r\ncookie: a=b\r\nauthorization: Bearer t\r\n\
         content-type: text/plain\r\ncontent-length: 5\r\n\r\nhello";
     let mut seen = Vec::new();
@@ -8365,7 +8375,10 @@ async fn a_relay_reads_the_same_request_however_its_app_is_served() {
         assert!(answer[0].starts_with("HTTP/1.1 201") && answer.last() == Some(&"the upstream's"), "{kind}: {answer:?}");
         let given = given.try_recv().expect("the relay ran");
         assert!(given.starts_with("POST /old/path?q=1 Some(\"localhost\") Some(127.0.0.1) "), "{kind}: {given}");
-        assert!(given.contains("cookie") && given.contains("authorization") && given.ends_with("Ok(b\"hello\")"), "{kind}: {given}");
+        assert!(
+            given.contains("cookie") && given.contains("authorization") && given.ends_with("Ok(b\"hello\")"),
+            "{kind}: {given}"
+        );
         for out in ["x-named", "\"te\"", "te:", "x-forwarded", "connection"] {
             assert!(!given.contains(out), "{kind}: {out} in {given}");
         }
