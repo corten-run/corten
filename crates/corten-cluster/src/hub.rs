@@ -304,8 +304,9 @@ impl<S: Source> Hub<S> {
                 );
                 false
             }
-            // Its write is in Postgres and not in this feed, and a feed whose every patch is refused
-            // never sees a gap.
+            // Unless its number says the rows have it already, its write is in Postgres and not in
+            // this feed, and a feed whose every patch is refused never sees a gap.
+            Err(_) if patch_seq(json).is_some_and(|seq| seq <= feed.seq()) => true,
             Err(e) => {
                 tracing::warn!(
                     target: "corten::feed",
@@ -534,6 +535,15 @@ impl<S: Source> Hub<S> {
     }
 }
 
+/// The number of a patch whose changes cannot be read, when that much can.
+fn patch_seq(json: &str) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    serde_json::from_str(json).ok().map(|patch: Numbered| patch.seq)
+}
+
 /// Whether two handles are one feed. A feed's generation is a string it owns, so while both
 /// handles live, the same address means the same feed (a generation is never empty).
 fn same<T: corten::feed::Row>(a: &Feed<T>, b: &Feed<T>) -> bool {
@@ -746,6 +756,19 @@ mod tests {
         }
         assert!(seen[1].starts_with("WARN corten::feed"), "{}", seen[1]);
         assert!(seen[1].contains("feed=k1") && seen[1].contains("patch cannot be read"), "{}", seen[1]);
+    }
+
+    /// As one is that came while the feed was loading, and that the loaded rows include.
+    #[tokio::test]
+    async fn an_unreadable_patch_only_reloads_if_the_feed_does_not_have_its_update() {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        let hub = Hub::new(pool, NoRows, Arc::new(Options::default()));
+        let feed = Feed::<Item>::follow("g1", 10, []);
+        let unreadable = |seq| {
+            let json = format!(r#"{{"seq":{seq},"changes":[{{"op":"upsert","id":"i","value":{{"id":"i"}}}}]}}"#);
+            hub.apply(&feed, "k1", &Message { generation: "g1".into(), update: Update::Patch(json) })
+        };
+        assert_eq!([9, 10, 11, 12].map(unreadable), [true, true, false, false]);
     }
 
     #[tokio::test]
