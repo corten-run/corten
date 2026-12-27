@@ -320,7 +320,8 @@ impl Policy {
     /// It opens every write of the app to that site. For one form post from a site that is not known
     /// in advance (a sign-in provider's), the route says `without(same_origin)`
     /// ([`crate::stage::WithoutSameOrigin`]); for an API other sites call with a token, it is
-    /// [`crate::Api::allow_origin`] or [`crate::Api::allow_any_origin`].
+    /// [`crate::Api::allow_origin`] or [`crate::Api::allow_any_origin`]; and a relay to a server that
+    /// makes this check itself says `unchecked_origin` ([`crate::stage::UncheckedOrigin`]).
     pub fn allow_origin(mut self, origin: &str) -> Self {
         self.allowed_origins.push(allowed_origin("Policy::allow_origin", origin));
         self
@@ -2190,7 +2191,8 @@ impl Policy {
     /// agent, a webhook); those authenticate with tokens, not ambient cookies, so it passes.
     /// Pass the request's URI as received: a path-only URI compares `Origin` with `Host`
     /// even if the original target had an authority. It knows of no route, so it also refuses a post
-    /// that one saying `without(same_origin)` takes ([`crate::stage::WithoutSameOrigin`]).
+    /// that one saying `without(same_origin)` takes ([`crate::stage::WithoutSameOrigin`]), and a write
+    /// that a relay saying `unchecked_origin` passes on ([`crate::stage::UncheckedOrigin`]).
     pub fn same_origin(&self, method: &Method, uri: &http::Uri, headers: &HeaderMap) -> bool {
         if !Origin::checks(method) {
             return true;

@@ -230,7 +230,7 @@ const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", 
 const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "page-layout", "error-page", "error-page-private", "error-page-relayed"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
 const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
-const POLICY = new Set(["text", "text-browser", "relay-client", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
+const POLICY = new Set(["text", "text-browser", "relay-client", "relay-unchecked", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
   ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
 

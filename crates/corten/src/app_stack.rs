@@ -261,8 +261,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// settings of the scope this stack was resolved for, skipping the layers its slots leave
     /// empty, and the read and write plans a method of such a route may bind, where the slots
     /// allow them ([`Stack::plans`]).
-    pub(super) fn staged(self) -> crate::router::Staged {
-        use crate::router::Staged;
+    pub(super) fn staged(self) -> (Arc<dyn crate::router::Stages>, Option<ReadPlans>) {
         // The middleware, security headers and cache rule layers have no word, and each word
         // empties its own slot alone: the stage future skips what `without` names. `same_origin`
         // names no layer but a check of the floor's, so it empties none.
@@ -275,17 +274,10 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
         if without.has(crate::stage::Words::SAME_ORIGIN) {
-            return Staged::Stages(Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
-        }
-        if without.has(crate::stage::Words::UNCHECKED_ORIGIN) {
-            let at = Arc::new(At::<S, false> { layer, scope, wire, without });
-            let scope = self.of.scope.clone();
-            return Staged::Endpoint(Arc::new(move |route| {
-                Arc::new(super::Relays { at: at.clone(), scope: scope.clone(), route })
-            }));
+            return (Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
         }
         let plans = self.plans(wire.as_ref());
-        Staged::Stages(Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
+        (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }
 
     /// The planned shapes: a buffered text or JSON read's and write's, each the same layers with

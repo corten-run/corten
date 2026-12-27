@@ -1248,14 +1248,13 @@ pub(crate) trait Stages: Send + Sync + 'static {
 }
 
 /// How a route's requests go through its stages, as [`Router::new`] is told of each.
-#[derive(Clone)]
 pub(crate) enum Staged {
     /// The router runs them, with the route.
     Stages(Arc<dyn Stages>, Option<crate::app::ReadPlans>),
     /// A relay's (`unchecked_origin`): they are in the endpoint this makes of its handler, which
     /// decides whether the path is the relay's before they run. The router calls it as it is, so a
     /// request counts one set of stages, as any other does.
-    Endpoint(Arc<dyn Fn(Route) -> Route + Send + Sync>),
+    Endpoint(Box<dyn FnOnce(Route) -> Route>),
 }
 
 /// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
