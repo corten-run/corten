@@ -703,12 +703,14 @@ the gap the issue names. The contract:
 
 How the signal learns of the stop is the code step's. What it may spend is not:
 
-1. Nothing on a request that does not hand off, and nothing on a connection that never does.
+1. A request that does not hand off, and a connection that never does, stay inside
+   [design Choice 76](design.md#choice-counted-or-measured)'s budget with no allocation more.
    A connection's task already holds its server's stop, a receiver that reports a stop sent
    and a server gone alike (`app.rs:3206`, `app.rs:3337-3360`), and still holds it where it
-   starts the work (`app.rs:3276-3278`), so the stop can travel with the socket for one more
-   argument to the starter (`upgrade.rs:578`, `upgrade.rs:632-638`). Estimated from reading
-   the code, not prototyped.
+   starts the work (`app.rs:3276-3278`), so the stop travels with the socket. This bound
+   first read `nothing`, estimated from reading the code. Step 1 counted what is true: 8 to
+   10 instructions on a request whose signal is dropped, and 25 to 35 on a connection of
+   Corten's own HTTP/1.1 (the step's record, below).
 2. No task for a handed-off connection, and no subscription until code waits, which
    [design Limit 13](design.md#limit-protocol-switch) promises today.
 3. `Signal::is_aborted` and `Signal::reason` stay checks that do not wait
@@ -720,9 +722,14 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    (`signal.rs:499-501`), and none of its fields is the stop's. It leaves `write`, `callers`,
    `marked`, `found` and `shared` unused (`signal.rs:145-208`), so the code step may find
    the stop a place among them; if it does not, with item 4 held, the stop is kept beside
-   the state. Either way the bound is up to one allocation more for each handed-off
-   connection and the instructions that go with it (estimated). The kit's `switch-own` is
-   the case that shows it, and no case that does not hand off may move.
+   the state. This bound first allowed the handoff one allocation more and the cases that
+   do not hand off nothing. Step 1 chose the other way, because a rise in allocations is a
+   miss under [design Choice 76](design.md#choice-counted-or-measured) whatever the
+   instructions are, and instructions inside its budget are not: the handoff allocates
+   nothing more (the kit's `switch-own`, counted), every request pays the few instructions
+   of item 1, and the rest of the cost is the work's own, where it asks: a wait on its
+   signal allocates once, and a check takes the signal's lock and loads its server's
+   channel once.
 
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
 stop on, where it starts the work. The receiver travels in the stream's own allocation, so
@@ -730,16 +737,19 @@ the starter takes the one argument it took before, and the work's signal takes i
 as the work starts and keeps it in the place it keeps
 its values (`found`): in place, so the handoff is a move with no allocation, lock or shared
 counter, and in the list under a type of Corten's own once the callback's code keeps a value
-of its own there, so its lookups neither find it nor lose it. The handoff does not ask
-whether the stop has begun. `Signal::is_aborted` and `Signal::reason` read the process's drain, then the
-receiver's value and whether its sender is gone; `Signal::aborted` waits on the two, in a box
+of its own there, so its lookups neither find it nor lose it. The handoff takes no lock to
+ask whether the stop has begun: the connection says whether its task had heard it, and then
+the work is given a signal that has aborted and keeps no receiver, as is work on a connection
+a worker took from its queue at shutdown, whose task is told of the stop only at the grace.
+Otherwise the receiver handed over has not seen the stop, so `Signal::is_aborted` and
+`Signal::reason` read the process's drain and then whether the receiver's channel changed or
+its sender is gone: the signal's own lock and one load, where reading the channel's value
+took a lock every socket of the server shares. `Signal::aborted` waits on the two, in a box
 (an allocation for each wait of handed-off work), since held in place the two waits made the
 future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
 measured at `da85123b9d` and on this step). Work that waits in a loop keeps one wait across
-it. Work
-handed off once the stop has begun reads its signal as aborted from its first question, and
-work on a connection a worker took from its queue at shutdown, whose task is told of the stop
-only at the grace, is given a signal that has aborted and keeps no receiver.
+it, as the guide's WebSocket example and the `Upgrade` example do. An app meets all of this
+in one case until step 2: its serving future dropped while the process goes on.
 
 ### The smallest API
 
@@ -968,7 +978,8 @@ to the issue that stays open for them.
    (`watch.rs:59-60`); `handed_off_work_observes_process_drain` unchanged; and a test that
    asserts the size of `Signal`'s state, which nothing asserts today. The test's reference
    connection is given the same stop (`app.rs:3180`), so the tests that hold the two
-   connections equal still do. Reading: counted. The cases that do not hand off (the kit's
+   connections equal still do, and one stop test runs on it
+   (`the_reference_connection_tells_the_work_it_handed_off`). Reading: counted. The cases that do not hand off (the kit's
    `close-own` and `closing-drain-own`, and `get`, `unstaged` and `pipeline`) inside
    [design Choice 76](design.md#choice-counted-or-measured)'s budget, allocations and idle
    live bytes unchanged, with the future sizes `router::tests::staged_page_future_sizes`
@@ -978,27 +989,39 @@ to the issue that stays open for them.
    bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
    request's `Signal` or a connection's task grows, the step is read the measured way.
 
-   Built. Counted with the kit on one host, this step (`1f8721ccec`) against `f613cfd57a`,
-   instructions a request as the median of five windows of 1,000: `switch-own` 33,959 to
-   34,060 (+101, +0.30%; +0.30% and +0.28% counted twice more) with 28 allocations on both,
-   so the handoff allocates nothing; `close-own` 18,050 to 18,082 (+0.18%; +0.17% and +0.19%
-   counted twice more); `get` 11,949 to 11,957 (+0.07%), `unstaged` 9,745 to 9,744,
-   `pipeline` 8,515 to 8,514, with every allocation count and the idle live bytes of a
-   connection unchanged. So the bound's last clause was not met to the instruction: cases
-   that do not hand off moved, inside
-   [design Choice 76](design.md#choice-counted-or-measured)'s budget. A request whose signal
-   is dropped pays 7 or 8 instructions, since the code that drops a signal's values has a
-   variant more and is a call where it was laid out in its caller; a connection on Corten's
-   own HTTP/1.1 pays about 25 more, for what its task carries to the handoff.
-   `closing-drain-own` moves more between windows than between the two builds (three
-   readings, -0.09%, +0.13% and -0.02%, beside a spread of 103 to 153 instructions in the
-   base's own windows), so it shows no change and bounds none under 0.5%. The state a
-   `Signal` allocates is the size it was (asserted now, 136 bytes in a release build without
-   zones), and so is the future of a wait on one (128 bytes), which is why a handed-off
-   signal's wait is kept in a box. An earlier head of this step kept the stop in an
-   allocation of its own and asked at the handoff whether it had begun: `switch-own` then
-   read +1.05% with 29 allocations (`bc4929d639` against `05e5461ee7`, three windows), over
-   the budget, and was not landed.
+   Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`,
+   instructions a request as the median of five windows of 1,000: `switch-own` 33,968 to
+   34,094 (+126, +0.37%; +0.41% and +0.34% counted twice more) with 28 allocations on both,
+   so the handoff allocates nothing; `close-own` 18,039 to 18,063 (+0.13%; +0.21% and +0.16%
+   counted twice more); `closing-drain-own` 21,342 to 21,355 (+0.06%; +0.12% and +0.08%),
+   beside a spread of 55 to 95 instructions in the base's own windows, so it bounds a change
+   under 0.5% and shows none past its spread; `get` 11,950 to 11,959 (+0.08%), `unstaged`
+   9,744 to 9,747, `pipeline` 8,515 to 8,516, with every allocation count unchanged. So
+   cases that do not hand off moved, inside
+   [design Choice 76](design.md#choice-counted-or-measured)'s budget, which is what bound 1
+   under [The stop path](#the-stop-path) now says. A request whose signal is dropped pays 8
+   to 10 instructions, since the code that drops a signal's values has a variant more and
+   is a call where it was laid out in its caller; a connection on Corten's own HTTP/1.1
+   pays 25 to 35 more, for what its task carries to the handoff. The simpler form, the stop
+   in a cell of its own, costs a handoff an allocation, which the budget counts as a miss.
+   The state a `Signal` allocates is the size it was (asserted now, 136 bytes in a release
+   build without zones), and so is the future of a wait on one (128 bytes), which is why a
+   handed-off signal's wait is kept in a box. The task of a connection with no step is the
+   size it was, 1,024 bytes optimized, the bound
+   `a_connection_task_fits_a_block_of_1024_bytes` holds it to: an earlier head of this step
+   kept a flag in the task and read 1,032, which failed that test in the hosted release
+   job. The task of a standalone server's connection is 1,248 bytes where it was 1,240, in
+   a task cell of 1,408 both ways, for the note of whether it still holds the receiver
+   (sizes the compiler printed for an optimized build of a small program, not the library's
+   own test build). An earlier head kept the stop in an allocation of its own and asked at
+   the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
+   (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
+   A later one read the channel's value where the work asked: a check then took a lock
+   every socket of a server shares (measured by the step's reviewer in a program apart,
+   optimized: about 34 ns a check and about a microsecond with eight threads checking a
+   signal each, against 9 to 10 ns with one thread and with eight for the form kept, and
+   under 1 ns before the step; a new wait polled once, 145 to 157 ns with one allocation,
+   against 42 to 45 ns with none before).
 2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
    upgrade offer and commits a helper's `101`; a service with no router that calls none of
    Corten's helpers sees no difference. The commit becomes the same on both connections:

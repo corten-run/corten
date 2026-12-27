@@ -807,7 +807,7 @@ impl Signal {
     ///
     /// The signal a protocol switch's or a CONNECT tunnel's callback gets waits on two things,
     /// the process's shutdown and its own server's stop, and each call here allocates once for
-    /// them (320 bytes). Work that waits in a loop makes the wait once and keeps it across the
+    /// them (a few hundred bytes). Work that waits in a loop makes the wait once and keeps it across the
     /// loop, as the example at [`crate::upgrade::Upgrade`] does; a new wait in every pass is an
     /// allocation for every message. Other signals' waits allocate nothing.
     ///
