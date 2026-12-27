@@ -4216,7 +4216,7 @@ where
             oracle::spawn(step.wrap.clone(), io, connection, held.http, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop, bound, alive }, tunnels: held.tunnels };
+        let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop: Some(stop), bound, alive }, tunnels: held.tunnels };
         task.spawn(step, io, service.clone(), peer);
     }
     drop(listener);
@@ -4305,7 +4305,10 @@ struct OwnConnection {
 /// cut at the drain's end is counted (`alive`). One value in the connection's task, which lends
 /// it to [`until_done`] as one pointer: lent one by one, they took a pointer each in the task.
 struct Ends {
-    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    /// Held until the connection hands its socket off, when the work takes it. An `Option`
+    /// that is emptied, not a field moved out: a task that may have given a field away notes
+    /// across its waits whether it has, eight bytes where its service leaves it none to spare.
+    stop: Option<tokio::sync::watch::Receiver<Option<Closing>>>,
     bound: Option<Arc<Bound>>,
     alive: tokio::sync::mpsc::Sender<()>,
 }
@@ -4368,7 +4371,9 @@ impl OwnConnection {
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
-                let mut stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+                // Held until the handoff, which is the task's end.
+                let Some(stop) = ends.stop.as_mut() else { return };
+                let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
@@ -4400,11 +4405,10 @@ impl OwnConnection {
                 // 1,032 bytes where 1,024 is its bound
                 // (`a_connection_task_fits_a_block_of_1024_bytes`). Where it had not, the task's
                 // receiver has not seen the stop, which is what the signal reads.
-                // Taking the receiver from the task costs the task of a standalone server's
-                // connection eight bytes (1,240 to 1,248 optimized, in a task cell of 1,408 both
-                // ways), whichever paths take it: the task notes across its waits whether it
-                // still holds it.
-                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                let stop = match ends.stop.take() {
+                    Some(stop) if !offer.stopping => ServerStop::Watched(stop),
+                    _ => ServerStop::Begun,
+                };
                 offer.start(io, read, stop);
             }
         }
@@ -4433,7 +4437,9 @@ where
 {
     async move {
         let closing = {
-            let stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+            // Held until the handoff, which comes after this.
+            let stop = ends.stop.as_mut()?;
+            let stopping = std::pin::pin!(stop.wait_for(Option::is_some));
             match until_stopped(conn.as_mut(), stopping).await {
                 Ok(handed) => return handed,
                 Err(closing) => closing,
