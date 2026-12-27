@@ -283,7 +283,7 @@ export async function run(args) {
     effectiveWorkload: config.workload, settings: config.settings, timeoutMs: config.timeoutMs, provenance,
     measurementOrder: order, selectedApps: apps, definition: definition("client-heavy"),
     builds: Object.fromEntries(apps.map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])),
-    cells: {}, passed: false, readyForLoad: false, collection: { rankingEligible: false } };
+    cells: {}, passed: false };
   let server, browser, closeBrowser, interrupted = false, interruptCleanup;
   const signals = [], abort = new AbortController();
   const interrupt = (signal) => {
@@ -329,6 +329,6 @@ export async function run(args) {
   return output;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { const result = await run(process.argv.slice(2)); process.exitCode = result.passed ? 2 : 1; }
+  try { const result = await run(process.argv.slice(2)); process.exitCode = result.passed ? 0 : 1; }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

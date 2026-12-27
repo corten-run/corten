@@ -40,7 +40,6 @@ for (const kind of ["invalid-lock", "missing-lock", "missing-manifest"]) test(`a
     assert.equal(reads, 1);
     assert.equal(output.failure.reason, "runner-failed");
     assert.equal(output.passed, false);
-    assert.equal(output.collection.rankingEligible, false);
     assert.deepEqual(output.selectedApps, selectedApps("client-heavy"));
     for (const app of output.selectedApps) {
       assert.equal(output.builds[app].outcome, "not-run");
