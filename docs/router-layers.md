@@ -1386,6 +1386,33 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 10. An app is found to rely on a handler's own `101` where the client offered no switch:
     the looser rule is weighed again, for both connections at once.
 
+### Built beside the steps
+
+Not a handoff step: what a `Server` is given. `corten::Serve`, which no app implements, is an
+infallible tower service, an `App`, or the `Router` taken out of one. `App::server()` is the
+server `serve` gives an app, and a router's error as a tower service is `RouterError`, a type
+with no value, so that the three cannot overlap. An `App` given to a `Server` is served as
+`serve` serves it, with a stop of the caller's own. A `Router` given to one is served on the
+app's connection, with the work its handlers finish and its routes' deadlines kept, none of
+the app's tasks, and no tunnel offer: its `CONNECT` is the `501` of an app with no endpoint,
+before the endpoint's handler runs.
+
+What it takes from the steps above. Of step 2, one half of the first of its two breaking
+notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
+connection, which makes the offer and commits already, and its callback hears that server's
+stop (step 1). A router inside a service on a `Server` is still a tower service to it: no
+offer is made, and a route that takes `Upgrade` answers `400`. So step 2 keeps all it lists:
+the standalone connection's offer and commit, the one rule for a `101`, and `Server`'s answer
+check going. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
+
+Reading: measured. A router given to a `Server` changes connection, so its connection's task
+and the service in it are other types (1,232 bytes to 1,024 optimized, in a task cell of 1,408
+and of 1,152), and the router's routes, which every routed request of every app reads, hold
+one pointer more, to what a server keeps of the app (`router::Dispatch`, 280 bytes to 288), as
+does the allocation that holds an app's tower layer, after the layer's service
+([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3). The pull request
+gives the counts and the cycles.
+
 ### Handoff last checked
 
 1. 2026-12-14, the code and tests cited above, read at `1c6cdb6586`: the offer and the
@@ -1409,6 +1436,23 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    ways to serve an `App`; `Signal`'s and `Abort`'s public items; the guide's tunnel
    example. Read, not prototyped: no handler was written against the proposed `Connect`,
    and the example on this page was not compiled.
+5. 2026-12-27, step 1 as built
+   ([#3761 Tell handed-off work of its own server's stop](https://github.com/corten-run/corten/pull/3761)).
+   Run on one build host, with all features unless said. At `89dcdb2155`: the 22 stop and
+   signal tests, and six deliberate faults in the step's code, each of which fails at least
+   one of them; `a_switch_with_an_unread_body_starts_unaborted_or_is_refused` 40 times; the
+   counts of step 1's record, eleven cases at five windows; Clippy over the workspace. At the
+   merged head `4a94a0a435`, which differs from it in this page alone: the formatter's check
+   and the document checks. In a merge of that head with `main` at `c41ac0c8f9` and
+   [#3763 Give a relay the request to pass on, without the lines that must not go on](https://github.com/corten-run/corten/pull/3763),
+   never published: the library's tests (2,545 passed, 39 ignored), the same without default
+   features (2,007 passed, 27 ignored), the server tests named `per_core` 55 times, and the
+   optimized sizes the record gives. Not run on the merged head alone: the library's whole
+   tests and the doc tests. No cycles were read.
+6. 2026-12-27, [Built beside the steps](#built-beside-the-steps), read and run at the head
+   its pull request names: what `Server` does with each of the three it is given, a
+   `CONNECT` on each, the drain's bound, and whether a relay reads the same request through
+   each.
 
 ## The order it is built in
 
