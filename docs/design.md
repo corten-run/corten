@@ -1241,6 +1241,11 @@ rules something out.
     extractor written against `corten::extract` compiles as it was, and one written against axum's
     paths compiles with its `use` changed. `Option<T>` and `Result<T, T::Rejection>` read as they
     did, and so do `String`, `Bytes`, `Body` and the whole `Request` as a handler's last argument.
+    `RelayRequest`, the request a relay passes on, is a last argument that implements none of these
+    traits: a handler that takes it has a second `Handler` impl, which also asks that its answer is
+    a `Relay` or a `Result` of one. A `FromRequest` impl cannot see the answer, and the reader gives
+    the visitor's cookies and address without making the answer private, which is right only where
+    the whole answer is the other server's.
     A tuple of extractors no longer reads as one: axum's impls for tuples were a second way to
     read two values, which an extractor does by reading each in turn, so one that delegated to a
     tuple changes. Before, these were re-exports of axum's (axum's
@@ -1329,6 +1334,13 @@ rules something out.
     an extension of its own instead cost 17,969 with one set);
     measured (axum 0.8.9's `Json` answers to twelve bodies under eight content types, recorded
     before it left and held by `json.rs`'s `AXUM_0_8_9` table);
+    measured (Request Cost's kit, `573def11a7` against `8938c1ca35`, medians of three: a relay
+    that existed, `relay-client`, 18,538 instructions a request to 18,544 with 22 allocations
+    on both; and callgrind, release, 1,200 requests less 200 in process, a route that relays:
+    31,562 with `RelayRequest` against 33,070 for a handler that takes the `Request` and keeps
+    both lists by hand; no cycles were read, so the cost in time is not known, and the
+    maintainer accepted the counts without them on 2026-12-27,
+    [#3763 Give a relay the request to pass on, without the lines that must not go on](https://github.com/corten-run/corten/pull/3763));
     reasoned (the trait's shape is axum 0.8's, so an extractor's `impl` body compiles unchanged;
     the router calls `Handler` once per request, as it called axum's); value (one way to read
     each part of a request, Value 5, and a mistake that fails when the app compiles rather than
@@ -1349,7 +1361,8 @@ rules something out.
     2026-11-10, the limit set per app, area and API and its cost, measured against `9653c20c`;
     2026-11-12, an area's limit read from its route's scope, not by a prefix lookup, measured
     with the area's other settings at `f7d33ce2` against main `31de4268`
-    ([Choice 28](#choice-fixed-stages), Stands on).
+    ([Choice 28](#choice-fixed-stages), Stands on); 2026-12-27, `RelayRequest`'s counts at
+    `573def11a7` against `8938c1ca35`.
 
 22. <a id="choice-locale-in-url"></a>**A page's locale is negotiated from `Accept-Language` unless its URL names one, and a shared
    page names one.** Negotiation with `Vary: accept-language` is HTTP's own (RFC 9110, 12.5.4)
@@ -2099,8 +2112,9 @@ rules something out.
        It has landed (`crates/corten/src/handler.rs`): `Handler`, `FromRequestParts`,
        `OptionalFromRequestParts`, `FromRequest` and `State` are Corten's, one `Handler` impl per
        arity reading the arguments in axum's order, the head's first and the last from the whole
-       request. The dispatch suite passes unchanged, and so do every crate test and doctest but
-       the message test, whose second error now names Corten's trait in Corten's words. What an
+       request (and since, one more per arity for a last `RelayRequest`,
+       [Choice 21](#choice-own-extractors)). The dispatch suite passes unchanged, and so do every
+       crate test and doctest but the message test, whose second error now names Corten's trait in Corten's words. What an
        app sees is in the changelog: an extractor's `impl` names `corten::extract`, not axum; axum's
        own extractors (`Path`, `Query`, `Extension`, ..) and `axum::extract::State` no longer fill a
        handler argument and fail to compile, where `Path` and `RawPathParams` were refused at

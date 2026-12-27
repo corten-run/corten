@@ -13,7 +13,7 @@ const prefills = {
 
 /** The answer a case must get, as `count.mjs --answers` writes it. @param {string} name */
 export function answer(name, native = false) {
-  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, allow, afterPost, setCookie, cookies, location, hsts } = casesFor(native)[name];
+  const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, cache, allow, afterPost, setCookie, cookies, location, hsts } = casesFor(native)[name];
   if (turnover === "no-answer") return Buffer.alloc(0);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
@@ -32,7 +32,7 @@ export function answer(name, native = false) {
   const plain = typeof body === "string" ? body : document;
   const sent = encoding === "br" ? zlib.brotliCompressSync(plain) : encoding === "gzip" ? zlib.gzipSync(plain)
     : encoding === "zstd" ? zlib.zstdCompressSync(plain) : Buffer.from(plain);
-  const policy = name.startsWith("error-page") ? `${type ? `content-type: ${type}\r\n` : ""}cache-control: private, no-cache\r\n` : name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
+  const policy = cache !== undefined ? `${type ? `content-type: ${type}\r\n` : ""}cache-control: ${cache}\r\n` : name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
   const opener = "cross-origin-opener-policy: same-origin\r\n";
   if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.startsWith("static-") ? `${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"` : "-"}\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
   if (status === 416) return Buffer.from("HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\ncontent-range: bytes */3520\r\nvary: accept-encoding\r\ncache-control: private, no-cache\r\ndate: -\r\n\r\n");

@@ -1736,7 +1736,7 @@ impl Answer for StatusCode {
 /// request; an unmarked body keeps the ordinary half-close rule. Mark an open stream, such as an
 /// event stream, and not a file or another answer that ends by itself, which a client may still be
 /// reading after it closes its sending side. What else to drop (`Set-Cookie`, say) is the route's
-/// to decide before it builds the answer.
+/// to decide before it builds the answer. The request to pass on is a [`crate::RelayRequest`].
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};
@@ -1754,30 +1754,7 @@ pub struct Relay(Response);
 impl Relay {
     /// The answer with `status`, `headers` (hop-by-hop ones removed) and `body`.
     pub fn new(status: StatusCode, mut headers: http::HeaderMap, body: Body) -> Self {
-        use http::header;
-        let named: Vec<String> = headers
-            .get_all(header::CONNECTION)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty())
-            .collect();
-        for name in &named {
-            headers.remove(name.as_str());
-        }
-        for name in [
-            header::CONNECTION,
-            header::PROXY_AUTHENTICATE,
-            header::PROXY_AUTHORIZATION,
-            header::TE,
-            header::TRAILER,
-            header::TRANSFER_ENCODING,
-            header::UPGRADE,
-        ] {
-            headers.remove(name);
-        }
-        headers.remove("keep-alive");
+        crate::relay::leave_out_the_connections(&mut headers);
         let features = headers.contains_key("permissions-policy");
         let mut res = Response::new(body);
         *res.status_mut() = status;
