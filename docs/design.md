@@ -18095,7 +18095,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     request's `Signal` is no larger. The handoff takes no lock: the connection says whether it
     had heard the stop, and work it had not reached is given a receiver whose change the signal
     reads when the work asks (`Signal::is_aborted` takes the signal's own lock and loads the
-    server's channel once, where a request's check is one load). It subscribes only while code
+    server's channel once, writing nothing sockets share: about 10 ns measured in the library,
+    with one thread and with eight, where a request's check is one load). It subscribes only while code
     waits for shutdown, not simply because a connection switches, and no task is spawned to
     tell it. Each such wait of handed-off work allocates once, for the two waits it holds, so
     the future of a wait on any other signal stays the size it was; work that waits in a loop

@@ -729,7 +729,7 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    nothing more (the kit's `switch-own`, counted), every request pays the few instructions
    of item 1, and the rest of the cost is the work's own, where it asks: a wait on its
    signal allocates once, and a check takes the signal's lock and loads its server's
-   channel once.
+   channel once, about 10 ns where a request's check is under 1 ns (measured, below).
 
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
 stop on, where it starts the work. The receiver travels in the stream's own allocation, so
@@ -743,8 +743,9 @@ the work is given a signal that has aborted and keeps no receiver, as is work on
 a worker took from its queue at shutdown, whose task is told of the stop only at the grace.
 Otherwise the receiver handed over has not seen the stop, so `Signal::is_aborted` and
 `Signal::reason` read the process's drain and then whether the receiver's channel changed or
-its sender is gone: the signal's own lock and one load, where reading the channel's value
-took a lock every socket of the server shares. `Signal::aborted` waits on the two, in a box
+its sender is gone: the signal's own lock and one load, with no write to anything the
+server's sockets share, where reading the channel's value took a lock they all share and
+cloning the receiver to read it wrote counters they all share. `Signal::aborted` waits on the two, in a box
 (an allocation for each wait of handed-off work), since held in place the two waits made the
 future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
 measured at `da85123b9d` and on this step). Work that waits in a loop keeps one wait across
@@ -999,10 +1000,12 @@ to the issue that stays open for them.
    follows records the counts and the sizes; whether they settle the step is the
    maintainer's to decide.
 
-   Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`,
-   instructions a request as the median of five windows of 1,000: `switch-own` 33,968 to
-   34,094 (+126, +0.37%; +0.41% and +0.34% counted twice more) with 28 allocations on both,
-   so the handoff allocates nothing; `close-own` 18,039 to 18,063 (+0.13%; +0.21% and +0.16%
+   Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`
+   (and again at `1037130d48` against `e07cb29764`, after the check and the flag changed:
+   `switch-own` +0.38% twice, `close-own` +0.08% and +0.16%, `get` +9 instructions, no
+   allocation count moved), instructions a request as the median of five windows of
+   1,000: `switch-own` 33,968 to 34,094 (+126, +0.37%; +0.41% and +0.34% counted twice
+   more) with 28 allocations on both, so the handoff allocates nothing; `close-own` 18,039 to 18,063 (+0.13%; +0.21% and +0.16%
    counted twice more); `closing-drain-own` 21,342 to 21,355 (+0.06%; +0.12% and +0.08%),
    beside a spread of 55 to 95 instructions in the base's own windows, so it bounds a change
    under 0.5% and shows none past its spread; `get` 11,950 to 11,959 (+0.08%), `unstaged`
@@ -1029,12 +1032,23 @@ to the issue that stays open for them.
    budget's edge, and was not kept. An earlier head kept the stop in an allocation of its
    own and asked at the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
    (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
-   A later one read the channel's value where the work asked: a check then took a lock
-   every socket of a server shares (measured by the step's reviewer in a program apart,
-   optimized: about 34 ns a check and about a microsecond with eight threads checking a
-   signal each, against 9 to 10 ns with one thread and with eight for the form kept, and
-   under 1 ns before the step; a new wait polled once, 145 to 157 ns with one allocation,
-   against 42 to 45 ns with none before).
+   A later one read the channel's value where the work asked, under a lock every socket of
+   a server shares, and the one after it cloned the receiver for each check, which writes
+   counters they all share. Measured in the library itself, an optimized build, tunnels one
+   `App` handed off with one thread checking each signal 3,000,000 times, three rounds, on
+   one shared 32-CPU host: a check is 10.3 to 10.5 ns with one thread and 10.1 to 11.6 ns
+   with eight as kept, where the form that cloned (`86d029ee64`) was 26.7 to 26.8 ns and
+   398 to 422 ns. Measured by the step's reviewer in a program apart, with the code copied
+   into it: a check under 1 ns before the step, and about 34 ns and about a microsecond
+   with eight threads for the form that read the value; a new wait polled once, 139 to 157
+   ns with one allocation of 320 bytes, against 42 to 45 ns with none before. The reviewer's
+   9 to 10 ns for a check, which an earlier text of this record gave for the library, was
+   for a copy without the clone the library then still made. Whether a connection was taken
+   at shutdown is read from the flag that closes it after its answer (`unkept`): a head
+   kept it in a bit of its own, on the reading that a request's unread body sets the flag
+   too. It does, but it ends the connection with it, and a connection that has ended
+   commits no switch (`a_switch_with_an_unread_body_starts_unaborted_or_is_refused`), so
+   the bit was dropped.
 2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
    upgrade offer and commits a helper's `101`; a service with no router that calls none of
    Corten's helpers sees no difference. The commit becomes the same on both connections:

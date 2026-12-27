@@ -261,10 +261,11 @@ pub(crate) enum ServerStop {
 
 /// Whether the stop a receiver hears has begun: the channel's value changed since the receiver
 /// was made (a closing is the one value a server sends), or the server is gone. One load of the
-/// channel's version, which no other socket's check writes: reading the value took the channel's
-/// lock, shared by every socket its server handed off (measured in a program apart, a release
-/// build: about 34 ns a check, and about a microsecond with eight threads checking a signal
-/// each, where this form was 9 to 10 ns with one thread and with eight).
+/// channel's version, and no write: reading the value took the channel's lock, and cloning the
+/// receiver to read it wrote the channel's counters, both shared by every socket its server
+/// handed off. Measured in the library, an optimized build, tunnels one `App` handed off with
+/// a thread checking each: 10.3 to 10.5 ns a check with one thread and 10.1 to 11.6 ns with
+/// eight, where the form that cloned was 26.7 to 26.8 ns and 398 to 422 ns.
 fn begun(stop: &StopWatch) -> bool {
     stop.has_changed().unwrap_or(true)
 }
@@ -765,7 +766,8 @@ impl Signal {
     /// Whether the signal has aborted: a cheap check for a loop on a blocking thread. One load
     /// for a request's, a task's or finished work's signal. The signal a protocol switch's or a
     /// CONNECT tunnel's callback gets also takes a lock of its own, which no other socket
-    /// shares, and loads its server's stop: still cheap, and a few times the one load.
+    /// shares, and loads its server's stop: about 10 ns (measured, an optimized build, with
+    /// one thread and with eight on a signal each) where the one load is under 1 ns.
     pub fn is_aborted(&self) -> bool {
         self.abort_code() != 0
     }
