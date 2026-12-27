@@ -709,8 +709,8 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    and a server gone alike (`app.rs:3206`, `app.rs:3337-3360`), and still holds it where it
    starts the work (`app.rs:3276-3278`), so the stop travels with the socket. This bound
    first read `nothing`, estimated from reading the code. Step 1 counted what is true: 8 to
-   10 instructions on a request whose signal is dropped, and 25 to 35 on a connection of
-   Corten's own HTTP/1.1 (the step's record, below).
+   10 instructions on a request whose signal is dropped, and 24 to 37 in all on a connection
+   of Corten's own HTTP/1.1 that answers one request and closes (the step's record, below).
 2. No task for a handed-off connection, and no subscription until code waits, which
    [design Limit 13](design.md#limit-protocol-switch) promises today.
 3. `Signal::is_aborted` and `Signal::reason` stay checks that do not wait
@@ -1005,7 +1005,8 @@ to the issue that stays open for them.
    under [The stop path](#the-stop-path) now says. A request whose signal is dropped pays 8
    to 10 instructions, since the code that drops a signal's values has a variant more and
    is a call where it was laid out in its caller; a connection on Corten's own HTTP/1.1
-   pays 25 to 35 more, for what its task carries to the handoff. The simpler form, the stop
+   that answers one request and closes pays 24 to 37 in all (`close-own`), the rest of it
+   for what its task carries to the handoff. The simpler form, the stop
    in a cell of its own, costs a handoff an allocation, which the budget counts as a miss.
    The state a `Signal` allocates is the size it was (asserted now, 136 bytes in a release
    build without zones), and so is the future of a wait on one (128 bytes), which is why a
