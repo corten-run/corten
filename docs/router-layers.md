@@ -1933,7 +1933,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     draft-ietf-httpbis-rfc6265bis-20 (5.6.7: not on a cross-site `POST`, sent on the top-level
     `GET` a redirect makes of it), OpenID Connect Core 1.0 (3.2.2.11, 15.5.2) and RFC 9700 (2.1,
     4.4.2), read; SAML's POST binding not read, and no browser or provider run.
-13. 2026-12-27, `unchecked_origin`, at `6b76d5278f`: what a relay passes on and what it leaves to a `404`, by
+13. 2026-12-27, `unchecked_origin`, at `d99b0a90de`: what a relay passes on and what it leaves to a `404`, by
     `tests::relay`; the readers held to the `Relay` column by `tests::words`; the path the `url`
     crate 2.5.9 makes of the model's paths, compared with the model's; no other server run, so that
     Tomcat cuts parameters before it decodes and that Windows leaves off last dots and spaces are

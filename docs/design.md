@@ -3836,7 +3836,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
-    `corten::stage` at `6b76d5278f`, its paths read by a model of 1,536 readers and its form of `..`
+    `corten::stage` at `d99b0a90de`, its paths read by a model of 1,536 readers and its form of `..`
     by the `url` crate 2.5.9, with no other server and no browser run;
     2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
