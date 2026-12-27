@@ -276,6 +276,13 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         if without.has(crate::stage::Words::SAME_ORIGIN) {
             return (Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
         }
+        if without.has(crate::stage::Words::UNCHECKED_ORIGIN) {
+            let scope = self.of.scope.clone();
+            return (
+                Arc::new(super::Relays { at: Arc::new(At { layer, scope: Some(scope.clone()), wire, without }), scope }),
+                None,
+            );
+        }
         let plans = self.plans(wire.as_ref());
         (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }

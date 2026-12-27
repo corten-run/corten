@@ -19,6 +19,7 @@ use crate::{
     extract::{BodyRejection, FromRequestParts},
     handler::{Handler, Request},
     response::{IntoResponse, Response},
+    router::{Answering, Endpoint, Route},
     ClientIp, Error, Relay,
 };
 
@@ -59,8 +60,8 @@ use crate::{
 ///
 /// Never in `headers`:
 ///
-/// 1. What was said to this connection: `Connection` and the headers it names, `Keep-Alive`,
-///    `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+/// 1. What was said to this connection: `Connection` and the headers it names (never `Origin` or a
+///    `Sec-Fetch-*`, which a server tells another site's write by), `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
 ///    `Transfer-Encoding`, `Upgrade` and `Expect`.
 /// 2. What a client can write about itself, and a server behind the app would believe: every
 ///    `X-Forwarded-*`, `Forwarded` and `X-Real-IP`, with `_` for `-` too, which some servers read as
@@ -168,6 +169,20 @@ use crate::{
 ///
 /// **What Corten still does.** The route is held to every stage, as with any handler: a write from
 /// another site is a 403 before it. A request without the deadline stage's signal is a 500.
+///
+/// **Leaving that check to the server behind.** A route that says `unchecked_origin` beside its
+/// `any = ..` passes every request on, whichever site sent it, with the visitor's cookies and
+/// credentials, and leaves a preflight to that server too: **it must refuse other sites' writes
+/// itself**, by the `Origin` and `Sec-Fetch-Site` lines, which are in `headers` as sent. Then:
+///
+/// 1. Nothing of the app's but the handler finds who is asking: `Cookie` and `Authorization` are off the
+///    request while its middleware and error page run. One a middleware writes replaces the visitor's.
+/// 2. The route answers only paths of the area, the API or the app its module declares. A path in
+///    another's, as sent or as another server may read it, is a 404 there, and so is one with a `..`
+///    segment, a `\`, a control byte, a `%uXXXX` or an encoded slash after a `;`, which servers read
+///    differently.
+/// 3. `X-Original-URL`, `X-Rewrite-URL` and `X-HTTP-Method-Override` are not in `headers`.
+/// 4. It serves HTTP's own methods but `TRACE` and `CONNECT`, and WebDAV's; any other is a 405.
 #[non_exhaustive]
 pub struct RelayRequest {
     /// The method, as sent.
@@ -232,13 +247,18 @@ impl RelayRequest {
 /// Takes out of `headers` what is for one connection alone, in a request or an answer: `Connection`
 /// and what it names, and the headers that are so by their own definition (RFC 9110 7.6.1).
 pub(crate) fn leave_out_the_connections(headers: &mut HeaderMap) {
+    leave_out_the_connections_but(headers, |_| false);
+}
+
+/// [`leave_out_the_connections`], but for the names `Connection` may not take out, by `kept`.
+fn leave_out_the_connections_but(headers: &mut HeaderMap, kept: impl Fn(&str) -> bool) {
     let named: Vec<String> = headers
         .get_all(header::CONNECTION)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
         .map(|name| name.trim().to_ascii_lowercase())
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && !kept(name))
         .collect();
     for name in &named {
         headers.remove(name.as_str());
@@ -259,7 +279,8 @@ pub(crate) fn leave_out_the_connections(headers: &mut HeaderMap) {
 
 /// Takes out of a request's `headers` what [`RelayRequest`] says is never in them.
 fn leave_out(headers: &mut HeaderMap) {
-    leave_out_the_connections(headers);
+    // The lines a server tells another site's write by: without them it takes one for its own.
+    leave_out_the_connections_but(headers, |name| name == "origin" || name.starts_with("sec-fetch-"));
     headers.remove("proxy-connection");
     for name in [header::EXPECT, header::HOST, header::CONTENT_LENGTH] {
         headers.remove(name);
@@ -285,13 +306,169 @@ fn join_cookies(headers: &mut HeaderMap) {
 /// Whether a proxy writes the header `name` to say who asked it, in either spelling: a server that
 /// gives its app the headers as CGI variables reads `X_Forwarded_For` as `X-Forwarded-For`.
 fn says_who_asks(name: &str) -> bool {
-    let is = |of: &str| name.len() == of.len() && starts(name, of);
-    starts(name, "x-forwarded-") || is("forwarded") || is("x-real-ip")
+    starts(name, "x-forwarded-") || is(name, "forwarded") || is(name, "x-real-ip")
+}
+
+/// Whether `name` is `of`, a `_` in it read as a `-`.
+fn is(name: &str, of: &str) -> bool {
+    name.len() == of.len() && starts(name, of)
 }
 
 /// Whether `name` begins with `with`, a `_` in it read as a `-`.
 fn starts(name: &str, with: &str) -> bool {
     name.len() >= with.len() && name.bytes().zip(with.bytes()).all(|(a, b)| a == b || (a == b'_' && b == b'-'))
+}
+
+/// The methods a route that says `unchecked_origin` passes on: HTTP's own and WebDAV's. Not `TRACE`,
+/// whose answer would have the visitor's credentials in it, nor `CONNECT`, which asks for a tunnel.
+pub(crate) const PASSED_ON: [&str; 16] = [
+    "GET",
+    "HEAD",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "QUERY",
+    "PROPFIND",
+    "PROPPATCH",
+    "MKCOL",
+    "COPY",
+    "MOVE",
+    "LOCK",
+    "UNLOCK",
+    "REPORT",
+];
+
+/// What a request to a route that says `unchecked_origin` says of who is asking, taken off it before
+/// any of the app's code sees it and given back to its handler alone ([`Unchecked`]). It is in the
+/// request's extensions, where only its type finds it, and no app can name that.
+#[derive(Clone)]
+pub(crate) struct Held([(HeaderName, Vec<HeaderValue>); 2]);
+
+impl Held {
+    /// Takes it off `req`, with what a server could take for another path or method than those the
+    /// route's stage has seen, and leaves it in the request's extensions.
+    pub(crate) fn take(req: &mut Request) {
+        let headers = req.headers_mut();
+        let held = [header::COOKIE, header::AUTHORIZATION].map(|name| match headers.entry(name.clone()) {
+            header::Entry::Occupied(lines) => (name, lines.remove_entry_mult().1.collect()),
+            header::Entry::Vacant(_) => (name, Vec::new()),
+        });
+        headers.remove(header::PROXY_AUTHORIZATION);
+        let another: Vec<HeaderName> = headers.keys().filter(|name| asks_for_another(name.as_str())).cloned().collect();
+        for name in another {
+            headers.remove(name);
+        }
+        req.extensions_mut().insert(Held(held));
+    }
+
+    /// Puts it back where the app has written no line of that name: one that is there is the app's.
+    fn give_back(self, headers: &mut HeaderMap) {
+        for (name, lines) in self.0 {
+            if !headers.contains_key(&name) {
+                for line in lines {
+                    headers.append(name.clone(), line);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the header `name` asks for another path or method than the request line's, in either
+/// spelling.
+fn asks_for_another(name: &str) -> bool {
+    ["x-original-url", "x-rewrite-url", "x-http-method-override"].iter().any(|of| is(name, of))
+}
+
+/// The handler of a route that says `unchecked_origin`, behind the stages and the middleware: what
+/// was [`Held`] is on the request again as it reaches the handler, and a method not [`PASSED_ON`] is
+/// the route's `405`.
+pub(crate) struct Unchecked(pub(crate) Route);
+
+impl Endpoint for Unchecked {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
+        if !PASSED_ON.contains(&req.method().as_str()) {
+            let mut refused = crate::cache::unshared(StatusCode::METHOD_NOT_ALLOWED.into_response());
+            refused.headers_mut().insert(header::ALLOW, HeaderValue::from_str(&PASSED_ON.join(",")).expect("method names"));
+            return Box::pin(std::future::ready(refused));
+        }
+        let Some(held) = req.extensions_mut().remove::<Held>() else {
+            tracing::error!("corten: a request to a route that says unchecked_origin reached its handler without what its stage put in the request's extensions: a middleware that makes a new request gives it the old one's extensions");
+            let refused = crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            return Box::pin(std::future::ready(refused));
+        };
+        held.give_back(req.headers_mut());
+        self.0.call_with_accept(req, data)
+    }
+}
+
+/// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, a decoded
+/// `\` a `/` as well, each segment without its `;` parameters, and no empty or `.` segment but the
+/// one after a last `/`. A server that decodes less, keeps a parameter or an empty segment, or takes a
+/// decoded slash for text finds no app's prefix in it that is not in this reading too.
+///
+/// `None` for a path that servers, or the HTTP client on the way to them, read in ways that differ in
+/// more than that, which is refused and not worked out: a `..` segment, however it is spelled; a `\`
+/// as sent; an encoded slash or `\` after a `;` of the same segment; a control byte, where some cut
+/// the path; and `%u` with four digits, which is in no standard.
+pub(crate) fn read_again(path: &str) -> Option<String> {
+    const SLASHES: [char; 2] = ['/', '\\'];
+    let mut read = String::with_capacity(path.len());
+    let mut open = true;
+    for segment in path.split('/') {
+        if segment.contains('\\') {
+            return None;
+        }
+        let segment = decoded(segment)?;
+        if segment.split_once(';').is_some_and(|(_, parameters)| parameters.contains(SLASHES)) {
+            return None;
+        }
+        for name in segment.split(SLASHES) {
+            let name = name.split_once(';').map_or(name, |(name, _)| name);
+            open = matches!(name, "" | ".");
+            if name == ".." {
+                return None;
+            }
+            if !open {
+                read.push('/');
+                read.push_str(name);
+            }
+        }
+    }
+    if open {
+        read.push('/');
+    }
+    Some(read)
+}
+
+/// `segment` percent-decoded once, a `char` for each byte, so that a byte that is not ASCII is a letter
+/// of no prefix. `None` where it has a control byte or a `%u` escape.
+fn decoded(segment: &str) -> Option<String> {
+    let mut bytes = segment.as_bytes().iter();
+    let mut text = String::with_capacity(segment.len());
+    while let Some(&byte) = bytes.next() {
+        let digit = |at: usize| bytes.as_slice().get(at).and_then(|&digit| char::from(digit).to_digit(16));
+        let byte = match (byte, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.nth(1);
+                (high * 16 + low) as u8
+            }
+            (b'%', None, _) if matches!(bytes.as_slice(), [b'u' | b'U', ..]) && (1..5).all(|at| digit(at).is_some()) => {
+                return None;
+            }
+            _ => byte,
+        };
+        if byte.is_ascii_control() {
+            return None;
+        }
+        text.push(char::from(byte));
+    }
+    Some(text)
 }
 
 const OVER_LIMIT: &str = "the request body is over the route's limit";

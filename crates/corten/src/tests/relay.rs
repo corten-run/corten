@@ -452,3 +452,783 @@ async fn a_relay_that_takes_the_request_to_pass_on_keeps_the_same_origin_check()
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(given.lock().unwrap().is_none(), "the handler never ran");
 }
+
+// Routes that say `unchecked_origin`: the server behind them makes the same-origin check.
+
+/// What is left on another server: under everything, under an area, and beside them the same
+/// without the word.
+#[crate::routes]
+mod left {
+    #[route("/{*rest}", any = leave, unchecked_origin)]
+    pub struct Elsewhere<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/checked/{*rest}", any = leave)]
+    pub struct Checked<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/own", get = own)]
+    pub struct Own;
+}
+
+#[crate::routes(area = Desk)]
+mod left_desk {
+    #[route("/n")]
+    pub struct Desk;
+
+    #[route("/n/{*rest}", any = leave, unchecked_origin)]
+    pub struct OldDesk<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/n/own/{id}", get = own_at)]
+    pub struct OwnDesk<'a> {
+        pub id: &'a str,
+    }
+}
+
+#[crate::routes(area = Inner)]
+mod left_inner {
+    #[route("/n/n")]
+    pub struct Inner;
+
+    #[route("/n/n/own", get = own)]
+    pub struct OwnInner;
+}
+
+#[crate::routes(api = Partner)]
+mod left_partner {
+    #[route("/partner")]
+    pub struct Partner;
+
+    #[route("/partner/{*rest}", any = leave, unchecked_origin)]
+    pub struct OldPartner<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/partner/checked/{*rest}", any = leave)]
+    pub struct CheckedPartner<'a> {
+        pub rest: &'a str,
+    }
+}
+
+#[crate::routes(api = Moved)]
+mod left_moved {
+    #[route("/moved")]
+    pub struct Moved;
+
+    #[route("/moved/one", get = own)]
+    pub struct One;
+}
+
+async fn own() -> &'static str {
+    "the app's own"
+}
+
+async fn own_at<R: crate::route::FromUrl>(_: crate::Params<R>) -> &'static str {
+    "the app's own"
+}
+
+/// Answers for a server that takes every request: its route's name and what it was sent, and the
+/// lines the request's query asks for (`?cache-control=no-store`).
+async fn leave<R: crate::route::FromUrl>(_: crate::Params<R>, request: RelayRequest) -> crate::Result<Relay> {
+    let route = std::any::type_name::<R>().rsplit("::").next().unwrap().split('<').next().unwrap();
+    let mut body = format!("{route} {} {}\n", request.method, request.uri);
+    for (name, value) in &request.headers {
+        body += &format!("{name}: {}\n", value.to_str().unwrap());
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-asked", HeaderValue::from_str(route).unwrap());
+    if let Some((name, value)) = request.uri.query().and_then(|query| query.split_once('=')) {
+        headers.insert(http::HeaderName::try_from(name).unwrap(), HeaderValue::from_str(value).unwrap());
+    }
+    Ok(Relay::new(StatusCode::OK, headers, Body::from(body)))
+}
+
+/// An app before another server, with an area, one inside it, an API that allows an origin, and one
+/// that allows none.
+fn left_app() -> App {
+    App::new(left::router())
+        .dev(false)
+        .policy(Policy::new().any_host())
+        .area(left_desk::area)
+        .area(left_inner::area)
+        .api(|api| left_partner::api(api.allow_origin("https://partner.example")))
+        .api(left_moved::api)
+}
+
+/// The answer to a request, and which relay's handler had it.
+async fn asked(
+    router: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, Option<String>, http::HeaderMap, String) {
+    let mut request = Request::builder().method(method).uri(path).header("host", "shop.example");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let (status, headers, body) = send(router, request.body(Body::empty()).unwrap()).await;
+    let by = headers.get("x-asked").map(|route| route.to_str().unwrap().to_owned());
+    (status, by, headers, body)
+}
+
+const ANOTHER: &[(&str, &str)] = &[("origin", "https://another.example"), ("sec-fetch-site", "cross-site")];
+
+/// Every request reaches the server behind the route as it was sent: another site's write with the
+/// visitor's cookies and credentials, and the preflight before it, also under an API that allows
+/// another origin. Without the word the check is Corten's, as it was.
+#[tokio::test]
+async fn a_relay_that_says_unchecked_origin_leaves_the_check_to_the_server_behind_it() {
+    let router = left_app().router();
+    let partner = ("origin", "https://partner.example");
+    let another = ("origin", "https://another.example");
+    let cross = ("sec-fetch-site", "cross-site");
+    let cookie = ("cookie", "session=1");
+    let bearer = ("authorization", "Bearer visitor");
+    let asks = ("access-control-request-method", "PUT");
+    // (method, headers, what `any` alone answers, and in the API that allows the partner)
+    let cases: [(&str, &[(&str, &str)], u16, u16); 9] = [
+        ("POST", &[], 200, 200),
+        ("POST", &[partner, cross], 403, 200),
+        ("POST", &[partner, cross, cookie], 403, 403),
+        ("POST", &[another, cross], 403, 403),
+        ("DELETE", &[another, cross, cookie, bearer], 403, 403),
+        ("PROPFIND", &[another, cross, cookie], 403, 403),
+        ("GET", &[another, cross, cookie], 200, 200),
+        ("OPTIONS", &[partner, cross, asks], 200, 204),
+        ("OPTIONS", &[another, cross, asks], 200, 200),
+    ];
+    for (method, headers, alone, in_the_api) in cases {
+        for (path, by) in [("/form", "Elsewhere"), ("/n/form", "OldDesk"), ("/partner/form", "OldPartner")] {
+            let at = format!("{method} {path} {headers:?}");
+            let (status, asked, answer, body) = asked(&router, method, path, headers).await;
+            assert_eq!((status, asked.as_deref()), (StatusCode::OK, Some(by)), "{at}: {body}");
+            for (name, value) in headers {
+                assert!(body.contains(&format!("\n{name}: {value}\n")), "{at}: {name} in {body}");
+            }
+            let of_cors = answer.keys().find(|name| name.as_str().starts_with("access-control-"));
+            assert_eq!(of_cors, None, "{at}: what the server behind says of other origins is all that is said");
+            let varies = answer.get_all("vary").iter().any(|line| line.to_str().unwrap().contains("origin"));
+            assert!(!varies, "{at}: nor does the answer vary by them: {answer:?}");
+        }
+        for (path, want) in [("/checked/form", alone), ("/partner/checked/form", in_the_api)] {
+            let (status, by, _, body) = asked(&router, method, path, headers).await;
+            assert_eq!((status.as_u16(), by.is_some()), (want, want == 200), "{method} {path} {headers:?}: {body}");
+        }
+    }
+    let app_s = [("origin", "http://shop.example"), ("sec-fetch-site", "same-origin"), ("host", "evil.example")];
+    let strict = App::new(left::router()).dev(false).policy(Policy::new().host("shop.example")).router();
+    let request = Request::post("/form").header("host", "evil.example").header(app_s[0].0, app_s[0].1);
+    let (status, _, _) = send(&strict, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "the host check is kept");
+}
+
+/// It answers the paths of the scope it is declared in and no others: any other path is an unknown
+/// URL of the scope it is in, for every method, as the server behind may read it too.
+#[tokio::test]
+async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone() {
+    let router = left_app().error_page(test_error_page, ()).router();
+    let elsewhere = [
+        // As sent.
+        "/n",
+        "/n/n",
+        "/n/n/x",
+        "/moved",
+        "/moved/none",
+        "/corten/nothing-here",
+        // As the server behind may read it.
+        "/%6E/x",
+        "/%6e/x",
+        "//n/x",
+        "/./n/x",
+        "/%2e/n/x",
+        "/N/x",
+        "/%4E/x",
+        "/n%2Fx",
+        "/n%2fx",
+        "/n%5Cx",
+        "/n;v=1/x",
+        "/n%3Bv/x",
+        "/;a/n/x",
+        "/n;",
+        "/MOVED/one",
+        "/%6Doved/one",
+        "/Corten/x",
+        "/c%6Frten/x",
+        "/partner;/x",
+        "/n//n/x",
+        "/n/%6E/x",
+        "/n/N",
+        // Read in more ways than one.
+        "/x/../n/y",
+        "/x/..",
+        "/x/%2e%2E/y",
+        "/x/.%2e/y",
+        "/a/..;/n/y",
+        "/%6E/..;/x",
+        "/x;a/../n/y",
+        "/a%2F..%2Fn/y",
+        "/a%2Fb/../n/x",
+        "/shop//../n/y",
+        "/n/../x",
+        "/n/..%2Fx",
+        "/;a%2Fb/n/y",
+        "/;%2Fa/n/y",
+        "/;a%5Cb/n/y",
+        "/a\\b",
+        "/\\n/x",
+        "/n%00x/y",
+        "/x%00",
+        "/x%0a",
+        "/x%7F",
+        "/x%1fy",
+        "/%u006E/x",
+        "/x%U002e",
+    ];
+    for path in elsewhere {
+        for method in ["GET", "POST", "PROPFIND", "OPTIONS"] {
+            let (status, by, _, body) = asked(&router, method, path, &[("cookie", "session=1")]).await;
+            assert_eq!((status, by), (StatusCode::NOT_FOUND, None), "{method} {path}: {body}");
+        }
+        // Another site's write there is refused as at any path of the app's.
+        let (status, by, _, _) = asked(&router, "POST", path, ANOTHER).await;
+        assert_eq!((status, by), (StatusCode::FORBIDDEN, None), "{path}");
+    }
+    let relayed = [
+        ("/x", "Elsewhere"),
+        ("/favicon-of-old.ico", "Elsewhere"),
+        ("/nn/x", "Elsewhere"),
+        ("/moved-on", "Elsewhere"),
+        ("/partners", "Elsewhere"),
+        ("/corten", "Elsewhere"),
+        ("/a/n", "Elsewhere"),
+        ("/a/n/x", "Elsewhere"),
+        ("/a//b/", "Elsewhere"),
+        ("/a;v=1/b;w=2,3", "Elsewhere"),
+        ("/a%2Fb", "Elsewhere"),
+        ("/caf%C3%A9/%E2%98%83", "Elsewhere"),
+        ("/100%", "Elsewhere"),
+        ("/100%25/%2", "Elsewhere"),
+        ("/up/%use", "Elsewhere"),
+        ("/a/.../b..c/.d", "Elsewhere"),
+        ("/n/x", "OldDesk"),
+        ("/n/a/n", "OldDesk"),
+        ("/n/a;b/c%2Fd", "OldDesk"),
+        ("/partner/x", "OldPartner"),
+    ];
+    for (path, want) in relayed {
+        for path in [path.to_owned(), format!("{path}?at=/../n/x%00")] {
+            let (status, by, _, body) = asked(&router, "POST", &path, ANOTHER).await;
+            assert_eq!((status, by.as_deref()), (StatusCode::OK, Some(want)), "{path}");
+            assert!(body.starts_with(&format!("{want} POST {path}\n")), "{path} goes on as sent: {body}");
+        }
+    }
+    // The app's own routes beside it are answered by the app.
+    for path in ["/own", "/n/own/1", "/n/n/own"] {
+        let (status, by, _, body) = asked(&router, "GET", path, &[]).await;
+        assert_eq!((status, by, body.as_str()), (StatusCode::OK, None, "the app's own"), "{path}");
+    }
+    // The answer is the scope's: its API's in problem JSON, the app's page elsewhere.
+    let html = [("accept", "text/html")];
+    for path in ["/%6Doved/one", "/moved/none", "/moved/../x"] {
+        let (_, _, headers, _) = asked(&router, "GET", path, &html).await;
+        assert_eq!(headers["content-type"], "application/problem+json", "{path}");
+    }
+    let (_, _, headers, body) = asked(&router, "GET", "/%6E/x", &html).await;
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not found"), "{body}");
+}
+
+/// A path whose decoded bytes are not text has no `Params` to give, which a route with a catch-all
+/// takes: a 400 with the word as without it.
+#[tokio::test]
+async fn a_path_that_is_not_text_is_no_relay_s_to_pass_on() {
+    let router = left_app().router();
+    for path in ["/caf%E9", "/checked/caf%E9"] {
+        let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
+        assert_eq!((status, by), (StatusCode::BAD_REQUEST, None), "{path}");
+    }
+}
+
+/// How a server may read a path: the choices that differ between those there are.
+#[derive(Clone, Copy, Debug)]
+struct Reader {
+    /// `;` and what follows it in a segment is cut, before the path is decoded, and after.
+    cuts_as_sent: bool,
+    cuts_as_decoded: bool,
+    /// A `\` as sent is a `/` (an HTTP client that writes the address as a URL does this), and a
+    /// decoded one.
+    backslash_as_sent: bool,
+    backslash_as_decoded: bool,
+    /// A decoded slash (and `\`, where that is one) ends a segment, and is not text of it.
+    decoded_slashes: bool,
+    drops_empty: bool,
+    dots: Dots,
+}
+
+/// Where `.` and `..` segments are resolved.
+#[derive(Clone, Copy, Debug)]
+enum Dots {
+    Never,
+    /// Before all else, `%2e` one too: an HTTP client.
+    AsSent,
+    /// Once decoded, before parameters are cut there, and after.
+    BeforeCutting,
+    AfterCutting,
+}
+
+impl Reader {
+    fn every() -> Vec<Reader> {
+        let mut readers = Vec::new();
+        for bits in 0..64_u8 {
+            let is = |bit: u8| bits & 1 << bit != 0;
+            for dots in [Dots::Never, Dots::AsSent, Dots::BeforeCutting, Dots::AfterCutting] {
+                readers.push(Reader {
+                    cuts_as_sent: is(0),
+                    cuts_as_decoded: is(1),
+                    backslash_as_sent: is(2),
+                    backslash_as_decoded: is(3),
+                    decoded_slashes: is(4),
+                    drops_empty: is(5),
+                    dots,
+                });
+            }
+        }
+        readers
+    }
+
+    /// Whether `path` has something for each of its choices: where one has nothing to act on, the
+    /// reader without it reads the path alike.
+    fn differs_on(self, path: &str) -> bool {
+        let has = |pieces: &[&str]| pieces.iter().any(|piece| path.contains(piece));
+        (!self.cuts_as_sent || has(&[";"]))
+            && (!self.cuts_as_decoded || has(&[";", "%3B"]))
+            && (!self.backslash_as_sent || has(&["\\"]))
+            && (!self.backslash_as_decoded || has(&["\\", "%5C"]))
+            && (!self.decoded_slashes || has(&["\\", "%"]))
+            && (matches!(self.dots, Dots::Never) || has(&[".", "%2E"]))
+    }
+
+    /// The segments of `path`, each decoded once.
+    fn reads(self, path: &str) -> Vec<String> {
+        let mut segments: Vec<String> =
+            path[1..].split(|c| c == '/' || c == '\\' && self.backslash_as_sent).map(str::to_owned).collect();
+        if let Dots::AsSent = self.dots {
+            resolve(&mut segments, |segment| segment.replace("%2E", "."));
+        }
+        if self.cuts_as_sent {
+            cut(&mut segments);
+        }
+        let decoded = segments.iter().map(|segment| {
+            [("%2F", "/"), ("%5C", "\\"), ("%3B", ";"), ("%2E", ".")]
+                .iter()
+                .fold(segment.clone(), |text, (from, to)| text.replace(from, to))
+        });
+        let ends = |c| self.decoded_slashes && (c == '/' || c == '\\' && self.backslash_as_decoded);
+        segments = decoded.flat_map(|segment| segment.split(ends).map(str::to_owned).collect::<Vec<_>>()).collect();
+        if let Dots::BeforeCutting = self.dots {
+            resolve(&mut segments, str::to_owned);
+        }
+        if self.cuts_as_decoded {
+            cut(&mut segments);
+        }
+        if let Dots::AfterCutting = self.dots {
+            resolve(&mut segments, str::to_owned);
+        }
+        if self.drops_empty {
+            segments.retain(|segment| !segment.is_empty());
+        }
+        segments
+    }
+}
+
+fn cut(segments: &mut [String]) {
+    for segment in segments {
+        segment.truncate(segment.find(';').unwrap_or(segment.len()));
+    }
+}
+
+fn resolve(segments: &mut Vec<String>, read: impl Fn(&str) -> String) {
+    let mut kept: Vec<String> = Vec::new();
+    for segment in segments.drain(..) {
+        match read(&segment).as_str() {
+            "." => (),
+            ".." => drop(kept.pop()),
+            _ => kept.push(segment),
+        }
+    }
+    *segments = kept;
+}
+
+/// The scope of [`left_app`] whose prefix holds `segments`, by the relay that answers there.
+fn scope_of(segments: &[String]) -> Option<&'static str> {
+    match segments {
+        [a, b, ..] if a == "n" && b == "n" => None,
+        [a, ..] if a == "n" => Some("OldDesk"),
+        _ => Some("Elsewhere"),
+    }
+}
+
+/// Every path of a few pieces, read by a server of every kind: one that any of them reads in another
+/// scope than the relay's is never passed on. What is refused though all of them agree on the relay's
+/// scope has one of the spellings the guide names, so what the rule costs is known.
+#[tokio::test]
+async fn no_server_reads_a_path_passed_on_in_another_scope() {
+    const PIECES: [&str; 12] = ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", ".."];
+    const LONGEST: usize = 4;
+    let router = left_app().router();
+    let readers = Reader::every();
+    let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
+    let mut last = paths.clone();
+    for _ in 0..LONGEST {
+        last = last.iter().flat_map(|path| PIECES.map(|piece| format!("{path}{piece}"))).collect();
+        paths.extend(last.iter().cloned());
+    }
+    let (mut passed, mut refused, mut agreed) = (0, 0, 0);
+    for path in &paths {
+        let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
+        if let Some(by) = by {
+            passed += 1;
+            for reader in readers.iter().filter(|reader| reader.differs_on(path)) {
+                let segments = reader.reads(path);
+                assert_eq!(scope_of(&segments), Some(by.as_str()), "{path} read as {segments:?} by {reader:?}");
+            }
+            continue;
+        }
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        refused += 1;
+        let sent = scope_of(&path[1..].split('/').map(str::to_owned).collect::<Vec<_>>());
+        // A catch-all matches one byte or more after its slash.
+        let matched = !matches!(path.as_str(), "/" | "/n" | "/n/");
+        if matched && sent.is_some() && readers.iter().all(|reader| scope_of(&reader.reads(path)) == sent) {
+            agreed += 1;
+            let text = path.replace("%2E", ".").replace("%3B", ";").replace("%5C", "\\").replace("%2F", "\\");
+            let named = path.contains('\\')
+                || text.split(['/', '\\']).any(|name| name.split(';').next() == Some(".."))
+                || text.split('/').any(|name| name.split_once(';').is_some_and(|(_, rest)| rest.contains('\\')));
+            assert!(named, "{path} is refused, and every server reads it in the relay's scope");
+        }
+    }
+    eprintln!(
+        "{} paths, {} readers: {passed} passed on, {refused} refused, {agreed} of them read alike by all",
+        paths.len(),
+        readers.len()
+    );
+    assert!(passed > 1000 && refused > 1000, "both kinds are among them");
+}
+
+/// Notes which of what says who is asking a request has, as the app's own code finds it.
+#[derive(Clone, Default)]
+struct Finds(Arc<Mutex<Vec<String>>>);
+
+impl Finds {
+    fn note(&self, at: &str, headers: &http::HeaderMap) {
+        let names = names(headers).into_iter().filter(|name| *name != "host" && *name != "accept");
+        self.0.lock().unwrap().push(format!("{at}: {}", names.collect::<Vec<_>>().join(" ")));
+    }
+}
+
+impl crate::Middleware for Finds {
+    async fn call(&self, req: Request, next: impl crate::Next) -> crate::response::Response {
+        let route = req.extensions().get::<crate::router::MatchedPath>().map_or("none", |path| path.as_str());
+        self.note(&format!("middleware of {route}"), req.headers());
+        next.run(req).await
+    }
+}
+
+/// The app's own code before the handler finds no one asking and no other path or method; the
+/// handler has the visitor's cookies and credentials as they were sent.
+#[tokio::test]
+async fn nothing_but_the_handler_of_a_relay_with_the_word_finds_who_is_asking() {
+    let finds = Finds::default();
+    let router = left_app().middleware(finds.clone()).router();
+    let headers = [
+        ("cookie", "session=1"),
+        ("cookie", "b=2"),
+        ("authorization", "Bearer visitor"),
+        ("proxy-authorization", "Basic x"),
+        ("x-original-url", "/n/x"),
+        ("x_original_url", "/n/x"),
+        ("x-rewrite-url", "/n/x"),
+        ("x-rewrite_url", "/n/x"),
+        ("x-http-method-override", "DELETE"),
+        ("x_http_method_override", "DELETE"),
+        ("x-original-url-of", "kept"),
+    ];
+    let (status, by, _, body) = asked(&router, "POST", "/x", &headers).await;
+    assert_eq!((status, by.as_deref()), (StatusCode::OK, Some("Elsewhere")));
+    assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of /{*rest}: x-original-url-of"]);
+    let mut lines: Vec<&str> = body.lines().skip(1).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["authorization: Bearer visitor", "cookie: session=1; b=2", "x-original-url-of: kept"]);
+    // A path it leaves to a 404 is an unknown URL's, whose middleware finds what it always does.
+    let (status, _, _, _) = asked(&router, "POST", "/%6E/x", &headers[..3]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of none: authorization cookie"]);
+    // Beside it, a relay without the word is as it was.
+    let (_, by, _, _) = asked(&router, "POST", "/checked/x", &headers[..3]).await;
+    assert_eq!(by.as_deref(), Some("Checked"));
+    assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of /checked/{*rest}: authorization cookie"]);
+}
+
+#[crate::routes]
+mod fails {
+    #[route("/{*rest}", any = fail, unchecked_origin)]
+    pub struct Fails<'a> {
+        pub rest: &'a str,
+    }
+    #[route("/checked/{*rest}", any = fail)]
+    pub struct FailsChecked<'a> {
+        pub rest: &'a str,
+    }
+}
+
+/// An error page drawn for a relay's failure finds no one either.
+#[tokio::test]
+async fn the_error_page_of_a_relay_with_the_word_finds_no_one() {
+    let router = App::new(fails::router()).dev(false).policy(Policy::new().any_host()).error_page(test_error_page, ()).router();
+    let headers = [("cookie", "viewer=Ada"), ("accept", "text/html")];
+    let (status, _, _, body) = asked(&router, "GET", "/checked/x", &headers).await;
+    assert_eq!((status, body.contains("Signed in as Ada")), (StatusCode::BAD_GATEWAY, true), "{body}");
+    let (status, _, _, body) = asked(&router, "GET", "/x", &headers).await;
+    assert_eq!((status, body.contains("Signed in")), (StatusCode::BAD_GATEWAY, false), "{body}");
+}
+
+async fn fail<R: crate::route::FromUrl>(_: crate::Params<R>, request: RelayRequest) -> crate::Result<Relay> {
+    assert_eq!(request.headers["cookie"], "viewer=Ada");
+    Err(crate::Error::new("the old server is down").with_status(StatusCode::BAD_GATEWAY))
+}
+
+/// Writes a line of its own, gives the handler a request without the old one's extensions, or says
+/// of every answer that a shared cache may keep it.
+enum Meddles {
+    Writes(&'static str, &'static str),
+    Forgets,
+    Shares,
+}
+
+impl crate::Middleware for Meddles {
+    async fn call(&self, mut req: Request, next: impl crate::Next) -> crate::response::Response {
+        match self {
+            Meddles::Shares => {
+                let mut answer = next.run(req).await;
+                answer.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=60"));
+                return answer;
+            }
+            Meddles::Writes(name, value) => {
+                req.headers_mut().insert(*name, HeaderValue::from_static(value));
+            }
+            Meddles::Forgets => {
+                let signal = req.extensions().get::<crate::Signal>().cloned();
+                req.extensions_mut().clear();
+                req.extensions_mut().extend(
+                    signal
+                        .map(|signal| {
+                            let mut kept = http::Extensions::new();
+                            kept.insert(signal);
+                            kept
+                        })
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        next.run(req).await
+    }
+}
+
+/// A line the app writes wins over the visitor's of that name, the whole of it, and the other's
+/// stays the visitor's.
+#[tokio::test]
+async fn the_app_s_own_credentials_replace_the_visitor_s() {
+    let sent = [("cookie", "session=1"), ("cookie", "b=2"), ("authorization", "Bearer visitor")];
+    for (name, value, want) in [
+        ("authorization", "Bearer app", ["authorization: Bearer app", "cookie: session=1; b=2"]),
+        ("cookie", "app=1", ["authorization: Bearer visitor", "cookie: app=1"]),
+    ] {
+        let router = left_app().middleware(Meddles::Writes(name, value)).router();
+        let (_, _, _, body) = asked(&router, "POST", "/x", &sent).await;
+        let mut lines: Vec<&str> = body.lines().skip(1).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, want);
+    }
+}
+
+/// A request that lost what the stage held is the app's fault and says so: it never goes on as one
+/// nobody is asking.
+#[cfg(feature = "log")]
+#[test]
+fn a_request_that_lost_who_is_asking_is_not_passed_on() {
+    let lines = Lines(Arc::default());
+    let _logs = log_to(&lines);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let router = left_app().middleware(Meddles::Forgets).router();
+    let (status, by, headers, _) = runtime.block_on(asked(&router, "POST", "/x", &[("cookie", "session=1")]));
+    assert_eq!((status, by), (StatusCode::INTERNAL_SERVER_ERROR, None));
+    assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("without what its stage put in the request's extensions"), "{log}");
+}
+
+/// What a relay with the word refuses is never shared, whatever a middleware says of its answers.
+#[tokio::test]
+async fn a_refusal_of_a_relay_with_the_word_is_never_shared() {
+    let shares = left_app().middleware(Meddles::Shares).router();
+    let forgets = left_app().middleware((Meddles::Shares, Meddles::Forgets)).router();
+    for (router, method, path, want) in [
+        (&shares, "PURGE", "/x", 405),
+        (&shares, "GET", "/%6E/x", 404),
+        (&shares, "GET", "/a/../b", 404),
+        (&forgets, "GET", "/x", 500),
+    ] {
+        let (status, _, headers, _) = asked(router, method, path, &[]).await;
+        assert_eq!(status.as_u16(), want, "{method} {path}");
+        assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{method} {path}: {headers:?}");
+    }
+    let (_, _, headers, _) = asked(&shares, "GET", "/x", &[]).await;
+    assert_eq!(headers["cache-control"], "public, max-age=60", "what it passes on is the middleware's to say");
+}
+
+/// `Connection` cannot take away what the server behind tells another site's write by.
+#[tokio::test]
+async fn connection_does_not_name_the_same_origin_check_s_headers_away() {
+    let router = left_app().router();
+    let mut headers = ANOTHER.to_vec();
+    headers.extend([
+        ("connection", "origin, Sec-Fetch-Site, sec-fetch-mode, x-gone"),
+        ("sec-fetch-mode", "cors"),
+        ("x-gone", "1"),
+    ]);
+    for (path, method) in [("/x", "POST"), ("/checked/x", "GET")] {
+        let (status, by, _, body) = asked(&router, method, path, &headers).await;
+        assert_eq!((status, by.is_some()), (StatusCode::OK, true), "{path}");
+        let mut lines: Vec<&str> = body.lines().skip(1).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["origin: https://another.example", "sec-fetch-mode: cors", "sec-fetch-site: cross-site"], "{path}");
+    }
+}
+
+/// The word serves a list of methods, and any other is a 405 that names them.
+#[tokio::test]
+async fn a_relay_with_the_word_serves_a_list_of_methods() {
+    let router = left_app().router();
+    let served = "GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS,QUERY,PROPFIND,PROPPATCH,MKCOL,COPY,MOVE,LOCK,UNLOCK,REPORT";
+    for method in served.split(',') {
+        let (status, by, _, _) = asked(&router, method, "/x", ANOTHER).await;
+        assert_eq!((status, by.as_deref()), (StatusCode::OK, Some("Elsewhere")), "{method}");
+    }
+    let alone = || App::new(left_only::router()).dev(false).policy(Policy::new().any_host());
+    for app in [left_app(), alone()] {
+        let router = app.router();
+        for method in ["TRACE", "CONNECT", "PURGE", "get", "SEARCH"] {
+            let (status, by, headers, _) = asked(&router, method, "/x", &[("cookie", "session=1")]).await;
+            assert_eq!((status, by), (StatusCode::METHOD_NOT_ALLOWED, None), "{method}");
+            assert_eq!(headers["allow"], served, "{method}");
+            assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
+        }
+    }
+    // The app has the list's methods and no other: what the whole server takes, and what a route
+    // that has none of them answers.
+    let router = alone().router();
+    let (status, _, headers, _) = asked(&router, "OPTIONS", "*", &[]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut allowed: Vec<&str> = headers["allow"].to_str().unwrap().split(',').map(str::trim).collect();
+    let mut want: Vec<&str> = served.split(',').collect();
+    allowed.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(allowed, want);
+    for (method, want) in [("PROPFIND", 405), ("DELETE", 405), ("TRACE", 501), ("PURGE", 501)] {
+        assert_eq!(asked(&router, method, "/own", &[]).await.0.as_u16(), want, "{method}");
+    }
+}
+
+#[crate::routes]
+mod left_only {
+    #[route("/{*rest}", any = leave, unchecked_origin)]
+    pub struct Alone<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/own", get = own)]
+    pub struct AloneOwn;
+}
+
+/// What a server says of keeping its answer goes out as from a relay without the word, and never
+/// widened: the visitor the stages did not see is the one it was made for.
+#[tokio::test]
+async fn a_relay_s_answer_is_cached_alike_with_the_word_and_without() {
+    let router = left_app().router();
+    let sent = [("cookie", "session=1"), ("authorization", "Bearer visitor")];
+    for query in
+        ["", "?cache-control=public,max-age=60", "?cache-control=no-store", "?cache-control=max-age=60", "?set-cookie=a=1"]
+    {
+        for headers in [&sent[..], &[]] {
+            let (_, by, with, _) = asked(&router, "GET", &format!("/x{query}"), headers).await;
+            let (_, also, without, _) = asked(&router, "GET", &format!("/checked/x{query}"), headers).await;
+            assert_eq!((by.as_deref(), also.as_deref()), (Some("Elsewhere"), Some("Checked")));
+            for name in ["cache-control", "vary", "etag", "set-cookie"] {
+                let of = |headers: &http::HeaderMap| headers.get_all(name).iter().cloned().collect::<Vec<_>>();
+                assert_eq!(of(&with), of(&without), "{name} of {query:?} for {headers:?}");
+            }
+        }
+    }
+}
+
+/// The access log names the route of a request it passed on, and none for one it left to a `404`.
+#[cfg(feature = "log")]
+#[test]
+fn the_access_log_names_no_relay_for_a_path_it_does_not_answer() {
+    let lines = Lines(Arc::default());
+    let _logs = log_to(&lines);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let router = left_app().access_log(true).router();
+    for path in ["/x", "/%6E/x", "/n/x", "/n/n/x", "/x/../y", "/corten/none", "/checked/%6E"] {
+        runtime.block_on(asked(&router, "GET", path, &[]));
+    }
+    let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    let named: Vec<Option<&str>> = (log.lines().filter(|line| line.contains("corten::access")))
+        .map(|line| line.split_once(" route=\"").and_then(|(_, rest)| rest.split('"').next()))
+        .collect();
+    assert_eq!(named, [Some("/{*rest}"), None, Some("/n/{*rest}"), None, None, None, Some("/checked/{*rest}")], "{log}");
+}
+
+#[crate::routes]
+mod outside {
+    #[route("/n/old/{*rest}", any = leave, unchecked_origin)]
+    pub struct Outside<'a> {
+        pub rest: &'a str,
+    }
+}
+
+/// The route may match other scopes' paths, which it leaves to them, but it is written in its own.
+#[test]
+#[should_panic(
+    expected = "says unchecked_origin and is declared in the app's routes, but its path is under the module of \"/n\""
+)]
+fn a_relay_with_the_word_declared_outside_its_area_is_refused_at_startup() {
+    let _ = App::new(outside::router()).area(left_desk::area).router();
+}
+
+#[crate::routes]
+mod health {
+    #[route("/health/live", any = leave_one, unchecked_origin)]
+    pub struct Health;
+}
+
+/// One path of Corten's own is not a relay's to answer.
+#[test]
+#[should_panic(expected = "says unchecked_origin and can answer at \"/health/live\"")]
+fn a_relay_with_the_word_at_a_path_of_corten_s_own_is_refused_at_startup() {
+    let _ = App::new(health::router()).router();
+}
+
+async fn leave_one(_: RelayRequest) -> Relay {
+    Relay::new(StatusCode::OK, http::HeaderMap::new(), Body::empty())
+}
+
+#[test]
+#[should_panic(expected = "unchecked_origin, which goes with any = .., the route's only handler")]
+fn a_route_with_another_handler_does_not_say_unchecked_origin() {
+    let _: crate::Methods = crate::Methods::reads(crate::router::get(own)).__unchecked_origin();
+}
