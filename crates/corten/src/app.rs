@@ -6240,13 +6240,10 @@ impl<S: Steps> Layer<S> {
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
         // A form's post to a route that says `without(same_origin)` is let through, from any site
-        // ([`FromAnySite`]). Asked only of a write the check refused, so no other request reads the
-        // word. A write to a route that says `unchecked_origin` is, whatever its method ([`Relays`]).
+        // ([`FromAnySite`]), and a write to one that says `unchecked_origin`, whatever its method
+        // ([`Relays`]). Asked only of a write the check refused, so no other request reads the word.
         let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
-        let let_by = |method: &http::Method| {
-            said.has(Words::SAME_ORIGIN) && *method == http::Method::POST || said.has(Words::UNCHECKED_ORIGIN)
-        };
-        if let Some(refused) = refused.filter(|_| !let_by(req.method())) {
+        if let Some(refused) = refused.filter(|_| !said.let_by(req.method())) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());

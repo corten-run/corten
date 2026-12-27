@@ -1275,6 +1275,14 @@ impl Words {
         (self.0 & !(Self::SAME_ORIGIN | Self::UNCHECKED_ORIGIN)).count_ones() as usize
     }
 
+    /// Whether the route takes a write with `method` that the same-origin check refused: a form's
+    /// post where it says `without(same_origin)`, any where it says `unchecked_origin`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn let_by(self, method: &http::Method) -> bool {
+        self.has(Self::SAME_ORIGIN) && *method == http::Method::POST || self.has(Self::UNCHECKED_ORIGIN)
+    }
+
     /// As a route writes them, `without(deadline, compression)`.
     pub(crate) fn written(self) -> String {
         if self.has(Self::UNCHECKED_ORIGIN) {

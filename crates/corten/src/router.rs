@@ -818,6 +818,9 @@ impl Known {
         known
     }
 
+    /// Asked only of a request no handler takes, and out of the code every request runs.
+    #[cold]
+    #[inline(never)]
     fn has(self, method: &Method) -> bool {
         self.others == Others::Every
             || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
