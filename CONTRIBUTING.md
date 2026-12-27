@@ -395,10 +395,10 @@ restore `main`'s build cache for their toolchain when it has one, and only `main
 pull request's own would be readable by that pull request alone and would push `main`'s out of
 the repository's cache. The required checks `rust` and `browser` pass only when every job
 under them ran and passed, with one exception. A pull request that changes only files under
-`bench/` and changelog notes skips both Rust jobs and the three example groups, because none
+`bench/` and changelog notes, into `main`, skips both Rust jobs and the three example groups, because none
 of them reads those files: they would test `main`'s own inputs again. What they do read there
-still runs everything: Rust sources (`corten fmt`), a `rustfmt.toml` and `bench/results/`
-(the Site's tests). The `scope` job decides it from the merge commit's diff
+still runs everything: Rust sources (`corten fmt`), a `rustfmt.toml`, any link and
+`bench/results/` (the Site's tests). The `scope` job decides it from the merge commit's diff
 against `main`, whatever the branch is called; pushes, releases and manual runs skip nothing.
 `npm run check`, the benchmark groups, `msrv`, Catalog Contract, Benchmark Evidence and Request
 Cost keep their own rules. A change that makes a Rust job or an example smoke read another file

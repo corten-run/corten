@@ -557,7 +557,7 @@ test("required rust includes the long release gate unless the scope skipped both
   assert.equal(rust.steps[0].env.CHECKS, "${{ needs.rust-checks.result }}");
   assert.equal(rust.steps[0].env.RELEASE, "${{ needs.rust-release.result }}");
   assert.equal(rust.steps[0].env.BENCH_ONLY, "${{ needs.scope.outputs.bench_only }}");
-  assert.equal(scope.if, "github.event_name == 'pull_request'");
+  assert.equal(scope.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");
   assert.equal(scope.outputs.bench_only, "${{ steps.diff.outputs.bench_only }}");
   for (const job of [checks, release]) {
     assert.deepEqual(job.needs, ["main-tip", "scope"]);
@@ -616,6 +616,7 @@ test("only files no Rust job reads make a pull request bench-only", {
   }
   assert.deepEqual(pullRequest(() => rename("scripts/smoke.mjs", "bench/smoke.mjs")), all, "a move into bench/");
   assert.deepEqual(pullRequest(() => rename(own, "examples/run.mjs")), all, "a move out of bench/");
+  assert.deepEqual(pullRequest(() => symlinkSync("missing", join(cwd, "bench/link"))), all, "a link corten fmt would follow");
   git("switch", "--quiet", "--detach", base);
   const alone = decide();
   assert.notEqual(alone.status, 0, "a checkout that is no merge");

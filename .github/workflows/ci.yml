@@ -148,7 +148,7 @@ jobs:
   # inputs again, so they are skipped. A push, a release and a manual run have no answer here and run
   # everything, and so does a pull request whose answer is missing.
   scope:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     outputs:
@@ -162,10 +162,12 @@ jobs:
         id: diff
         shell: bash
         run: |
-          # The merge commit against its first parent, main. A move counts as its two paths.
+          # The merge commit against its first parent, main. A move counts as its two paths. corten fmt
+          # follows a link, so a link or submodule anywhere under bench/ counts as read.
           git rev-parse --verify --quiet 'HEAD^2' > /dev/null
           changed() { git diff --name-only --no-renames 'HEAD^1' HEAD -- "$@"; }
-          read=$(changed . ':!bench' ':!changelog.d' && changed 'bench/*.rs' 'bench/*rustfmt.toml' bench/results)
+          read=$(changed . ':!bench' ':!changelog.d' && changed 'bench/*.rs' 'bench/*rustfmt.toml' bench/results &&
+            git ls-files --stage -- bench | awk '$1 !~ /^100/')
           if [ -z "$read" ]; then
             echo "bench_only=true" >> "$GITHUB_OUTPUT"
             echo "Nothing changed that a Rust job or an example's browser test reads."
