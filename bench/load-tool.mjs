@@ -81,6 +81,8 @@ export function verifyK6Provenance(value, replay) {
  * A closed phase's exported summary as its timed scenario alone made it: k6's own series without
  * the lead-in's requests (load-lead.js), and every counter's rate over the run without the
  * lead-in's seconds. The scripts' own counters and checks come only from the timed scenario.
+ * k6's transfer counters and its times for parts of a request are left out: no result reads them,
+ * and a scenario's series of each would make k6 hold every request's values twice.
  */
 export function withoutLead(summary, scenario) {
   const saved = summary?.metrics;
