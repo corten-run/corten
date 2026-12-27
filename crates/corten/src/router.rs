@@ -1907,7 +1907,10 @@ impl Dispatch {
             Method::CONNECT
                 if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
             {
-                self.connect.as_ref()
+                // A connection that offers no tunnel (a `Server` given this router alone) gets
+                // the answer of an app with no endpoint, before the endpoint's handler runs: it
+                // may open its connection to the target before it asks for the tunnel.
+                self.connect.as_ref().filter(|_| crate::upgrade::may_tunnel(req.extensions()))
             }
             _ => None,
         };
@@ -2172,7 +2175,10 @@ trait Outer: Send + Sync + 'static {
 }
 
 /// The app's layer around its router, with what the router inside kept: the layer's service
-/// took that router, so it cannot be asked.
+/// took that router, so it cannot be asked. In this order by `repr(C)`: a request reads the
+/// service, which stays where it was before the second field, and a server reads that field
+/// once as it starts.
+#[repr(C)]
 struct Around<T>(T, Option<Arc<Kept>>);
 
 impl<T> Outer for Around<T>

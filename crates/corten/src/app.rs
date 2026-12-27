@@ -4822,7 +4822,7 @@ pub(crate) struct Connection<S> {
 }
 
 /// A service of the native HTTP driver, with its readiness policy and on-wire answer.
-/// `pub` in name only, for [`ConnectionData`].
+/// `pub` in name only ([`ConnectionData`] says why).
 #[allow(private_bounds, private_interfaces)]
 pub trait NativeService:
     tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
@@ -4880,7 +4880,7 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
     }
 }
 
-/// `pub` in name only, for [`ConnectionData`].
+/// `pub` in name only ([`ConnectionData`] says why).
 pub struct Informed<C, T> {
     connection: C,
     info: crate::ConnectionInfo<T>,

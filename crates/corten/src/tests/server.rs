@@ -4813,8 +4813,7 @@ mod own_stop {
             let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
             async move {
                 gate().await;
-                // Where the connection offers no tunnel, the refusal is the answer.
-                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended))
+                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended)).unwrap()
             }
         });
         let app = settings(if per_core { app.per_core() } else { app });
@@ -8063,7 +8062,8 @@ async fn per_core_an_app_on_its_own_server_tells_the_work_it_handed_off() {
 /// A router taken out of its app and given to a `Server` is served on Corten's own connection:
 /// its route that takes `Upgrade` switches, and the work is told when that server stops, from
 /// the first day it can switch there. It offers no tunnel, which is an app's setting: its
-/// `CONNECT` is the `501` an app with no endpoint answers, and nothing starts.
+/// `CONNECT` is the `501` an app with no endpoint answers, and the endpoint's handler, which may
+/// open its connection to the target before it asks for the tunnel, does not run.
 #[tokio::test]
 async fn a_bare_router_on_a_server_switches_tells_its_work_and_offers_no_tunnel() {
     a_bare_router_switches(false).await;
@@ -8077,12 +8077,16 @@ async fn per_core_a_bare_router_on_a_server_switches_tells_its_work_and_offers_n
 
 async fn a_bare_router_switches(per_core: bool) {
     use own_stop::*;
+    use tokio::io::AsyncReadExt;
     let (mut first, mut second) =
         (serve_by(By::Bare, per_core, false, |app| app).await, serve_by(By::Bare, per_core, false, |app| app).await);
     let mut open = Vec::new();
     for served in [&mut first, &mut second] {
         let mut tunnel = send(served.addr, CONNECT).await;
         head(&mut tunnel, b"HTTP/1.1 501").await;
+        let mut rest = Vec::new();
+        tokio::time::timeout(WAIT, tunnel.read_to_end(&mut rest)).await.expect("a refused CONNECT closes").unwrap();
+        assert!(served.held.try_recv().is_err(), "the endpoint's handler does not run");
         assert!(served.started.try_recv().is_err(), "a refused tunnel starts nothing");
         let mut ws = send(served.addr, WS).await;
         head(&mut ws, b"HTTP/1.1 101").await;
@@ -8244,11 +8248,15 @@ async fn a_server_runs_an_apps_tasks_and_says_that_a_bare_routers_do_not_run() {
         let lines = Lines(Arc::default());
         {
             let _logging = log_to(&lines);
-            let _ = crate::app::Started::bare(app(ran).router(), crate::Server::default().0);
+            let _ = crate::app::Started::bare(app(ran.clone()).router(), crate::Server::default().0);
             let _ = crate::app::Started::bare(App::new(Routes::new()).router(), crate::Server::default().0);
+            // Inside a layer of the app's, and behind its access log, the router still says it.
+            let layered = app(ran.clone()).layer(tower_layer::Identity::new()).router();
+            let _ = crate::app::Started::bare(layered, crate::Server::default().0);
+            let _ = crate::app::Started::bare(app(ran).access_log(true).router(), crate::Server::default().0);
         }
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(text.matches("which do not run here").count(), 1, "{text}");
+        assert_eq!(text.matches("which do not run here").count(), 3, "{text}");
         assert!(
             text.contains("Give this Server the App itself") && text.contains("a second listener of an app served elsewhere"),
             "{text}"
