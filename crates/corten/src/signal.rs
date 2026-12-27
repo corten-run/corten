@@ -767,7 +767,9 @@ impl Signal {
     /// for a request's, a task's or finished work's signal. The signal a protocol switch's or a
     /// CONNECT tunnel's callback gets also takes a lock of its own, which no other socket
     /// shares, and loads its server's stop: about 10 ns (measured, an optimized build, with
-    /// one thread and with eight on a signal each) where the one load is under 1 ns.
+    /// one thread and with eight on a signal each) where the one load is 1.2 to 1.6 ns. Threads
+    /// that ask clones of one such signal at once take turns at its lock: 480 to 525 ns a check
+    /// with eight threads in a tight loop, which is an upper bound.
     pub fn is_aborted(&self) -> bool {
         self.abort_code() != 0
     }
