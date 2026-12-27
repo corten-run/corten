@@ -1249,7 +1249,7 @@ pub(crate) trait Stages: Send + Sync + 'static {
 
 /// How a route's requests go through its stages, as [`Router::new`] is told of each.
 #[derive(Clone)]
-pub(crate) enum Around {
+pub(crate) enum Staged {
     /// The router runs them, with the route.
     Stages(Arc<dyn Stages>, Option<crate::app::ReadPlans>),
     /// A relay's (`unchecked_origin`): they are in the endpoint this makes of its handler, which
@@ -1338,7 +1338,7 @@ struct Entry {
     other: OtherMethods,
     written: Option<&'static str>,
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
-    /// or its lane in their place. None for a relay, whose endpoint has them ([`Around::Endpoint`]).
+    /// or its lane in their place. None for a relay, whose endpoint has them ([`Staged::Endpoint`]).
     stages: Option<Arc<dyn Stages>>,
     /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
     /// stages for first ([`Stages::planned`]).
@@ -1513,7 +1513,7 @@ impl Router {
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
         policies: crate::security::WirePolicies,
-        at: impl Fn(&str, crate::stage::Words) -> Option<Around>,
+        at: impl Fn(&str, crate::stage::Words) -> Option<Staged>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1539,8 +1539,8 @@ impl Router {
             };
             let (around, plan) = match through {
                 Through::App => match at(&path, methods.words) {
-                    Some(Around::Stages(stages, plan)) => (Some(stages), plan),
-                    Some(Around::Endpoint(make)) => {
+                    Some(Staged::Stages(stages, plan)) => (Some(stages), plan),
+                    Some(Staged::Endpoint(make)) => {
                         let OtherMethods::Any(route) = other else { panic!("corten: only `any` says unchecked_origin") };
                         other = OtherMethods::Any(make(route));
                         (None, None)
@@ -1876,7 +1876,7 @@ impl Dispatch {
             // route's, whatever the method; no other route answers it either.
             let route = match entry.written {
                 Some(written) if !crate::route::routes_path(written, path) => {
-                    // A relay's stages are its endpoint's ([`Around::Endpoint`]).
+                    // A relay's stages are its endpoint's ([`Staged::Endpoint`]).
                     if entry.stages.is_none() {
                         break 'routed None;
                     }

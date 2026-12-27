@@ -494,6 +494,17 @@ mod left_desk {
     }
 }
 
+#[crate::routes(area = Dotted)]
+mod left_dotted {
+    #[route("/v1.")]
+    pub struct Dotted;
+
+    #[route("/v1./{*rest}", any = leave, unchecked_origin)]
+    pub struct OldDotted<'a> {
+        pub rest: &'a str,
+    }
+}
+
 #[crate::routes(area = Inner)]
 mod left_inner {
     #[route("/n/n")]
@@ -693,6 +704,37 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         "/x%1fy",
         "/%u006E/x",
         "/x%U002e",
+        // Escaped still once it is decoded, for a server that decodes again.
+        "/%256E/x",
+        "/%25256E/x",
+        "/%2%35/x",
+        "/%25%36%45/x",
+        "/%%36E/x",
+        "/n%252Fx",
+        "/x/%252e%252e/n",
+        "/x%253Bv",
+        "/%25u006E/x",
+        "/%u%30%30%36%45/x",
+        "/100%2520",
+        // A last dot or space, which Windows leaves off, and names of nothing else.
+        "/n./x",
+        "/n%2E/x",
+        "/n%20/x",
+        "/n.%20./x",
+        "/N.%20;v=1/x",
+        "/n%20",
+        "/n/n./x",
+        "/moved%20/one",
+        "/partner./x",
+        "/corten./x",
+        "/x/..%20/n/y",
+        "/x/.%20./n/y",
+        "/x/.%20/n/y",
+        "/x/%20../n/y",
+        "/x/.../n/y",
+        "/x/%20",
+        "/x/%20;v",
+        "/x/...",
     ];
     for path in elsewhere {
         for method in ["GET", "POST", "PROPFIND", "OPTIONS"] {
@@ -719,7 +761,13 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/100%", "Elsewhere"),
         ("/100%25/%2", "Elsewhere"),
         ("/up/%use", "Elsewhere"),
-        ("/a/.../b..c/.d", "Elsewhere"),
+        ("/100%252/%u00", "Elsewhere"),
+        ("/100%25;/%25us", "Elsewhere"),
+        ("/a/./b..c/.d", "Elsewhere"),
+        ("/a./b%20/.c.", "Elsewhere"),
+        ("/%20n/x", "Elsewhere"),
+        ("/a%20n./x", "Elsewhere"),
+        ("/n/x./y%20", "OldDesk"),
         ("/n/x", "OldDesk"),
         ("/n/a/n", "OldDesk"),
         ("/n/a;b/c%2Fd", "OldDesk"),
@@ -747,6 +795,26 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
     }
     let (_, _, headers, body) = asked(&router, "GET", "/%6E/x", &html).await;
     assert!(headers["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not found"), "{body}");
+}
+
+/// A prefix whose own name ends in a dot holds its paths, and those a server on Windows takes for them.
+#[tokio::test]
+async fn a_prefix_that_ends_in_a_dot_is_another_scope_too() {
+    let router = App::new(left::router()).dev(false).policy(Policy::new().any_host()).area(left_dotted::area).router();
+    let cases = [
+        ("/v1./x", Some("OldDotted")),
+        ("/v1./n/x", Some("OldDotted")),
+        ("/v1%2E/x", None),
+        ("/v1%20/x", None),
+        ("/v1/x", None),
+        ("/v1x/x", Some("Elsewhere")),
+        ("/v1", None),
+        ("/v", Some("Elsewhere")),
+    ];
+    for (path, want) in cases {
+        let (_, by, _, _) = asked(&router, "GET", path, &[]).await;
+        assert_eq!(by.as_deref(), want, "{path}");
+    }
 }
 
 /// A path a relay's own pattern matches without the text it writes after its parameter is no route's:
@@ -798,6 +866,9 @@ struct Reader {
     decoded_slashes: bool,
     drops_empty: bool,
     dots: Dots,
+    ends: Ends,
+    /// What it has read is read once more, by it or by the server it passes it on to.
+    twice: bool,
 }
 
 /// Where `.` and `..` segments are resolved.
@@ -811,21 +882,35 @@ enum Dots {
     AfterCutting,
 }
 
+/// What becomes of the dots and spaces a segment ends in, as Windows reads the name of a file.
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Kept,
+    /// Left off, so that a name of nothing else is empty.
+    Dropped,
+    /// Left off, and a name of nothing else with two dots or more is `..`.
+    DroppedToDots,
+}
+
 impl Reader {
     fn every() -> Vec<Reader> {
         let mut readers = Vec::new();
-        for bits in 0..64_u8 {
+        for bits in 0..128_u8 {
             let is = |bit: u8| bits & 1 << bit != 0;
             for dots in [Dots::Never, Dots::AsSent, Dots::BeforeCutting, Dots::AfterCutting] {
-                readers.push(Reader {
-                    cuts_as_sent: is(0),
-                    cuts_as_decoded: is(1),
-                    backslash_as_sent: is(2),
-                    backslash_as_decoded: is(3),
-                    decoded_slashes: is(4),
-                    drops_empty: is(5),
-                    dots,
-                });
+                for ends in [Ends::Kept, Ends::Dropped, Ends::DroppedToDots] {
+                    readers.push(Reader {
+                        cuts_as_sent: is(0),
+                        cuts_as_decoded: is(1),
+                        backslash_as_sent: is(2),
+                        backslash_as_decoded: is(3),
+                        decoded_slashes: is(4),
+                        drops_empty: is(5),
+                        twice: is(6),
+                        dots,
+                        ends,
+                    });
+                }
             }
         }
         readers
@@ -834,17 +919,27 @@ impl Reader {
     /// Whether `path` has something for each of its choices: where one has nothing to act on, the
     /// reader without it reads the path alike.
     fn differs_on(self, path: &str) -> bool {
-        let has = |pieces: &[&str]| pieces.iter().any(|piece| path.contains(piece));
+        let has = |pieces: &[&str]| path.contains("%25") || pieces.iter().any(|piece| path.contains(piece));
         (!self.cuts_as_sent || has(&[";"]))
             && (!self.cuts_as_decoded || has(&[";", "%3B"]))
             && (!self.backslash_as_sent || has(&["\\"]))
             && (!self.backslash_as_decoded || has(&["\\", "%5C"]))
             && (!self.decoded_slashes || has(&["\\", "%"]))
+            && (!self.twice || has(&["\\", "%", ";", "."]))
             && (matches!(self.dots, Dots::Never) || has(&[".", "%2E"]))
+            && (matches!(self.ends, Ends::Kept) || has(&[".", "%2E", "%20"]))
+    }
+
+    fn reads(self, path: &str) -> Vec<String> {
+        let once = self.reads_once(path);
+        if self.twice {
+            return self.reads_once(&format!("/{}", once.join("/")));
+        }
+        once
     }
 
     /// The segments of `path`, each decoded once.
-    fn reads(self, path: &str) -> Vec<String> {
+    fn reads_once(self, path: &str) -> Vec<String> {
         let mut segments: Vec<String> =
             path[1..].split(|c| c == '/' || c == '\\' && self.backslash_as_sent).map(str::to_owned).collect();
         if let Dots::AsSent = self.dots {
@@ -853,20 +948,21 @@ impl Reader {
         if self.cuts_as_sent {
             cut(&mut segments);
         }
-        let decoded = segments.iter().map(|segment| {
-            [("%2F", "/"), ("%5C", "\\"), ("%3B", ";"), ("%2E", ".")]
-                .iter()
-                .fold(segment.clone(), |text, (from, to)| text.replace(from, to))
-        });
         let ends = |c| self.decoded_slashes && (c == '/' || c == '\\' && self.backslash_as_decoded);
-        segments = decoded.flat_map(|segment| segment.split(ends).map(str::to_owned).collect::<Vec<_>>()).collect();
+        let read = segments.iter().map(|segment| decoded(segment));
+        segments = read.flat_map(|segment| segment.split(ends).map(str::to_owned).collect::<Vec<_>>()).collect();
+        self.trim(&mut segments);
         if let Dots::BeforeCutting = self.dots {
             resolve(&mut segments, str::to_owned);
         }
         if self.cuts_as_decoded {
             cut(&mut segments);
+            self.trim(&mut segments);
         }
         if let Dots::AfterCutting = self.dots {
+            resolve(&mut segments, str::to_owned);
+        }
+        if let Ends::DroppedToDots = self.ends {
             resolve(&mut segments, str::to_owned);
         }
         if self.drops_empty {
@@ -874,6 +970,36 @@ impl Reader {
         }
         segments
     }
+
+    fn trim(self, segments: &mut [String]) {
+        for segment in segments {
+            let kept = segment.trim_end_matches(['.', ' ']).len();
+            match (self.ends, segment.matches('.').count()) {
+                (Ends::Kept, _) => (),
+                // The one name of dots that every server reads alike.
+                (Ends::Dropped | Ends::DroppedToDots, _) if segment == "." => (),
+                (Ends::DroppedToDots, 2..) if kept == 0 => *segment = "..".to_owned(),
+                (Ends::Dropped | Ends::DroppedToDots, _) => segment.truncate(kept),
+            }
+        }
+    }
+}
+
+/// `text` percent-decoded once.
+fn decoded(text: &str) -> String {
+    let mut pieces = text.split('%');
+    let mut read = pieces.next().unwrap_or_default().to_owned();
+    let mut pieces = pieces.peekable();
+    while let Some(piece) = pieces.next() {
+        match piece.get(..2).filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit())) {
+            Some(digits) => {
+                read.push(char::from(u8::from_str_radix(digits, 16).unwrap()));
+                read.push_str(&piece[2..]);
+            }
+            None => read.extend(["%", piece]),
+        }
+    }
+    read
 }
 
 fn cut(segments: &mut [String]) {
@@ -903,13 +1029,44 @@ fn scope_of(segments: &[String]) -> Option<&'static str> {
     }
 }
 
+/// The spellings the guide says a relay with the word answers with a 404 wherever they are.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Named {
+    Backslash,
+    /// `..`, and every other name of dots and spaces alone but `.`.
+    Dots,
+    SlashAfterSemicolon,
+    /// A `%25` before two digits among them, which a server that decodes once reads as text.
+    EscapedStill,
+}
+
+fn named(path: &str) -> Option<Named> {
+    if path.contains('\\') {
+        return Some(Named::Backslash);
+    }
+    let segments: Vec<String> = path.split('/').map(decoded).collect();
+    let of_nothing = |name: &str| {
+        let name = name.split(';').next().unwrap();
+        !matches!(name, "" | ".") && name.chars().all(|c| c == '.' || c == ' ')
+    };
+    if segments.iter().any(|segment| segment.split(['/', '\\']).any(of_nothing)) {
+        return Some(Named::Dots);
+    }
+    if segments.iter().any(|segment| segment.split_once(';').is_some_and(|(_, rest)| rest.contains(['/', '\\']))) {
+        return Some(Named::SlashAfterSemicolon);
+    }
+    segments.iter().any(|segment| decoded(segment) != *segment).then_some(Named::EscapedStill)
+}
+
 /// Every path of a few pieces, read by a server of every kind: one that any of them reads in another
 /// scope than the relay's is never passed on. What is refused though all of them agree on the relay's
 /// scope has one of the spellings the guide names, so what the rule costs is known.
 #[tokio::test]
 async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    const PIECES: [&str; 12] = ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", ".."];
-    const LONGEST: usize = 4;
+    // `%25` makes an escape of the escape's own digits, so these are among the pieces.
+    const PIECES: [&str; 17] =
+        ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", "..", "%25", "%20", "2E", "2F", "6E"];
+    const LONGEST: usize = 3;
     let router = left_app().router();
     let readers = Reader::every();
     let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
@@ -918,7 +1075,8 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
         last = last.iter().flat_map(|path| PIECES.map(|piece| format!("{path}{piece}"))).collect();
         paths.extend(last.iter().cloned());
     }
-    let (mut passed, mut refused, mut agreed) = (0, 0, 0);
+    let (mut passed, mut refused) = (0, 0);
+    let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
     for path in &paths {
         let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
         if let Some(by) = by {
@@ -935,16 +1093,13 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
         // A catch-all matches one byte or more after its slash.
         let matched = !matches!(path.as_str(), "/" | "/n" | "/n/");
         if matched && sent.is_some() && readers.iter().all(|reader| scope_of(&reader.reads(path)) == sent) {
-            agreed += 1;
-            let text = path.replace("%2E", ".").replace("%3B", ";").replace("%5C", "\\").replace("%2F", "\\");
-            let named = path.contains('\\')
-                || text.split(['/', '\\']).any(|name| name.split(';').next() == Some(".."))
-                || text.split('/').any(|name| name.split_once(';').is_some_and(|(_, rest)| rest.contains('\\')));
-            assert!(named, "{path} is refused, and every server reads it in the relay's scope");
+            let named = named(path);
+            assert!(named.is_some(), "{path} is refused, and every server reads it in the relay's scope");
+            *agreed.entry(named.unwrap()).or_default() += 1;
         }
     }
     eprintln!(
-        "{} paths, {} readers: {passed} passed on, {refused} refused, {agreed} of them read alike by all",
+        "{} paths, {} readers: {passed} passed on, {refused} refused, of them read alike by all {agreed:?}",
         paths.len(),
         readers.len()
     );
@@ -976,23 +1131,26 @@ impl crate::Middleware for Finds {
 async fn nothing_but_the_handler_of_a_relay_with_the_word_finds_who_is_asking() {
     let finds = Finds::default();
     let router = left_app().middleware(finds.clone()).router();
-    let headers = [
+    // Each in both spellings: a server that reads the headers as CGI variables takes one for the other.
+    let another = [
+        "x-original-url",
+        "x-original-uri",
+        "x-rewrite-url",
+        "x-envoy-original-path",
+        "x-http-method-override",
+        "x-http-method",
+        "x-method-override",
+    ];
+    let spelled = another.map(|name| name.replace('-', "_"));
+    let mixed = another.map(|name| name.replacen('-', "_", 1));
+    let mut headers = vec![
         ("cookie", "session=1"),
         ("cookie", "b=2"),
         ("authorization", "Bearer visitor"),
         ("proxy-authorization", "Basic x"),
-        ("x-original-url", "/n/x"),
-        ("x_original_url", "/n/x"),
-        ("x-rewrite-url", "/n/x"),
-        ("x-rewrite_url", "/n/x"),
-        ("x-http-method-override", "DELETE"),
-        ("x_http_method_override", "DELETE"),
-        ("x-http-method", "DELETE"),
-        ("x-http_method", "DELETE"),
-        ("x-method-override", "DELETE"),
-        ("x_method_override", "DELETE"),
         ("x-original-url-of", "kept"),
     ];
+    headers.extend(another.into_iter().chain(spelled.iter().chain(&mixed).map(String::as_str)).map(|name| (name, "/n/x")));
     let (status, by, _, body) = asked(&router, "POST", "/x", &headers).await;
     assert_eq!((status, by.as_deref()), (StatusCode::OK, Some("Elsewhere")));
     assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of /{*rest}: x-original-url-of"]);

@@ -83,7 +83,7 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
-        "unchecked_origin" => format!("{word} is no word of without(..): it goes beside the route's any = .., #[route(\"/{{*rest}}\", any = pass_on, unchecked_origin)]"),
+        "unchecked_origin" => format!("{word} is no word of without(..): it goes beside the route's any = .., #[route(\"/auth/{{*rest}}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself"),
         "host" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
@@ -377,7 +377,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     // Any site can write to it, so its handler learns nothing of who is asking, which a module's
     // `caller = ..` has each take.
     if let (Some((_, at)), true) = (routed.iter().find_map(|r| r.unchecked.map(|at| (r, at))), caller.is_some()) {
-        return err(at, "the handler of a route that says unchecked_origin learns nothing of who is asking, and this module's caller = .. holds every route to taking one: put it in a routes module of the same area without caller");
+        return err(at, "the handler of a route that says unchecked_origin learns nothing of who is asking, and this module's caller = .. holds every route to taking one: put it in a routes module of the same area without caller, or leave unchecked_origin out, and Corten checks");
     }
     // The words a route's scope has: an API's failure is the floor's JSON, which no word takes
     // away, and only an API has allowed origins. Outside one, the app's error page answers a
@@ -2059,7 +2059,7 @@ fn tool_key(serves: &mut Serves, key: &Ident, rest: &[TokenTree]) -> Result<(), 
 fn check_unchecked_origin(serves: &Serves, path: &str) -> Result<(), Error> {
     let Some(at) = serves.unchecked else { return Ok(()) };
     if !matches!(serves.handlers.as_slice(), [(method, _)] if method.to_string() == "any") || !serves.actions.is_empty() {
-        return err(at, "unchecked_origin goes with any = .., the route's only handler: #[route(\"/{*rest}\", any = pass_on, unchecked_origin)]");
+        return err(at, "unchecked_origin goes with any = .., the route's only handler: #[route(\"/auth/{*rest}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself");
     }
     if let Some(without) = &serves.without {
         return err(without.at, format!("unchecked_origin leaves the same-origin check of \"{path}\" to the server behind it, and the route keeps every other stage: leave without(..) out"));

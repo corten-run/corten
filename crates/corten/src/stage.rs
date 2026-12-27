@@ -1190,7 +1190,8 @@ impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
 #[diagnostic::on_unimplemented(
     message = "a route that says `unchecked_origin` takes other sites' writes, so its handler cannot take `{Self}`",
     label = "`{Self}` is not one of the arguments such a handler takes",
-    note = "it takes Params, State, Method, Uri, Version, Signal and, last, RelayRequest, which has the headers to pass on and the visitor's address (`client`)"
+    note = "it takes Params, State, Method, Uri, Version, Signal and, last, RelayRequest, which has the headers to pass on and the visitor's address (`client`)",
+    note = "a handler that needs who is asking leaves unchecked_origin out, and Corten refuses other sites' writes"
 )]
 pub trait UncheckedOrigin: unchecked::Sealed {}
 

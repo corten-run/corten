@@ -61,7 +61,8 @@ use crate::{
 /// Never in `headers`:
 ///
 /// 1. What was said to this connection: `Connection` and the headers it names (never `Origin` or a
-///    `Sec-Fetch-*`, which a server tells another site's write by), `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+///    `Sec-Fetch-*`, which a server tells another site's write by), `Keep-Alive`,
+///    `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
 ///    `Transfer-Encoding`, `Upgrade` and `Expect`.
 /// 2. What a client can write about itself, and a server behind the app would believe: every
 ///    `X-Forwarded-*`, `Forwarded` and `X-Real-IP`, with `_` for `-` too, which some servers read as
@@ -69,8 +70,8 @@ use crate::{
 ///    app behind a proxy of its own loses that proxy's lines too: `client` is read from them
 ///    first, and the app knows its scheme from its settings. Any other name that server believes
 ///    is the handler's to remove: another for the address (`X-Client-IP`, `True-Client-IP`), or one
-///    that changes what is asked (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`,
-///    `X-HTTP-Method`, `X-Method-Override`).
+///    that changes what is asked (`X-Original-URL`, `X-HTTP-Method-Override` and their like, which a
+///    route that says `unchecked_origin` never passes on).
 /// 3. `Host`: it is `host`. An HTTP client sends the server's own name unless the handler says
 ///    otherwise. A server that compares `Origin` with its host needs the visitor's.
 /// 4. `Content-Length`: the body says its own length ([`http_body::Body::size_hint`], exact where
@@ -179,12 +180,14 @@ use crate::{
 /// 1. Nothing of the app's but the handler finds who is asking: `Cookie` and `Authorization` are off the
 ///    request while its middleware and error page run. One a middleware writes replaces the visitor's.
 /// 2. The route answers only paths of the area, the API or the app its module declares. A path in
-///    another's, as sent or as another server may read it, is a 404 there, and so is one with a `..`
-///    segment, a `\`, a control byte, a `%uXXXX` or an encoded slash after a `;`, which servers read
-///    differently.
+///    another's, as sent or as another server may read it, is a 404 there. So is one that servers
+///    read differently: with a `..` or another segment of dots and spaces alone but `.`, a `\`, a
+///    control byte, an encoded slash after a `;`, or an escape left once it is decoded (`%2561`,
+///    `%u0061`).
 /// 3. What asks for another path or method than the request line's is not in `headers`:
-///    `X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`, `X-HTTP-Method` and
-///    `X-Method-Override`. A method a body names (`_method` in a form) is in the body still.
+///    `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
+///    `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`. A method a body names
+///    (`_method` in a form) is in the body still.
 /// 4. It serves HTTP's own methods but `TRACE` and `CONNECT`, and WebDAV's; any other is a 405.
 #[non_exhaustive]
 pub struct RelayRequest {
@@ -381,10 +384,20 @@ impl Held {
 /// Whether the header `name` asks for another path or method than the request line's, in either
 /// spelling.
 fn asks_for_another(name: &str) -> bool {
-    ["x-original-url", "x-rewrite-url", "x-http-method-override", "x-http-method", "x-method-override"]
-        .iter()
-        .any(|of| is(name, of))
+    ANOTHER.iter().any(|of| is(name, of))
 }
+
+/// The headers that name another path or method than the request line's to a server that reads them:
+/// a rewriting proxy's, and those of forms and clients that cannot send every method.
+const ANOTHER: [&str; 7] = [
+    "x-original-url",
+    "x-original-uri",
+    "x-rewrite-url",
+    "x-envoy-original-path",
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
 
 /// The handler of a route that says `unchecked_origin`, behind the stages and the middleware: what
 /// was [`Held`] is on the request again as it reaches the handler, and a method not [`PASSED_ON`] is
@@ -413,14 +426,16 @@ impl Endpoint for Unchecked {
 }
 
 /// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, a decoded
-/// `\` a `/` as well, each segment without its `;` parameters, and no empty or `.` segment but the
-/// one after a last `/`. A server that decodes less, keeps a parameter or an empty segment, or takes a
+/// `\` a `/` as well, each segment without its `;` parameters and without the dots and spaces it ends
+/// in, which Windows leaves off a file's name, and no empty or `.` segment but the one after a last
+/// `/`. A server that decodes less, keeps a parameter, an empty segment or a last dot, or takes a
 /// decoded slash for text finds no app's prefix in it that is not in this reading too.
 ///
 /// `None` for a path that servers, or the HTTP client on the way to them, read in ways that differ in
-/// more than that, which is refused and not worked out: a `..` segment, however it is spelled; a `\`
-/// as sent; an encoded slash or `\` after a `;` of the same segment; a control byte, where some cut
-/// the path; and `%u` with four digits, which is in no standard.
+/// more than that, which is refused and not worked out: a segment of dots and spaces alone but `.`, a
+/// `..` first of all, however it is spelled; a `\` as sent; an encoded slash or `\` after a `;` of the
+/// same segment; a control byte, where some cut the path; and a segment that has an escape still once
+/// it is decoded ([`is_escaped`]).
 pub(crate) fn read_again(path: &str) -> Option<String> {
     const SLASHES: [char; 2] = ['/', '\\'];
     let mut read = String::with_capacity(path.len());
@@ -430,19 +445,24 @@ pub(crate) fn read_again(path: &str) -> Option<String> {
             return None;
         }
         let segment = decoded(segment)?;
+        if is_escaped(&segment) {
+            return None;
+        }
         if segment.split_once(';').is_some_and(|(_, parameters)| parameters.contains(SLASHES)) {
             return None;
         }
         for name in segment.split(SLASHES) {
             let name = name.split_once(';').map_or(name, |(name, _)| name);
             open = matches!(name, "" | ".");
-            if name == ".." {
+            if open {
+                continue;
+            }
+            let name = name.trim_end_matches(['.', ' ']);
+            if name.is_empty() {
                 return None;
             }
-            if !open {
-                read.push('/');
-                read.push_str(name);
-            }
+            read.push('/');
+            read.push_str(name);
         }
     }
     if open {
@@ -451,8 +471,17 @@ pub(crate) fn read_again(path: &str) -> Option<String> {
     Some(read)
 }
 
+/// Whether `prefix`, an area's or an API's, holds the path whose reading is `read`
+/// ([`read_again`]), whatever the case of either: a segment of the prefix's may end in dots, which
+/// the reading has none of.
+pub(crate) fn holds_the_reading(prefix: &str, read: &str) -> bool {
+    let mut names = read.split('/');
+    prefix == "/"
+        || prefix.split('/').all(|of| names.next().is_some_and(|name| name.eq_ignore_ascii_case(of.trim_end_matches('.'))))
+}
+
 /// `segment` percent-decoded once, a `char` for each byte, so that a byte that is not ASCII is a letter
-/// of no prefix. `None` where it has a control byte or a `%u` escape.
+/// of no prefix. `None` where it has a control byte.
 fn decoded(segment: &str) -> Option<String> {
     let mut bytes = segment.as_bytes().iter();
     let mut text = String::with_capacity(segment.len());
@@ -463,9 +492,6 @@ fn decoded(segment: &str) -> Option<String> {
                 bytes.nth(1);
                 (high * 16 + low) as u8
             }
-            (b'%', None, _) if matches!(bytes.as_slice(), [b'u' | b'U', ..]) && (1..5).all(|at| digit(at).is_some()) => {
-                return None;
-            }
             _ => byte,
         };
         if byte.is_ascii_control() {
@@ -474,6 +500,18 @@ fn decoded(segment: &str) -> Option<String> {
         text.push(char::from(byte));
     }
     Some(text)
+}
+
+/// Whether `text`, decoded once, has an escape that a server which decodes again reads: `%` and two
+/// digits, or `%u` and four, which is in no standard and which some read the first time.
+fn is_escaped(text: &str) -> bool {
+    text.split('%').skip(1).any(|after| {
+        let (digits, many) = match after.as_bytes() {
+            [b'u' | b'U', digits @ ..] => (digits, 4),
+            digits => (digits, 2),
+        };
+        digits.get(..many).is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 const OVER_LIMIT: &str = "the request body is over the route's limit";

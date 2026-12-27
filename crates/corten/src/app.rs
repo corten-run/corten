@@ -4950,13 +4950,13 @@ impl Scopes {
             return Some(sent);
         }
         let Some(read) = crate::relay::read_again(path) else { return Some(scope) };
-        let holds = |prefix: &str| {
-            prefix == "/" || after_in_any_case(prefix, &read).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
         let read = if self.own_paths.contains_in_any_case(&read) {
             &self.own
         } else {
-            self.prefixed.iter().find(|(prefix, _)| holds(prefix)).map_or(&self.app, |(_, scope)| scope)
+            self.prefixed
+                .iter()
+                .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, &read))
+                .map_or(&self.app, |(_, scope)| scope)
         };
         (!Arc::ptr_eq(read, scope)).then_some(read)
     }
@@ -5936,7 +5936,7 @@ impl<S: Steps> crate::router::Stages for FromAnySite<S> {
 /// server may read them, so what stands before an area's or an API's routes is never gone around by
 /// way of it; any other path is an unknown URL there, with the ordinary stages. What the request says
 /// of who is asking is out of the app's sight until the handler has it ([`crate::relay::Held`]), as on
-/// [`FromAnySite`]'s routes. An endpoint, not stages the router runs ([`crate::router::Around`]).
+/// [`FromAnySite`]'s routes. An endpoint, not stages the router runs ([`crate::router::Staged`]).
 struct Relays<S> {
     at: Arc<At<S, false>>,
     scope: Arc<Scope>,
@@ -5975,7 +5975,7 @@ fn staged<S: Steps>(
     // for each scope and set of words a route in it names (`without(..)`), which the routes that
     // name the same words there share.
     let scopes = &layer.scopes;
-    use crate::{router::Around, stage::Words};
+    use crate::{router::Staged, stage::Words};
     let mut stacks: Vec<(&Arc<Scope>, Words)> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
@@ -6014,7 +6014,7 @@ fn staged<S: Steps>(
     // the app's, whose stack it shares.
     let connect = connect.map(|route| {
         let app = each.iter().find(|(scope, words, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty());
-        let Some((_, _, Around::Stages(stages, _))) = app else { unreachable!("the app's scope has its stack") };
+        let Some((_, _, Staged::Stages(stages, _))) = app else { unreachable!("the app's scope has its stack") };
         (route, stages.clone())
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
@@ -6024,7 +6024,7 @@ fn staged<S: Steps>(
         let (_, _, around) =
             each.iter().find(|(each, named, _)| Arc::ptr_eq(each, scope) && *named == words).expect("every scope has its stages");
         let mut around = around.clone();
-        if let Around::Stages(_, plan) = &mut around {
+        if let Staged::Stages(_, plan) = &mut around {
             if !scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)) {
                 *plan = None;
             }

@@ -4471,7 +4471,9 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
 
     /// Used by `#[corten::routes]` for a route that says `unchecked_origin`, once it has checked the
     /// route's handler (`__private::unchecked_origin`): the server behind the route makes the
-    /// same-origin check. Like `__without`, it checks nothing of the handler itself. Not a public API.
+    /// same-origin check. Like `__without`, it checks nothing of the handler itself, whose type is
+    /// gone from the methods: a call written by hand gives any handler, one that answers for itself
+    /// too, other sites' writes with the visitor's cookies and credentials. Not a public API.
     #[doc(hidden)]
     pub fn __unchecked_origin(self) -> Self {
         assert!(
