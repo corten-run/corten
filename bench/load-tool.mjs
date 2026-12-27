@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
+import { leadSeconds, seriesOf, timedSeries } from "./load-lead.js";
 
 // Official v2.4.0 image, linux/amd64 manifest, not the moving release tag or index.
 export const k6Version = "2.4.0";
@@ -74,6 +75,28 @@ export function verifyK6Provenance(value, replay) {
   field(typeof value.versionOutput === "string" && releaseOf(value.versionOutput.trim()) === k6Version, "versionOutput");
   const expected = k6Provenance({ Id: value.imageId, RepoDigests: value.repoDigests, Os: "linux", Architecture: "amd64" }, value.versionOutput);
   assertSameEvidence(value, expected, "retained k6 provenance differs", "", k6Fields);
+}
+
+/**
+ * A closed phase's exported summary as its timed scenario alone made it: k6's own series without
+ * the lead-in's requests (load-lead.js), and every counter's rate over the run without the
+ * lead-in's seconds. The scripts' own counters and checks come only from the timed scenario.
+ */
+export function withoutLead(summary, scenario) {
+  const saved = summary?.metrics;
+  assert.ok(saved, "closed load metrics missing");
+  const metrics = Object.fromEntries(Object.entries(saved).filter(([name]) => !name.includes("{") && !/^(?:http_req|iteration|dropped_iterations|data_)/.test(name)));
+  for (const name of timedSeries) {
+    metrics[name] = saved[seriesOf(name, scenario)];
+    assert.ok(metrics[name], `closed load has no timed ${name}`);
+  }
+  for (const [name, metric] of Object.entries(metrics)) {
+    if (!(metric.count > 0) || metric.rate === undefined) continue;
+    const seconds = metric.count / metric.rate - leadSeconds;
+    assert.ok(seconds > 0, `closed load ${name} ended within the lead-in`);
+    metrics[name] = { ...metric, rate: metric.count / seconds };
+  }
+  return { ...summary, metrics };
 }
 
 // The caller's Docker command keeps its timeout, cancellation and logging policy.

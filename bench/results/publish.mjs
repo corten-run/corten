@@ -451,9 +451,10 @@ function showNative({ status, verdict, reader, tables }, group) {
       });
     }
   }
+  const leadIn = "The 64-user and 256-user loads open their connections before timing starts, from the commit that added [the lead-in](https://github.com/corten-run/corten/blob/main/bench/catalog/README.md#connection-lead-in). Do not compare those rows with earlier commits.";
   const methods = {
-    "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.",
-    "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
+    "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible. " + leadIn,
+    "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success. " + leadIn,
     "json-api": "Headline req/s, p95 and resource figures are medians of the 64-user (sat64) passes [min, max]; they are not proof of saturation. Headline req/s counts attempted requests, including failures. See Timed Outcomes for successful requests per second at each load. Missing or unverified results are not zeroes or baseline comparisons.",
   };
   const scopedLine = verdict && "Excluded: " + verdict.excluded.map(({ app, outcome }) => app + " (" + outcome + ")").join(", ")

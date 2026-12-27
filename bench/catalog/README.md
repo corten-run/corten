@@ -414,6 +414,18 @@ is retained, including phases after an observed timed request failure. No app,
 pass or unsuccessful request is filtered or retried. Request settings, CPU and
 memory budgets, duration, warmup, fixed rate and pass count are unchanged.
 
+<a id="connection-lead-in"></a>
+The warmup, 64-user and 256-user phases open their connections before they are timed. Each
+user sends one `GET /health/live` in a three-second lead-in, and the timed scenario then starts
+on those connections. Many servers accept one connection per event-loop turn: when 256 users
+connected at once to a busy app, the last ones waited past the 10-second request timeout
+([#3667 Catalog Page FastAPI loses requests at 256 users](https://github.com/corten-run/corten/issues/3667)).
+The lead-in is in no request count, rate, latency or failure; its few requests are in the app's
+CPU counter. Any answer opens the connection, and a user the app has not accepted by then
+connects in the timed phase, where its wait counts. The fixed-rate phase has no lead-in. Do not
+compare the 64-user and 256-user rows of rounds before this change with later ones: a user who
+was never served left the others a shorter queue.
+
 The k6 producer adds exhaustive counters for successful responses, request
 timeouts (native error code 1050), HTTP 429/5xx responses, and invalid/unclassified
 responses. HTTP errors may use a different representation, such as Problem JSON
@@ -508,7 +520,8 @@ across in-app catalog transitions. Script and stylesheet failures still fail the
 
 Each source, app and target starts a fresh container per pass, measures container-start to
 first complete 200 response, warms for 30 seconds, then runs 60-second fixed-rate (150/s),
-64-user and 256-user phases. `--duration`, `--warmup`, `--rate` and `--passes` allow bounded
+64-user and 256-user phases, with [a lead-in](#connection-lead-in) before each except the
+fixed-rate one. `--duration`, `--warmup`, `--rate` and `--passes` allow bounded
 development runs; they are recorded and must match for a comparison. Cold start is **not**
 process-exec time: it includes Docker's container startup and the probe's polling interval.
 Load requests use identity encoding, no validators and no response-body cache. CPU comes from

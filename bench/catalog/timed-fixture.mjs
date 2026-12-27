@@ -5,6 +5,7 @@ import { digest, workerCommand, workerPhaseSchema } from "./apparatus.mjs";
 import { aggregate, phases } from "./contract.mjs";
 import { summarizeSamples } from "./stats.mjs";
 import { timingPlan } from "./group.mjs";
+import { leadSeconds, seriesOf, timedSeries } from "../load-lead.js";
 
 // `classes` adds the failure-class series (`catalog_failed_<class>`) a producer since the split
 // writes for each failed request; without it the summary is one with no failures classified.
@@ -12,7 +13,7 @@ export function loadSummary({ timeouts = 0, httpErrors = 0, dropped = 0, invalid
   const successes = 100 - timeouts - httpErrors - invalid, errors = timeouts + httpErrors + invalid;
   const typePasses = successes + (httpErrorType ? httpErrors : 0), checkPasses = successes + typePasses;
   return { metrics: {
-    http_reqs: { count: 100, rate: 10 }, iterations: { count: 100 },
+    http_reqs: { count: 100, rate: 10 }, iterations: { count: 100 }, iteration_duration: { avg: 1, max: 10000 },
     http_req_duration: { avg: 1, "p(50)": 1, "p(95)": 2, "p(99)": 3, max: 10000 },
     http_req_failed: { passes: errors, fails: successes, value: errors / 100, thresholds: { "rate==0": errors > 0 } },
     checks: { passes: checkPasses, fails: 200 - checkPasses,
@@ -24,6 +25,18 @@ export function loadSummary({ timeouts = 0, httpErrors = 0, dropped = 0, invalid
     "catalog status 200": { passes: successes, fails: errors },
     "catalog content type": { passes: typePasses, fails: 100 - typePasses },
   } } };
+}
+
+/** `summary` as k6 exports it for a closed phase: its lead-in also adds `users` requests to the whole run's series. */
+export function withLead(summary, scenario, users = 64) {
+  const metrics = {};
+  for (const [name, metric] of Object.entries(summary.metrics)) {
+    const rate = metric.rate === undefined ? {} : { rate: metric.count / (metric.count / metric.rate + leadSeconds) };
+    metrics[timedSeries.includes(name) ? seriesOf(name, scenario) : name] = { ...metric, ...rate };
+  }
+  for (const name of ["http_reqs", "iterations"]) metrics[name] = { count: summary.metrics[name].count + users, rate: 1 };
+  metrics.http_req_duration = { ...summary.metrics.http_req_duration, max: 3000 };
+  return { ...summary, metrics };
 }
 
 export function timedFixture(f, failure = { app: "fastapi", source: "api", pass: 1, phase: "sat256", timeouts: 6 }) {
@@ -91,7 +104,7 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
     let appCounter = 100;
     for (const phase of ["warmup", ...phases]) {
       const seconds = phase === "warmup" ? s.options.warmup : s.options.duration;
-      const startedAt = tick + 1000, nativeStart = startedAt + 20, nativeEnd = nativeStart + seconds * 1000 + 100, finishedAt = nativeEnd + 10;
+      const startedAt = tick + 1000, nativeStart = startedAt + 20, lead = phase === "fixed" ? 0 : leadSeconds, nativeEnd = nativeStart + (seconds + lead) * 1000 + 100, finishedAt = nativeEnd + 10;
       const negative = app === failure?.app && source === failure.source && run.pass === failure.pass && phase === failure.phase;
       const native = loadSummary(negative ? failure : {}), basic = readTimedLoad(native);
       const runtime = info(appName, entry.imageId, "app", 2 ** 30, runStartedAt, [], ["/synthetic-app"],
@@ -109,7 +122,7 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
       if (s.measurement.loadLayout === "c16-generator-v1") {
         const path = `/system.slice/docker-${load.id}.scope`, events = "populated 1\nfrozen 0\n";
         receipt.loadLimits = { binding: loadLimitsBinding(s, { app, source, target: "page", phase }, load.id, afterLoad.state.StartedAt),
-          pid: 42, observations: Array.from({ length: seconds + 1 }, (_, i) => ({
+          pid: 42, observations: Array.from({ length: seconds + lead + 1 }, (_, i) => ({
             startedAt: nativeStart + i * 1000 + 10, finishedAt: nativeStart + i * 1000 + 11, path,
             pid: 42, membershipBefore: `0::${path}\n`, membershipAfter: `0::${path}\n`,
             mount: "35 24 0:31 / /sys/fs/cgroup ro - cgroup2 cgroup rw",
@@ -117,12 +130,12 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
             quotas: [{ path, cpuMax: "1200000 100000\n" }, { path: "/system.slice", cpuMax: "max 100000\n" }, { path: "/", cpuMax: null }] })) };
       }
       const names = [appName, upstreamName], sampled = [...names, loadName];
-      const samples = Object.fromEntries(sampled.map((name) => [name, Array.from({ length: seconds + 1 }, (_, i) => ({ t: nativeStart + i * 1000,
+      const samples = Object.fromEntries(sampled.map((name) => [name, Array.from({ length: seconds + lead + 1 }, (_, i) => ({ t: nativeStart + i * 1000,
         cpu: name === appName ? 99 : name === loadName ? (s.measurement.loadLayout ? 391.36 : 50) : 4, mem: 8 }))]));
       const stats = Object.fromEntries(sampled.map((name) => [name, summarizeSamples(samples[name])]));
       const before = { [appName]: appCounter, [upstreamName]: upstreamCounter };
       const after = Object.fromEntries(names.map((name) => [name, before[name] + seconds * (name === appName ? 900000 : 40000)]));
-      f.put(`${raw}/${phase}.json`, native); f.put(`${raw}/${phase}.log`, "synthetic threshold observation\n");
+      f.put(`${raw}/${phase}.json`, lead ? withLead(native, "catalog") : native); f.put(`${raw}/${phase}.log`, "synthetic threshold observation\n");
       f.put(`${raw}/${phase}-boundary.json`, receipt);
       f.put(`${raw}/${phase}-cpu-counters.json`, { ids: { [appName]: runtime.id, [upstreamName]: upstream.id }, before, after, startedAt, finishedAt });
       f.put(`${raw}/${phase}-cpu.json`, Object.fromEntries(names.map((name) => [name, { usec: after[name] - before[name] }])));

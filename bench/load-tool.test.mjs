@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { inspect } from "node:util";
-import { assertSameEvidence, describeK6, ImagePinRefusal, k6Image, k6Platform, k6Provenance, k6Version, verifyK6Provenance } from "./load-tool.mjs";
+import { assertSameEvidence, describeK6, ImagePinRefusal, k6Image, k6Platform, k6Provenance, k6Version, verifyK6Provenance, withoutLead } from "./load-tool.mjs";
+import { leadSeconds, seriesOf, timedSeries } from "./load-lead.js";
 import { readLoad } from "./catalog/contract.mjs";
 
 const image = { Id: `sha256:${"a".repeat(64)}`, RepoDigests: [k6Image], Os: "linux", Architecture: "amd64" };
@@ -104,6 +105,36 @@ test("the counter and three group runners import the shared pin", () => {
   }
 });
 
+test("a closed phase is read as its timed scenario alone, with rates over the run less the lead-in", () => {
+  // A 23 s run: 3 s of lead-in, whose 4 requests are in the whole-run series, then 200 timed ones.
+  const saved = { root_group: { checks: {} }, metrics: {
+    http_reqs: { count: 204, rate: 204 / 23 }, http_req_duration: { avg: 50, max: 3000 }, http_req_waiting: { avg: 50, max: 3000 },
+    "http_req_duration{expected_response:true}": { avg: 50, max: 3000 }, http_req_failed: { passes: 5, fails: 199, value: 5 / 204 },
+    iterations: { count: 203, rate: 203 / 23 }, iteration_duration: { avg: 50, max: 3000 }, data_sent: { count: 9, rate: 9 / 23 },
+    vus_max: { value: 4, min: 4, max: 4 }, checks: { passes: 199, fails: 1, value: 199 / 200 }, catalog_successes: { count: 199, rate: 199 / 23 }, catalog_timeouts: { count: 0, rate: 0 },
+    [seriesOf("http_reqs", "catalog")]: { count: 200, rate: 200 / 23 }, [seriesOf("http_req_duration", "catalog")]: { avg: 9, max: 20 },
+    [seriesOf("http_req_failed", "catalog")]: { passes: 1, fails: 199, value: 1 / 200, thresholds: { "rate==0": true } },
+    [seriesOf("iterations", "catalog")]: { count: 200, rate: 200 / 23 }, [seriesOf("iteration_duration", "catalog")]: { avg: 9, max: 20 },
+    [seriesOf("dropped_iterations", "catalog")]: { count: 0, rate: 0 },
+  } }, before = structuredClone(saved);
+  const { metrics, root_group } = withoutLead(saved, "catalog");
+  assert.deepEqual(saved, before, "the saved summary is not changed"); assert.equal(root_group, saved.root_group);
+  assert.deepEqual(Object.keys(metrics).sort(), [...timedSeries, "vus_max", "checks", "catalog_successes", "catalog_timeouts"].sort());
+  assert.equal(metrics.http_reqs.count, 200); assert.ok(Math.abs(metrics.http_reqs.rate - 10) < 1e-12);
+  assert.ok(Math.abs(metrics.catalog_successes.rate - 199 / 20) < 1e-12);
+  assert.deepEqual(metrics.http_req_duration, { avg: 9, max: 20 });
+  assert.deepEqual(metrics.http_req_failed, { passes: 1, fails: 199, value: 1 / 200, thresholds: { "rate==0": true } });
+  assert.deepEqual([metrics.dropped_iterations, metrics.catalog_timeouts, metrics.checks], [{ count: 0, rate: 0 }, { count: 0, rate: 0 }, saved.metrics.checks]);
+  for (const name of timedSeries) {
+    const missing = structuredClone(saved); delete missing.metrics[seriesOf(name, "catalog")];
+    assert.throws(() => withoutLead(missing, "catalog"), new RegExp(`no timed ${name}`));
+  }
+  assert.throws(() => withoutLead(saved, "marketplace"), /no timed http_reqs/);
+  const short = structuredClone(saved); short.metrics[seriesOf("http_reqs", "catalog")].rate = 200 / leadSeconds;
+  assert.throws(() => withoutLead(short, "catalog"), /within the lead-in/);
+  assert.throws(() => withoutLead(null, "catalog"), /metrics missing/);
+});
+
 // Explicit opt-in: short protocol/summary probes against a synthetic local HTTP server,
 // not adapter qualification, a benchmark, or performance evidence.
 test("actual pinned image runs the suites' load scripts with readable legacy summaries", { skip: process.env.K6_IMAGE_CHECK !== "1", timeout: 120_000 }, async () => {
@@ -131,7 +162,8 @@ test("actual pinned image runs the suites' load scripts with readable legacy sum
         "run", "--quiet", "--summary-export", `/out/${i}.json`, `/bench/${script}`];
       await new Promise((resolve, reject) => execFile("docker", args, { timeout: 30_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(`${script}: ${error.message}\n${stderr}`)) : resolve(stdout)));
       const raw = JSON.parse(readFileSync(join(dir, `${i}.json`), "utf8"));
-      const metrics = readLoad(raw);
+      const scenario = { "catalog/load.js": "catalog", "marketplace/load.js": "marketplace" }[script];
+      const metrics = readLoad(scenario ? withoutLead(raw, scenario) : raw);
       assert.ok(metrics.requests > 0, script);
       assert.equal(metrics.failed, 0, script);
       // The paired counter uses the flattened summary shape directly.
