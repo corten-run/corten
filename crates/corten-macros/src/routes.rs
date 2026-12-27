@@ -116,19 +116,28 @@ impl Without {
 enum NoStore {
     #[default]
     Not,
-    All,
+    All(Span),
     Only(Vec<Ident>),
 }
 
 impl NoStore {
     fn said(&self) -> bool {
-        !matches!(self, NoStore::Not)
+        self.at().is_some()
+    }
+
+    /// Where the route says it.
+    fn at(&self) -> Option<Span> {
+        match self {
+            NoStore::Not => None,
+            NoStore::All(at) => Some(*at),
+            NoStore::Only(methods) => methods.first().map(Ident::span),
+        }
     }
 
     fn covers(&self, method: &Ident) -> bool {
         match self {
             NoStore::Not => false,
-            NoStore::All => true,
+            NoStore::All(_) => true,
             NoStore::Only(methods) => methods.iter().any(|m| m.to_string() == method.to_string()),
         }
     }
@@ -1450,6 +1459,9 @@ fn scan(
                         // A form sends a GET or a POST; another method from another site's page is a
                         // script's, which asks first (CORS). A read never meets the check.
                         if without.has("same_origin") {
+                            if let Some((any, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() == "any") {
+                                return err(any.span(), format!("without(same_origin) is for the one post = .. of a form on any site. A relay that leaves the check to the server behind it says unchecked_origin: #[route(\"{path}\", any = pass_on, unchecked_origin)]"));
+                            }
                             if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "post") {
                                 return err(method.span(), format!("without(same_origin) lets a form on any site post to {name}, so post = .. is its only handler: serve {method} on a route of its own, at another path"));
                             }
@@ -1652,7 +1664,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 if serves.no_store.said() {
                     return err(key.span(), "no_store is named twice");
                 }
-                serves.no_store = NoStore::All;
+                serves.no_store = NoStore::All(key.span());
             }
             // `no_store(post)`: only the answers of the methods named.
             [TokenTree::Ident(key), TokenTree::Group(list)]
@@ -2079,7 +2091,7 @@ fn check_unchecked_origin(serves: &Serves, path: &str) -> Result<(), Error> {
         ("rows", of_an_answer(&serves.rows)),
         ("patches", serves.patches),
         ("gives(..)", serves.gives_at),
-        ("no_store", serves.no_store.said().then_some(at)),
+        ("no_store", serves.no_store.at()),
     ] {
         if let Some(said) = said {
             return err(said, format!("unchecked_origin says the answers of \"{path}\" are another server's, passed on as they come, and {word} says what an answer of the app's own is: leave {word} out"));
