@@ -987,10 +987,16 @@ to the issue that stays open for them.
    no instruction on a request that does not hand off. `switch-own` is the case that may
    move, by up to one allocation and its instructions for each handoff (item 5 of the
    bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
-   request's `Signal` or the task of an `App`'s connection grows, the step is read the
-   measured way. (Neither did. The task of a standalone server's connection, which hands
-   nothing off until step 2, grew by eight bytes inside the block it is allocated in; the
-   record below says why that was taken over the form that avoids it.)
+   request's `Signal` or a connection's task grows, the step is read the measured way.
+
+   That condition was met, so the step is read the measured way. The task of a standalone
+   server's connection grew by eight bytes (1,240 to 1,248 optimized, in a task cell of
+   1,408 both ways), and the handed-off stream's transport from 88 bytes to 104
+   ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3); and neither a wait
+   nor a check on a handed-off signal is run by any case of the kit (kind 5). A request's
+   `Signal` and the task of an `App`'s connection did not grow. No cycles were read. What
+   follows records the counts and the sizes; whether they settle the step is the
+   maintainer's to decide.
 
    Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`,
    instructions a request as the median of five windows of 1,000: `switch-own` 33,968 to
