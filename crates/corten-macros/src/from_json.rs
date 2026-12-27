@@ -212,8 +212,7 @@ fn pattern(name: &str, aliases: &[String]) -> TokenStream {
     pattern
 }
 
-/// A struct with named fields, from an object: its members are read inside it, so the reader
-/// bounds what the values inside one another take.
+/// A struct with named fields, from an object.
 fn object(container: &Container, fields: &[Field]) -> TokenStream {
     if container.default.is_some() {
         return object_over_default(container, fields);
@@ -250,7 +249,6 @@ fn object(container: &Container, fields: &[Field]) -> TokenStream {
     arms.extend(unknown);
     q(
         "__A0
-        __r.enter_value::<Self>()?;
         if __r.object()? {
             loop {
                 match __r.key()? { __A1 }
@@ -259,7 +257,6 @@ fn object(container: &Container, fields: &[Field]) -> TokenStream {
                 }
             }
         }
-        __r.leave_value::<Self>();
         __A2
         ::core::result::Result::Ok(Self { __A3 })",
         &[vars, arms, container_default(container), build],
@@ -313,7 +310,6 @@ fn object_over_default(container: &Container, fields: &[Field]) -> TokenStream {
     q(
         "let mut __out: Self = __A0;
         __A1
-        __r.enter_value::<Self>()?;
         if __r.object()? {
             loop {
                 match __r.key()? { __A2 }
@@ -322,7 +318,6 @@ fn object_over_default(container: &Container, fields: &[Field]) -> TokenStream {
                 }
             }
         }
-        __r.leave_value::<Self>();
         __A3
         ::core::result::Result::Ok(__out)",
         &[start, vars, arms, after],
@@ -351,12 +346,10 @@ fn tuple(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
         build.extend(q("__A0: __A1,", &[field.member.clone().into(), var(index)]));
     }
     Ok(q(
-        "__r.enter_value::<Self>()?;
-        if !__r.array()? {
+        "if !__r.array()? {
             return ::core::result::Result::Err(::corten::json::__read::Fallback);
         }
         __A0
-        __r.leave_value::<Self>();
         ::core::result::Result::Ok(Self { __A1 })",
         &[steps, build],
     ))

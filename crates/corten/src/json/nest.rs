@@ -1,10 +1,10 @@
 //! serde_json reading a type through a deserializer that counts what the value being read is
 //! inside: how many types (each `Option` holding a value and each newtype is one, [`MAX_TYPES`]),
-//! and how many bytes the structs, enums, tuples and arrays take in all ([`MAX_SIZE`]). Past either
-//! the value is refused. serde_json bounds how deep arrays and objects nest (127 levels), but not
-//! the types a value is read through, which take no byte of their own, nor what a level takes,
-//! which is several times the size of the type it is read into. Corten's reader counts the same
-//! ([`Inside`]), and hands its count on where it leaves a value to serde_json.
+//! and how many arrays, objects and enums, whose reads past [`stack::FREE_LEVELS`] are refused by
+//! the stack they have used ([`stack`]). serde_json bounds how deep arrays and objects nest (127
+//! levels), but not the types a value is read through, which take no byte of their own, nor what a
+//! level takes. Corten's reader counts the same ([`Inside`]), and hands its count on where it
+//! leaves a value to serde_json.
 //!
 //! It counts what the readers hand to a type. A `Deserialize` that reads through a deserializer
 //! it makes itself is outside the readers, and so outside the bound: serde's derive for an
@@ -19,77 +19,72 @@
 
 use serde::de::{self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 
+use crate::stack;
+
 /// How many types one JSON value may be read through inside one another (an `Option` holding a
 /// value, a newtype), counted across the whole value: serde_json's own nesting limit, so a
 /// tree of newtypes or optional fields that reads one level per array or object reads as deep
 /// as serde_json reads it. Corten's reader counts the same types (and a transparent one).
 pub(crate) const MAX_TYPES: u8 = 128;
 
-/// How many bytes the values being read inside one another may take in all, past [`FREE_LEVELS`]
-/// of them. Reading a value takes several times its size of stack, so this bounds what a type
-/// that holds itself takes, whatever it weighs. A value's size is known when the crate compiles,
-/// so a debug build refuses what a release build does.
-const MAX_SIZE: u32 = 96 * 1024;
-
-/// The levels never refused for their size: a type that does not hold itself is read as it was.
-const FREE_LEVELS: u8 = 8;
-
-/// A value of this many bytes or fewer is not a level: a list or a map is a pointer and a length,
-/// whatever it holds, and as many small values as JSON nests take a few KiB.
-const SMALL: usize = 128;
-
 /// The refusal past [`MAX_TYPES`], which serde_json follows with the line and column.
 const TOO_DEEP: &str = "a value nests at most 128 types deep";
 
-/// The refusal past [`MAX_SIZE`].
-const TOO_LARGE: &str = "a value nested more than 8 levels deep is read into at most 96 KiB of types";
+/// The refusal past the bound on the stack a read uses ([`stack`]).
+const TOO_LARGE: &str = "a value nested more than 8 levels deep is read with at most 1 MiB of stack";
 
-/// What the value being read is inside, counted the same way by Corten's reader and serde_json's.
-/// Eight bytes handed down by value: nothing is put back when a value ends, which would hold each
-/// level's value a second time.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Inside {
-    /// An `Option` holding a value, a newtype ([`MAX_TYPES`]).
-    types: u8,
-    /// Each value being read of more than [`SMALL`] bytes, one level: a struct, an enum, a tuple
-    /// or an array ([`FREE_LEVELS`]).
-    levels: u8,
-    /// Their sizes in all ([`MAX_SIZE`]).
-    size: u32,
-}
+/// What the value being read is inside, counted the same way by Corten's reader and serde_json's,
+/// and handed down by value: nothing is put back when a value ends. One number, since it is handed
+/// on with every key and value: where the stack was in use to when the read began
+/// ([`stack::At`]) in its high 32 bits, the types ([`MAX_TYPES`]) in eight under them, and lowest
+/// the arrays, objects and enums being read ([`stack::FREE_LEVELS`]), of which serde_json's own
+/// bound on nesting allows 127, after at most 100 of Corten's reader.
+#[derive(Clone, Copy)]
+pub(crate) struct Inside(u64);
+
+const ONE_TYPE: u64 = 1 << 8;
+const START: u64 = 1 << 32;
 
 impl Inside {
+    /// Inside nothing yet: a read begins here.
+    pub(crate) fn begin() -> Self {
+        Inside(stack::here().0 as u64 * START)
+    }
+
     /// One type further in, or `None` past [`MAX_TYPES`].
     #[inline(always)]
     pub(crate) fn one_type(self) -> Option<Self> {
-        (self.types < MAX_TYPES).then(|| Inside { types: self.types + 1, ..self })
-    }
-
-    /// Inside one value of type `T` more, or `None` past [`MAX_SIZE`]. `level` is false for what
-    /// the same value is read through again: an enum's variant with fields.
-    #[inline(always)]
-    pub(crate) fn one_value<T>(self, level: bool) -> Option<Self> {
-        if size_of::<T>() <= SMALL {
-            return Some(self);
-        }
-        let levels = self.levels.saturating_add(level as u8);
-        let size = self.size.saturating_add(u32::try_from(size_of::<T>()).unwrap_or(u32::MAX));
-        (levels <= FREE_LEVELS || size <= MAX_SIZE).then_some(Inside { levels, size, ..self })
+        (((self.0 / ONE_TYPE) as u8) < MAX_TYPES).then_some(Inside(self.0.wrapping_add(ONE_TYPE)))
     }
 
     /// Out of the type [`Inside::one_type`] went into, for Corten's reader, which keeps one count.
     #[inline(always)]
     pub(crate) fn leave_type(&mut self) {
-        self.types -= 1;
+        self.0 -= ONE_TYPE;
     }
 
-    /// Out of the `T` [`Inside::one_value`] went into as a level, for Corten's reader.
+    /// `levels` further in, for a value Corten's reader leaves to serde_json: it counts its own.
     #[inline(always)]
-    pub(crate) fn leave_value<T>(&mut self) {
-        if size_of::<T>() > SMALL {
-            self.levels -= 1;
-            self.size -= size_of::<T>() as u32;
-        }
+    pub(crate) fn at_level(self, levels: u32) -> Self {
+        Inside(self.0 + levels as u64)
+    }
+
+    /// Where the read began.
+    #[inline(always)]
+    pub(crate) fn start(self) -> stack::At {
+        stack::At((self.0 / START) as u32)
+    }
+
+    /// One array, object or enum further in, or `None` past the bound on the stack.
+    #[inline(always)]
+    fn one_level(self) -> Option<Self> {
+        Inside(self.0.wrapping_add(1)).checked()
+    }
+
+    /// The same, or `None` past the bound on the stack.
+    #[inline(always)]
+    fn checked(self) -> Option<Self> {
+        (self.0 as u8 <= stack::FREE_LEVELS || stack::within(self.start())).then_some(self)
     }
 }
 
@@ -98,8 +93,9 @@ fn refuse<E: de::Error>(refusal: &'static str) -> E {
     E::custom(refusal)
 }
 
-/// Whether `error` is the refusal past [`MAX_TYPES`] or [`MAX_SIZE`] (not one a type made and then
-/// let go of, followed by an error of its own), which a body answers as JSON nested too deep.
+/// Whether `error` is the refusal past [`MAX_TYPES`] or past the bound on the stack (not one a type
+/// made and then let go of, followed by an error of its own), which a body answers as JSON nested
+/// too deep.
 #[cold]
 pub(crate) fn refused(error: &serde_json::Error) -> bool {
     let text = error.to_string();
@@ -117,7 +113,7 @@ pub(crate) fn from_str<T: de::DeserializeOwned>(s: &str, inside: Inside) -> serd
 /// `bytes` read by serde_json as a `T`.
 pub(crate) fn from_slice<T: de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
     let mut json = serde_json::Deserializer::from_slice(bytes);
-    let value = T::deserialize(Bounded::new(&mut json, Inside::default()))?;
+    let value = T::deserialize(Bounded::new(&mut json, Inside::begin()))?;
     json.end()?;
     Ok(value)
 }
@@ -125,11 +121,11 @@ pub(crate) fn from_slice<T: de::DeserializeOwned>(bytes: &[u8]) -> serde_json::R
 /// `value` read as a `T`, as `serde_json::from_value` reads it: an agent tool's input.
 #[cfg(any(feature = "agent", test))]
 pub(crate) fn from_value<T: de::DeserializeOwned>(value: serde_json::Value) -> serde_json::Result<T> {
-    T::deserialize(Bounded::new(value, Inside::default()))
+    T::deserialize(Bounded::new(value, Inside::begin()))
 }
 
 /// A deserializer whose `Option`s and newtypes are counted against [`MAX_TYPES`] and whose
-/// structs, enums, tuples and arrays against [`MAX_SIZE`], and every value inside it (an element,
+/// arrays, objects and enums against the bound on the stack, and every value inside it (an element,
 /// a key, a member, a variant's content) the same way.
 pub(crate) struct Bounded<D> {
     inner: D,
@@ -167,13 +163,14 @@ macro_rules! forward {
 }
 
 /// Each of `names`, which may read an array, an object or an enum, likewise, inside the value it
-/// makes, or the refusal past [`MAX_SIZE`]. Counted here and not where the visitor is called: that
-/// is in the middle of serde_json's own code, which then moves a large value once more (measured).
+/// makes, or the refusal past the bound on the stack. Counted here and not where the visitor is
+/// called: that is in the middle of serde_json's own code, which then moves a large value once more
+/// (measured).
 macro_rules! forward_value {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
         #[inline]
         fn $name<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
-            let inside = self.inside.one_value::<V::Value>(true).ok_or_else(|| refuse(TOO_LARGE))?;
+            let inside = self.inside.one_level().ok_or_else(|| refuse(TOO_LARGE))?;
             self.inner.$name($($arg,)* Counted { visitor, inside })
         }
     )*};
@@ -354,12 +351,12 @@ impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Bounded<A> {
     }
 
     fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, A::Error> {
-        let inside = self.inside.one_value::<V::Value>(false).ok_or_else(|| refuse(TOO_LARGE))?;
+        let inside = self.inside.checked().ok_or_else(|| refuse(TOO_LARGE))?;
         self.inner.tuple_variant(len, Counted { visitor, inside })
     }
 
     fn struct_variant<V: Visitor<'de>>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, A::Error> {
-        let inside = self.inside.one_value::<V::Value>(false).ok_or_else(|| refuse(TOO_LARGE))?;
+        let inside = self.inside.checked().ok_or_else(|| refuse(TOO_LARGE))?;
         self.inner.struct_variant(fields, Counted { visitor, inside })
     }
 }
@@ -374,12 +371,12 @@ mod tests {
 
     /// Inside nothing yet.
     fn start() -> Inside {
-        Inside::default()
+        Inside::begin()
     }
 
     /// Inside `types` types.
     fn in_types(types: u8) -> Inside {
-        Inside { types, ..Inside::default() }
+        Inside(Inside::begin().0 + types as u64 * ONE_TYPE)
     }
 
     #[derive(Deserialize, Debug)]
@@ -439,62 +436,35 @@ mod tests {
         assert!(!refused(&theirs));
     }
 
-    /// How many levels of 4,096 bytes are read.
-    const FITS: usize = MAX_SIZE as usize / 4096;
+    /// The stack one level of [`By`] takes, at least.
+    const FRAME: usize = 32 * 1024;
 
-    /// `N` bytes a type carries and JSON does not name.
-    #[derive(Debug)]
-    struct Pad<const N: usize>(#[allow(dead_code)] [u8; N]);
+    /// The [`By`] whose levels take eight times that, so that eight of them are past the bound.
+    const HEAVY: u8 = 11;
 
-    impl<const N: usize> Default for Pad<N> {
-        fn default() -> Self {
-            Pad([0; N])
-        }
+    std::thread_local! {
+        /// How much stack the reads of [`By`] have used where they were deepest, in KiB.
+        static USED: Cell<u32> = const { Cell::new(0) };
+        /// Where the test began.
+        static BEGAN: Cell<stack::At> = const { Cell::new(stack::At(0)) };
     }
 
-    /// 4,096 bytes and a pointer to the next one.
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    struct Object {
-        #[serde(skip)]
-        pad: Pad<4088>,
-        next: Option<Box<Object>>,
+    /// `read` with `N` bytes of the stack in use around it, and what is used there noted.
+    #[inline(never)]
+    fn framed<const N: usize, T>(read: impl FnOnce() -> T) -> T {
+        let mut frame = [0u8; N];
+        std::hint::black_box(&mut frame);
+        USED.set(USED.get().max(BEGAN.get().0.abs_diff(stack::here().0)));
+        let value = read();
+        std::hint::black_box(&frame);
+        value
     }
 
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    struct Flat {
-        #[serde(skip)]
-        pad: Pad<4064>,
-        next: Option<Box<Flat>>,
-        #[serde(flatten)]
-        rest: std::collections::BTreeMap<String, u32>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    struct Row(#[serde(skip)] Pad<4080>, Option<Box<Row>>, u8);
-
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    enum Shape {
-        Next(Option<Box<Shape>>),
-        Fields {
-            #[serde(skip)]
-            pad: Pad<4072>,
-            next: Option<Box<Shape>>,
-        },
-        Items(#[serde(skip)] Pad<4072>, Option<Box<Shape>>, u8),
-    }
-
-    /// 4,096 bytes, read as the `HOW`th of the calls a `Deserialize` of an app's own can read an
-    /// array or an object through and serde's derive does not use for them.
+    /// A pointer to the next one, read as the `HOW`th of the calls an array, an object or an enum
+    /// is read through, with a frame no size of it tells.
     #[derive(Debug)]
     #[allow(dead_code)]
-    struct By<const HOW: u8> {
-        pad: Pad<4088>,
-        next: Option<Box<By<HOW>>>,
-    }
+    struct By<const HOW: u8>(Option<Box<By<HOW>>>);
 
     impl<'de, const HOW: u8> Deserialize<'de> for By<HOW> {
         fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
@@ -502,44 +472,42 @@ mod tests {
             impl<'de, const HOW: u8> Visitor<'de> for Read<HOW> {
                 type Value = By<HOW>;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    f.write_str("the next one, in an array or an object")
+                    f.write_str("the next one, in an array, an object or a variant")
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<By<HOW>, A::Error> {
-                    let next = seq.next_element()?.flatten();
-                    Ok(By { pad: Pad::default(), next })
+                    let read = move || Ok(By(seq.next_element()?.flatten()));
+                    if HOW == HEAVY {
+                        framed::<{ 8 * FRAME }, _>(read)
+                    } else {
+                        framed::<FRAME, _>(read)
+                    }
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<By<HOW>, A::Error> {
-                    let next = map.next_entry::<String, _>()?.and_then(|(_, next)| next);
-                    Ok(By { pad: Pad::default(), next })
+                    framed::<FRAME, _>(|| Ok(By(map.next_entry::<String, _>()?.and_then(|(_, next)| next))))
+                }
+                fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<By<HOW>, A::Error> {
+                    framed::<FRAME, _>(|| {
+                        let (_, variant) = data.variant::<String>()?;
+                        match HOW {
+                            8 => variant.newtype_variant().map(By),
+                            9 => variant.tuple_variant(1, Read),
+                            _ => variant.struct_variant(&["next"], Read),
+                        }
+                    })
                 }
             }
             match HOW {
                 0 => de.deserialize_any(Read),
-                1 => de.deserialize_seq(Read),
+                1 | HEAVY => de.deserialize_seq(Read),
                 2 => de.deserialize_tuple(1, Read),
-                3 => de.deserialize_map(Read),
-                4 => de.deserialize_bytes(Read),
-                _ => de.deserialize_byte_buf(Read),
+                3 => de.deserialize_tuple_struct("By", 1, Read),
+                4 => de.deserialize_map(Read),
+                5 => de.deserialize_struct("By", &["next"], Read),
+                6 => de.deserialize_bytes(Read),
+                7 => de.deserialize_byte_buf(Read),
+                _ => de.deserialize_enum("By", &["next"], Read),
             }
         }
-    }
-
-    /// 32 KiB, so more than four are past the bound on size.
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    struct Heavy {
-        #[serde(skip)]
-        pad: Pad<32760>,
-        next: Option<Box<Heavy>>,
-    }
-
-    /// As small as a value that is not counted.
-    #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
-    struct Small {
-        #[serde(skip)]
-        pad: Pad<120>,
-        next: Option<Box<Small>>,
     }
 
     /// `n` of a type inside one another, each written as `open`, the next one and `close`.
@@ -547,22 +515,24 @@ mod tests {
         open.repeat(n) + "null" + &close.repeat(n)
     }
 
-    /// `test` with the stack a debug build takes to read what the bound on size allows.
+    /// `test` with more stack than the bound lets a read use, in a debug build too.
     fn with_stack(test: fn()) {
         std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
 
-    /// `text` reads as a `T` with `fits` of them inside one another and is refused with one more,
-    /// from text, from bytes, from a `Value` and as a body (a 400).
-    fn reads_at_most<T: de::DeserializeOwned + std::fmt::Debug>(fits: usize, open: &str, close: &str) {
+    /// A `T` reads [`stack::FREE_LEVELS`] deep and is refused 100 deep, from text, from bytes, from a
+    /// `Value` and as a body (a 400), before its read has used much more than the bound.
+    fn is_bounded<T: de::DeserializeOwned + std::fmt::Debug>(open: &str, close: &str) {
         let name = std::any::type_name::<T>();
-        let text = chain(fits, open, close);
         let value = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
-        assert!(from_str::<T>(&text, start()).is_ok(), "{name}: {fits} levels");
-        assert!(from_slice::<T>(text.as_bytes()).is_ok(), "{name}: {fits} levels");
-        assert!(from_value::<T>(value(&text)).is_ok(), "{name}: {fits} levels");
-        assert!(super::super::from_bytes::<T>(text.as_bytes()).is_ok(), "{name}: {fits} levels");
-        let text = chain(fits + 1, open, close);
+        let text = chain(stack::FREE_LEVELS as usize, open, close);
+        assert!(from_str::<T>(&text, start()).is_ok(), "{name}");
+        assert!(from_slice::<T>(text.as_bytes()).is_ok(), "{name}");
+        assert!(from_value::<T>(value(&text)).is_ok(), "{name}");
+        assert!(super::super::from_bytes::<T>(text.as_bytes()).is_ok(), "{name}");
+        let text = chain(60, open, close);
+        BEGAN.set(stack::here());
+        USED.set(0);
         for error in [
             from_str::<T>(&text, start()).map(|_| ()),
             from_slice::<T>(text.as_bytes()).map(|_| ()),
@@ -575,48 +545,52 @@ mod tests {
         let rejection = super::super::from_bytes::<T>(text.as_bytes()).map(|_| ()).expect_err(name);
         assert_eq!(rejection.status().as_u16(), 400, "{name}: {}", rejection.body_text());
         assert!(rejection.body_text().contains(TOO_LARGE), "{name}: {}", rejection.body_text());
+        // The bound, and at most a level and the frames under the read.
+        assert!((900..1_250).contains(&USED.get()), "{name}: {} KiB", USED.get());
     }
 
-    /// The values inside one another take at most [`MAX_SIZE`] in all: a struct read from an object
-    /// or an array, one with a `flatten` field, a tuple, and an enum, which its variant's fields
-    /// are read through a second time.
+    /// Whatever call a type reads an array, an object or an enum through, its levels are held by
+    /// the stack they use: here one of 8 bytes, whose every level takes 32 KiB.
     #[test]
-    fn values_inside_one_another_take_at_most_max_size() {
+    fn a_level_is_held_by_the_stack_it_uses_however_it_is_read() {
         with_stack(|| {
-            assert!(
-                TOO_LARGE.contains(&format!("{} KiB", MAX_SIZE / 1024)) && TOO_LARGE.contains(&format!("{FREE_LEVELS} levels"))
-            );
-            assert_eq!([size_of::<Object>(), size_of::<Flat>(), size_of::<Row>()], [4096; 3]);
-            assert!((3_935..=4_096).contains(&size_of::<Shape>()), "as many fit, or half of them read twice");
-            reads_at_most::<Object>(FITS, "{\"next\":", "}");
-            reads_at_most::<Object>(FITS, "[", "]");
-            reads_at_most::<Flat>(FITS, "{\"next\":", "}");
-            reads_at_most::<Row>(FITS, "[", ",1]");
-            reads_at_most::<Shape>(FITS, "{\"Next\":", "}");
-            reads_at_most::<Shape>(FITS / 2, "{\"Fields\":{\"next\":", "}}");
-            reads_at_most::<Shape>(FITS / 2, "{\"Items\":[", ",1]}");
-            assert_eq!(size_of::<By<0>>(), 4096);
-            reads_at_most::<By<0>>(FITS, "{\"next\":", "}");
-            reads_at_most::<By<0>>(FITS, "[", "]");
-            reads_at_most::<By<1>>(FITS, "[", "]");
-            reads_at_most::<By<2>>(FITS, "[", "]");
-            reads_at_most::<By<3>>(FITS, "{\"next\":", "}");
-            reads_at_most::<By<4>>(FITS, "[", "]");
-            reads_at_most::<By<5>>(FITS, "[", "]");
+            assert!(TOO_LARGE.contains(&format!("{} levels", stack::FREE_LEVELS)) && TOO_LARGE.contains("1 MiB"));
+            assert_eq!(size_of::<By<0>>(), 8);
+            is_bounded::<By<0>>("{\"next\":", "}");
+            is_bounded::<By<0>>("[", "]");
+            is_bounded::<By<1>>("[", "]");
+            is_bounded::<By<2>>("[", "]");
+            is_bounded::<By<3>>("[", "]");
+            is_bounded::<By<4>>("{\"next\":", "}");
+            is_bounded::<By<5>>("{\"next\":", "}");
+            is_bounded::<By<6>>("[", "]");
+            is_bounded::<By<7>>("[", "]");
+            is_bounded::<By<8>>("{\"next\":", "}");
+            is_bounded::<By<9>>("{\"next\":[", "]}");
+            is_bounded::<By<10>>("{\"next\":{\"next\":", "}}");
         });
     }
 
-    /// Eight levels are never refused for their size, whatever they take; values of 128 bytes
-    /// or fewer are not counted, however many; and values side by side are each counted from where
-    /// they start.
+    /// Eight levels are read whatever stack they take, on a thread that has it, and a ninth is not.
     #[test]
-    fn eight_levels_and_small_values_are_not_refused_for_their_size() {
+    fn eight_levels_are_never_refused_for_the_stack() {
         with_stack(|| {
-            assert_eq!([size_of::<Heavy>(), size_of::<Small>()], [32768, SMALL]);
-            reads_at_most::<Heavy>(FREE_LEVELS as usize, "{\"next\":", "}");
-            assert!(from_str::<Small>(&chain(127, "{\"next\":", "}"), start()).is_ok());
-            let beside = format!("[{}]", vec![chain(8, "{\"next\":", "}"); 20].join(","));
-            assert_eq!(from_str::<Vec<Heavy>>(&beside, start()).expect("reads").len(), 20);
+            BEGAN.set(stack::here());
+            USED.set(0);
+            let levels = stack::FREE_LEVELS as usize;
+            assert!(from_str::<By<HEAVY>>(&chain(levels, "[", "]"), start()).is_ok());
+            assert!(USED.get() > 2 * 900, "{} KiB, twice the bound", USED.get());
+            let error = from_str::<By<HEAVY>>(&chain(levels + 1, "[", "]"), start()).unwrap_err();
+            assert!(refused(&error) && error.to_string().starts_with(TOO_LARGE), "{error}");
+        });
+    }
+
+    /// Levels side by side are not added up.
+    #[test]
+    fn values_side_by_side_do_not_add_up() {
+        with_stack(|| {
+            let beside = format!("[{}]", vec![chain(7, "[", "]"); 100].join(","));
+            assert_eq!(from_str::<Vec<By<1>>>(&beside, start()).expect("reads").len(), 100);
         });
     }
 

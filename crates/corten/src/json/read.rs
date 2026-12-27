@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Number, Value};
 
 use super::nest::{self, Inside};
+use crate::stack;
 
 /// A type read from JSON by the reader, with serde_json as the fallback: what
 /// `#[derive(FromJson)]` implements, with the type's serde `Deserialize`. Read one with
@@ -58,17 +59,18 @@ pub trait FromJson: DeserializeOwned {
         if r.depth == 0 {
             return Err(Fallback);
         }
-        nest::from_str(r.span()?, r.inside).map_err(|_| Fallback)
+        nest::from_str(r.span()?, r.inside()).map_err(|_| Fallback)
     }
 }
 
 /// `s` as a `T`: the same value, or the same error, as `serde_json::from_str`, except that a value
 /// read through more than 128 types inside one another (an `Option` holding a value, a newtype), or
-/// into more than 96 KiB of them past 8 levels, is refused.
+/// past 8 levels with more than 1 MiB of stack, is refused. A `Deserialize` that calls this for a
+/// value inside its own begins a new read, with bounds of its own.
 pub fn from_str<T: FromJson>(s: &str) -> serde_json::Result<T> {
     match fast(s) {
         Some(value) => Ok(value),
-        None => nest::from_str(s, Inside::default()),
+        None => nest::from_str(s, Inside::begin()),
     }
 }
 
@@ -243,7 +245,7 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(s: &'a str) -> Self {
-        Reader { s, b: s.as_bytes(), i: 0, depth: 0, inside: Inside::default() }
+        Reader { s, b: s.as_bytes(), i: 0, depth: 0, inside: Inside::begin() }
     }
 
     #[inline(always)]
@@ -271,11 +273,19 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// What the value at the reader's position is inside, for serde_json to go on from.
+    #[inline(always)]
+    fn inside(&self) -> Inside {
+        self.inside.at_level(self.depth)
+    }
+
+    /// One array or object further in, giving up past the reader's bound on them and, more than
+    /// [`stack::FREE_LEVELS`] deep, past the one on the stack the read has used.
     #[inline(always)]
     fn open(&mut self, open: u8, close: u8) -> R<bool> {
         self.eat(open)?;
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > MAX_DEPTH || !stack::fits(self.inside.start(), self.depth as u8) {
             return Err(Fallback);
         }
         self.ws();
@@ -340,21 +350,6 @@ impl<'a> Reader<'a> {
     #[inline(always)]
     pub fn leave(&mut self) {
         self.inside.leave_type();
-    }
-
-    /// Inside the `T` whose members or items follow, giving up past the bound on what the values
-    /// inside one another take in all ([`super::nest`]); [`Reader::leave_value`] after them.
-    /// serde_json counts the same ones.
-    #[inline(always)]
-    pub fn enter_value<T>(&mut self) -> R<()> {
-        self.inside = self.inside.one_value::<T>(true).ok_or(Fallback)?;
-        Ok(())
-    }
-
-    /// Out of the `T` [`Reader::enter_value`] went into.
-    #[inline(always)]
-    pub fn leave_value<T>(&mut self) {
-        self.inside.leave_value::<T>();
     }
 
     /// A key and its colon, as written. An escaped key gives up (serde_json decodes it first).
@@ -1100,7 +1095,7 @@ pub mod __private {
     impl<T: DeserializeOwned> ViaDeserialize for &Read<T> {
         type Out = T;
         fn __read(&self, r: &mut Reader<'_>) -> R<T> {
-            super::nest::from_str(r.span()?, r.inside).map_err(|_| Fallback)
+            super::nest::from_str(r.span()?, r.inside()).map_err(|_| Fallback)
         }
     }
 }
@@ -1634,98 +1629,62 @@ mod tests {
         }
     }
 
-    /// What the values inside one another take in all is counted by the reader as serde_json counts
-    /// it, for an object, an object read over its type's default and an array, and from the
-    /// reader into serde_json: a field read by an empty `FromJson` or by `Deserialize` only starts
-    /// from the values the reader is in. It is given back as each value ends.
+    /// The stack a read uses is counted from where it began in both readers and from the one into
+    /// the other: a field read by an empty `FromJson` goes on from what the reader has used.
     #[test]
-    fn the_size_of_values_is_counted_by_both_readers_and_across_them() {
-        /// 4,088 bytes, read from a number or left out.
+    fn the_stack_a_read_uses_is_counted_across_both_readers() {
+        /// A value read with 32 KiB of the stack in use around it.
         #[derive(Debug)]
-        struct Pad(#[allow(dead_code)] [u8; 4088]);
-        impl Default for Pad {
-            fn default() -> Self {
-                Pad([0; 4088])
-            }
+        struct Framed<T>(#[allow(dead_code)] T);
+        #[inline(never)]
+        fn framed<T>(read: impl FnOnce() -> T) -> T {
+            let mut frame = [0u8; 32 * 1024];
+            std::hint::black_box(&mut frame);
+            let value = read();
+            std::hint::black_box(&frame);
+            value
         }
-        impl<'de> Deserialize<'de> for Pad {
+        impl<'de, T: Deserialize<'de>> Deserialize<'de> for Framed<T> {
             fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-                u8::deserialize(de).map(|_| Pad::default())
+                framed(|| T::deserialize(de).map(Framed))
             }
         }
-        impl FromJson for Pad {}
-        #[derive(Debug, FromJson)]
-        #[allow(dead_code)]
-        struct Object {
-            #[serde(skip)]
-            pad: Pad,
-            next: Option<Box<Object>>,
-        }
-        #[derive(Debug, Default, FromJson)]
-        #[serde(default)]
-        #[allow(dead_code)]
-        struct Over {
-            #[serde(skip)]
-            pad: Pad,
-            next: Option<Box<Over>>,
+        impl<T: FromJson> FromJson for Framed<T> {
+            fn __read(r: &mut super::Reader<'_>) -> super::R<Self> {
+                framed(|| T::__read(r).map(Framed))
+            }
         }
         #[derive(Debug, FromJson)]
         #[allow(dead_code)]
-        struct Row(Pad, Option<Box<Row>>);
+        struct Ours {
+            next: Option<Framed<Box<Ours>>>,
+            theirs: Option<Framed<Box<Theirs>>>,
+        }
         #[derive(Debug, Deserialize)]
         #[allow(dead_code)]
-        struct Empty {
-            #[serde(skip)]
-            pad: Pad,
-            next: Option<Box<Empty>>,
+        struct Theirs {
+            next: Option<Framed<Box<Theirs>>>,
         }
-        impl FromJson for Empty {}
-        #[derive(Debug, Deserialize)]
-        #[allow(dead_code)]
-        struct Only {
-            #[serde(skip)]
-            pad: Pad,
-            next: Option<Box<Only>>,
-        }
-        #[derive(Debug, FromJson)]
-        #[allow(dead_code)]
-        struct Outer {
-            #[serde(skip)]
-            pad: [u64; 32],
-            empty: Option<Box<Empty>>,
-            only: Option<Box<Only>>,
-            next: Option<Box<Outer>>,
-        }
+        impl FromJson for Theirs {}
 
-        fn at_most<T: FromJson + std::fmt::Debug>(fits: &str, past: &str) {
-            let name = std::any::type_name::<T>();
-            assert!(fast::<T>(fits).is_some(), "{name}: the reader reads it");
-            assert!(from_slice::<T>(fits.as_bytes()).is_ok(), "{name}");
-            assert!(fast::<T>(past).is_none(), "{name}: the reader gives up");
-            for error in [from_str::<T>(past), from_slice::<T>(past.as_bytes())] {
-                let error = error.expect_err(name);
-                assert!(error.to_string().starts_with("a value nested more than 8 levels deep"), "{name}: {error}");
+        fn refused<T: FromJson + std::fmt::Debug>(text: &str) {
+            assert!(fast::<T>(text).is_none(), "the reader gives up");
+            for error in [from_str::<T>(text), from_slice::<T>(text.as_bytes())] {
+                let error = error.expect_err("refused");
+                assert!(error.to_string().starts_with("a value nested more than 8 levels deep"), "{error}");
             }
         }
         let test = || {
-            let chain = |n: usize, open: &str, close: &str| open.repeat(n) + "null" + &close.repeat(n);
-            let objects = |n: usize| chain(n, "{\"next\":", "}");
-            assert_eq!([size_of::<Object>(), size_of::<Over>(), size_of::<Row>(), size_of::<Empty>()], [4096; 4]);
-            at_most::<Object>(&objects(24), &objects(25));
-            at_most::<Over>(&objects(24), &objects(25));
-            at_most::<Row>(&chain(24, "[0,", "]"), &chain(25, "[0,", "]"));
-            // Fifteen of 280 bytes, then 4,096 bytes a level: 22 of those fit.
-            assert_eq!(size_of::<Outer>(), 280);
-            let across =
-                |field: &str, n: usize| "{\"next\":".repeat(14) + &format!("{{\"{field}\":{}}}", objects(n)) + &"}".repeat(14);
-            for field in ["empty", "only"] {
-                at_most::<Outer>(&across(field, 22), &across(field, 23));
-            }
-            let beside = format!("[{}]", vec![objects(20); 20].join(","));
-            assert_eq!(fast::<Vec<Object>>(&beside).expect("the reader reads it").len(), 20);
-            // The innermost value counts though nothing is in it, in either reader.
-            let empty = |n: usize| "{\"next\":".repeat(n - 1) + "{}" + &"}".repeat(n - 1);
-            at_most::<Object>(&empty(24), &empty(25));
+            let chain = |n: usize, end: &str| "{\"next\":".repeat(n) + end + &"}".repeat(n);
+            let across = |ours: usize, theirs: usize| chain(ours, &format!("{{\"theirs\":{}}}", chain(theirs, "null")));
+            assert!(fast::<Ours>(&chain(20, "null")).is_some(), "the reader reads it");
+            assert!(from_str::<Theirs>(&chain(20, "null")).is_ok());
+            refused::<Ours>(&chain(60, "null"));
+            refused::<Theirs>(&chain(60, "null"));
+            assert!(fast::<Ours>(&across(20, 3)).is_some(), "both read their part");
+            refused::<Ours>(&across(20, 20));
+            let beside = format!("[{}]", vec![chain(20, "null"); 20].join(","));
+            assert_eq!(fast::<Vec<Ours>>(&beside).expect("the reader reads it").len(), 20);
         };
         std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
