@@ -4997,15 +4997,15 @@ async fn relay<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Resul
     // Only in an app served over HTTPS alone.
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
 
+    // A stream has no length of its own, so write the one the visitor said. A write with no body
+    // says 0, without which some servers refuse it.
+    let length = http_body::Body::size_hint(&request.body).exact();
+    if let Some(length) = length.filter(|length| *length > 0 || !request.method.is_safe()) {
+        headers.insert("content-length", length.into());
+    }
     // The address is put together as text, never with a URL library's `join`.
     let mut old = CLIENT.request(request.method, format!("{OLD}{}", request.uri));
-    // A request with no body is sent without one. A stream has no length of its own, so write the
-    // one the visitor said.
-    let length = http_body::Body::size_hint(&request.body).exact();
     if length != Some(0) {
-        if let Some(length) = length {
-            headers.insert("content-length", length.into());
-        }
         old = old.body(reqwest::Body::wrap_stream(request.body.into_data_stream()));
     }
     let answer = old.headers(headers).send().await?;
