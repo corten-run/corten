@@ -612,8 +612,16 @@ mod tests {
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
         assert_eq!(failed.len(), 1, "unexpected failed JSON API outcomes: {failed:?}");
-        assert_eq!((&failed[0][0], &failed[0][1], &failed[0][2], &failed[0][3], &failed[0][6]),
-            (&"fastapi".to_string(), &"marketplace-v2-api-neutral-json".to_string(), &"sat256".to_string(), &"2".to_string(), &"0/0/1".to_string()));
+        assert_eq!(
+            (&failed[0][0], &failed[0][1], &failed[0][2], &failed[0][3], &failed[0][6]),
+            (
+                &"fastapi".to_string(),
+                &"marketplace-v2-api-neutral-json".to_string(),
+                &"sat256".to_string(),
+                &"2".to_string(),
+                &"0/0/1".to_string()
+            )
+        );
         let lost = |app: &str| -> f64 { rows_of(json, app).filter(|row| row.len() == 11).map(|row| first(&row[10])).sum() };
         assert_eq!((lost("drogon"), lost("fastapi")), (0.0, 1.0));
         assert!(said(Workload::JsonApi).contains("Corten had no failed requests; FastAPI recorded one failure"));
