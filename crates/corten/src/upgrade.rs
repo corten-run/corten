@@ -936,7 +936,8 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// stop, waits on a stop of the app's own instead of this signal. The callback already runs in
 /// a task of its own that no server cancels, so it spawns nothing:
 ///
-/// ``n/// use corten::upgrade::{Switch, Upgrade};
+/// ```
+/// use corten::upgrade::{Switch, Upgrade};
 /// use tokio::{io::AsyncReadExt, sync::watch};
 ///
 /// /// Made once at startup, before the app serves, so no signal is missed: `true` once the
@@ -967,7 +968,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 ///     })
 /// }
 /// # let _ = (process_stop, outlives_its_server);
-/// ``
+/// ```
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
