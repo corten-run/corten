@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux, for a server with 16 or more CPUs whose handlers never block a thread ([one event loop per core](#one-event-loop-per-core)); a runtime of your own, for 24 or more CPUs without it ([many CPUs without per_core](#many-cpus-without-per_core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux, for a server with 16 or more CPUs whose handlers never block a thread, or with one CPU ([one event loop per core](#one-event-loop-per-core)); a runtime of your own, for 24 or more CPUs without it ([many CPUs without per_core](#many-cpus-without-per_core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -1809,9 +1809,15 @@ left some CPUs idle. In a loopback test of small answers over 512 open connectio
 served 9 to 15% more requests a second than the default on 2 to 8 CPUs, 30% more on 16 and 75%
 more on 24. Handlers that each waited 10 ms gained nothing up to 16 CPUs, 15% on 24 and 65% on 32.
 With a new connection every ten requests it served 12 to 63% more, but on 4 and 8 CPUs its p99 was
-almost twice the default's. On few CPUs keep the default unless your own measurement says
+almost twice the default's. On 2 to 8 CPUs keep the default unless your own measurement says
 otherwise: the gain is small, and one handler that blocks stops a larger share of the server
 ([design Choice 79](../design.md#choice-per-core) has the runs).
+
+On one CPU, try it too. The default has a single worker there, so a handler that blocks stops the
+other requests either way. `per_core()` served 3 to 12% more small answers a second, and with 512
+requests waiting at once its p99 was 6 to 11 ms against the default's 67 to 71 ms. With 256 or fewer
+the two were alike. Keep the default if a dependency calls `tokio::task::block_in_place`, which
+panics on a `per_core()` worker.
 
 Budget about four runtime file descriptors per worker, plus one per worker per listening address
 for TCP. If a worker runtime or thread cannot start, Corten logs a warning and serves on the

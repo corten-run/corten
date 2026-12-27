@@ -1,4 +1,4 @@
-import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
+import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits, withRoutes } from "./helpers.mjs";
 
 export async function appendPatches(browser, swaps, noSwaps) {
   // Load more (view::Append): the answer adds only the new rows; the ones the page has stay. In a
@@ -237,6 +237,70 @@ export async function patchAddress(browser) {
     await shows("2");
     const back = await at();
     check("Back shows the part at the address the patch left", back.path === "/smoke/shelf?size=2", JSON.stringify(back));
+    // Drawn while the runtime loads the next page, whose answer is held: the part's address waits.
+    const stops = "a part drawn during a navigation does not stop it, and takes the address once the user does";
+    const follows = "a part drawn during a navigation does not stop the next link's either";
+    const lands = "a part drawn during a navigation that lands leaves the next page's address";
+    if (!(await page.evaluate(() => "navigation" in window))) {
+      for (const name of [stops, follows, lands]) skip(name, "no Navigation API: navigations are full page loads");
+      return;
+    }
+    const news = (/** @type {URL} */ url) => url.pathname === "/news";
+    const follow = (/** @type {string} */ path) =>
+      page.evaluate((path) => /** @type {HTMLAnchorElement} */ (document.querySelector(`header a[href="${path}"]`)).click(), path);
+    /**
+     * Starts for the News page, whose answer waits, draws the part at `size` meanwhile, then runs
+     * `then`. The form is sent in the page: a driver's action can wait for the navigation held here.
+     * @param {string} name @param {string} size @param {(release: () => void) => Promise<unknown>} then
+     */
+    const drawOnTheWay = (name, size, then) => {
+      const { promise, release } = holdReply(page);
+      return withRoutes(page, name, async (routes) => {
+        await routes.install(news, async (route) => {
+          await promise;
+          await route.continue().catch(() => {});
+        });
+        const asked = page.waitForRequest((r) => news(new URL(r.url())), { timeout: 10_000 });
+        await follow("/news");
+        await asked;
+        await page.evaluate((size) => {
+          const field = /** @type {HTMLInputElement} */ (document.querySelector("main input[name=size]"));
+          field.value = size;
+          field.form?.requestSubmit();
+        }, size);
+        await shows(size);
+        const going = await page.evaluate(() => !!(/** @type {any} */ (window)).navigation.transition);
+        await then(release);
+        return going;
+      }, release);
+    };
+    /** The page at `path` in place of the shelf, once the handler has had its turn after the navigation. */
+    const landed = async (/** @type {string} */ path) => {
+      await page
+        .waitForFunction((path) => location.pathname === path && !document.querySelector("#shelf") && !(/** @type {any} */ (window)).navigation.transition, path, { timeout: 10_000 })
+        .catch(() => {});
+      await page.evaluate(() => new Promise((resolve) => setTimeout(() => setTimeout(resolve))));
+      return at();
+    };
+    let now = back;
+    let going = await drawOnTheWay(stops, "6", async () => {
+      await page.evaluate(() => window.stop());
+      await page.waitForFunction(() => location.search === "?size=6", undefined, { timeout: 5000 }).catch(() => {});
+      now = await at();
+    });
+    check(stops, going && now.path === "/smoke/shelf?size=6" && now.text === "Size 6", JSON.stringify({ going, ...now }));
+    going = await drawOnTheWay(follows, "7", async () => {
+      await follow("/alerts");
+      now = await landed("/alerts");
+    });
+    check(follows, going && now.path === "/alerts" && now.text === "", JSON.stringify({ going, ...now }));
+    await page.goto(`${base}/smoke/shelf?size=1`);
+    await shows("1");
+    going = await drawOnTheWay(lands, "8", async (release) => {
+      release();
+      now = await landed("/news");
+    });
+    check(lands, going && now.path === "/news" && now.text === "", JSON.stringify({ going, ...now }));
   });
 }
 
