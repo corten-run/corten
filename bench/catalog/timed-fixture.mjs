@@ -28,7 +28,7 @@ export function loadSummary({ timeouts = 0, httpErrors = 0, dropped = 0, invalid
 }
 
 /** `summary` as k6 exports it for a closed phase: its lead-in also adds `users` requests to the whole run's series. */
-export function withLead(summary, scenario, users = 64) {
+export function withLead(summary, scenario, users) {
   const metrics = {};
   for (const [name, metric] of Object.entries(summary.metrics)) {
     const rate = metric.rate === undefined ? {} : { rate: metric.count / (metric.count / metric.rate + leadSeconds) };
@@ -111,8 +111,9 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
         ["PROFILE=catalog-lean", `CATALOG_SOURCE=${source}`, "CATALOG_FIXTURE_PATH=/fixtures/catalog.json", `API_BASE=http://${upstreamName}:8080`], [mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")]);
       runtime.id = instance.id;
       const upstream = upstreamInfo();
+      const environment = phaseEnvironment(appName, "page", phase, seconds, s.options.rate);
       const load = info(loadName, s.tools.k6.imageId, "load", 2 ** 31, initial, ["run", "--quiet", "--summary-export", "/tmp/catalog-summary.json", "/bench/catalog/load.js"], ["k6"],
-        Object.entries(phaseEnvironment(appName, "page", phase, seconds, s.options.rate)).map(([k, v]) => `${k}=${v}`), [mount(`${checkout}/bench`, "/bench")], "created");
+        Object.entries(environment).map(([k, v]) => `${k}=${v}`), [mount(`${checkout}/bench`, "/bench")], "created");
       load.id = id(`${raw}/${phase}`); load.budget.Sysctls = { "net.ipv4.ip_local_port_range": "1024 65535", "net.ipv4.tcp_tw_reuse": "1" };
       load.state.StartedAt = "0001-01-01T00:00:00Z";
       const afterLoad = structuredClone(load);
@@ -135,7 +136,7 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
       const stats = Object.fromEntries(sampled.map((name) => [name, summarizeSamples(samples[name])]));
       const before = { [appName]: appCounter, [upstreamName]: upstreamCounter };
       const after = Object.fromEntries(names.map((name) => [name, before[name] + seconds * (name === appName ? 900000 : 40000)]));
-      f.put(`${raw}/${phase}.json`, lead ? withLead(native, "catalog") : native); f.put(`${raw}/${phase}.log`, "synthetic threshold observation\n");
+      f.put(`${raw}/${phase}.json`, lead ? withLead(native, "catalog", Number(environment.VUS)) : native); f.put(`${raw}/${phase}.log`, "synthetic threshold observation\n");
       f.put(`${raw}/${phase}-boundary.json`, receipt);
       f.put(`${raw}/${phase}-cpu-counters.json`, { ids: { [appName]: runtime.id, [upstreamName]: upstream.id }, before, after, startedAt, finishedAt });
       f.put(`${raw}/${phase}-cpu.json`, Object.fromEntries(names.map((name) => [name, { usec: after[name] - before[name] }])));
