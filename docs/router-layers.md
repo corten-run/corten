@@ -987,7 +987,10 @@ to the issue that stays open for them.
    no instruction on a request that does not hand off. `switch-own` is the case that may
    move, by up to one allocation and its instructions for each handoff (item 5 of the
    bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
-   request's `Signal` or a connection's task grows, the step is read the measured way.
+   request's `Signal` or the task of an `App`'s connection grows, the step is read the
+   measured way. (Neither did. The task of a standalone server's connection, which hands
+   nothing off until step 2, grew by eight bytes inside the block it is allocated in; the
+   record below says why that was taken over the form that avoids it.)
 
    Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`,
    instructions a request as the median of five windows of 1,000: `switch-own` 33,968 to
@@ -1013,7 +1016,9 @@ to the issue that stays open for them.
    job. The task of a standalone server's connection is 1,248 bytes where it was 1,240, in
    a task cell of 1,408 both ways, for the note of whether it still holds the receiver
    (sizes the compiler printed for an optimized build of a small program, not the library's
-   own test build). An earlier head kept the stop in an allocation of its own and asked at
+   own test build). An `Option` emptied at the handoff needs no such note and kept that
+   task at 1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the
+   budget's edge, and was not kept. An earlier head kept the stop in an allocation of its own and asked at
    the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
    (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
    A later one read the channel's value where the work asked: a check then took a lock
