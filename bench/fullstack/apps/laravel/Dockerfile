@@ -1,5 +1,5 @@
 # Laravel Octane on FrankenPHP: the app boots once per worker and stays in memory.
-FROM dunglas/frankenphp:1.14.2-php8.6-trixie@sha256:34a37bfc4191e800c03000e038e0ecd13e24f54a89596ad0289e504fb2fd5d6c AS php-tools
+FROM dunglas/frankenphp:1.14.3-php8.6-trixie@sha256:277a8773f66749cf56f64d645ac9277797dd9c7c7cc728f4c66eee5bc860143e AS php-tools
 # This FrankenPHP base omits mbstring; the Laravel lock requires it.
 # uv: Reverb's event loop on libuv, which is not limited to 1,024 sockets as stream_select is.
 # The base has no PEAR, which uv's PECL build needs. install-php-extensions would download the
