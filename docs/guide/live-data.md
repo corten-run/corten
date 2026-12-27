@@ -625,11 +625,22 @@ A plain `string` is not a `FeedUrl`, so a script cannot follow a feed whose rows
 `examples/deck-builder` follows its saved deck this way, so a save made in another tab reaches a
 page that is open.
 
-`snapshot` also gets the write's `seq` and the feed's generation, `epoch` (`Feed::generation`).
+`subscribe()` calls these, of which `status` may be left out:
+
+| Call | What it gets |
+|---|---|
+| `snapshot(rows, seq, epoch)` | every row, in place of what the script had: first, and again when the stream cannot go on from where the page is. `seq` is the number of the last write in them, `epoch` the feed's generation (`Feed::generation`) |
+| `patch(changes, seq, receivedAt)` | one later write and its number. A change is `{ op: "upsert", id, value }`, with the whole row as `value`, or `{ op: "remove", id }`. `receivedAt` is when it arrived, on `performance.now()`'s clock |
+| `status(state)` | `"syncing"` while a snapshot loads, `"live"` once the stream is open, `"reconnecting"` after the stream drops or is answered with an HTTP error, until it is open again |
+
+A snapshot the server refuses (a 403, a 404) leaves the state at `"syncing"`: `subscribe()` logs the
+error in the console and asks again, after the waits given below, until `signal` aborts. No call tells
+the script of the refusal.
+
 A script that uses the feed's `seq` as a version (the deck builder sends it with a save, so a save
-built on an older deck is refused) compares the pair: `seq` only counts writes within one
-generation, and after a restart (a `Feed::new` feed) the new `seq` may be lower, equal or higher
-than one the page holds without being the same deck. Render the generation next to the version,
+built on an older deck is refused) compares the pair, `seq` and `epoch`: `seq` only counts writes
+within one generation, and after a restart (a `Feed::new` feed) the new `seq` may be lower, equal or
+higher than one the page holds without being the same deck. Render the generation next to the version,
 and treat a snapshot from another generation as news whatever its `seq`. `reset` keeps the
 generation, so a feed that starts following another log is a new `Feed::follow` with that log's
 generation, not a `reset`. A generation is ASCII letters, digits, `.` and `_` (`deploy.3`, a
