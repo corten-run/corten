@@ -979,14 +979,15 @@ to the issue that stays open for them.
    asserts the size of `Signal`'s state, which nothing asserts today. The test's reference
    connection is given the same stop (`app.rs:3180`), so the tests that hold the two
    connections equal still do, and one stop test runs on it
-   (`the_reference_connection_tells_the_work_it_handed_off`). Reading: counted. The cases that do not hand off (the kit's
-   `close-own` and `closing-drain-own`, and `get`, `unstaged` and `pipeline`) inside
+   (`the_reference_connection_tells_the_work_it_handed_off`). Reading: counted. The cases
+   that do not hand off (the kit's `close-own` and `closing-drain-own`, and `get`, `unstaged` and `pipeline`) inside
    [design Choice 76](design.md#choice-counted-or-measured)'s budget, allocations and idle
    live bytes unchanged, with the future sizes `router::tests::staged_page_future_sizes`
-   asserts and the size the connection's task records (`app.rs:3225`) unchanged. Estimated:
-   no instruction on a request that does not hand off. `switch-own` is the case that may
-   move, by up to one allocation and its instructions for each handoff (item 5 of the
-   bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
+   asserts and the size the connection's task records (`app.rs:3225`) unchanged. Estimated
+   before the step was built, and not what it counted (the record below, and bounds 1 and 5
+   under [The stop path](#the-stop-path) as they now read): no instruction on a request that
+   does not hand off, and `switch-own` as the case that may move, by up to one allocation
+   and its instructions for each handoff; the step records what it counts. If a
    request's `Signal` or a connection's task grows, the step is read the measured way.
 
    That condition was met, so the step is read the measured way. The task of a standalone
@@ -1025,8 +1026,8 @@ to the issue that stays open for them.
    (sizes the compiler printed for an optimized build of a small program, not the library's
    own test build). An `Option` emptied at the handoff needs no such note and kept that
    task at 1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the
-   budget's edge, and was not kept. An earlier head kept the stop in an allocation of its own and asked at
-   the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
+   budget's edge, and was not kept. An earlier head kept the stop in an allocation of its
+   own and asked at the handoff whether it had begun: `switch-own` then read +1.05% with 29 allocations
    (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
    A later one read the channel's value where the work asked: a check then took a lock
    every socket of a server shares (measured by the step's reviewer in a program apart,

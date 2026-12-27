@@ -4965,6 +4965,50 @@ async fn handed_off_during_the_drain(per_core: bool) {
     }
 }
 
+/// A switch on a request whose body the handler leaves unread, on a server that is not stopping,
+/// either starts with a signal that has not aborted or is refused and starts nothing. The
+/// connection tells its work that the stop has begun by the flag that closes it after its answer
+/// (`unkept`), which a body left unread sets too; that never reaches a committed switch, since
+/// a connection such a body ends commits none.
+#[tokio::test]
+async fn a_switch_with_an_unread_body_starts_unaborted_or_is_refused() {
+    use own_stop::*;
+    use tokio::io::AsyncReadExt;
+    let ws = String::from_utf8_lossy(WS).into_owned();
+    let connect = String::from_utf8_lossy(CONNECT).into_owned();
+    let (mut started, mut refused) = (0, 0);
+    for (request, fields, body) in [
+        (&ws, "content-length: 4\r\n", "body".to_owned()),
+        (&ws, "content-length: 60000\r\n", "x".repeat(60000)),
+        (&ws, "content-length: 4\r\n", "bo".to_owned()),
+        (&ws, "content-length: 200000\r\n", "x".repeat(70000)),
+        (&ws, "transfer-encoding: chunked\r\n", "4\r\nbody\r\n0\r\n\r\n".to_owned()),
+        (&ws, "transfer-encoding: chunked\r\n", "4\r\nbody\r\n".to_owned()),
+        (&connect, "content-length: 4\r\n", "body".to_owned()),
+        (&connect, "content-length: 60000\r\n", "x".repeat(60000)),
+    ] {
+        let case = format!("{} with {fields:?} and {} bytes sent", &request[..request.find(' ').unwrap()], body.len());
+        let mut served = serve(false, false, |app| app).await;
+        let asked = request.replace("\r\n\r\n", &format!("\r\n{fields}\r\n")) + &body;
+        let mut socket = send(served.addr, asked.as_bytes()).await;
+        let mut status = [0; 12];
+        let answered = tokio::time::timeout(Duration::from_millis(500), socket.read_exact(&mut status)).await;
+        let switched = matches!(answered, Ok(Ok(_))) && matches!(&status, b"HTTP/1.1 101" | b"HTTP/1.1 200");
+        if switched {
+            let work = tokio::time::timeout(WAIT, served.started.recv()).await.unwrap_or_else(|_| panic!("{case}: no callback")).unwrap();
+            assert_eq!((work.at_start, work.kept.reason(), work.kept.is_aborted()), (None, None, false), "{case}");
+            assert!(served.ended.try_recv().is_err(), "{case}: the callback's wait has not ended");
+            started += 1;
+        } else {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(served.started.try_recv().is_err(), "{case}: refused or unanswered, so nothing starts");
+            refused += 1;
+        }
+        served.server.abort();
+    }
+    // Both outcomes are met, so the cases reach a commit and a refusal.
+    assert!(started > 0 && refused > 0, "{started} started, {refused} refused");
+}
 /// A connection taken from a worker's queue at shutdown hears of the stop only at the grace, so
 /// that its request is read and answered. A switch it makes is committed all the same, and its
 /// work is told at its start, not at the grace: the server has been stopping since before it

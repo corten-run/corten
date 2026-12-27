@@ -152,7 +152,7 @@ enum Kept {
 /// A server's stop kept in place. Its receiver is let go out of line, so that the code that
 /// drops a request's values, which never hold one, gains a test and no more. That code is one
 /// every request runs: with this variant it is a call where it was laid out in its caller,
-/// 7 or 8 instructions a request (counted: `get` 11,949 to 11,957).
+/// 8 to 10 instructions a request (counted: `get` 11,950 to 11,959).
 struct StopKept(Option<StopWatch>);
 
 impl Drop for StopKept {
@@ -788,8 +788,22 @@ impl Signal {
     #[cold]
     fn handed_off_code(&self) -> u8 {
         match DRAIN_REASON.load(Ordering::Acquire) {
-            0 if self.server_stop().0 => Abort::Shutdown as u8 + 1,
+            0 if self.stop_begun() => Abort::Shutdown as u8 + 1,
             code => code,
+        }
+    }
+
+    /// Whether a handed-off signal's server's stop has begun, for a check: read where the
+    /// receiver is kept and never cloned, since a clone and its drop write counters every socket
+    /// its server handed off shares ([`Signal::server_stop`], which a wait needs).
+    fn stop_begun(&self) -> bool {
+        let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*found {
+            Kept::Stop(stop) => stop.0.as_ref().is_some_and(begun),
+            kept => kept
+                .cells()
+                .iter()
+                .any(|kept| matches!(kept.downcast_ref::<ServerStop>(), Some(ServerStop::Watched(stop)) if begun(stop))),
         }
     }
 
@@ -807,9 +821,9 @@ impl Signal {
     ///
     /// The signal a protocol switch's or a CONNECT tunnel's callback gets waits on two things,
     /// the process's shutdown and its own server's stop, and each call here allocates once for
-    /// them (a few hundred bytes). Work that waits in a loop makes the wait once and keeps it across the
-    /// loop, as the example at [`crate::upgrade::Upgrade`] does; a new wait in every pass is an
-    /// allocation for every message. Other signals' waits allocate nothing.
+    /// them (a few hundred bytes). Work that waits in a loop makes the wait once and keeps it
+    /// across the loop, as the example at [`crate::upgrade::Upgrade`] does; a new wait in every
+    /// pass is an allocation for every message. Other signals' waits allocate nothing.
     ///
     /// The future is `Send` and `Sync` for every signal.
     pub async fn aborted(&self) -> Abort {

@@ -4395,17 +4395,10 @@ impl OwnConnection {
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
                 // The work is given this server's stop, which the task heard of on `ends.stop`.
                 // A connection taken at shutdown hears of it only at the grace; its work at once.
-                // The connection says whether it had heard the stop (`Offered::stopping`), so the
-                // task keeps nothing for it: a flag of the task's own made the optimized task
-                // 1,032 bytes where 1,024 is its bound
-                // (`a_connection_task_fits_a_block_of_1024_bytes`). Where it had not, the task's
-                // receiver has not seen the stop, which is what the signal reads.
-                // Taking the receiver from the task costs the task of a standalone server's
-                // connection eight bytes (1,240 to 1,248 optimized, in a task cell of 1,408 both
-                // ways), whichever paths take it: the task notes across its waits whether it
-                // still holds it. An `Option` emptied here needs no note and kept that task at
-                // 1,240, for about 35 instructions more on each switch, which put `switch-own`
-                // at its budget's edge (+0.47% to +0.51%, counted), so the field is moved.
+                // The connection says whether it had heard the stop (`Offered::stopping`); where
+                // it had not, the task's receiver has not seen it, which is what the signal
+                // reads. The receiver is moved, not emptied through an `Option`, and the task
+                // keeps no flag for this: `docs/router-layers.md`, step 1's record, has why.
                 let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
                 offer.start(io, read, stop);
             }
