@@ -2154,7 +2154,6 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
     use crate::app::{plain, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
     use std::{
         future::Future,
-        pin::Pin,
         sync::{mpsc, Mutex},
         task::{Context, Wake, Waker},
     };
@@ -2175,15 +2174,14 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
             }
         }
     }
-    type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
     static HOLD: Mutex<Option<Waker>> = Mutex::new(None);
-    static WAITS: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
+    // Two workers, and a thread of its own for the server, which the hold blocks. Made before the
+    // hold's channel, so a failure drops that first and joins no blocked thread.
+    let pool = WorkerPool::start(3, |_| WorkerPool::runtime()).unwrap();
     let (stored, is_stored) = oneshot::channel();
     let (go_on, waiting) = mpsc::channel();
     *HOLD.lock().unwrap() = Some(Arc::new(Hold(Mutex::new(Some((stored, waiting))))).into());
 
-    // Two workers, and a thread of its own for the server, which the hold blocks.
-    let pool = WorkerPool::start(3, |_| WorkerPool::runtime()).unwrap();
     let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     supervisor.set_nonblocking(true).unwrap();
     let addr = supervisor.local_addr().unwrap();
@@ -2224,9 +2222,9 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
             let hold = HOLD.lock().unwrap().take().unwrap();
             for _ in 0..256 {
                 let mut watch = watch.clone();
-                let mut wait: Wait = Box::pin(async move { _ = watch.changed().await });
+                let mut wait = Box::pin(async move { _ = watch.changed().await });
                 assert!(wait.as_mut().poll(&mut Context::from_waker(&hold)).is_pending());
-                WAITS.lock().unwrap().push(wait);
+                std::mem::forget(wait); // dropped, it would leave its list
             }
             let plan = prepare_supplied(listeners, workers, watch, queues);
             assert!(plan.siblings.is_empty());

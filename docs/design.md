@@ -14222,7 +14222,8 @@ rules something out.
     keep using its copy, and every connection still waiting in its queue. An accept loop reads
     whether the stop is stored before each accept: the notification reaches its waits one after
     another, every open connection's among them, and a worker woken in between took a waiting
-    connection and closed it unanswered. With sockets of their own, those Corten opened for the
+    connection and closed it unanswered. One the system hands over as the stop is stored can
+    still be taken. With sockets of their own, those Corten opened for the
     other workers are its own whoever supplied the original, and shutdown or cancellation stops
     them. Linux resets the connections waiting in a socket
     that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
