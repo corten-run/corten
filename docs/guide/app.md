@@ -4979,8 +4979,9 @@ at a path the app routes itself, a method its route lacks is a 405 with that rou
 `PROPFIND` included, never a 501 ([error pages](#error-pages)). Where every such route says
 [`unchecked_origin`](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it), the app
 implements the methods that word passes on, and any other is a 501. Corten
-still answers what it answers for every route first: a write from another site is a 403 (unless
-[the server behind checks them itself](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)), and
+still answers what it answers for every route first: a write from another site is a 403 (only a server
+that refuses such writes itself may
+[have the check left to it](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)), and
 under an API that allows other origins a CORS preflight from one of them is Corten's (one from
 any other origin reaches the old server, and the write after it is still refused). It is
 the route's only handler, which the module checks when it compiles, so `any` is named in a
@@ -5148,7 +5149,7 @@ this first, the most important at the top:
    old server, which keeps its own for its own `/admin`. Corten cannot see that a server takes its
    route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), rewrites it by rules
    of its own, folds or normalizes letters beyond ASCII, reads an overlong UTF-8 `/`, reads a Windows
-   stream name (`admin::$..`), or takes the method from a form's `_method`.
+   stream name (`admin::$..`) or short name (`/ADMIN~1/x`), or takes the method from a form's `_method`.
 6. A middleware that turns away whoever is not signed in turns every request to the relay away. One
    that counts or logs by user finds no user.
 7. The error page for a server that is down is drawn as for a visitor who is not signed in.
@@ -5166,23 +5167,25 @@ module of the area, a second one where the first says `caller = ..`. An old serv
 of its own beside the app's `/admin` cannot be reached at it. `/corten/` is always Corten's, and
 `/assets/` in an app with static files.
 
-An `any` route without the word keeps its paths too, however they are spelled. Beside `/{*rest}` with
-the word and `/old/{*rest}` without it, another site's write to `/old/x` is Corten's 403, and `//old/x`,
-`/Old/x` and `/old%2Fx` are a 404 and no way around that. Three things to know of such a pair:
+**Nor does it go around another route of the app's**, of whatever methods. A path is the relay's only if
+every way the old server may read it finds this relay again. Beside `/{*rest}` with the word, the app's
+own `/account` and a webhook's `post = relay` keep every spelling of their paths: `/Account`,
+`//account`, `/account;x`, `/account/` and `/%61ccount` are a 404. Know three things of it:
 
-1. `/old` and `/old/` are not `/old/{*rest}`'s: give them routes without the word as well.
-2. Where a path has something that some servers keep and others leave out (an empty or `.` segment, a `;`
-   parameter, a last dot or space, an encoded slash), a route without the word holds every such path
-   that begins with the text before its first parameter: beside `/{section}/edit` without the word,
-   `/a//b` is a 404.
-3. A route that relays under `post` or another method, and any other route of the app's own, is not among
-   them: the relay with the word passes on another spelling of its path (`//own`, `/Own`).
+1. An old server's own `/Account` beside the app's `/account` cannot be reached. Two routes that differ in
+   case alone, one of them the relay, are refused when the app starts.
+2. An empty segment, a `.`, one of `;` parameters alone and an encoded `\` are there for some servers and
+   not for others. A path with one goes on only where no other route that Corten checks begins as the path
+   does before it: beside `/docs/{page}`, `/docs//x` and `//x` are a 404, and `/shop//x` goes on. An
+   encoded `/` is read both ways, so `/@scope%2Fname` goes on.
+3. A route holds its own paths and no more: `/old` and `/old/` are not `/old/{*rest}`'s, and are the wide
+   relay's until they have routes too.
 
 A path that servers read in different ways is a 404 too, wherever it leads, and the old server never
 sees it:
 
 1. a `..` segment, however it is spelled, and any other name of dots and spaces alone but `.`;
-2. a `\`;
+2. a `\` sent as it is;
 3. a control byte, encoded or not;
 4. an encoded `/` or `\` after a `;` in the same segment (`/a;path=b%2Fc`);
 5. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`

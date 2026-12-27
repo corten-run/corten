@@ -426,26 +426,37 @@ impl Endpoint for Unchecked {
     }
 }
 
+/// A path as the server behind a relay may read it ([`read_again`]).
+pub(crate) struct Reading<'a> {
+    pub(crate) path: Cow<'a, str>,
+    /// How much of `path` every server reads alike, up to a segment's end, where that is not all of it.
+    pub(crate) sure: Option<usize>,
+}
+
 /// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, a decoded
 /// `\` a `/` as well, each segment without its `;` parameters and without the dots and spaces it ends
 /// in, which Windows leaves off a file's name, and no empty or `.` segment but the one after a last
 /// `/`. A server that decodes less, keeps a parameter, an empty segment or a last dot, or takes a
-/// decoded slash for text finds no app's prefix in it that is not in this reading too.
+/// decoded slash for text finds no app's prefix in it that is not in this reading too. A route with a
+/// parameter it may find: with a slash as text, `slash_is_text` gives the other reading; and what comes
+/// before the first segment that is there for some servers alone is [`Reading::sure`].
 ///
 /// `None` for a path that servers, or the HTTP client on the way to them, read in ways that differ in
 /// more than that, which is refused and not worked out: a segment of dots and spaces alone but `.`, a
 /// `..` first of all, however it is spelled; a `\` as sent; an encoded slash or `\` after a `;` of the
 /// same segment; a control byte, where some cut the path; and a segment that has an escape still once
 /// it is decoded ([`is_escaped`]).
-pub(crate) fn read_again(path: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>> {
     const SLASHES: [char; 2] = ['/', '\\'];
+    let names = path.strip_prefix('/').unwrap_or(path);
+    let (names, slash) = names.strip_suffix('/').map_or((names, false), |names| (names, true));
     // Most paths have nothing to read in more ways than one, and are their own reading.
-    if path.strip_prefix('/').is_some_and(|names| names.split('/').all(is_plain)) {
-        return Some(Cow::Borrowed(path));
+    if names.split('/').all(is_plain) {
+        return Some(Reading { path: Cow::Borrowed(path), sure: None });
     }
     let mut read = String::with_capacity(path.len());
-    let mut open = true;
-    for segment in path.split('/') {
+    let (mut sure, mut open) = (None, slash);
+    for segment in names.split('/') {
         if segment.contains('\\') {
             return None;
         }
@@ -456,10 +467,15 @@ pub(crate) fn read_again(path: &str) -> Option<Cow<'_, str>> {
         if segment.split_once(';').is_some_and(|(_, parameters)| parameters.contains(SLASHES)) {
             return None;
         }
-        for name in segment.split(SLASHES) {
+        // Few servers take it for a `/`, and one that does may keep a decoded `/` as text.
+        if segment.contains('\\') {
+            sure.get_or_insert(read.len());
+        }
+        for name in segment.split(|c| c == '\\' || c == '/' && !slash_is_text) {
             let name = name.split_once(';').map_or(name, |(name, _)| name);
             open = matches!(name, "" | ".");
             if open {
+                sure.get_or_insert(read.len());
                 continue;
             }
             let name = name.trim_end_matches(['.', ' ']);
@@ -467,27 +483,14 @@ pub(crate) fn read_again(path: &str) -> Option<Cow<'_, str>> {
                 return None;
             }
             read.push('/');
-            read.push_str(name);
+            // A `/` that is text ends no segment of a route's.
+            read.extend(name.chars().map(|c| if c == '/' { '\\' } else { c }));
         }
     }
-    if open {
+    if open || slash {
         read.push('/');
     }
-    Some(Cow::Owned(read))
-}
-
-/// Whether `read`, the reading of `path` ([`read_again`]), left nothing out and made no `/` of an
-/// encoded one, so that every server that decodes `path` finds the same segments in it.
-pub(crate) fn has_one_reading(path: &str, read: &str) -> bool {
-    let slashes = |path: &str| path.bytes().filter(|&byte| byte == b'/').count();
-    slashes(path) == slashes(read) && decoded(path).is_some_and(|path| path == read)
-}
-
-/// A route's pattern as a reading in lowercase is compared with it: its text as [`read_again`] leaves it.
-pub(crate) fn as_read(pattern: &str) -> String {
-    let text = |segment: &str| segment.split(';').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    let segments = pattern.split('/').map(|at| if at.starts_with('{') { at.to_ascii_lowercase() } else { text(at) });
-    segments.collect::<Vec<_>>().join("/")
+    Some(Reading { path: Cow::Owned(read), sure })
 }
 
 /// Whether every server reads `segment` as it is: a name, its last character no dot, with nothing in it

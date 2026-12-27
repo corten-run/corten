@@ -1051,7 +1051,9 @@ impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
 /// An argument the handler of a route that says `unchecked_origin` may take: one that says nothing of
 /// who is asking, and the [`RelayRequest`](crate::RelayRequest) it passes on. Any site can have the
 /// visitor's browser write to such a route, with the visitor's cookies, and the server behind it is
-/// the one that checks. A closed list: an app cannot add an extractor of its own.
+/// the one that checks: leave the word out where it does not
+/// ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
+/// A closed list: an app cannot add an extractor of its own.
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};

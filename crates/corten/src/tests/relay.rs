@@ -742,7 +742,17 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         "/Corten/",
         "/corten//",
         "/%63orten/",
-        // Another relay's, which leaves the check to Corten.
+        // Another route's of the app's, whatever its methods.
+        "/OWN",
+        "/own;x",
+        "/own/",
+        "//own",
+        "/%6Fwn",
+        "/n/OWN/1",
+        "/n/own//1",
+        "/n/own/1/",
+        "/files/a%2Fb.zip",
+        "/Files/a.zip",
         "//checked/form",
         "/Checked/form",
         "/%63hecked/form",
@@ -790,7 +800,6 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/n/a;b/c%2Fd", "OldDesk"),
         ("/partner/x", "OldPartner"),
         ("/files/a.zip", "Archive"),
-        ("/files/a%2Fb.zip", "Archive"),
         ("/checked", "Elsewhere"),
         ("/checked-in/form", "Elsewhere"),
         ("/a/checked/form", "Elsewhere"),
@@ -868,7 +877,7 @@ async fn a_path_left_to_another_scope_meets_what_that_scope_has() {
     assert_eq!(asked(&router, "GET", "/kept/moved", &[]).await.1.as_deref(), Some("Elsewhere"));
 }
 
-/// Relays of one scope beside each other, some of which leave the check to Corten.
+/// Relays with the word beside the app's other routes, of every shape a pattern has.
 #[crate::routes]
 mod beside {
     #[route("/{*rest}", any = leave, unchecked_origin)]
@@ -876,8 +885,9 @@ mod beside {
         pub rest: &'a str,
     }
 
-    #[route("/n/{*rest}", any = leave)]
-    pub struct CheckedN<'a> {
+    /// A webhook, which Corten checks: no `any` route.
+    #[route("/n/{*rest}", post = leave)]
+    pub struct Hook<'a> {
         pub rest: &'a str,
     }
 
@@ -887,7 +897,7 @@ mod beside {
     }
 
     #[route("/a/{id}", any = leave)]
-    pub struct CheckedA<'a> {
+    pub struct Checked<'a> {
         pub id: &'a str,
     }
 
@@ -897,21 +907,79 @@ mod beside {
         pub rest: &'a str,
     }
 
-    #[route("/a/{id}/n", any = leave)]
-    pub struct CheckedInA<'a> {
+    #[route("/a/{id}/n", get = own_at)]
+    pub struct OwnInA<'a> {
         pub id: &'a str,
     }
 
-    #[route("/an", any = leave_one)]
-    pub struct CheckedAn;
+    #[route("/b/{id}", get = own_at)]
+    pub struct OwnB<'a> {
+        pub id: &'a str,
+    }
 
-    /// A server that takes no account of case reads it as [`CheckedAn`]'s.
-    #[route("/aN", any = leave_one, unchecked_origin)]
-    pub struct SpelledAn;
+    #[route("/an", get = own)]
+    pub struct An;
 
-    #[route("/Form.;v/{name}.ZIP", any = leave)]
-    pub struct CheckedForm<'a> {
+    #[route("/Form.;v/{name}.ZIP", get = own_at)]
+    pub struct Form<'a> {
         pub name: &'a str,
+    }
+
+    #[route("/up", any = leave_one, unchecked_origin)]
+    pub struct Up;
+
+    #[route("/up/", any = leave_one, unchecked_origin)]
+    pub struct UpSlash;
+
+    #[route("/up/{*rest}", any = leave, unchecked_origin)]
+    pub struct UpRest<'a> {
+        pub rest: &'a str,
+    }
+}
+
+/// A relay whose first segment is a parameter, which what is left out or decoded before it moves.
+#[crate::routes]
+mod tenants {
+    #[route("/{tenant}/a/{*rest}", any = leave, unchecked_origin)]
+    pub struct Tenant<'a> {
+        pub tenant: &'a str,
+        pub rest: &'a str,
+    }
+
+    #[route("/{tenant}/n/{*rest}", post = leave)]
+    pub struct TenantHook<'a> {
+        pub tenant: &'a str,
+        pub rest: &'a str,
+    }
+
+    #[route("/{tenant}/a", get = own_at)]
+    pub struct OwnTenant<'a> {
+        pub tenant: &'a str,
+    }
+}
+
+/// A narrow relay with the word before a wide one without it, and the app's own routes under it.
+#[crate::routes]
+mod narrow {
+    #[route("/{*rest}", any = leave)]
+    pub struct Wide<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/Auth/{*rest}", any = leave, unchecked_origin)]
+    pub struct Auth<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/auth/own/{id}", get = own_at)]
+    pub struct OwnAuth<'a> {
+        pub id: &'a str,
+    }
+
+    #[route("/auth/own/{id}/end/{n}", get = own_at)]
+    pub struct EndAuth<'a> {
+        pub id: &'a str,
+        pub n: &'a str,
     }
 }
 
@@ -919,43 +987,150 @@ fn beside_app() -> App {
     App::new(beside::router()).dev(false).policy(Policy::new().any_host())
 }
 
-/// A path that a relay with the word matches, and that the server behind may read as one of a relay
-/// without it, is a 404; what no server reads so goes on.
+/// A relay with the word passes on a path that finds it, whatever way the server behind reads it, and
+/// leaves every other to a 404: no other route of the app's is gone around by another spelling.
 #[tokio::test]
-async fn a_relay_with_the_word_leaves_the_paths_of_one_without_it() {
+async fn a_relay_with_the_word_leaves_the_paths_of_every_other_route() {
     let router = beside_app().router();
     for (path, want) in [
         ("/form", Some("Rest")),
         ("/An", None),
-        ("/aN", None),
         ("/an/", None),
         ("/an;v", None),
         ("/an/x", Some("Rest")),
-        ("//an/x", Some("Rest")),
+        ("//an/x", None),
+        ("/@scope%2Fname", Some("Rest")),
+        ("/@scope%5Cname", None),
+        ("/x/a%5Cb", Some("Rest")),
+        ("/x/a\\b", None),
+        ("/a%2Fx/y/n", Some("InA")),
+        ("/a%2Fx;v%2Fy/n", None),
         ("/A/x", None),
         ("/a/x/", None),
         ("/A/x%20y", None),
-        ("/A/x/y", Some("Rest")),
         ("/A/x%2Fy", None),
+        ("/%61/x%2Fy", None),
+        ("/A/x/y", None),
+        ("/B/x/y", Some("Rest")),
+        ("/B/x%2Fy", None),
+        ("/B/x%2fy", None),
         ("/a/x/y", Some("InA")),
         ("/a/x/%6E", None),
         ("/a/x/y%20z", Some("InA")),
         ("/N/x", None),
-        ("/n/N/x", Some("CheckedN")),
         ("/n/n/x", Some("InN")),
         ("/n/n/x%2Fy", Some("InN")),
         ("/n/n/.", None),
         ("//n/n./x", None),
-        ("/N/n/x;v", Some("Rest")),
+        ("/N/n/x;v", None),
         ("/form/x.zip", None),
         ("/FORM/x%20y.zip", None),
         ("/form/x;y.zip", None),
-        ("/form/x.txt", Some("Rest")),
+        ("/Form.;v/x/y", Some("Rest")),
         ("/x%2Fy", Some("Rest")),
+        ("/x//y/./z;v", Some("Rest")),
+        ("/up", Some("One")),
+        ("/up/", Some("One")),
+        ("/up/x/", Some("UpRest")),
+        ("/up//x", Some("UpRest")),
+        ("/Up/x", None),
     ] {
-        let (status, by, _, _) = asked(&router, "POST", path, &[]).await;
+        let (status, by, _, _) = asked(&router, "PUT", path, ANOTHER).await;
+        let want = (if want.is_some() { StatusCode::OK } else { StatusCode::FORBIDDEN }, want.map(str::to_owned));
+        assert_eq!((status, by), want, "{path}");
+        if want.1.is_none() {
+            let (status, by, _, _) = asked(&router, "PUT", path, &[]).await;
+            assert_eq!((status, by), (StatusCode::NOT_FOUND, None), "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relay_after_a_parameter_leaves_the_paths_of_every_other_route() {
+    let router = App::new(tenants::router()).dev(false).policy(Policy::new().any_host()).router();
+    for (path, want) in [
+        ("/t/a/x", Some("Tenant")),
+        ("/T/a/X/n/y", Some("Tenant")),
+        ("/;v/a/n/x", None),
+        ("/x%2Fn/a/y", None),
+        ("/x%2Fy/a/z", None),
+        ("/t/a/.", None),
+        ("/t/a//", None),
+        ("/t/a/x%2Fy", Some("Tenant")),
+        ("/t/a/%2E/x", None),
+        ("/t/A/x", None),
+    ] {
+        let (status, by, _, _) = asked(&router, "PUT", path, &[]).await;
         let want = (if want.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND }, want.map(str::to_owned));
         assert_eq!((status, by), want, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_narrow_relay_is_not_held_by_a_wide_one() {
+    let router = App::new(narrow::router()).dev(false).policy(Policy::new().any_host()).router();
+    for (path, want) in [
+        ("/Auth/x", Some("Auth")),
+        ("/Auth//x", None),
+        ("/Auth/x//y", Some("Auth")),
+        ("/Auth/x%2Fy", Some("Auth")),
+        ("/Auth/.", None),
+        ("/Auth/%6Fwn/;v", None),
+        ("/Auth/%6Fwn/x/end/;v", None),
+        ("/Auth/%6Fwn/x/y", Some("Auth")),
+        ("/Auth/%6Fwn/x/y/;v/z", Some("Auth")),
+    ] {
+        let (status, by, _, _) = asked(&router, "PUT", path, &[]).await;
+        let want = (if want.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND }, want.map(str::to_owned));
+        assert_eq!((status, by), want, "{path}");
+    }
+}
+
+/// One path for a server that takes no account of case, so what stands before the other route would be
+/// gone around at the relay's own path: the app does not start. Without the relay it is the app's to say.
+#[test]
+fn a_relay_with_the_word_is_one_with_no_other_route_in_lowercase() {
+    #[crate::routes]
+    mod twice {
+        #[route("/Old/{*rest}", any = leave, unchecked_origin)]
+        pub struct Old<'a> {
+            pub rest: &'a str,
+        }
+
+        #[route("/old/{*other}", post = leave)]
+        pub struct Hook<'a> {
+            pub other: &'a str,
+        }
+    }
+    #[crate::routes]
+    mod apart {
+        #[route("/{*rest}", any = leave, unchecked_origin)]
+        pub struct Rest<'a> {
+            pub rest: &'a str,
+        }
+
+        #[route("/own", get = own)]
+        pub struct Own;
+
+        #[route("/Own", get = own)]
+        pub struct Capital;
+    }
+    let refused = std::panic::catch_unwind(|| drop(App::new(twice::router()).dev(false).router())).unwrap_err();
+    let refused = refused.downcast_ref::<String>().unwrap();
+    assert!(refused.contains("/Old/{*rest}") && refused.contains("/old/{*other}"), "{refused}");
+    App::new(apart::router()).dev(false).router();
+}
+
+/// The short way through [`crate::relay::read_again`] is for printable ASCII that nothing reads twice.
+#[test]
+fn a_plain_path_is_its_own_reading() {
+    for c in (0..0x250_u32).filter_map(char::from_u32) {
+        let paths = [format!("/a{c}b/"), format!("/{c}/b"), format!("/a/b{c}")];
+        for (at, path) in paths.iter().enumerate() {
+            let plain = c.is_ascii_graphic() && !matches!(c, '%' | '\\' | ';') && !(c == '.' && at > 0) && !(c == '/' && at == 1);
+            let read = crate::relay::read_again(path, false).map(|read| read.path);
+            assert_eq!(matches!(read, Some(std::borrow::Cow::Borrowed(_))), plain, "{path:?}");
+        }
     }
 }
 
@@ -1188,12 +1363,41 @@ fn resolve(segments: &mut Vec<String>, read: impl Fn(&str) -> String) {
     *segments = kept;
 }
 
-/// The scope of [`left_app`] whose prefix holds `segments`, by the relay that answers there.
-fn scope_of(segments: &[String]) -> Option<&'static str> {
+/// Whether a catch-all matches `rest`: one byte or more after its slash.
+fn is_some(rest: &[&str]) -> bool {
+    !matches!(rest, [] | [""])
+}
+
+/// The route of [`left_app`] at the path of `segments`, among those a path of [`PIECES`] can be.
+fn left_at(segments: &[&str]) -> Option<&'static str> {
     match segments {
-        [a, b, ..] if a == "n" && b == "n" => None,
-        [a, ..] if a == "n" => Some("OldDesk"),
-        _ => Some("Elsewhere"),
+        ["n", "n", ..] => None,
+        ["n", rest @ ..] => is_some(rest).then_some("OldDesk"),
+        rest => is_some(rest).then_some("Elsewhere"),
+    }
+}
+
+/// The route of [`beside_app`] there, by hand and not by a matcher.
+fn beside_at(segments: &[&str]) -> Option<&'static str> {
+    match segments {
+        ["n", "n", rest @ ..] if is_some(rest) => Some("InN"),
+        ["n", rest @ ..] if is_some(rest) => Some("Hook"),
+        ["a", id] if !id.is_empty() => Some("Checked"),
+        ["a", id, "n"] if !id.is_empty() => Some("OwnInA"),
+        ["a", id, rest @ ..] if !id.is_empty() && is_some(rest) => Some("InA"),
+        ["an"] => Some("An"),
+        rest => is_some(rest).then_some("Rest"),
+    }
+}
+
+/// The route of [`tenants`] there.
+fn tenants_at(segments: &[&str]) -> Option<&'static str> {
+    match segments {
+        ["", ..] => None,
+        [_, "a", rest @ ..] if is_some(rest) => Some("Tenant"),
+        [_, "n", rest @ ..] if is_some(rest) => Some("TenantHook"),
+        [_, "a"] => Some("OwnTenant"),
+        _ => None,
     }
 }
 
@@ -1206,6 +1410,9 @@ enum Named {
     SlashAfterSemicolon,
     /// A `%25` before two digits among them, which a server that decodes once reads as text.
     EscapedStill,
+    /// An empty segment, a `.`, one of parameters alone or an encoded `\`, where what is before it begins
+    /// a path of a route that Corten checks.
+    ForSome,
 }
 
 fn named(path: &str) -> Option<Named> {
@@ -1223,7 +1430,12 @@ fn named(path: &str) -> Option<Named> {
     if segments.iter().any(|segment| segment.split_once(';').is_some_and(|(_, rest)| rest.contains(['/', '\\']))) {
         return Some(Named::SlashAfterSemicolon);
     }
-    segments.iter().any(|segment| decoded(segment) != *segment).then_some(Named::EscapedStill)
+    if segments.iter().any(|segment| decoded(segment) != *segment) {
+        return Some(Named::EscapedStill);
+    }
+    let inner = segments[1..segments.len() - usize::from(path.ends_with('/'))].join("/");
+    let for_some = |name: &str| matches!(name.split(';').next().unwrap(), "" | ".");
+    (inner.contains('\\') || inner.split('/').any(for_some)).then_some(Named::ForSome)
 }
 
 // `%25` makes an escape of the digits after it, so some are among the pieces. A slash after a `;`
@@ -1231,11 +1443,11 @@ fn named(path: &str) -> Option<Named> {
 const PIECES: [&str; 17] =
     ["/", ";", "a", "%2F", "%5C", "%2E", "/n", "..", "\\", ".", "%3B", "n", "%25", "%20", "2E", "2F", "6E"];
 
-/// Every path of one of `starts` and up to three of [`PIECES`], or four of the first eight.
-fn hard_paths(starts: &[&str]) -> std::collections::BTreeSet<String> {
+/// Every path of one of `starts` and up to `longest` of [`PIECES`], or one more of the first eight.
+fn hard_paths(starts: &[&str], longest: usize) -> std::collections::BTreeSet<String> {
     let starts: Vec<String> = starts.iter().map(|&start| start.to_owned()).collect();
     let mut paths: std::collections::BTreeSet<String> = starts.iter().cloned().collect();
-    for (pieces, longest) in [(&PIECES[..], 3), (&PIECES[..8], 4)] {
+    for (pieces, longest) in [(&PIECES[..], longest), (&PIECES[..8], longest + 1)] {
         let mut last = starts.clone();
         for _ in 0..longest {
             last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
@@ -1245,94 +1457,75 @@ fn hard_paths(starts: &[&str]) -> std::collections::BTreeSet<String> {
     paths
 }
 
-/// Every path of a few pieces, read by a server of every kind: one that any of them reads in another
-/// scope than the relay's is never passed on. What is refused though all of them agree on the relay's
-/// scope has one of the spellings the guide names, so what the rule costs is known.
-#[tokio::test]
-async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    let router = left_app().router();
-    let paths = hard_paths(&["/", "/n/"]);
+/// Asks for each of `paths` and has a server of every kind read it: one that a relay with the word passes
+/// on is the path of that relay's route for each of them, by `route_at`, and of no route that Corten
+/// checks without the `/` it ends in. What is refused though all of them agree has one of the spellings
+/// the guide names, so what the rule costs is known.
+async fn no_server_reads_a_path_passed_on_as_another_s(
+    router: Router,
+    paths: std::collections::BTreeSet<String>,
+    route_at: fn(&[&str]) -> Option<&'static str>,
+) {
+    let says = ["Elsewhere", "OldDesk", "Rest", "InN", "InA", "Tenant"];
+    let is_its = |segments: &[&str], route: Option<&str>| {
+        let shorter = segments.split_last().filter(|(last, _)| last.is_empty()).and_then(|(_, before)| route_at(before));
+        route_at(segments) == route && shorter.is_none_or(|route| says.contains(&route))
+    };
     let (mut passed, mut refused) = (0, 0);
-    let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
+    let mut agreed = std::collections::BTreeMap::<Option<Named>, usize>::new();
     for path in &paths {
+        let sent = route_at(&path[1..].split('/').collect::<Vec<_>>());
+        if sent.is_some_and(|route| !says.contains(&route)) {
+            continue;
+        }
         let readers = Reader::every(path);
         let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
-        if let Some(by) = by {
+        if by.is_some() {
             passed += 1;
             for reader in readers {
-                let segments = reader.reads(path);
-                assert_eq!(scope_of(&segments), Some(by.as_str()), "{path} read as {segments:?} by {reader:?}");
+                let read = reader.reads(path);
+                let segments: Vec<&str> = read.iter().map(String::as_str).collect();
+                assert!(is_its(&segments, by.as_deref()), "{path}, by {by:?}, is read as {read:?} by {reader:?}");
             }
             continue;
         }
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         refused += 1;
-        let sent = scope_of(&path[1..].split('/').map(str::to_owned).collect::<Vec<_>>());
-        // A catch-all matches one byte or more after its slash.
-        let matched = !matches!(path.as_str(), "/" | "/n" | "/n/");
-        if matched && sent.is_some() && readers.iter().all(|reader| scope_of(&reader.reads(path)) == sent) {
-            let named = named(path);
-            assert!(named.is_some(), "{path} is refused, and every server reads it in the relay's scope");
-            *agreed.entry(named.unwrap()).or_default() += 1;
+        let agrees = |reader: &Reader| {
+            let read = reader.reads(path);
+            is_its(&read.iter().map(String::as_str).collect::<Vec<_>>(), sent)
+        };
+        if sent.is_some() && readers.iter().all(agrees) {
+            *agreed.entry(named(path)).or_default() += 1;
+            assert!(named(path).is_some(), "{path} is refused, and every server reads it as {sent:?}'s");
         }
     }
+    let readers = Reader::every(&PIECES.concat()).len();
     eprintln!(
-        "{} paths, {} readers: {passed} passed on, {refused} refused, of them read alike by all {agreed:?}",
-        paths.len(),
-        Reader::every(&PIECES.concat()).len()
+        "{} paths, {readers} readers: {passed} passed on, {refused} refused, of them read alike by all {agreed:?}",
+        paths.len()
     );
     assert!(passed > 1000 && refused > 1000, "both kinds are among them");
 }
 
-/// Whether the path of `segments` is one of [`beside`]'s relays without the word, with or without the
-/// `/` it ends in.
-fn is_checked(segments: &[String]) -> bool {
-    let of = |segments: &[String]| {
-        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-        let is_some = |rest: &[&str]| !matches!(rest, [] | [""]);
-        match segments[..] {
-            ["n", "n", ref rest @ ..] if is_some(rest) => false,
-            ["n", ref rest @ ..] => is_some(rest),
-            ["a", id] | ["a", id, "n"] => !id.is_empty(),
-            _ => segments == ["an"],
-        }
-    };
-    of(segments) || segments.split_last().is_some_and(|(last, before)| last.is_empty() && of(before))
+#[tokio::test]
+async fn no_server_reads_a_path_passed_on_in_another_scope() {
+    no_server_reads_a_path_passed_on_as_another_s(left_app().router(), hard_paths(&["/", "/n/"], 3), left_at).await;
 }
 
-/// As [`no_server_reads_a_path_passed_on_in_another_scope`], for the relays of one scope: a path that a
-/// server of any kind reads as one of a relay without the word is not passed on by one with it.
 #[tokio::test]
-async fn no_server_reads_a_path_passed_on_as_one_of_a_relay_without_the_word() {
-    let router = beside_app().router();
-    let paths = hard_paths(&["/", "/n/", "/a/"]);
-    let (mut passed, mut refused, mut agreed) = (0, 0, 0);
-    for path in &paths {
-        let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
-        let readers = Reader::every(path);
-        match by.as_deref() {
-            Some("Rest" | "InN" | "InA") => {
-                passed += 1;
-                for reader in readers {
-                    let segments = reader.reads(path);
-                    assert!(!is_checked(&segments), "{path} read as {segments:?} by {reader:?}");
-                }
-            }
-            Some(_) => (),
-            None if path != "/" => {
-                assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
-                refused += 1;
-                if named(path).is_none() && !readers.iter().any(|reader| is_checked(&reader.reads(path))) {
-                    agreed += 1;
-                    let left_out = ["//", ";", "%3B", ".", "%2E", "%20", "%2F", "%5C"].iter().any(|part| path.contains(part));
-                    assert!(left_out, "{path} is refused, and has one reading, which is no such relay's");
-                }
-            }
-            None => (),
-        }
-    }
-    eprintln!("{} paths: {passed} passed on, {refused} refused, of them read alike by all {agreed}", paths.len());
-    assert!(passed > 1000 && refused > 1000, "both kinds are among them");
+async fn no_server_reads_a_path_passed_on_as_another_route_s() {
+    let mut paths = hard_paths(&["/"], 3);
+    paths.extend(hard_paths(&["/n/", "/a/", "/a%2F"], 2));
+    no_server_reads_a_path_passed_on_as_another_s(beside_app().router(), paths, beside_at).await;
+}
+
+#[tokio::test]
+async fn no_server_reads_a_path_passed_on_as_another_route_s_after_a_parameter() {
+    let router = App::new(tenants::router()).dev(false).policy(Policy::new().any_host()).router();
+    let mut paths = hard_paths(&["/a/a/"], 3);
+    paths.extend(hard_paths(&["/n/a/", "/;/a/", "/a%2Fn/a/"], 2));
+    no_server_reads_a_path_passed_on_as_another_s(router, paths, tenants_at).await;
 }
 
 /// Notes which of what says who is asking a request has, as the app's own code finds it.
@@ -1624,6 +1817,7 @@ fn the_access_log_names_no_relay_for_a_path_it_does_not_answer() {
         ("/%63hecked/x", None),
         ("/files/a.txt", None),
         ("/files/a.zip", Some("/files/{name}.zip")),
+        ("//own", None),
     ];
     for (path, _) in paths {
         runtime.block_on(asked(&router, "GET", path, &[]));

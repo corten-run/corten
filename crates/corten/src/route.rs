@@ -3248,7 +3248,7 @@ fn a_route_path_has_the_shape_the_derive_writes() {
 /// Of `routes` (each pattern, and whether it has a `GET` handler), the one the router picks for
 /// `path`: of those that match, the one whose segments are most specific from the left, text
 /// before `{name}` before `{*rest}`, as matchit tries them.
-pub(crate) fn chosen<P: AsRef<str> + Clone>(routes: &[(P, bool)], path: &str) -> Option<(P, bool)> {
+pub(crate) fn chosen(routes: &[(&'static str, bool)], path: &str) -> Option<(&'static str, bool)> {
     // Each segment's rank, compared from the left without collecting them.
     fn preference(pattern: &str) -> impl Iterator<Item = u8> + '_ {
         pattern.split('/').map(|s| {
@@ -3265,10 +3265,10 @@ pub(crate) fn chosen<P: AsRef<str> + Clone>(routes: &[(P, bool)], path: &str) ->
     // text after a parameter then answers 404 when the segment lacks it, so the path is not served.
     routes
         .iter()
-        .filter(|(pattern, _)| segments_match(pattern.as_ref(), path, false))
-        .max_by(|(a, _), (b, _)| preference(a.as_ref()).cmp(preference(b.as_ref())))
-        .filter(|(pattern, _)| routes_path(pattern.as_ref(), path))
-        .cloned()
+        .copied()
+        .filter(|(pattern, _)| segments_match(pattern, path, false))
+        .max_by(|(a, _), (b, _)| preference(a).cmp(preference(b)))
+        .filter(|(pattern, _)| routes_path(pattern, path))
 }
 
 /// Whether `path` is one `pattern` routes, as the router (matchit) matches it: `{name}` is one

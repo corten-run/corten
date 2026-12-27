@@ -1082,6 +1082,39 @@ impl<S> Clone for Table<S> {
     }
 }
 
+/// The app's routes for a path as the server behind a relay may read it ([`Table::as_read`]), in lowercase.
+pub(crate) struct AsRead {
+    /// Each route's path, and whether it says `unchecked_origin`.
+    found: matchit::Router<(Arc<str>, bool)>,
+    /// The routes that do not say it, whose same-origin check is Corten's.
+    checked: Vec<String>,
+}
+
+impl AsRead {
+    /// Whether `read` is a path of the relay at `pattern` and may be of no route that Corten checks. A
+    /// server may take a last `/` for none. And from the first segment that is there for some servers
+    /// alone, the path may be any that begins as it does before that: none of those is to be such a
+    /// route's, but for a route the relay's own text comes before.
+    pub(crate) fn finds(&self, pattern: &str, read: &crate::relay::Reading<'_>) -> bool {
+        use crate::api::{can_match_under, under};
+        let path = match read.path.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            true => std::borrow::Cow::Owned(read.path.to_ascii_lowercase()),
+            false => std::borrow::Cow::Borrowed(&*read.path),
+        };
+        let found = |path| self.found.at(path).ok().map(|found| found.value);
+        if found(&path).is_none_or(|(route, _)| **route != *pattern)
+            || path.strip_suffix('/').and_then(found).is_some_and(|(_, says)| !says)
+        {
+            return false;
+        }
+        let Some(sure) = read.sure else { return true };
+        let or_root = |path: &str| if path.is_empty() { "/".to_owned() } else { path.to_owned() };
+        let (sure, text) = (or_root(&path[..sure]), pattern.split("/{").next().unwrap_or_default());
+        let text = crate::relay::read_again(text, false).map_or("/".to_owned(), |text| or_root(&text.path.to_ascii_lowercase()));
+        !self.checked.iter().any(|route| under(&text, route) && (under(&sure, route) || can_match_under(route, &sure)))
+    }
+}
+
 struct Placed<S> {
     path: Arc<str>,
     methods: MethodSet<S>,
@@ -1183,22 +1216,30 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
             .map(|placed| (&*placed.path, placed.methods.words))
     }
 
-    /// How each of the app's `any` routes is written ([`crate::relay::as_read`]) and whether it says
-    /// `unchecked_origin`, where one does and another does not. Else nothing.
-    pub(crate) fn relays_beside_others(&self) -> Box<[(Arc<str>, bool)]> {
-        let any = self.routes.iter().filter(|placed| placed.methods.fallback.is_some()).map(|placed| {
-            let says = placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
-            (crate::relay::as_read(placed.written.unwrap_or(&placed.path)).into(), says)
-        });
-        let mut any: Vec<_> = any.collect();
-        // Of two that read alike `route::chosen` takes the last, which is to be one without the word.
-        any.sort_by_key(|(_, says)| !says);
-        let both = any.first().is_some_and(|(_, says)| *says) && any.last().is_some_and(|(_, says)| !says);
-        if both {
-            any.into()
-        } else {
-            Box::default()
-        }
+    /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`. Two
+    /// that are one there, such as `/a` and `/A`, are no matter to a relay beside them, but neither is to
+    /// be the relay.
+    pub(crate) fn as_read(&self) -> Option<AsRead> {
+        let says = |placed: &Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
+        self.routes.iter().any(says).then(|| {
+            let (mut found, mut checked) = (matchit::Router::new(), Vec::new());
+            for placed in &self.routes {
+                let Some(read) = crate::relay::read_again(&placed.path, false) else { continue };
+                let read = read.path.to_ascii_lowercase();
+                if found.insert(&*read, (placed.path.clone(), says(placed))).is_err() {
+                    let (other, other_says) = found.at(&read).expect("the route it is one with").value;
+                    assert!(
+                        !says(placed) && !other_says,
+                        "corten: the routes {:?} and {other:?} are one path to a server that takes no account of case or of what a segment ends in, and one of them says unchecked_origin, so a request to it could be read as the other's; give one of them another path",
+                        placed.path
+                    );
+                }
+                if !says(placed) {
+                    checked.push(read);
+                }
+            }
+            AsRead { found, checked }
+        })
     }
 
     /// Whether a route's answer is one the app keeps (`Public`: a page or a whole body): an app
@@ -2123,7 +2164,7 @@ pub(crate) enum Leaves {
     None,
     /// Those an API's prefix may take ([`crate::app::Scopes::foreign`]).
     ToApis,
-    /// Those not of its own scope, or another relay's: it says `unchecked_origin`
+    /// Those that may be read as another route's: it says `unchecked_origin`
     /// ([`crate::app::Scopes::yields`]). With how it is written, where text follows a parameter.
     ToOthers(Option<&'static str>),
 }
