@@ -5017,6 +5017,8 @@ out of the headers what must not go on, so a relay keeps no such list:
    the ones the old server reads, as above, from `client`, the address as `ClientIp` finds it
    through the [proxies the app trusts](#the-clients-address), and `host`. The lines of a
    proxy in front of the app are dropped too, `X-Forwarded-Proto` included: the app knows its scheme.
+   If the old server believes a header of another name (`X-Client-IP`, `True-Client-IP`), remove it
+   or write it yourself.
 3. `Host`. The HTTP client sends the old server's own name. An old server that compares `Origin`
    with its host refuses every write until it is given the visitor's, so write `host` where it reads it.
 4. `Content-Length`. The body says its length where the request did, so one the handler changes
@@ -5030,11 +5032,10 @@ are its own to keep. Reading `client` here does not make the answer private, as 
 does: the old server's `Cache-Control` goes out as it sent it, so a page that server makes for an
 address must say so itself.
 
-The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or
-API's own). A request that says it is
-longer is a 413 before the handler runs. One that does not say, and passes the limit on the way,
-ends in an error, so the old server never takes the part it got for the whole. If the old server
-takes uploads, raise the limit of the area or API its relay is in.
+The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or API's
+own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
+passes the limit on the way, ends in an error, so the old server never takes the part it got for the
+whole. If the old server takes uploads, raise the limit of the area or API its relay is in.
 
 ## Other protocols
 

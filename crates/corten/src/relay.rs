@@ -62,7 +62,8 @@ use crate::{
 ///    `X-Forwarded-*`, `Forwarded` and `X-Real-IP`, with `_` for `-` too, which some servers read as
 ///    the same name. The handler writes the ones that server reads, from `client` and `host`. An
 ///    app behind a proxy of its own loses that proxy's lines too: `client` is read from them
-///    first, and the app knows its scheme from its settings.
+///    first, and the app knows its scheme from its settings. Any other name that server believes
+///    (`X-Client-IP`, `True-Client-IP`) is the handler's to remove.
 /// 3. `Host`: it is `host`. An HTTP client sends the server's own name unless the handler says
 ///    otherwise. A server that compares `Origin` with its host needs the visitor's.
 /// 4. `Content-Length`: the body says its own length ([`http_body::Body::size_hint`], exact where
@@ -276,7 +277,7 @@ impl http_body::Body for Limited {
             let Some(left) = self.left else { return Poll::Ready(Some(Err(over_limit().into()))) };
             let frame = match std::task::ready!(Pin::new(&mut self.body).poll_frame(cx)) {
                 Some(Ok(frame)) => frame,
-                Some(Err(error)) => return Poll::Ready(Some(Err(error.into()))),
+                Some(Err(error)) => return Poll::Ready(Some(Err(error))),
                 None => return Poll::Ready(None),
             };
             // Trailers are the client's word on headers this reader takes out: skipped.
