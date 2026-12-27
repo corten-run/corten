@@ -69,7 +69,8 @@ use crate::{
 ///    app behind a proxy of its own loses that proxy's lines too: `client` is read from them
 ///    first, and the app knows its scheme from its settings. Any other name that server believes
 ///    is the handler's to remove: another for the address (`X-Client-IP`, `True-Client-IP`), or one
-///    that changes what is asked (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`).
+///    that changes what is asked (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`,
+///    `X-HTTP-Method`, `X-Method-Override`).
 /// 3. `Host`: it is `host`. An HTTP client sends the server's own name unless the handler says
 ///    otherwise. A server that compares `Origin` with its host needs the visitor's.
 /// 4. `Content-Length`: the body says its own length ([`http_body::Body::size_hint`], exact where
@@ -181,7 +182,9 @@ use crate::{
 ///    another's, as sent or as another server may read it, is a 404 there, and so is one with a `..`
 ///    segment, a `\`, a control byte, a `%uXXXX` or an encoded slash after a `;`, which servers read
 ///    differently.
-/// 3. `X-Original-URL`, `X-Rewrite-URL` and `X-HTTP-Method-Override` are not in `headers`.
+/// 3. What asks for another path or method than the request line's is not in `headers`:
+///    `X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`, `X-HTTP-Method` and
+///    `X-Method-Override`. A method a body names (`_method` in a form) is in the body still.
 /// 4. It serves HTTP's own methods but `TRACE` and `CONNECT`, and WebDAV's; any other is a 405.
 #[non_exhaustive]
 pub struct RelayRequest {
@@ -378,7 +381,9 @@ impl Held {
 /// Whether the header `name` asks for another path or method than the request line's, in either
 /// spelling.
 fn asks_for_another(name: &str) -> bool {
-    ["x-original-url", "x-rewrite-url", "x-http-method-override"].iter().any(|of| is(name, of))
+    ["x-original-url", "x-rewrite-url", "x-http-method-override", "x-http-method", "x-method-override"]
+        .iter()
+        .any(|of| is(name, of))
 }
 
 /// The handler of a route that says `unchecked_origin`, behind the stages and the middleware: what

@@ -1247,6 +1247,17 @@ pub(crate) trait Stages: Send + Sync + 'static {
     }
 }
 
+/// How a route's requests go through its stages, as [`Router::new`] is told of each.
+#[derive(Clone)]
+pub(crate) enum Around {
+    /// The router runs them, with the route.
+    Stages(Arc<dyn Stages>, Option<crate::app::ReadPlans>),
+    /// A relay's (`unchecked_origin`): they are in the endpoint this makes of its handler, which
+    /// decides whether the path is the relay's before they run. The router calls it as it is, so a
+    /// request counts one set of stages, as any other does.
+    Endpoint(Arc<dyn Fn(Route) -> Route + Send + Sync>),
+}
+
 /// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
 /// declines ([`Stages::run_offered`]); `None` where nothing was read, which they read then.
 #[cfg(feature = "compress-rust")]
@@ -1327,7 +1338,7 @@ struct Entry {
     other: OtherMethods,
     written: Option<&'static str>,
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
-    /// or its lane in their place.
+    /// or its lane in their place. None for a relay, whose endpoint has them ([`Around::Endpoint`]).
     stages: Option<Arc<dyn Stages>>,
     /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
     /// stages for first ([`Stages::planned`]).
@@ -1502,7 +1513,7 @@ impl Router {
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
         policies: crate::security::WirePolicies,
-        at: impl Fn(&str, crate::stage::Words) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
+        at: impl Fn(&str, crate::stage::Words) -> Option<Around>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1519,7 +1530,7 @@ impl Router {
                 Allow::Any => Others::Every,
                 Allow::Methods(_) => Others::None,
             });
-            let other = match methods.allow {
+            let mut other = match methods.allow {
                 Allow::Any => OtherMethods::Any(methods.fallback.expect("any has a fallback handler").route()),
                 Allow::Methods(names) => {
                     let allow = HeaderValue::from_str(&names.join(",")).expect("method names are header text");
@@ -1527,9 +1538,15 @@ impl Router {
                 }
             };
             let (around, plan) = match through {
-                Through::App => {
-                    at(&path, methods.words).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan))
-                }
+                Through::App => match at(&path, methods.words) {
+                    Some(Around::Stages(stages, plan)) => (Some(stages), plan),
+                    Some(Around::Endpoint(make)) => {
+                        let OtherMethods::Any(route) = other else { panic!("corten: only `any` says unchecked_origin") };
+                        other = OtherMethods::Any(make(route));
+                        (None, None)
+                    }
+                    None => (stages.clone(), None),
+                },
                 Through::Lane(lane) => (Some(lane), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
@@ -1846,28 +1863,32 @@ impl Dispatch {
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
-        let routed = match self.paths.at(path) {
-            Ok(found) => {
-                let entry = &self.routes[*found.value];
-                let head = match *req.method() {
-                    Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
-                    Method::HEAD => HeadRoute::OfGet,
-                    _ => HeadRoute::NotHead,
-                };
-                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
-                // A segment without the text the route writes after its parameter is not the
-                // route's, whatever the method; no other route answers it either.
-                let route = match entry.written {
-                    Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
-                    _ => entry.pick(req.method(), self),
-                };
-                #[cfg(feature = "agent")]
-                let sent = entry.sent;
-                #[cfg(not(feature = "agent"))]
-                let sent = ();
-                Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
-            }
-            Err(_) => None,
+        let routed = 'routed: {
+            let Ok(found) = self.paths.at(path) else { break 'routed None };
+            let entry = &self.routes[*found.value];
+            let head = match *req.method() {
+                Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
+                Method::HEAD => HeadRoute::OfGet,
+                _ => HeadRoute::NotHead,
+            };
+            let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
+            // A segment without the text the route writes after its parameter is not the
+            // route's, whatever the method; no other route answers it either.
+            let route = match entry.written {
+                Some(written) if !crate::route::routes_path(written, path) => {
+                    // A relay's stages are its endpoint's ([`Around::Endpoint`]).
+                    if entry.stages.is_none() {
+                        break 'routed None;
+                    }
+                    &self.not_found
+                }
+                _ => entry.pick(req.method(), self),
+            };
+            #[cfg(feature = "agent")]
+            let sent = entry.sent;
+            #[cfg(not(feature = "agent"))]
+            let sent = ();
+            Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
         };
         let Some((route, stages, matched, plans, sent)) = routed else {
             self.fill(&mut req);

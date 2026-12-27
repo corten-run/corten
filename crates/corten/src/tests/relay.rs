@@ -471,6 +471,11 @@ mod left {
 
     #[route("/own", get = own)]
     pub struct Own;
+
+    #[route("/files/{name}.zip", any = leave, unchecked_origin)]
+    pub struct Archive<'a> {
+        pub name: &'a str,
+    }
 }
 
 #[crate::routes(area = Desk)]
@@ -719,6 +724,8 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/n/a/n", "OldDesk"),
         ("/n/a;b/c%2Fd", "OldDesk"),
         ("/partner/x", "OldPartner"),
+        ("/files/a.zip", "Archive"),
+        ("/files/a%2Fb.zip", "Archive"),
     ];
     for (path, want) in relayed {
         for path in [path.to_owned(), format!("{path}?at=/../n/x%00")] {
@@ -740,6 +747,30 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
     }
     let (_, _, headers, body) = asked(&router, "GET", "/%6E/x", &html).await;
     assert!(headers["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not found"), "{body}");
+}
+
+/// A path a relay's own pattern matches without the text it writes after its parameter is no route's:
+/// an unknown URL, with every stage around its 404, the host check and the middleware among them.
+#[tokio::test]
+async fn a_path_a_relay_matches_in_part_is_an_unknown_url() {
+    let finds = Finds::default();
+    let app = || App::new(left::router()).dev(false).error_page(test_error_page, ());
+    let router = app().policy(Policy::new().any_host()).middleware(finds.clone()).router();
+    for path in ["/files/a.txt", "/files/a", "/files/.zip"] {
+        let headers = [("cookie", "session=1"), ("accept", "text/html")];
+        let (status, by, headers, body) = asked(&router, "GET", path, &headers).await;
+        assert_eq!((status, by), (StatusCode::NOT_FOUND, None), "{path}");
+        assert!(body.contains("Not found") && headers.contains_key("content-security-policy"), "{path}: {headers:?}");
+        assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of none: cookie"], "{path}");
+        let (status, _, _, _) = asked(&router, "POST", path, ANOTHER).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        finds.0.lock().unwrap().clear();
+    }
+    let router = app().policy(Policy::new().host("elsewhere.example")).router();
+    for path in ["/files/a.txt", "/files/a.zip", "/x", "/n/../x"] {
+        let (status, _, _, _) = asked(&router, "GET", path, &[]).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{path}");
+    }
 }
 
 /// A path whose decoded bytes are not text has no `Params` to give, which a route with a catch-all
@@ -956,6 +987,10 @@ async fn nothing_but_the_handler_of_a_relay_with_the_word_finds_who_is_asking() 
         ("x-rewrite_url", "/n/x"),
         ("x-http-method-override", "DELETE"),
         ("x_http_method_override", "DELETE"),
+        ("x-http-method", "DELETE"),
+        ("x-http_method", "DELETE"),
+        ("x-method-override", "DELETE"),
+        ("x_method_override", "DELETE"),
         ("x-original-url-of", "kept"),
     ];
     let (status, by, _, body) = asked(&router, "POST", "/x", &headers).await;

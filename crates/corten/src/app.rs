@@ -5930,19 +5930,22 @@ impl<S: Steps> crate::router::Stages for FromAnySite<S> {
     }
 }
 
-/// The stages of a route that says `unchecked_origin`: the server behind it makes the same-origin
-/// check, so the request goes on to the handler as it was sent, whichever site sent it. It answers the
-/// paths of the scope it is declared in and no others, as sent and as that server may read them, so
-/// what stands before an area's or an API's routes is never gone around by way of it; any other path
-/// is an unknown URL there, with the ordinary stages. What the request says of who is asking is out of
-/// the app's sight until the handler has it ([`crate::relay::Held`]), as on [`FromAnySite`]'s routes.
+/// A route that says `unchecked_origin`, its stages in front of its handler: the server behind it
+/// makes the same-origin check, so the request goes on to the handler as it was sent, whichever site
+/// sent it. It answers the paths of the scope it is declared in and no others, as sent and as that
+/// server may read them, so what stands before an area's or an API's routes is never gone around by
+/// way of it; any other path is an unknown URL there, with the ordinary stages. What the request says
+/// of who is asking is out of the app's sight until the handler has it ([`crate::relay::Held`]), as on
+/// [`FromAnySite`]'s routes. An endpoint, not stages the router runs ([`crate::router::Around`]).
 struct Relays<S> {
     at: Arc<At<S, false>>,
     scope: Arc<Scope>,
+    route: Route,
 }
 
-impl<S: Steps> crate::router::Stages for Relays<S> {
-    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
+impl<S: Steps> crate::router::Endpoint for Relays<S> {
+    fn call(&self, mut req: Request) -> crate::router::Answering {
+        use crate::router::Stages;
         let layer = &self.at.layer;
         if let Some(scope) = layer.scopes.instead_of(&self.scope, req.uri().path()) {
             req.extensions_mut().remove::<crate::router::MatchedPath>();
@@ -5951,7 +5954,7 @@ impl<S: Steps> crate::router::Stages for Relays<S> {
             return Arc::new(unknown).run(req, &crate::router::not_found());
         }
         crate::relay::Held::take(&mut req);
-        self.at.clone().run(req, route)
+        self.at.clone().run(req, &self.route)
     }
 }
 
@@ -5972,7 +5975,7 @@ fn staged<S: Steps>(
     // for each scope and set of words a route in it names (`without(..)`), which the routes that
     // name the same words there share.
     let scopes = &layer.scopes;
-    use crate::stage::Words;
+    use crate::{router::Around, stage::Words};
     let mut stacks: Vec<(&Arc<Scope>, Words)> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
@@ -6004,29 +6007,29 @@ fn staged<S: Steps>(
                 let routes = routes();
                 panic!("corten: the route {:?} says without(deadline), and its requests go through middleware ({}), which runs under the deadline; keep the deadline, or say unstaged to go without the middleware too", routes, steps.join(", "));
             }
-            let (stages, plan) = stack::Stack::of(&base, &layer, scope, &mut policies, words).staged();
-            (scope, words, stages, plan)
+            (scope, words, stack::Stack::of(&base, &layer, scope, &mut policies, words).staged())
         })
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path:
     // the app's, whose stack it shares.
     let connect = connect.map(|route| {
-        let (_, _, stages, _) = each
-            .iter()
-            .find(|(scope, words, _, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty())
-            .expect("the app's scope has its stack");
-        (route, stages.clone() as Arc<dyn crate::router::Stages>)
+        let app = each.iter().find(|(scope, words, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty());
+        let Some((_, _, Around::Stages(stages, _))) = app else { unreachable!("the app's scope has its stack") };
+        (route, stages.clone())
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
     let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
     Router::new(table, connect, Some(by_path), policies, |path, words| {
         let scope = scopes.of_named(path, words)?;
-        let (_, _, stages, plan) = each
-            .iter()
-            .find(|(each, named, _, _)| Arc::ptr_eq(each, scope) && *named == words)
-            .expect("every scope has its stages");
-        let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
-        Some((stages.clone(), plan.cloned()))
+        let (_, _, around) =
+            each.iter().find(|(each, named, _)| Arc::ptr_eq(each, scope) && *named == words).expect("every scope has its stages");
+        let mut around = around.clone();
+        if let Around::Stages(_, plan) = &mut around {
+            if !scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)) {
+                *plan = None;
+            }
+        }
+        Some(around)
     })
 }
 
