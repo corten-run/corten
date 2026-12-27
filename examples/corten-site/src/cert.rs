@@ -58,13 +58,16 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
+const CLIENT_HEAVY_RUN: Run = Run { measures: "", commit: "e07cb2976457", date: "2026-12-27", host: "c-8" };
+const LOCALIZED_MARKETPLACE_RUN: Run = Run { measures: "", commit: "e07cb2976457", date: "2026-12-27", host: "c-8" };
+const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "e07cb2976457", date: "2026-12-27", host: "c-8" };
 /// Recoverable Live is a weekly group and remains on its last run.
 const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
 const FULLSTACK_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
 /// JSON API uses the current nightly run on its c-32 host.
-const JSON_API_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-32" };
+const JSON_API_RUN: Run = Run { measures: "", commit: "e07cb2976457", date: "2026-12-27", host: "c-32" };
 
 pub const GROUPS: [Group; 9] = [
     Group {
@@ -76,8 +79,8 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
-        run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,747 against Topcoat's 2,171, HTML over HTTP 3,723 against Topcoat's 1,651, JSON from memory 19,889 against ASP.NET's 5,757, JSON over HTTP 6,876 against ASP.NET's 2,988. The report marks other adapters' failed 256-user profiles.",
+        run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 10,369 against Topcoat's 2,248, HTML over HTTP 4,241 against Topcoat's 1,733, JSON from memory 21,361 against Leptos's 4,152, JSON over HTTP 7,467 against Leptos's 2,680. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -89,7 +92,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", ..JSON_API_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 73,788 requests a second against ntex's 66,413 and marketplace-v2 63,200 against ntex's 48,070; over an HTTP upstream, catalog-v1 25,171 against ntex's 22,450 and marketplace-v2 17,694 against ntex's 13,348. No requests failed.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 57,116 requests a second against ntex's 51,564 and marketplace-v2 49,087 against ntex's 36,917; over an HTTP upstream, catalog-v1 20,070 against ntex's 18,167 and marketplace-v2 13,917 against axum + Maud's 10,712. Corten had no failed requests; FastAPI recorded one failure in its marketplace-v2 HTTP 256-user cell.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -106,14 +109,14 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
-        run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten had the lowest mount-ready time at 39.8 ms against React's 45.0 ms and created 1000 rows in 58.7 ms against Solid's 59.3 ms. Three samples per adapter, not a ranking.",
+        run: Run { measures: "Mounting and updating interactive browser screens", ..CLIENT_HEAVY_RUN },
+        corten: "Corten had the lowest mount-ready time at 33.0 ms against Solid's 42.5 ms and created 1000 rows in 58.1 ms against Solid's 60.4 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
-        corten: "With 10,000 clients on one core, 99,920 updates delivered a second of the 100,000 sent, a p99 delay of 251.9 ms against Leptos's 287.5 and Gin's 573.8, and 91 MiB against Drogon's 99. When every client dropped at once, all were back in 2,086 ms with nothing missed, against Leptos's 2,294 ms. Medians of five passes.",
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_DELIVERY_RUN },
+        corten: "With 10,000 clients on one core, 99,922 updates delivered a second of the 100,000 sent, with median p99 delay of 252.5 ms (Leptos 278.8; Gin 635.4), and 91 MiB (Drogon 99). When every client dropped at once, all were back in 2,059 ms with nothing missed (Leptos 2,326 ms). These are medians of five passes; overlapping ranges are not rankings.",
     },
     Group {
         workload: Workload::RecoverableLive,
@@ -137,11 +140,7 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
 
 pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static [&'static str])];
 
-pub const TRAILING: [(Workload, &str, Behind); 1] = [(
-    Workload::LiveDelivery,
-    "In Live Delivery at 1,000 clients, Drogon had a shorter p99 delay (17.4 ms against Corten's 19.1).",
-    &[("1,000 clients", "Delay p99 ms", "Drogon had a shorter p99 delay", &["drogon"])],
-)];
+pub const TRAILING: [(Workload, &str, Behind); 0] = [];
 
 #[allow(dead_code)]
 pub(crate) fn number_data() -> Vec<&'static str> {
@@ -515,7 +514,6 @@ mod tests {
                 }
             }
         }
-        assert!(TRAILING.iter().any(|trailing| trailing.0 == Workload::LiveDelivery));
         let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
         let found = behind_corten(table);
         assert_eq!(found.len(), 2);
@@ -593,7 +591,7 @@ mod tests {
             ("catalog-v1", "fixture", "ntex"),
             ("marketplace-v2", "fixture", "ntex"),
             ("catalog-v1", "api", "ntex"),
-            ("marketplace-v2", "api", "ntex"),
+            ("marketplace-v2", "api", "axum-maud"),
         ];
         for (payload, source, other) in cases {
             let mut rates: Vec<(String, f64)> = json
@@ -613,16 +611,26 @@ mod tests {
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
-        assert!(failed.is_empty(), "unexpected failed JSON API outcomes: {failed:?}");
+        assert_eq!(failed.len(), 1, "unexpected failed JSON API outcomes: {failed:?}");
+        assert_eq!(
+            (&failed[0][0], &failed[0][1], &failed[0][2], &failed[0][3], &failed[0][6]),
+            (
+                &"fastapi".to_string(),
+                &"marketplace-v2-api-neutral-json".to_string(),
+                &"sat256".to_string(),
+                &"2".to_string(),
+                &"0/0/1".to_string()
+            )
+        );
         let lost = |app: &str| -> f64 { rows_of(json, app).filter(|row| row.len() == 11).map(|row| first(&row[10])).sum() };
-        assert_eq!((lost("drogon"), lost("fastapi")), (0.0, 0.0));
-        assert!(said(Workload::JsonApi).contains("No requests failed."));
+        assert_eq!((lost("drogon"), lost("fastapi")), (0.0, 1.0));
+        assert!(said(Workload::JsonApi).contains("Corten had no failed requests; FastAPI recorded one failure"));
 
         // Client Heavy: Corten mounted and created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
-        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str()), ("corten", "react"));
+        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str()), ("corten", "solid"));
         assert!(said(Workload::ClientHeavy).contains(&format!(
-            "Corten had the lowest mount-ready time at {:.1} ms against React's {:.1} ms",
+            "Corten had the lowest mount-ready time at {:.1} ms against Solid's {:.1} ms",
             mount[0].1, mount[1].1
         )));
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
@@ -632,8 +640,7 @@ mod tests {
                 .contains(&format!("created 1000 rows in {:.1} ms against Solid's {:.1} ms", rows[0].1, rows[1].1))
         );
 
-        // Live Delivery at 10,000 clients: Corten had the lowest p99 delay and memory, and had every
-        // client back soonest.
+        // Live Delivery at 10,000 clients: report medians, and rank only non-overlapping ranges.
         let live = |heading: &str, app: &str, column: &str| {
             let (_, heads, rows) = tables(Workload::LiveDelivery.report())
                 .into_iter()
@@ -644,7 +651,6 @@ mod tests {
         };
         let (many, burst) = ("10,000 clients", "Every client reconnects at once");
         let [ours, leptos, gin] = ["corten", "leptos", "gin"].map(|app| live(many, app, "Delay p99 ms"));
-        assert!(ends(&ours).1 < ends(&leptos).0 && ends(&leptos).1 < ends(&gin).0, "{ours}; {leptos}; {gin}");
         let [mib, drogon] = ["corten", "drogon"].map(|app| live(many, app, "Memory MiB"));
         assert!(ends(&mib).1 < ends(&drogon).0, "{mib}; {drogon}");
         let [back, next] = ["corten", "leptos"].map(|app| live(burst, app, "All back ms"));
@@ -652,7 +658,7 @@ mod tests {
         assert_eq!(ends(&live(burst, "corten", "Missed per client")), (0.0, 0.0));
         let whole = |cell: &str| grouped(first(cell) as u32);
         let written = format!(
-            "{} updates delivered a second of the 100,000 sent, a p99 delay of {:.1} ms against Leptos's {:.1} and Gin's {:.1}, and {} MiB against Drogon's {}. When every client dropped at once, all were back in {} ms with nothing missed, against Leptos's {} ms. Medians of five passes",
+            "{} updates delivered a second of the 100,000 sent, with median p99 delay of {:.1} ms (Leptos {:.1}; Gin {:.1}), and {} MiB (Drogon {}). When every client dropped at once, all were back in {} ms with nothing missed (Leptos {} ms). These are medians of five passes; overlapping ranges are not rankings",
             whole(&live(many, "corten", "Delivered/s")),
             first(&ours),
             first(&leptos),

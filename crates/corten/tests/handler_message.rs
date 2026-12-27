@@ -27,6 +27,9 @@
 //! 12. A list the server draws empty, for a script that takes its rows, is told to keep its loop, at
 //!     the ref or at the handler call.
 //! 13. A handler named through `Self` is refused at that word, for a method and for an action.
+//! 14. A handler that takes `RelayRequest` and answers for itself is told what such a handler
+//!     answers, and one that takes it before its last argument, or on a route without a stage, is
+//!     refused.
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -643,5 +646,38 @@ fn main() {{
         assert!(stderr.contains("for id in [0; 0] { <Row id={id} /> }"), "what to write: {stderr}");
         let (ok, stderr) = build_main("rows-message", &app(head, row, foot));
         assert!(ok, "the same list with its loop: {stderr}");
+    }
+}
+
+/// A handler that takes `RelayRequest` compiles where its answer is another server's, and where it
+/// answers anything else the error says what to answer, or to take `Request`.
+#[test]
+fn a_handler_that_takes_a_request_to_pass_on_and_answers_for_itself_says_why() {
+    let app = |route: &str, args: &str, answer: &str| {
+        format!(
+            "use corten::{{prelude::*, NoStore, PageOr, Relay, RelayRequest}};\n\n#[corten::routes]\nmod url {{\n    #[route(\"/old\", {route})]\n    pub struct Old;\n}}\n\n#[allow(unused_variables)]\nasync fn old({args}) -> {answer} {{\n    todo!()\n}}\n\n#[allow(dead_code)]\ntype Used = (NoStore<Relay>, PageOr<Relay>);\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n"
+        )
+    };
+    let takes = "method: corten::http::Method, request: RelayRequest";
+    for answer in ["Relay", "corten::Result<Relay>"] {
+        let (ok, stderr) = build_main("relay-message", &app("any = old", takes, answer));
+        assert!(ok, "{answer}: {stderr}");
+    }
+    for answer in ["String", "HtmlResult", "PageOr<Relay>", "NoStore<Relay>", "Public<Relay>", "corten::Result<Public<Relay>>"] {
+        let (ok, stderr) = build_main("relay-message", &app("any = old", takes, answer));
+        assert!(!ok, "a handler that takes RelayRequest and answers {answer} compiled");
+        assert!(stderr.contains("`Relay` or a `Result` of one where it takes `RelayRequest`"), "{answer}: {stderr}");
+    }
+    for (route, args, message) in [
+        ("any = old", "request: RelayRequest, method: corten::http::Method", "a request cannot fill `RelayRequest`"),
+        ("any = old", "request: Option<RelayRequest>", "cannot serve this route"),
+        ("get = old, unstaged", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("get = old, without(deadline, error_pages)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("get = old, without(error_pages)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("post = old, without(same_origin)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+    ] {
+        let (ok, stderr) = build_main("relay-message", &app(route, args, "Relay"));
+        assert!(!ok, "{route} ({args}) compiled");
+        assert!(stderr.contains(message), "{route} ({args}): {stderr}");
     }
 }

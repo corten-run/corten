@@ -1241,6 +1241,11 @@ rules something out.
     extractor written against `corten::extract` compiles as it was, and one written against axum's
     paths compiles with its `use` changed. `Option<T>` and `Result<T, T::Rejection>` read as they
     did, and so do `String`, `Bytes`, `Body` and the whole `Request` as a handler's last argument.
+    `RelayRequest`, the request a relay passes on, is a last argument that implements none of these
+    traits: a handler that takes it has a second `Handler` impl, which also asks that its answer is
+    a `Relay` or a `Result` of one. A `FromRequest` impl cannot see the answer, and the reader gives
+    the visitor's cookies and address without making the answer private, which is right only where
+    the whole answer is the other server's.
     A tuple of extractors no longer reads as one: axum's impls for tuples were a second way to
     read two values, which an extractor does by reading each in turn, so one that delegated to a
     tuple changes. Before, these were re-exports of axum's (axum's
@@ -1329,6 +1334,13 @@ rules something out.
     an extension of its own instead cost 17,969 with one set);
     measured (axum 0.8.9's `Json` answers to twelve bodies under eight content types, recorded
     before it left and held by `json.rs`'s `AXUM_0_8_9` table);
+    measured (Request Cost's kit, `573def11a7` against `8938c1ca35`, medians of three: a relay
+    that existed, `relay-client`, 18,538 instructions a request to 18,544 with 22 allocations
+    on both; and callgrind, release, 1,200 requests less 200 in process, a route that relays:
+    31,562 with `RelayRequest` against 33,070 for a handler that takes the `Request` and keeps
+    both lists by hand; no cycles were read, so the cost in time is not known, and the
+    maintainer accepted the counts without them on 2026-12-27,
+    [#3763 Give a relay the request to pass on, without the lines that must not go on](https://github.com/corten-run/corten/pull/3763));
     reasoned (the trait's shape is axum 0.8's, so an extractor's `impl` body compiles unchanged;
     the router calls `Handler` once per request, as it called axum's); value (one way to read
     each part of a request, Value 5, and a mistake that fails when the app compiles rather than
@@ -1349,7 +1361,8 @@ rules something out.
     2026-11-10, the limit set per app, area and API and its cost, measured against `9653c20c`;
     2026-11-12, an area's limit read from its route's scope, not by a prefix lookup, measured
     with the area's other settings at `f7d33ce2` against main `31de4268`
-    ([Choice 28](#choice-fixed-stages), Stands on).
+    ([Choice 28](#choice-fixed-stages), Stands on); 2026-12-27, `RelayRequest`'s counts at
+    `573def11a7` against `8938c1ca35`.
 
 22. <a id="choice-locale-in-url"></a>**A page's locale is negotiated from `Accept-Language` unless its URL names one, and a shared
    page names one.** Negotiation with `Vary: accept-language` is HTTP's own (RFC 9110, 12.5.4)
@@ -2099,8 +2112,9 @@ rules something out.
        It has landed (`crates/corten/src/handler.rs`): `Handler`, `FromRequestParts`,
        `OptionalFromRequestParts`, `FromRequest` and `State` are Corten's, one `Handler` impl per
        arity reading the arguments in axum's order, the head's first and the last from the whole
-       request. The dispatch suite passes unchanged, and so do every crate test and doctest but
-       the message test, whose second error now names Corten's trait in Corten's words. What an
+       request (and since, one more per arity for a last `RelayRequest`,
+       [Choice 21](#choice-own-extractors)). The dispatch suite passes unchanged, and so do every
+       crate test and doctest but the message test, whose second error now names Corten's trait in Corten's words. What an
        app sees is in the changelog: an extractor's `impl` names `corten::extract`, not axum; axum's
        own extractors (`Path`, `Query`, `Extension`, ..) and `axum::extract::State` no longer fill a
        handler argument and fail to compile, where `Path` and `RawPathParams` were refused at
@@ -14219,9 +14233,13 @@ rules something out.
     the worker and the caller share ownership of the original descriptor so the caller can
     still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
     entries, Corten drops only its own descriptors; a supervisor or replacement server may
-    keep using its copy, and every connection still waiting in its queue. With sockets of their
-    own, those Corten opened for the other workers are its own whoever supplied the original,
-    and shutdown or cancellation stops them. Linux resets the connections waiting in a socket
+    keep using its copy, and every connection still waiting in its queue. An accept loop reads
+    whether the stop is stored before each accept: the notification reaches its waits one after
+    another, every open connection's among them, and a worker woken in between took a waiting
+    connection and closed it unanswered. One the system hands over as the stop is stored can
+    still be taken. With sockets of their own, those Corten opened for the
+    other workers are its own whoever supplied the original, and shutdown or cancellation stops
+    them. Linux resets the connections waiting in a socket
     that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
     socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
     the socket it bound), without waiting, just before it closes that socket, and serves them
@@ -14570,6 +14588,39 @@ rules something out.
     two were 502 and 532 (four rounds).
     Nothing is changed for it.
 
+    Revisited 2026-12-27 ([#1447 Benchmark: measure and report application scaling at 1, 2, 4 and 8 vCPUs](https://github.com/corten-run/corten/issues/1447)):
+    does the guide's "keep the default on few CPUs" hold on one? No run above had fewer than 2. On
+    one it does not. The entry at Corten 0.7.1 (Tokio 1.54.1) ran on CPUs of a 48-vCPU VM (Xeon
+    Platinum 8280, Linux 7.0) with HttpArena's requests from gcannon on 32 others, in three
+    interleaved 5-second rounds with no errors; median p99 in milliseconds, by open connections:
+
+    | Load | Server CPUs | Runtime | 256 | 512 | 1,024 |
+    |---|---:|---|---:|---:|---:|
+    | `/json/50` | 1 | default | 5.3 | 67.1 | 172.9 |
+    | `/json/50` | 1 | default, `global_queue_interval(1)` | 5.2 | 7.8 | 18.2 |
+    | `/json/50` | 1 | `per_core` | 4.7 | 10.6 | 19.7 |
+    | `/json/50` | 2 | default | 4.0 | 20.3 | 51.0 |
+    | `/json/50` | 2 | default, `global_queue_interval(1)` | 4.0 | 59.6 | 10.6 |
+    | `/json/50` | 2 | `per_core` | 2.6 | 5.3 | 10.0 |
+    | `baseline`'s GET | 1 | default | 2.8 | 71.1 | 167.9 |
+    | `baseline`'s GET | 1 | default, `global_queue_interval(1)` | 2.7 | 4.4 | 9.9 |
+    | `baseline`'s GET | 1 | `per_core` | 2.8 | 5.6 | 11.1 |
+    | `baseline`'s GET | 2 | default | 2.5 | 15.9 | 39.5 |
+    | `baseline`'s GET | 2 | default, `global_queue_interval(1)` | 2.3 | 31.0 | 5.7 |
+    | `baseline`'s GET | 2 | `per_core` | 1.4 | 2.8 | 5.0 |
+
+    A worker of Tokio's shared runtime queues 256 tasks of its own and moves half of them to a queue
+    all workers share when that is full. A busy worker looks there once every 2 to 127 tasks, by how
+    long they take, and with one worker no other takes them. So up to 256 ready connections are
+    served in turn and the rest wait: the median falls (4.4 ms against 9.4 on JSON at 512) and the
+    p99 rises. Looking there first each time removes it on one CPU, which is what shows the cause; on
+    2 CPUs with 512 connections it made the p99 worse, so the guide does not offer it. A
+    single-threaded Tokio runtime (`current_thread`) that calls `serve` did as `per_core` does.
+    `per_core` served 3 to 12% more on one CPU at 64 to 1,024 connections. What the default is kept
+    for, that a blocked handler leaves other workers running, it does not give with one worker, so
+    the guide now says to try `per_core` there. It is not switched on by itself: `block_in_place`
+    works on the caller's runtime with one worker and panics on these.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
     CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
@@ -14604,7 +14655,8 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-25, connections of ten requests on 8 CPUs against hyper at `2078eed560`
+    Last checked: 2026-12-27, the default, `global_queue_interval(1)` and `per_core` on 1 and 2 CPUs
+    at 0.7.1 (above); 2026-12-25, connections of ten requests on 8 CPUs against hyper at `2078eed560`
     (above); 2026-12-24, Tokio's event interval at 61 and less, for the default on 8 to 32 CPUs
     and for hyper on 24, at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on
     2 to 32 CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
@@ -18064,8 +18116,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
     and HTTP/2's extended `CONNECT` is not supported. Handing off on a `Server` is designed
-    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); until
-    a step of it lands, this Limit stands as written. On
+    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
+    first step, the stop a callback's `Signal` hears of (below), is built, and until another
+    lands the rest of this Limit stands as written. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
@@ -18084,10 +18137,30 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    Each protocol switch or CONNECT callback has its own `Signal` state and observes process drain directly.
-    It subscribes only when code waits for shutdown, not simply because a connection switches.
-    A retained copy still sees drain after the callback returns; receiving it late
-    does not hide a drain that has already begun.
+    Each protocol switch or CONNECT callback has its own `Signal` state, which aborts with
+    `Abort::Shutdown` at the first of two: the process's drain, which it observes directly,
+    or the stop of the server that accepted its connection, which is that server's `stop`
+    future resolving or its serving future being dropped. Another server in the process that
+    has not stopped leaves it as it was. The signal keeps its server's stop in the place it
+    keeps its values, so a handoff moves it there and allocates nothing for it (it joins the
+    list, with an allocation, only once the callback's own code keeps a value on the
+    signal), and a request's `Signal` is no larger. The handoff takes no lock: the
+    connection says whether it had heard the stop, and work it had not reached is given a
+    receiver whose change the signal reads when the work asks (`Signal::is_aborted` takes
+    the signal's own lock and loads the server's channel once, writing nothing sockets
+    share: about 10 ns measured in the library, with one thread and with eight, where a
+    request's check is one load). It subscribes only while code waits for shutdown, not
+    simply because a connection switches, and no task is spawned to tell it. Each such wait
+    of handed-off work allocates once, for the two waits it holds, so the future of a wait
+    on any other signal stays the size it was; work that waits in a loop keeps one wait
+    across it (`std::pin::pin!`). A retained copy still sees either after the callback
+    returns; receiving it late does not hide one that has already begun, and work handed off
+    while its server drains starts with a signal that has aborted. The server's future
+    returns inside its grace without the callback: the socket closes, and gives back its
+    place under `App::max_connections`, when the callback drops the `Stream`. Work meant to
+    outlive the server that accepted its socket waits on a stop of the app's own (a
+    `tokio::sync::watch` set after `corten::shutdown_signal()`, say), not on the callback's
+    `Signal`; the callback is a task of its own already, so it spawns nothing for that.
 
     Only an admitted authority-form HTTP/1.1 `App::connect` request can
     open a tunnel, and only with its final `2xx`, sent without content or framing fields

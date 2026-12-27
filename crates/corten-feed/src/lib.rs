@@ -38,7 +38,6 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
     future::{poll_fn, Future},
@@ -58,7 +57,7 @@ pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, 
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::de::DeserializeOwned;
 use tokio::{
     sync::{
         broadcast::{
@@ -160,40 +159,6 @@ fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
         return Err(ApplyError::RowIdMismatch);
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
-enum RetainedOp<'a, T> {
-    Upsert {
-        #[serde(borrow)]
-        id: Cow<'a, str>,
-        value: T,
-    },
-    Remove {
-        #[serde(borrow, rename = "id")]
-        _id: Cow<'a, str>,
-    },
-}
-
-#[derive(Deserialize)]
-struct RetainedPatch<'a, T> {
-    seq: u64,
-    #[serde(borrow)]
-    changes: Vec<RetainedOp<'a, T>>,
-}
-
-fn retained_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
-    if json.contains('\n') || json.contains('\r') {
-        return Err(ApplyError::Invalid("patch JSON must be one line".into()));
-    }
-    // Backfill keeps the original JSON, not these temporary operation keys. Deserialize all
-    // the changes and trailing input before calling the app's row accessor.
-    let patch: RetainedPatch<'_, T> = serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))?;
-    if patch.changes.iter().any(|op| matches!(op, RetainedOp::Upsert { id, value } if id != value.id())) {
-        return Err(ApplyError::RowIdMismatch);
-    }
-    Ok(patch.seq)
 }
 
 impl<T: Row> Feed<T> {
@@ -400,7 +365,9 @@ impl<T: Row> Feed<T> {
     {
         let mut parsed = Vec::new();
         for json in patches {
-            parsed.push((retained_seq::<T>(&json)?, json));
+            let patch: Patch<T> = Patch::parse(&json)?;
+            check_patch_row_ids(&patch)?;
+            parsed.push((patch.seq, json));
         }
         let mut state = self.lock();
         if parsed.is_empty() {
@@ -1527,11 +1494,10 @@ mod tests {
         }
     }
 
-    /// serde reads a change's value through a buffer `RawValue` cannot be read from, so a follower
-    /// takes no patch of a row that has one, live or from the log, though the row alone reads. That
-    /// is how it has been, held here since the guide says it, and not what it ought to be.
+    /// JSON text a row keeps as its sender wrote it reaches a follower as the patch has it, live and
+    /// from the log.
     #[test]
-    fn a_follower_refuses_a_patch_whose_row_has_raw_json() {
+    fn a_follower_takes_a_patch_whose_row_has_raw_json() {
         #[derive(Clone, Serialize, Deserialize)]
         struct Doc {
             id: String,
@@ -1549,33 +1515,11 @@ mod tests {
         let json = patch_json(1, &[Change::Upsert { id: "d1", value: &doc }]);
         assert_eq!(json, format!(r#"{{"seq":1,"changes":[{{"op":"upsert","id":"d1","value":{row}}}]}}"#));
         let feed = Feed::<Doc>::follow("g7", 0, []);
-        assert!(matches!(feed.apply(&json), Err(ApplyError::Invalid(_))));
-        assert!(matches!(feed.backfill([json]), Err(ApplyError::Invalid(_))));
-        assert_eq!(feed.seq(), 0);
-        assert!(feed.lock().log.is_empty());
-    }
-
-    #[test]
-    fn retained_keys_borrow_plain_strings_and_keep_patch_acceptance() {
-        let plain = r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i1","n":3}}]}"#;
-        let patch: RetainedPatch<'_, Item> = serde_json::from_str(plain).unwrap();
-        assert!(matches!(patch.changes.as_slice(), [RetainedOp::Upsert { id: Cow::Borrowed("i1"), .. }]));
-        for json in [
-            plain,
-            r#"{"changes":[{"value":{"id":"i1","n":3},"id":"i\u0031","op":"upsert"}],"seq":12}"#,
-            r#"[12,[{"op":"remove","id":"i1","value":{"ignored":true}}]]"#,
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"split","value":{"id":"i1","n":3}}]}"#,
-            r#"{"seq":12,"changes":[{"op":"remove","id":"i1","id":"i2"}]}"#,
-            r#"{"seq":12,"changes":[{"op":"remove"}]}"#,
-        ] {
-            let owned = Patch::<Item>::parse(json).and_then(|p| check_patch_row_ids(&p).map(|()| p.seq));
-            match owned {
-                Err(ApplyError::Invalid(_)) => {
-                    assert!(matches!(retained_seq::<Item>(json), Err(ApplyError::Invalid(_))), "{json}")
-                }
-                _ => assert_eq!(retained_seq::<Item>(json), owned, "{json}"),
-            }
-        }
+        assert_eq!(feed.apply(&json), Ok(Applied::Applied));
+        assert_eq!(feed.read(|rows| rows["d1"].body.get().to_string()), r#"{"n":1}"#);
+        let loaded = Feed::<Doc>::follow("g7", 1, [doc]);
+        assert_eq!(loaded.backfill([json]), Ok(1));
+        assert_eq!(loaded.lock().log[0].frame, feed.lock().log[0].frame);
     }
 
     #[test]

@@ -15,7 +15,8 @@ import { sampleStats } from "../catalog/stats.mjs";
 import { containerReceipt, evidenceVersion, imageReceipt, loadCommand, loadEnvironment, nodeImage, sourceTree, validateLocaleCounters } from "./raw-contract.mjs";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
 import { checkoutLimits, validateColdStart, validateSummary } from "./report.mjs";
-import { describeK6, k6Image } from "../load-tool.mjs";
+import { describeK6, k6Image, withoutLead } from "../load-tool.mjs";
+import { leadSeconds } from "../load-lead.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -197,6 +198,7 @@ async function load(name, profile, phase, seconds, raw, pass) {
   const container = `${runId}-k6`;
   const expected = loadEnvironment(summary, profile, phase, name);
   const env = Object.entries(expected).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+  const lead = phase === "fixed" ? 0 : leadSeconds;
   const samples = phase === "warmup" ? [] : [name, ...(source === "api" ? [upstreamName] : [])];
   const reads = source === "api" ? await upstreamCounters() : null;
   if (reads && lastUpstream) assert.equal(upstreamErrors(lastUpstream, reads), 0, "upstream failed between phases");
@@ -231,7 +233,10 @@ async function load(name, profile, phase, seconds, raw, pass) {
       app: async () => { appReceipt = await receipt(name); return appReceipt.state; },
       counters: async () => (samples.length && Object.keys(before).length ? cpu(samples) : {}),
       // Preserve failed k6 summaries as well as stderr. An absent summary never passes.
-      summary: () => retainLoadEvidence(docker, container, raw, phase),
+      summary: async () => {
+        const exported = await retainLoadEvidence(docker, container, raw, phase);
+        return lead ? withoutLead(exported, "marketplace") : exported;
+      },
       sidecars: () => Promise.all([cpuName, ...(reads ? [upstreamName] : [])].map(async (n) => ({ name: n, startedAt: startedAt[n], state: await inspect(n).then((i) => i.State, () => null) }))),
       events: async () => {
         const lines = await docker(["events", "--since", String(phaseStartMs / 1000), "--until", String(Date.now() / 1000), "--filter", "type=container", "--filter", `container=${name}`, "--format", "{{.Action}}|{{.TimeNano}}"]);
@@ -262,6 +267,7 @@ async function load(name, profile, phase, seconds, raw, pass) {
       assert.ok(sidecar.state.Running && !sidecar.state.OOMKilled && !sidecar.state.Restarting && !sidecar.state.Error);
     }
     const clock = JSON.parse(readFileSync(join(raw, `${phase}-clock.json`), "utf8"));
+    clock.testRunDurationMs -= lead * 1000;
     validateLoadExecution({ load: loadReceipt, summary: seen.summary, clock, start: phaseStartMs, end, seconds,
       stop, events: seen.events, app: appReceipt, upstream, stats, before, after, lastCpu, raw, phase, cpus, online: summary.host.onlineCpus });
     validateLocaleCounters(profile, seen.summary.metrics, clock.testRunDurationMs, seconds, expected);

@@ -69,7 +69,7 @@ async fn board(req: Req, State(boards): State<Boards>, Params(at): Params<url::P
             <corten-live src={url::Live { id: at.id }} since={board.version}>
                 <Notes notes={&board.notes} />
             </corten-live>
-            <form method="post" action={url::Page { id: at.id }} data-patch>
+            <form method="post" action={&at} data-patch>
                 <label>"Note " <input name={f.text} required autocomplete="off"></label>
                 <button>"Add"</button>
             </form>
@@ -104,11 +104,11 @@ async fn write(
             board.notes.push(text.to_string());
         });
     }
-    req.redirect(&url::Page { id: at.id })
+    req.redirect(&at)
 }
 
 /// Stays open and sends the list after each change. A board that does not exist is a 404, and the
-/// browser does not ask again. To stream only to some people, take a `Caller` as a page does.
+/// browser does not ask again.
 async fn live(
     State(boards): State<Boards>,
     Params(at): Params<url::Live>,
@@ -153,6 +153,9 @@ async fn an_open_page_gets_a_note_someone_else_wrote() {
 
 `main` serves `app(boards())`. Open `http://localhost:3000/boards/1` in two windows and add a note in
 one. There is no page at `/`, so the link in `Layout` goes to `url::Page { id: 1 }`.
+
+Everyone who opens a board's stream gets its changes: `live` does not ask who they are. To send them
+only to some people, take a `Caller` there, as a page does.
 
 After a lost connection the browser asks again by itself, with the version it last got. When it
 cannot get back, `<corten-live>` says so in its `status` attribute, so the page can show it.

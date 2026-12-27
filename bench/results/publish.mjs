@@ -116,7 +116,7 @@ function showBrowser({ complete, qualificationPassed, browserVersion, rows }) {
 function client(summary) {
   requireThat(summary.schema === "client-heavy-native/v4", "expected the Client Heavy comparison profile");
   const { rowCount, largeRowCount } = summary.effectiveWorkload;
-  return { rowCount, largeRowCount, rankingEligible: summary.collection.rankingEligible, readyForLoad: summary.readyForLoad,
+  return { rowCount, largeRowCount,
     rows: summary.selectedApps.map((app) => {
       const { outcome, measurements } = summary.cells[app];
       return { app, outcome, samples: measurements.map(({ readyMs, actions, oracle }) => ({
@@ -126,13 +126,11 @@ function client(summary) {
     }) };
 }
 
-function showClient({ rowCount, largeRowCount, rankingEligible, readyForLoad, rows }) {
+function showClient({ rowCount, largeRowCount, rows }) {
   return "Comparison profile: " + code("client-heavy-comparison-v1")
-    + " (" + rowCount + " initial rows; " + largeRowCount + "-row create). Exit 2 is the normal diagnostic exit here."
+    + " (" + rowCount + " initial rows; " + largeRowCount + "-row create)."
     + " Figures are median [min–max] of the recorded passing"
-    + " samples. Mount-ready and action elapsed time are browser-observed; the bracket is a spread, not a confidence interval."
-    + (rankingEligible ? "" : " The saved result does not establish ranking eligibility.")
-    + (readyForLoad ? "" : " The saved result is not ready for load.") + "\n\n"
+    + " samples. Mount-ready and action elapsed time are browser-observed; the bracket is a spread, not a confidence interval.\n\n"
     + table(["Adapter", "Functional result", "Passing samples", "Mount-ready (ms)", "Create " + largeRowCount + " rows (ms)"],
       rows.map(({ app, outcome, samples }) => {
         const passed = samples.filter((p) => p.passed);
@@ -451,9 +449,10 @@ function showNative({ status, verdict, reader, tables }, group) {
       });
     }
   }
+  const leadIn = "The 64-user and 256-user loads open their connections before timing starts, from the commit that added [the lead-in](https://github.com/corten-run/corten/blob/main/bench/catalog/README.md#connection-lead-in). Do not compare those rows with earlier commits.";
   const methods = {
-    "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible.",
-    "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success.",
+    "catalog-page": "Headline rates are median successful requests per second at 64 users [min, max], with measured/requested passes. The timed-outcome table keeps losses at other loads visible. " + leadIn,
+    "localized-marketplace": "Rates are native medians [min–max]. Requests/s counts all requests, including failed requests; read it alongside Failed %. Stopped and failed profiles keep their observed outcomes. Admission describes feature parity, not timed success. " + leadIn,
     "json-api": "Headline req/s, p95 and resource figures are medians of the 64-user (sat64) passes [min, max]; they are not proof of saturation. Headline req/s counts attempted requests, including failures. See Timed Outcomes for successful requests per second at each load. Missing or unverified results are not zeroes or baseline comparisons.",
   };
   const scopedLine = verdict && "Excluded: " + verdict.excluded.map(({ app, outcome }) => app + " (" + outcome + ")").join(", ")
