@@ -419,6 +419,9 @@ mod tests {
             (r#"{"op":"remove","id":"a","id":"b"}"#, "duplicate field `id`"),
             (r#"{"op":"upsert","id":"a","value":{"id":"a","n":1},"value":{"id":"a","n":2}}"#, "duplicate field `value`"),
             (r#"{"op":"upsert","id":"a","value":null}"#, "invalid type: null"),
+            // Read before `op` says there is no row, so it has to be one. No writer sends either.
+            (r#"{"value":null,"op":"remove","id":"a"}"#, "invalid type: null"),
+            (r#"["remove","a"]"#, "invalid type: sequence"),
             (r#"{"op":"upsert","id":"a","value":{"id":"a","n":"1"}}"#, "invalid type: string"),
         ] {
             let error = read(change).unwrap_err();

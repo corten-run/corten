@@ -581,8 +581,8 @@ This is not a browser cursor guarantee: the JavaScript client accepts only safe 
 With a Postgres-backed clustered feed, `Write::commit` rolls the transaction back if an upsert's
 key differs from its row's id. A follower also refuses a live or retained patch with mismatched
 ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch, or one it cannot read
-(`ApplyError::Invalid`), makes the clustered follower reload from Postgres even if no later update
-arrives. `Feed::backfill` requires rows that can be deserialized so it can check older patch values
+(`ApplyError::Invalid`) and does not have already, makes the clustered follower reload from Postgres
+even if no later update arrives. `Feed::backfill` requires rows that can be deserialized so it can check older patch values
 before admitting them to replay. If a clustered feed loads rows successfully but refuses the
 retained patch batch, clients needing that history load a new snapshot instead.
 
