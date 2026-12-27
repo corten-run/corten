@@ -998,9 +998,10 @@ to the issue that stays open for them.
    1,408 both ways), and the handed-off stream's transport from 88 bytes to 104
    ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3); and neither a wait
    nor a check on a handed-off signal is run by any case of the kit (kind 5). A request's
-   `Signal` and the task of an `App`'s connection did not grow. No cycles were read. What
-   follows records the counts and the sizes; whether they settle the step is the
-   maintainer's to decide.
+   `Signal` and the task of an `App`'s connection did not grow. No cycles were read, so
+   the step's cost in time is not known. What follows records the counts and the sizes, which
+   the maintainer accepted without cycles on 2026-12-27, the count at +0.54% with them
+   ([#3761 Tell handed-off work of its own server's stop](https://github.com/corten-run/corten/pull/3761)).
 
    Built. Counted with the kit on one host, this step (`89dcdb2155`) against `e07cb29764`,
    instructions a request as the median of five windows of 1,000: `switch-own` 33,959 to
