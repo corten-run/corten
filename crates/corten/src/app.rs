@@ -925,6 +925,15 @@ impl Server {
 /// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
 /// let _serve = Server::default().serve_on(listeners, wrapped, std::future::pending());
 /// ```
+///
+/// A closure is not a service; `tower::service_fn` makes one of it.
+///
+/// ```compile_fail
+/// use corten::{http::{Request, Response}, Server};
+/// let answer = |_: Request| async { Ok::<Response, std::convert::Infallible>(Response::new("ok".into())) };
+/// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+/// let _serve = Server::default().serve_on(listeners, answer, std::future::pending());
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not something a `corten::Server` serves",
     label = "not an `App`, a `Router` or an infallible tower service",

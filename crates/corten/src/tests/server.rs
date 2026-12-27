@@ -4813,7 +4813,8 @@ mod own_stop {
             let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
             async move {
                 gate().await;
-                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended)).unwrap()
+                // Where the connection offers no tunnel, the refusal is the answer.
+                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended))
             }
         });
         let app = settings(if per_core { app.per_core() } else { app });
@@ -8154,7 +8155,22 @@ async fn an_app_given_to_a_server_with_another_setting_is_refused_as_it_starts()
                 let panic = ended.expect_err("a server that ends before its stop was refused").into_panic();
                 Some(panic.downcast_ref::<String>().cloned().unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string()))
             }
-            answer = raw_get(addr, "/", "") => {
+            // A refused server's listener is gone before its task is seen to end: a request that
+            // fails waits for that.
+            answer = async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let asked = async {
+                    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+                    stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await?;
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer).await?;
+                    std::io::Result::Ok(answer)
+                };
+                match asked.await {
+                    Ok(answer) if !answer.is_empty() => answer,
+                    _ => std::future::pending().await,
+                }
+            } => {
                 assert!(answer.ends_with("hi"), "{answer}");
                 stop.send(()).unwrap();
                 tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
@@ -8293,4 +8309,71 @@ async fn serve_tcp_serves_an_app() {
     assert!(raw_get(addr, "/", "").await.ends_with("hi"));
     stop.send(()).unwrap();
     tokio::time::timeout(own_stop::WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+}
+/// A relay is given the same request, and its answer reaches the client the same, whatever
+/// serves the app: `serve`'s own start, the app on its own server, its router on a server, and
+/// that router as a tower service on a server. The lines said to the connection, the lines a
+/// client writes about itself, the visitor's address and the body are read the same on each.
+#[tokio::test]
+async fn a_relay_reads_the_same_request_however_its_app_is_served() {
+    use own_stop::WAIT;
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tower::ServiceExt;
+    const REQUEST: &[u8] = b"POST /old/path?q=1 HTTP/1.1\r\nhost: localhost\r\nconnection: close, x-named\r\nx-named: 1\r\nte: trailers\r\n\
+        x-forwarded-for: 203.0.113.9\r\nx-forwarded-host: other.example\r\ncookie: a=b\r\nauthorization: Bearer t\r\n\
+        content-type: text/plain\r\ncontent-length: 5\r\n\r\nhello";
+    let mut seen = Vec::new();
+    for kind in 0..4 {
+        let (gave, mut given) = tokio::sync::mpsc::unbounded_channel();
+        let relay = move |request: crate::RelayRequest| {
+            let gave = gave.clone();
+            async move {
+                let crate::RelayRequest { method, uri, host, client, headers, body, .. } = request;
+                let mut lines: Vec<String> = headers.iter().map(|(name, value)| format!("{name}: {value:?}")).collect();
+                lines.sort_unstable();
+                let body = body.collect().await.map(|body| body.to_bytes()).map_err(|_| "unread");
+                let _ = gave.send(format!("{method} {uri} {host:?} {client:?} {lines:?} {body:?}"));
+                let mut headers = http::HeaderMap::new();
+                headers.insert("x-upstream", HeaderValue::from_static("1"));
+                crate::Relay::new(StatusCode::CREATED, headers, Body::from("the upstream's"))
+            }
+        };
+        let routes = Table::new().route("/{*rest}", crate::router::any(relay));
+        let app = App::new(Routes::from(routes)).policy(crate::security::Policy::new().any_host());
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = match kind {
+            0 => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
+            1 => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+            2 => tokio::spawn(crate::Server::default().serve_on(listeners, app.router(), stopped)),
+            _ => tokio::spawn(crate::Server::default().serve_on(
+                listeners,
+                app.router().map_err(std::convert::Infallible::from),
+                stopped,
+            )),
+        };
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(REQUEST).await.unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(WAIT, stream.read_to_string(&mut answer)).await.expect("the answer").unwrap();
+        let answer: Vec<&str> = answer.split("\r\n").filter(|line| !line.starts_with("date:")).collect();
+        assert!(answer[0].starts_with("HTTP/1.1 201") && answer.last() == Some(&"the upstream's"), "{kind}: {answer:?}");
+        let given = given.try_recv().expect("the relay ran");
+        assert!(given.starts_with("POST /old/path?q=1 Some(\"localhost\") Some(127.0.0.1) "), "{kind}: {given}");
+        assert!(given.contains("cookie") && given.contains("authorization") && given.ends_with("Ok(b\"hello\")"), "{kind}: {given}");
+        for out in ["x-named", "\"te\"", "te:", "x-forwarded", "connection"] {
+            assert!(!given.contains(out), "{kind}: {out} in {given}");
+        }
+        seen.push((given, answer.join("\n")));
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+    }
+    for (kind, other) in seen.iter().enumerate().skip(1) {
+        assert_eq!(&seen[0], other, "served the {kind}th way");
+    }
 }
