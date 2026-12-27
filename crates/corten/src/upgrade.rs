@@ -594,7 +594,7 @@ impl WebSocketKey {
 
 /// Starts a callback on its socket. The stream carries the stop of the server that accepted the
 /// connection ([`Stream::signal`]), so the starter takes what it took before the stop was told:
-/// one argument more made its task's future a value copied through `tokio::spawn` (about 50
+/// one argument more made its task's future a value copied through `tokio::spawn` (128
 /// instructions a switch, counted).
 type Start = Box<dyn FnOnce(Stream) + Send>;
 enum Pending<W, H> {

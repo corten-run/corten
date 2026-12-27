@@ -149,9 +149,10 @@ enum Kept {
     Stop(StopKept),
 }
 
-/// A server's stop kept in place. Its receiver is let go out of line, so that dropping a
-/// request's values, which never hold one, stays as short as it was: with the receiver's own
-/// drop in it, every request's signal paid a call for it (12 instructions a request, counted).
+/// A server's stop kept in place. Its receiver is let go out of line, so that the code that
+/// drops a request's values, which never hold one, gains a test and no more. That code is one
+/// every request runs: with this variant it is a call where it was laid out in its caller,
+/// 7 or 8 instructions a request (counted: `get` 11,949 to 11,957).
 struct StopKept(Option<StopWatch>);
 
 impl Drop for StopKept {
@@ -646,9 +647,7 @@ impl Signal {
         };
         let mut inner = Inner { reason: AtomicU8::new(HANDED_OFF), ..Inner::default() };
         let found = inner.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // What it replaces keeps nothing, so there is nothing to drop: dropping it here would be
-        // a second place a request's values are dropped, and the code that drops them, which
-        // every request runs, would no longer be laid out in its one caller.
+        // What it replaces keeps nothing, so there is nothing to drop, and dropping it is a call.
         std::mem::forget(std::mem::replace(found, Kept::Stop(StopKept(Some(stop)))));
         Self(Arc::new(inner))
     }
