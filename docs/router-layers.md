@@ -709,7 +709,7 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    and a server gone alike (`app.rs:3206`, `app.rs:3337-3360`), and still holds it where it
    starts the work (`app.rs:3276-3278`), so the stop travels with the socket. This bound
    first read `nothing`, estimated from reading the code. Step 1 counted what is true: 8 to
-   10 instructions on a request whose signal is dropped, and 24 to 37 in all on a connection
+   10 instructions on a request whose signal is dropped, and 7 to 37 in all on a connection
    of Corten's own HTTP/1.1 that answers one request and closes (the step's record, below).
 2. No task for a handed-off connection, and no subscription until code waits, which
    [design Limit 13](design.md#limit-protocol-switch) promises today.
@@ -729,7 +729,7 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    nothing more (the kit's `switch-own`, counted), every request pays the few instructions
    of item 1, and the rest of the cost is the work's own, where it asks: a wait on its
    signal allocates once, and a check takes the signal's lock and loads its server's
-   channel once, about 10 ns where a request's check is under 1 ns (measured, below).
+   channel once, about 10 ns where a request's check is 1.2 to 1.6 ns (measured, below).
 
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
 stop on, where it starts the work. The receiver travels in the stream's own allocation, so
@@ -1001,57 +1001,58 @@ to the issue that stays open for them.
    follows records the counts and the sizes; whether they settle the step is the
    maintainer's to decide.
 
-   Built. Counted with the kit on one host, this step (`ae2978bb8d`) against `8938c1ca35`
-   (and again at `1037130d48` against `e07cb29764`, after the check and the flag changed:
-   `switch-own` +0.38% twice, `close-own` +0.08% and +0.16%, `get` +9 instructions, no
-   allocation count moved), instructions a request as the median of five windows of
-   1,000: `switch-own` 33,968 to 34,094 (+126, +0.37%; +0.41% and +0.34% counted twice
-   more) with 28 allocations on both, so the handoff allocates nothing; `close-own`,
-   18,039 to 18,063 (+0.13%; +0.21% and +0.16%
-   counted twice more); `closing-drain-own` 21,342 to 21,355 (+0.06%; +0.12% and +0.08%),
-   beside a spread of 55 to 95 instructions in the base's own windows, so it bounds a change
-   under 0.5% and shows none past its spread; `get` 11,950 to 11,959 (+0.08%), `unstaged`
-   9,744 to 9,747, `pipeline` 8,515 to 8,516, with every allocation count unchanged. So
-   cases that do not hand off moved, inside
-   [design Choice 76](design.md#choice-counted-or-measured)'s budget, which is what bound 1
-   under [The stop path](#the-stop-path) now says. A request whose signal is dropped pays 8
-   to 10 instructions, since the code that drops a signal's values has a variant more and
-   is a call where it was laid out in its caller; a connection on Corten's own HTTP/1.1
-   that answers one request and closes pays 24 to 37 in all (`close-own`), the rest of it
-   for what its task carries to the handoff. The simpler form, the stop
-   in a cell of its own, costs a handoff an allocation, which the budget counts as a miss.
-   The state a `Signal` allocates is the size it was (asserted now, 136 bytes in a release
-   build without zones), and so is the future of a wait on one (128 bytes), which is why a
-   handed-off signal's wait is kept in a box. The task of a connection with no step is the
-   size it was, 1,024 bytes optimized, the bound
+   Built. Counted with the kit on one host, this step (`89dcdb2155`) against `e07cb29764`,
+   instructions a request as the median of five windows of 1,000: `switch-own` 33,959 to
+   34,088 (+129, +0.38%; +0.35% and +0.33% counted twice more, and +0.54% in a fourth count
+   whose windows spread 485 and 423 instructions where the other counts' spread 15 to 48)
+   with 28 allocations on both, so the handoff allocates nothing; `close-own` 18,041 to
+   18,048 (+0.04%; +0.13%, +0.10% and +0.11% counted three times more); `closing-drain-own`
+   21,343 to 21,362 (+0.09%; +0.19%, +0.09% and +0.18%), beside a spread of 27 to 65
+   instructions in the base's own windows, so it bounds a change under 0.5%; `get` 11,949 to
+   11,958 (+0.08%), `unstaged` 9,744 to 9,746, `pipeline` 8,515 on both, with every
+   allocation count unchanged. The step's code before its check and its flag changed
+   (`ae2978bb8d` against `8938c1ca35`) read `switch-own` +0.37%, +0.41% and +0.34%,
+   `close-own` +0.13%, +0.21% and +0.16% and `closing-drain-own` +0.06%, +0.12% and +0.08%,
+   and `1037130d48` against `e07cb29764` read `switch-own` +0.38% twice and `close-own`
+   +0.08% and +0.16%, with no allocation count moved in either. So cases that do not hand
+   off moved, inside [design Choice 76](design.md#choice-counted-or-measured)'s budget,
+   which is what bound 1 under [The stop path](#the-stop-path) now says. A request whose
+   signal is dropped pays 8 to 10 instructions, since the code that drops a signal's values
+   has a variant more and is a call where it was laid out in its caller; a connection on
+   Corten's own HTTP/1.1 that answers one request and closes pays 7 to 37 in all over nine
+   counts (`close-own`), the rest of it for what its task carries to the handoff. The
+   simpler form, the stop in a cell of its own, costs a handoff an allocation, which the
+   budget counts as a miss. The state a `Signal` allocates is the size it was (asserted now,
+   136 bytes in a release build without zones), and so is the future of a wait on one (128
+   bytes), which is why a handed-off signal's wait is kept in a box. The task of a
+   connection with no step is the size it was, 1,024 bytes optimized, the bound
    `a_connection_task_fits_a_block_of_1024_bytes` holds it to: an earlier head of this step
-   kept a flag in the task and read 1,032, which failed that test in the hosted release
-   job. The task of a standalone server's connection is 1,248 bytes where it was 1,240, in
-   a task cell of 1,408 both ways, for the note of whether it still holds the receiver
-   (sizes the compiler printed for an optimized build of a small program, not the library's
-   own test build). An `Option` emptied at the handoff needs no such note and kept that
-   task at 1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the
-   budget's edge, and was not kept. An earlier head kept the stop in an allocation of its
-   own and asked at the handoff whether it had begun: `switch-own` then read +1.05% with
-   29 allocations
-   (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was not landed.
-   A later one read the channel's value where the work asked, under a lock every socket of
-   a server shares, and the one after it cloned the receiver for each check, which writes
-   counters they all share. Measured in the library itself, an optimized build, tunnels one
-   `App` handed off with one thread checking each signal 3,000,000 times, three rounds, on
-   one shared 32-CPU host: a check is 10.3 to 10.5 ns with one thread and 10.1 to 11.6 ns
-   with eight as kept, where the form that cloned (`86d029ee64`) was 26.7 to 26.8 ns and
-   398 to 422 ns. Measured by the step's reviewer in a program apart, with the code copied
-   into it: a check under 1 ns before the step, and about 34 ns and about a microsecond
-   with eight threads for the form that read the value; a new wait polled once, 139 to 157
-   ns with one allocation of 320 bytes, against 42 to 45 ns with none before. The reviewer's
-   9 to 10 ns for a check, which an earlier text of this record gave for the library, was
-   for a copy without the clone the library then still made. Whether a connection was taken
-   at shutdown is read from the flag that closes it after its answer (`unkept`): a head
-   kept it in a bit of its own, on the reading that a request's unread body sets the flag
-   too. It does, but it ends the connection with it, and a connection that has ended
-   commits no switch (`a_switch_with_an_unread_body_starts_unaborted_or_is_refused`), so
-   the bit was dropped.
+   kept a flag in the task and read 1,032, which failed that test in the hosted release job.
+   The task of a standalone server's connection is 1,248 bytes where it was 1,240, in a task
+   cell of 1,408 both ways, for the note of whether it still holds the receiver (sizes the
+   compiler printed for an optimized build of a small program, not the library's own test
+   build). An `Option` emptied at the handoff needs no such note and kept that task at
+   1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the budget's
+   edge, and was not kept. An earlier head kept the stop in an allocation of its own and
+   asked at the handoff whether it had begun: `switch-own` then read +1.05% with 29
+   allocations (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was
+   not landed. A later one read the channel's value where the work asked, under a lock every
+   socket of a server shares, and the one after it cloned the receiver for each check, which
+   writes counters they all share. Measured in the library itself, an optimized build,
+   tunnels one `App` handed off with one thread checking each signal 3,000,000 times, three
+   rounds, on one shared 32-CPU host: a check is 10.3 to 10.5 ns with one thread and 10.1 to
+   11.6 ns with eight as kept, where the form that cloned (`86d029ee64`) was 26.7 to 26.8 ns
+   and 398 to 422 ns, and main's own check is 1.2 to 1.6 ns (the reviewer's reading, in the
+   library too). Threads that ask clones of one signal at once share its lock: 482 to 525 ns
+   a check with eight in a tight loop (the reviewer's reading, an upper bound). Measured by
+   the step's reviewer in a program apart, with the code copied into it: a check about 34 ns
+   and about a microsecond with eight threads for the form that read the value; a new wait
+   polled once, 139 to 157 ns with one allocation of 320 bytes, against 42 to 45 ns with
+   none before. Whether a connection was taken at shutdown is read from the flag that closes
+   it after its answer (`unkept`): a head kept it in a bit of its own, on the reading that a
+   request's unread body sets the flag too. It does, but it ends the connection with it, and
+   a connection that has ended commits no switch
+   (`a_switch_with_an_unread_body_starts_unaborted_or_is_refused`), so the bit was dropped.
 2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
    upgrade offer and commits a helper's `101`; a service with no router that calls none of
    Corten's helpers sees no difference. The commit becomes the same on both connections:
