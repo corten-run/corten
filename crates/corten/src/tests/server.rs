@@ -2145,11 +2145,19 @@ async fn per_core_shares_one_queue_unless_asked_and_under_a_connection_limit() {
 
 /// Without [`App::per_core_sockets`], connections still waiting in a supplied listener's queue
 /// when the server stops stay there for a supervisor's copy: none is reset. A connection limit of
-/// one, held by a request in progress, keeps the workers from accepting them.
+/// one, held by a request in progress, keeps the workers from accepting them until the stop is
+/// stored, and the place it frees then takes none of them, though no worker's wait has been woken:
+/// the channel wakes its waits one after another, every open connection's among them.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
     use crate::app::{plain, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{mpsc, Mutex},
+        task::{Context, Wake, Waker},
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -2157,7 +2165,25 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
         time::timeout,
     };
 
-    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    /// The first time it is woken, keeps the stop from going on to the waits after its own.
+    struct Hold(Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>>);
+    impl Wake for Hold {
+        fn wake(self: Arc<Self>) {
+            if let Some((stored, go_on)) = self.0.lock().unwrap().take() {
+                let _ = stored.send(());
+                let _ = go_on.recv_timeout(2 * PER_CORE_WAIT);
+            }
+        }
+    }
+    type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
+    static HOLD: Mutex<Option<Waker>> = Mutex::new(None);
+    static WAITS: Mutex<Vec<Wait>> = Mutex::new(Vec::new());
+    let (stored, is_stored) = oneshot::channel();
+    let (go_on, waiting) = mpsc::channel();
+    *HOLD.lock().unwrap() = Some(Arc::new(Hold(Mutex::new(Some((stored, waiting))))).into());
+
+    // Two workers, and a thread of its own for the server, which the hold blocks.
+    let pool = WorkerPool::start(3, |_| WorkerPool::runtime()).unwrap();
     let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     supervisor.set_nonblocking(true).unwrap();
     let addr = supervisor.local_addr().unwrap();
@@ -2182,8 +2208,8 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
     let mut began = began;
     let grace = Duration::from_secs(5);
     let (stop, stopped) = oneshot::channel();
-    let handles = pool.handles.clone();
-    let server = tokio::spawn(serve_per_core(
+    let handles = pool.handles[..2].into();
+    let server = pool.handles[2].spawn(serve_per_core(
         vec![supplied],
         plain,
         App::new(Routes::from(routes)).router(),
@@ -2193,13 +2219,22 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
         },
         |_| Ok(handles),
         |listeners, workers, watch, queues| {
+            // Ahead of the workers' waits. The channel keeps waits in eight lists, each in one at
+            // random, and wakes list after list: with this many the first one woken is held.
+            let hold = HOLD.lock().unwrap().take().unwrap();
+            for _ in 0..256 {
+                let mut watch = watch.clone();
+                let mut wait: Wait = Box::pin(async move { _ = watch.changed().await });
+                assert!(wait.as_mut().poll(&mut Context::from_waker(&hold)).is_pending());
+                WAITS.lock().unwrap().push(wait);
+            }
             let plan = prepare_supplied(listeners, workers, watch, queues);
             assert!(plan.siblings.is_empty());
             plan
         },
     ));
     let mut held = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
-    held.write_all(b"GET /hold HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    held.write_all(b"GET /hold HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
     timeout(PER_CORE_WAIT, began.recv()).await.unwrap().unwrap();
     // The system finishes their handshakes and queues them; no worker can accept them.
     let mut queued = Vec::new();
@@ -2207,10 +2242,14 @@ async fn per_core_leaves_connections_queued_at_shutdown_to_the_supervisor() {
         queued.push(timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap());
     }
     stop.send(()).unwrap();
+    timeout(PER_CORE_WAIT, is_stored).await.expect("the stop is stored").unwrap();
     release.notify_one();
     let mut answer = String::new();
     timeout(PER_CORE_WAIT, held.read_to_string(&mut answer)).await.unwrap().unwrap();
     assert!(answer.ends_with("drained"), "{answer}");
+    // Time for a worker to take the place, and a connection with it.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    go_on.send(()).unwrap();
     timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
     let mut peers = std::collections::BTreeSet::new();
     for _ in 0..queued.len() {
