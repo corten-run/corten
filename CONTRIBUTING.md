@@ -236,11 +236,6 @@ native workload apparatus on a pull request only when the verified merge diff ch
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
-Conversely, the example groups omit their browser runs for a verified pull request merge that
-changes only the exact standalone placement paths in `scripts/ci-example-scope.mjs` and optional
-changelog notes. The ordinary repository check still runs placement tests, the Firefox group still
-runs the Listings Feed resource fixtures, and the benchmark apparatus keeps its own scope. Pushes,
-manual runs and unknown diffs run all the suites.
 The Fullstack guide and the
 paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
 the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files
@@ -398,47 +393,19 @@ tests (in debug), and the browser smokes in three groups, one engine of the watc
 in each. The Rust jobs
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
-the repository's cache. The required checks `rust` and `browser` normally pass only when every
-job under them ran and passed. A `codex/bench-input-` branch can ask CI to reuse Rust coverage
-for edits to existing regular dependency files
-in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
-for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
-`requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
-React Router and TanStack Start are the only apps that can be combined. With a dependency edit,
-the PR may also include changelog fragments and edit the existing dependency note
-(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
-and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
+the repository's cache. The required checks `rust` and `browser` pass only when every job
+under them ran and passed, with one exception. A pull request that changes only files under
+`bench/` and changelog notes, into `main`, skips both Rust jobs and the three example groups, because none
+of them reads those files: they would test `main`'s own inputs again. What they do read there
+still runs everything: Rust sources (`corten fmt`), a `rustfmt.toml`, any link and
+`bench/results/` (the Site's tests). The `scope` job decides it from the merge commit's diff
+against `main`, whatever the branch is called; pushes, releases and manual runs skip nothing.
+`npm run check`, the benchmark groups, `msrv`, Catalog Contract, Benchmark Evidence and Request
+Cost keep their own rules. A change that makes a Rust job or an example smoke read another file
+under `bench/` adds the file to the `scope` job's list; `scripts/benchmark-scope.test.mjs` fails on a
+path it finds that is not there.
 
-For the Gin dependency case only, these branches can also reuse the example browser
-smokes from a successful CI push on the exact main base. All three example groups and
-their individual smoke steps must have passed in that attempt; a skipped step or
-unavailable proof runs them normally. The Listings Feed resource fixture, benchmark
-checks and the adapter's Catalog parity still run under their normal rules. A change
-to the workflow or its scoping tools also runs the examples.
-
-A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
-`request-cost`. This is for regular-file modifications to the exact collector and test paths
-listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
-New paths, removals, moves, the probe, shell scripts, guides, and changes outside that list
-do not qualify. The exact main base must have a successful CI push with a completed, passing
-`rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
-A successful workflow with a skipped release job is not evidence.
-
-A `codex/catalog-scope-` branch can reuse both Rust lanes for regular-file modifications
-to the Catalog selector (`scripts/catalog-scope.mjs`), the shared scope module
-(`scripts/benchmark-scope.mjs`), its test (`scripts/benchmark-scope.test.mjs`) and the
-[Catalog guide](bench/catalog/README.md), with optional changelog fragments. No Rust job reads
-these files; `npm run check` and the Catalog workflow still run the selector and its tests.
-New paths, removals, moves and any other change, including the Rust and example scope tools,
-do not qualify. The exact main base must have a successful CI push in which `rust-checks` and
-`rust-release` both completed, with every check step of each passing in that attempt.
-
-Other branches do not start
-the scope job. The branch name is not proof: the exact base's
-selector must verify the candidate merge's diff, and that base's full main CI push must
-have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
-pushes, releases, and dispatches still run the full gates. The browser, documentation, and
-benchmark checks do not inherit this decision. `msrv` checks the supported Rust floor.
+`msrv` checks the supported Rust floor.
 `request-cost`, the verdict job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
