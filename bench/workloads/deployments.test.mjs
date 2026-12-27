@@ -33,6 +33,15 @@ test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring
   assert.deepEqual(pear[1], pear[0], "both recipes pin the same PEAR installer");
 });
 
+test("the Fullstack Laravel recipe rebuilds the Livewire release its lock installs", () => {
+  const app = new URL("../fullstack/apps/laravel/", import.meta.url);
+  const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+  const lock = JSON.parse(readFileSync(new URL("composer.lock", app), "utf8"));
+  const { reference } = lock.packages.find(({ name }) => name === "livewire/livewire").source;
+  assert.ok(recipe.includes(`https://github.com/livewire/livewire.git ${reference} `), "fetched commit");
+  assert.ok(recipe.includes(`test "$(git rev-parse HEAD)" = ${reference} `), "checked commit");
+});
+
 test("Live Rails uses the reviewed Ruby image", () => {
   const recipe = readFileSync(new URL("../live/apps/rails/Dockerfile", import.meta.url), "utf8");
   assert.ok(recipe.includes("ruby:4.0.10-slim@sha256:"));

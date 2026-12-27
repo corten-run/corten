@@ -19,9 +19,11 @@ not read a change in Laravel's rows across this date as Corten's or the runner's
 Both Composer locks take what has cleared the 72-hour wait: Laravel 13.49.0
 (2026-12-22T15:23Z), Livewire 4.4.13 (2026-12-14T16:10Z), whose notes say it
 includes security fixes, from 4.4.12 in Fullstack and 4.4.11 in Live, and smaller
-moves in packages they bring in. Live also takes Reverb 1.15.0 (2026-12-08T15:19Z) and Echo 2.6.5
-(2026-12-23T19:57Z). Carbon stays on 3.16.1, because 3.17.0 (2026-12-26T11:48Z)
-is inside the wait, as are newer Guzzle, CommonMark and `nette/utils` releases.
+moves in packages they bring in. Fullstack's browser asset build moves to the same
+Livewire commit with both of its patches unchanged. Live also takes Reverb 1.15.0
+(2026-12-08T15:19Z) and Echo 2.6.5 (2026-12-23T19:57Z). Carbon stays on 3.16.1,
+because 3.17.0 (2026-12-26T11:48Z) is inside the wait, as are newer Guzzle,
+CommonMark and `nette/utils` releases.
 
 These are inputs to future builds. Saved results keep the images they recorded,
 and this makes no performance claim.
