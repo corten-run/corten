@@ -2473,10 +2473,7 @@ impl<M: Middleware> App<M> {
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // What a server given the router alone keeps of the app (`Server`, `Serve`).
-        let kept = Arc::new(crate::router::Kept {
-            drain: self.drain_with(Duration::ZERO),
-            tasks: !self.tasks.is_empty(),
-        });
+        let kept = Arc::new(crate::router::Kept { drain: self.drain_with(Duration::ZERO), tasks: !self.tasks.is_empty() });
         // An API inside another takes what it leaves unset from the nearest one around it, which
         // took its own first (outermost first); then the innermost comes first, so the first
         // whose prefix holds a path is the request's.

@@ -8521,7 +8521,11 @@ mod composed {
         let asked = tokio::spawn(finished(b));
         tokio::time::timeout(WAIT, begun.recv()).await.expect("the work begins").unwrap();
         stop_a.send(()).unwrap();
-        tokio::time::timeout(Duration::from_millis(700), serving_a).await.expect("an idle server does not wait").unwrap().unwrap();
+        tokio::time::timeout(Duration::from_millis(700), serving_a)
+            .await
+            .expect("an idle server does not wait")
+            .unwrap()
+            .unwrap();
         assert!(!asked.is_finished(), "b's work goes on untold");
         stop_b.send(()).unwrap();
         assert_eq!(tokio::time::timeout(WAIT, asked).await.expect("b's work is told").unwrap(), "told Shutdown");
@@ -8621,7 +8625,11 @@ mod composed {
         assert!(raw_get(addr, "/", &long).await.starts_with("HTTP/1.1 431"), "the server's limit on the head");
         let at = std::time::Instant::now();
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), serving).await.expect("the server's grace, not the app's default").unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the server's grace, not the app's default")
+            .unwrap()
+            .unwrap();
         assert!(at.elapsed() >= Duration::from_millis(100), "{:?}", at.elapsed());
     }
 
@@ -8637,7 +8645,9 @@ mod composed {
         let router = App::new(Routes::from(routes))
             .send_timeout(None)
             .deadline(Duration::from_millis(600))
-            .area::<Admin>(|admin| admin.route::<AdminSlow>(crate::Methods::reads(get(|| async { "slow" }))).deadline(Duration::from_secs(3600)))
+            .area::<Admin>(|admin| {
+                admin.route::<AdminSlow>(crate::Methods::reads(get(|| async { "slow" }))).deadline(Duration::from_secs(3600))
+            })
             .router();
         let server = crate::Server::default().send_timeout(None).shutdown_grace(Duration::from_millis(100));
         let (addr, stop, serving) = router_on(router, server).await;

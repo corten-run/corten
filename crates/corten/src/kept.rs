@@ -1713,13 +1713,8 @@ impl Expired {
             }
             signal
         })?;
-        let mut again = Again {
-            copy: Arc::downgrade(&self.entry),
-            signal,
-            until: deadline(shared, req),
-            stop: Some(stop),
-            route: None,
-        };
+        let mut again =
+            Again { copy: Arc::downgrade(&self.entry), signal, until: deadline(shared, req), stop: Some(stop), route: None };
         // It ends with the window as well: what it made after that would replace nothing.
         let lasts = std::time::Duration::from_secs(self.entry.cache.lifetime() + self.entry.cache.stale());
         let over = self.entry.made.checked_add(lasts).map(tokio::time::Instant::from_std);
