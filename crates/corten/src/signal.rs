@@ -639,7 +639,9 @@ impl Signal {
     #[inline]
     pub(crate) fn handoff(stop: ServerStop) -> Self {
         let stop = match stop {
-            ServerStop::Begun => return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() })),
+            ServerStop::Begun => {
+                return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() }))
+            }
             ServerStop::Watched(stop) => stop,
         };
         let mut inner = Inner { reason: AtomicU8::new(HANDED_OFF), ..Inner::default() };
