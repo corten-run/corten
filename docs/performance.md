@@ -59,10 +59,10 @@ a single performance score.
 What does a server gain from more CPUs? This compares Corten 0.7.1 with nine other servers on 1, 2,
 4 and 8 CPUs of one host, over loopback, with 512 open connections that each send the next request
 when the last is answered. The servers are the entries their projects or contributors keep in
-[HttpArena](https://github.com/http-arena/HttpArena) (`3ac680ccf9`), unchanged. Corten's is its
-entry at 0.7.1 without the profile-guided build, served both on the default runtime and with
-[`per_core()`](guide/app.md#one-event-loop-per-core); like the published entry it sends no
-security headers.
+[HttpArena](https://github.com/http-arena/HttpArena/tree/3ac680ccf916007f59b6ac64cdb870aef9d76641),
+as they were at that commit. Corten's is its entry at 0.7.1 without the profile-guided build, served
+both on the default runtime and with [`per_core()`](guide/app.md#one-event-loop-per-core); like the
+published entry it sends no security headers.
 
 Requests a second for a JSON answer of 8 KB, 50 records built and written for each request:
 
