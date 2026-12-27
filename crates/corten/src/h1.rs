@@ -895,7 +895,10 @@ struct Conn<I> {
     together: bool,
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
-    tunnels: bool,
+    /// What the connection was told, as it began, about handing its socket off ([`TUNNELS`],
+    /// [`TAKEN`]): two facts in the byte one of them had, since the connection has no byte to
+    /// spare and its task is held to a block of 1,024 bytes.
+    handoffs: u8,
     /// The methods its service answers some requests of with a plan, filling a request's header
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
     /// its map ([`FIELDS`], `Readiness::defers`), or [`MIXES`] once the connection holds none.
@@ -969,11 +972,15 @@ struct Conn<I> {
     /// left unread. (One that failed as the app read it closes the connection without a word, as
     /// with hyper, which stops reading there and does not note that it will close.)
     unkept: bool,
-    /// The connection was taken at shutdown (`OwnHttp1::closes`): its server was stopping before
-    /// its task began, which the work it hands its socket to is told (`Offered::stopping`).
-    taken: bool,
     switch: Option<SwitchRequest>,
 }
+
+/// [`Conn::handoffs`]: the connection's app opens CONNECT tunnels.
+const TUNNELS: u8 = 1;
+/// [`Conn::handoffs`]: the connection was taken at shutdown (`OwnHttp1::closes`), so its server
+/// was stopping before its task began, which the work it hands its socket to is told
+/// (`Offered::stopping`). Not read from `unkept`, which a request's unread body sets too.
+const TAKEN: u8 = 2;
 
 /// State for checking the handler's final response. Only a committed upgrade
 /// survives that check; an ordinary request leaves this absent.
@@ -1109,14 +1116,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             feed: None,
             ends: false,
             unkept: false,
-            taken: false,
             switch: None,
             io,
             inbox: Inbox::new(),
             partial: 0,
             together: false,
             http11: true,
-            tunnels: false,
+            handoffs: 0,
             defers: 0,
             planned: 0,
             indices: LinePlaces(Vec::new()),
@@ -1286,7 +1292,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // the field lines with it.
         let mut forget = Forget::note(head.names, head.held);
         if SWITCHES {
-            head.offer(&mut self.switch, self.tunnels);
+            head.offer(&mut self.switch, self.handoffs & TUNNELS != 0);
         } else if let Some(said) = &mut body {
             said.switches = false;
         }
@@ -3172,11 +3178,10 @@ where
     R: Readiness<S>,
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
-    conn.tunnels = tunnels;
+    conn.handoffs = (if tunnels { TUNNELS } else { 0 }) | (if http.closes { TAKEN } else { 0 });
     conn.defers = R::defers(&service);
     // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
     conn.unkept = http.closes;
-    conn.taken = http.closes;
     let serve = async move {
         // Where the connection closes with input unread behind its last answer, what the closing
         // drain may read ([`Conn::start_drain`]).
@@ -3308,7 +3313,7 @@ where
                     // Whether the connection has heard its server's stop, which only it can say
                     // without a lock: its task set `closing` when it heard, or was given the
                     // connection once the stop had begun.
-                    offer.stopping = conn.taken || closing.load(Relaxed);
+                    offer.stopping = conn.handoffs & TAKEN != 0 || closing.load(Relaxed);
                     break offer;
                 }
                 if coding != Coding::Length(0) {
