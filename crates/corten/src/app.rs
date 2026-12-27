@@ -4400,17 +4400,12 @@ impl OwnConnection {
                 // 1,032 bytes where 1,024 is its bound
                 // (`a_connection_task_fits_a_block_of_1024_bytes`). Where it had not, the task's
                 // receiver has not seen the stop, which is what the signal reads.
-                // The receiver leaves the task on every path from here, and on the other (below):
-                // left behind on one, the task kept a note of which across its waits.
-                let stop = if offer.stopping {
-                    drop(ends.stop);
-                    ServerStop::Begun
-                } else {
-                    ServerStop::Watched(ends.stop)
-                };
+                // Taking the receiver from the task costs the task of a standalone server's
+                // connection eight bytes (1,240 to 1,248 optimized, in a task cell of 1,408 both
+                // ways), whichever paths take it: the task notes across its waits whether it
+                // still holds it.
+                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
                 offer.start(io, read, stop);
-            } else {
-                drop(ends.stop);
             }
         }
     }
