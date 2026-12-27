@@ -339,6 +339,14 @@
 //! }
 //! ```
 //!
+//! Nor one with a key the default lacks:
+//!
+//! ```compile_fail
+//! corten::i18n::messages! {
+//!     struct Msg { "en" => "src/i18n/missing-key.json", "de" => "src/i18n/en.json" }
+//! }
+//! ```
+//!
 //! Nor one whose message takes different arguments:
 //!
 //! ```compile_fail
