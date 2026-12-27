@@ -725,16 +725,18 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    the case that shows it, and no case that does not hand off may move.
 
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
-stop on, where it starts the work, and the signal keeps that receiver among the values it
-keeps (`found`), under a type of Corten's own, so a callback's lookups neither find it nor
-lose it. `Signal::is_aborted` and `Signal::reason` read the process's drain, then the
+stop on, where it starts the work, and the signal keeps that receiver in the place it keeps
+its values (`found`): in place, so the handoff is a move with no allocation, lock or shared
+counter, and in the list under a type of Corten's own once the callback's code keeps a value
+of its own there, so its lookups neither find it nor lose it. The handoff does not ask
+whether the stop has begun. `Signal::is_aborted` and `Signal::reason` read the process's drain, then the
 receiver's value and whether its sender is gone; `Signal::aborted` waits on the two, in a box
 (an allocation for each wait of handed-off work), since held in place the two waits made the
 future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
 measured at `da85123b9d` and on this step). Work
-handed off once the stop has begun is given a signal that has aborted and keeps no receiver,
-and so is work on a connection a worker took from its queue at shutdown, whose task is told
-of the stop only at the grace.
+handed off once the stop has begun reads its signal as aborted from its first question, and
+work on a connection a worker took from its queue at shutdown, whose task is told of the stop
+only at the grace, is given a signal that has aborted and keeps no receiver.
 
 ### The smallest API
 

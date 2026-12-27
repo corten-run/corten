@@ -18089,9 +18089,12 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `Abort::Shutdown` at the first of two: the process's drain, which it observes directly, or
     the stop of the server that accepted its connection, which is that server's `stop` future
     resolving or its serving future being dropped. Another server in the process that has not
-    stopped leaves it as it was. The signal keeps its server's stop among the values it keeps:
-    one allocation for a connection that hands off, and nothing on a request, whose `Signal` is
-    no larger. It subscribes only while code waits for shutdown, not simply because a connection
+    stopped leaves it as it was. The signal keeps its server's stop in the place it keeps its
+    values, so a handoff moves it there and allocates nothing for it (it joins the list, with
+    an allocation, only once the callback's own code keeps a value on the signal), and a
+    request's `Signal` is no larger. The handoff does not ask whether the stop has begun; the
+    signal reads it when the work asks. It subscribes only while code waits for shutdown, not
+    simply because a connection
     switches, and no task is spawned to tell it. Each such wait of handed-off work allocates
     once, for the two waits it holds, so the future of a wait on any other signal stays the
     size it was; work that waits in a loop keeps one wait across it (`tokio::pin!`).

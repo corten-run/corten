@@ -4706,7 +4706,7 @@ mod own_stop {
         }
     }
 
-    async fn work(
+    pub(super) async fn work(
         stream: crate::upgrade::Stream,
         signal: crate::Signal,
         started: mpsc::UnboundedSender<Started>,
@@ -4954,6 +4954,107 @@ async fn handed_off_during_the_drain(per_core: bool) {
     }
 }
 
+/// A connection taken from a worker's queue at shutdown hears of the stop only at the grace, so
+/// that its request is read and answered. A switch it makes is committed all the same, and its
+/// work is told at its start, not at the grace: the server has been stopping since before it
+/// took the connection. Both workers are blocked, so the two upgrades wait in a queue.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_connection_taken_at_shutdown_hands_off_work_that_starts_aborted() {
+    use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::{io::AsyncReadExt, sync::mpsc, time::timeout};
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (blocking, mut began) = mpsc::unbounded_channel();
+    let released = Arc::new(AtomicBool::new(false));
+    let (started, mut starts) = mpsc::unbounded_channel();
+    let (ended, mut ends) = mpsc::unbounded_channel();
+    let routes = Table::new()
+        .route(
+            "/block",
+            get({
+                let released = released.clone();
+                move || {
+                    let (blocking, released) = (blocking.clone(), released.clone());
+                    async move {
+                        let _ = blocking.send(std::thread::current().name().unwrap().to_owned());
+                        while !released.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        "released"
+                    }
+                }
+            }),
+        )
+        .route(
+            "/ws",
+            get(move |upgrade: crate::upgrade::Upgrade| {
+                let (started, ended) = (started.clone(), ended.clone());
+                async move { upgrade.websocket(move |stream, signal| own_stop::work(stream, signal, started, ended)) }
+            }),
+        );
+    // A grace no wait here reaches: work told inside `own_stop::WAIT` was not told at the grace.
+    let (grace, most) = (Duration::from_secs(30), Duration::from_secs(60));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let handles = pool.handles.clone();
+    let mut server = tokio::spawn(serve_per_core(
+        listeners,
+        plain,
+        App::new(Routes::from(routes)).router(),
+        Connections {
+            drain: Drain { grace, most, each: false },
+            sockets: Some(true),
+            header_timeout: None,
+            ..Connections::default()
+        },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        prepare_owned_tcp,
+    ));
+    let mut blockers = Vec::new();
+    let mut blocked = std::collections::BTreeSet::new();
+    while blocked.len() < 2 {
+        assert!(blockers.len() < 64, "both workers took a blocking request");
+        blockers.push(own_stop::send(addr, b"GET /block HTTP/1.1\r\nhost: localhost\r\n\r\n").await);
+        if let Ok(worker) = timeout(Duration::from_millis(200), began.recv()).await {
+            blocked.insert(worker.unwrap());
+        }
+    }
+    let mut waiting = Vec::new();
+    for _ in 0..2 {
+        waiting.push(timeout(PER_CORE_WAIT, own_stop::send(addr, own_stop::WS)).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(starts.try_recv().is_err(), "no worker is free to take an upgrade");
+    stop.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    released.store(true, Ordering::Release);
+    let mut work = Vec::new();
+    for socket in &mut waiting {
+        own_stop::head(socket, b"HTTP/1.1 101").await;
+        let begun = timeout(own_stop::WAIT, starts.recv()).await.expect("the taken connection's work starts").unwrap();
+        assert_eq!((begun.at_start, begun.kept.is_aborted()), (Some(crate::Abort::Shutdown), true));
+        assert_eq!(timeout(own_stop::WAIT, ends.recv()).await.expect("its wait ends"), Some(crate::Abort::Shutdown));
+        work.push(begun);
+    }
+    for mut blocker in blockers {
+        let mut answer = Vec::new();
+        let _ = timeout(PER_CORE_WAIT, blocker.read_to_end(&mut answer)).await;
+    }
+    timeout(own_stop::WAIT, &mut server).await.expect("the server returns without the callbacks, inside its grace").unwrap();
+    for begun in work {
+        begun.release.send(()).unwrap();
+    }
+    for mut socket in waiting {
+        let closed = timeout(own_stop::WAIT, socket.read(&mut [0])).await;
+        assert!(matches!(closed, Ok(Ok(0))), "{closed:?}");
+    }
+}
 /// What a stopped server leaves with a callback that still holds its socket is the socket's
 /// alone: the thread of the server's clock ends once the callback drops the stream, though a
 /// clone of its `Signal`, which keeps the server's stop, is still held. The stream is one value
