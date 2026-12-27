@@ -163,8 +163,8 @@ use crate::{
 /// gets that 413 where the handler returns an `Err` with it among its sources, as its HTTP client's
 /// failure passed on with `?` mostly has it. An `Err` that has lost it, made of the failure's text or
 /// by a client that does not keep it, stays the 500 or other status it says. A `Relay` the handler
-/// returns stands, since a server may answer before it has read the body. A body's trailers are not
-/// passed on.
+/// returns stands, since a server may answer before it has read the body; one still streaming when
+/// the body passes the limit breaks off. A body's trailers are not passed on.
 ///
 /// **What Corten still does.** The route is held to every stage, as with any handler: a write from
 /// another site is a 403 before it. A request without the deadline stage's signal is a 500.
@@ -215,8 +215,8 @@ impl RelayRequest {
             // Refused as every reader of a whole body refuses it: read past up to a bound, so a
             // client that is still sending reads the answer.
             return Err(match crate::extract::whole(body, limit).await {
-                Err(refused) => refused.into_response(),
-                Ok(_) => over_limit().into_response(),
+                Err(refused) if refused.status() != StatusCode::PAYLOAD_TOO_LARGE => refused.into_response(),
+                _ => over_limit().into_response(),
             });
         } else if body.is_end_stream() || body.held().is_some() {
             // Nothing to come after its bytes.
@@ -460,7 +460,7 @@ macro_rules! relays {
                     let answer = self($($ty,)* request).await;
                     // Before it is made a response, which logs it as the app's failure.
                     if answer.error().is_some_and(came_of_the_limit) {
-                        return over_limit().into_response();
+                        return crate::cache::unshared(over_limit().into_response());
                     }
                     answer.into_response()
                 }

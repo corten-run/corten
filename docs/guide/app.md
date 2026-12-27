@@ -4980,9 +4980,11 @@ calls the same forwarding code:
 /// The old server: its scheme and host, no path and no slash after them.
 const OLD: &str = "http://old.internal:8080";
 
-/// Follows no redirect: a `Location` is the visitor's to follow.
+/// Follows no redirect, since a `Location` is the visitor's to follow, and takes no proxy from the
+/// environment, which would get the visitor's cookies.
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client starts")
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy();
+    client.build().expect("a client starts")
 });
 
 async fn relay<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Result<Relay> {
@@ -5068,7 +5070,8 @@ is 0. The body's trailers are not passed on.
 `Cookie` and `Authorization` go on, several `Cookie` lines (HTTP/2) as one, joined with `"; "`. The
 app's own session cookie is among them, so take it out where the old server is not to act as the
 visitor, and a `Set-Cookie` that server answers with comes back for the app's host: leave it out of
-the relay's headers where it is not to write there.
+the relay's headers where it is not to write there. A `Location` with the old server's own address
+reaches the visitor as written, so rewrite it to the app's, or have that server write relative ones.
 
 The handler's whole answer must be the old server's,
 `Relay` or a `Result` of one, or the app does not compile; one that also answers for itself
@@ -5081,9 +5084,11 @@ The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or i
 own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
 passes the limit on the way, ends in an error, so the old server never takes the part it got for the
 whole. The visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
-it gave one. The 413 needs the HTTP client's error passed on with its source, as `?` does above, and
-over HTTP/2 to the old server reqwest does not keep it: that visitor gets a 500 and the log an error
-line, while the old server sees a reset and never a short body.
+it gave a complete one; an answer still streaming when the body passes the limit breaks off. The 413
+needs the HTTP client's error passed on with its source, as `?` does above, and over HTTP/2 to the
+old server reqwest does not keep it: that visitor gets a 500 and the log an error line, while the
+old server sees a reset and never a short body. An old server reached over `https` may choose HTTP/2
+by itself, so build the client with `.http1_only()` to keep the 413 there.
 
 If the old server takes uploads, raise the limit of the area or API its relay is in, and its
 deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins its

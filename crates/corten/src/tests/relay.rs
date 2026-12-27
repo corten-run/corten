@@ -183,6 +183,29 @@ fn pieces(pieces: &'static [&'static str]) -> Body {
     Body::from_stream(futures_util::stream::iter(pieces.iter().map(|piece| Ok::<_, std::io::Error>(*piece))))
 }
 
+/// The 413 for a body over the limit is the same answer whether the body said its length, and was
+/// refused before the handler, or not, and made the handler fail. It is Corten's own, so it is
+/// private also in an app without the default `Cache-Control`.
+#[tokio::test]
+async fn a_relay_s_413_is_one_answer_before_the_handler_and_after() {
+    let relay = |request: RelayRequest| async move {
+        request.body.collect().await.map_err(crate::Error::new)?;
+        Ok::<_, crate::Error>(Relay::new(StatusCode::OK, http::HeaderMap::new(), Body::empty()))
+    };
+    for policy in [Policy::new(), Policy::new().without_default_cache_control()] {
+        let routes = Routes::from(Table::new().route("/{*rest}", crate::router::any(relay)));
+        let router = App::new(routes).policy(policy.any_host()).body_limit(8).router();
+        for body in [Body::from("123456789"), pieces(&["1234", "56789"])] {
+            let said = body.size_hint().exact();
+            let request = Request::post("/old").body(body).unwrap();
+            let (status, headers, text) = send(&router, request).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{said:?}");
+            assert_eq!(text, "the request body is over the route's limit", "{said:?}");
+            assert_eq!(headers["cache-control"], "private, no-cache", "{said:?}");
+        }
+    }
+}
+
 /// The body is held to the route's limit, eight bytes here. One that says it is longer is a 413
 /// before the handler, and one that does not say ends in an error where it passes the limit, and
 /// again if it is read on, never in the end a whole body has.
