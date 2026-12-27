@@ -18068,8 +18068,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
     and HTTP/2's extended `CONNECT` is not supported. Handing off on a `Server` is designed
-    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); until
-    a step of it lands, this Limit stands as written. On
+    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
+    first step, the stop a callback's `Signal` hears of (below), is built, and until another
+    lands the rest of this Limit stands as written. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
@@ -18088,10 +18089,30 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    Each protocol switch or CONNECT callback has its own `Signal` state and observes process drain directly.
-    It subscribes only when code waits for shutdown, not simply because a connection switches.
-    A retained copy still sees drain after the callback returns; receiving it late
-    does not hide a drain that has already begun.
+    Each protocol switch or CONNECT callback has its own `Signal` state, which aborts with
+    `Abort::Shutdown` at the first of two: the process's drain, which it observes directly,
+    or the stop of the server that accepted its connection, which is that server's `stop`
+    future resolving or its serving future being dropped. Another server in the process that
+    has not stopped leaves it as it was. The signal keeps its server's stop in the place it
+    keeps its values, so a handoff moves it there and allocates nothing for it (it joins the
+    list, with an allocation, only once the callback's own code keeps a value on the
+    signal), and a request's `Signal` is no larger. The handoff takes no lock: the
+    connection says whether it had heard the stop, and work it had not reached is given a
+    receiver whose change the signal reads when the work asks (`Signal::is_aborted` takes
+    the signal's own lock and loads the server's channel once, writing nothing sockets
+    share: about 10 ns measured in the library, with one thread and with eight, where a
+    request's check is one load). It subscribes only while code waits for shutdown, not
+    simply because a connection switches, and no task is spawned to tell it. Each such wait
+    of handed-off work allocates once, for the two waits it holds, so the future of a wait
+    on any other signal stays the size it was; work that waits in a loop keeps one wait
+    across it (`std::pin::pin!`). A retained copy still sees either after the callback
+    returns; receiving it late does not hide one that has already begun, and work handed off
+    while its server drains starts with a signal that has aborted. The server's future
+    returns inside its grace without the callback: the socket closes, and gives back its
+    place under `App::max_connections`, when the callback drops the `Stream`. Work meant to
+    outlive the server that accepted its socket waits on a stop of the app's own (a
+    `tokio::sync::watch` set after `corten::shutdown_signal()`, say), not on the callback's
+    `Signal`; the callback is a task of its own already, so it spawns nothing for that.
 
     Only an admitted authority-form HTTP/1.1 `App::connect` request can
     open a tunnel, and only with its final `2xx`, sent without content or framing fields

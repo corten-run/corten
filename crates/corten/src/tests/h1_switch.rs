@@ -1926,7 +1926,12 @@ async fn closing_a_refused_tunnel_offer_releases_its_live_hyper_receiver() {
     let retained = req.extensions().clone();
     drop(req);
     let mut refusal = StatusCode::FORBIDDEN.into_response();
-    assert!(!crate::upgrade::oracle::finish_hyper_connect(Some(&offer), ::http::Version::HTTP_11, &mut refusal));
+    assert!(!crate::upgrade::oracle::finish_hyper_connect(
+        Some(&offer),
+        ::http::Version::HTTP_11,
+        &mut refusal,
+        crate::signal::ServerStop::Begun
+    ));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), peer.read_u8()).await.is_err(),
         "the receiver still owns the open transport"

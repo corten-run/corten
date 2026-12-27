@@ -3299,7 +3299,15 @@ where
                     // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
                     // count came before its own head was parsed.
                     conn.send().await.ok()?;
-                    let Some(SwitchRequest::Offered(offer)) = conn.switch.take() else { return None };
+                    let Some(SwitchRequest::Offered(mut offer)) = conn.switch.take() else { return None };
+                    // Whether the connection has heard its server's stop, which only it can say
+                    // without a lock: its task set `closing` when it heard, or was given the
+                    // connection once the stop had begun (`OwnHttp1::closes`). The second is
+                    // `unkept` here: whatever else sets that flag ends the connection with it
+                    // (`ends`), and a switch is committed only on one that has not ended
+                    // (`Conn::final_switch`), so at a committed switch it is as the connection
+                    // began (`a_switch_with_an_unread_body_starts_unaborted_or_is_refused`).
+                    offer.stopping = conn.unkept || closing.load(Relaxed);
                     break offer;
                 }
                 if coding != Coding::Length(0) {
