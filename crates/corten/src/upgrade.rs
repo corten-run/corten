@@ -445,7 +445,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// it, including one from a handler that never called this, becomes a closing `501`.
 /// The stream holds the connection permit and includes bytes read ahead. The callback gets
 /// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones: it
-/// aborts at process drain, or when the serving future that accepted the connection is dropped.
+/// aborts at process drain, at the stop of the server that accepted the connection, or when
+/// that server's serving future is dropped.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -940,9 +941,10 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// The connection starts the work only once the request's end is known and the 101 has been
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 /// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
-/// at process drain, or when the serving future that accepted the connection is dropped while
-/// the process goes on (a `tokio::select!` or a timeout around [`crate::serve`]), even after the
-/// callback returns. Shutdown does not wait for the callback.
+/// at process drain, at the stop of the server that accepted the connection (the `stop` a
+/// [`crate::Server`] was given with the app or its router), or when that server's serving
+/// future is dropped while the process goes on (a `tokio::select!` or a timeout around
+/// [`crate::serve`]), even after the callback returns. Shutdown does not wait for the callback.
 ///
 /// Work meant to go on after its serving future is dropped, until the process is asked to
 /// stop, waits on a stop of the app's own instead of this signal. The callback already runs in
@@ -1091,8 +1093,9 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
 /// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
-/// receive a [`Signal`] that aborts at process drain, or when the serving future that accepted
-/// the connection is dropped, even if only a retained clone remains. Shutdown waits for neither
+/// receive a [`Signal`] that aborts at process drain, at the stop of the server that accepted
+/// the connection, or when that server's serving future is dropped, even if only a retained
+/// clone remains. Shutdown waits for neither
 /// callback: the socket closes, and gives back its place under
 /// [`crate::App::max_connections`], when the callback drops this stream.
 pub struct Stream(StreamIo);

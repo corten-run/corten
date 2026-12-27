@@ -74,7 +74,100 @@ pub(crate) struct Finishing {
 /// One piece of work [`Finishing`] counts, until it is dropped.
 pub(crate) struct Counted(std::sync::Arc<Finishing>);
 
+/// The number of a server that is serving, which each of its connections carries beside its
+/// peer and lends to the thread while it polls a request (`crate::client::WithPeer`): two
+/// bytes that fill padding wherever the peer is kept, so no request is larger for them and
+/// none reads them. What asks for the server reads the number and looks it up ([`SERVERS`]):
+/// the work a handler finishes, a kept page made again and a live stream as it is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Serves([u8; 2]);
+
+impl Serves {
+    /// No server: a connection of a tower service's, a test's call, a request on another task.
+    pub(crate) const NONE: Serves = Serves([0; 2]);
+
+    /// The servers one number can tell apart at a time; one that starts beyond them has no
+    /// number, and its requests are as on another task.
+    const MOST: usize = (u16::MAX as usize - 1) / 2;
+
+    fn of(at: usize, alone: bool) -> Serves {
+        Serves((((at as u16 + 1) << 1) | u16::from(alone)).to_ne_bytes())
+    }
+
+    fn at(self) -> Option<usize> {
+        (u16::from_ne_bytes(self.0) >> 1).checked_sub(1).map(usize::from)
+    }
+
+    /// Its server was given a router alone, so the work its handlers finish is the server's.
+    fn alone(self) -> bool {
+        u16::from_ne_bytes(self.0) & 1 == 1
+    }
+}
+
+/// The work of each server serving now, at its number. Locked to write as a server starts and
+/// returns, and to read by what asks for its server; no request that asks for none comes here.
+static SERVERS: std::sync::RwLock<Vec<Option<std::sync::Arc<Finishing>>>> = std::sync::RwLock::new(Vec::new());
+
+/// A server while it serves: its number is its own until this is dropped.
+pub(crate) struct Serving(Serves);
+
+impl Serving {
+    /// Gives a starting server its number, for `work`: what it tells of its stop and waits for.
+    /// `alone`: it was given a router without its app, which another server may serve as well,
+    /// so the work its handlers finish is counted here and not with the app's.
+    pub(crate) fn begin(work: &std::sync::Arc<Finishing>, alone: bool) -> Serving {
+        let mut servers = SERVERS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = servers.iter().position(Option::is_none).unwrap_or(servers.len());
+        if at >= Serves::MOST {
+            return Serving(Serves::NONE);
+        }
+        if at == servers.len() {
+            servers.push(None);
+        }
+        servers[at] = Some(work.clone());
+        Serving(Serves::of(at, alone))
+    }
+
+    pub(crate) fn number(&self) -> Serves {
+        self.0
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if let Some(at) = self.0.at() {
+            SERVERS.write().unwrap_or_else(std::sync::PoisonError::into_inner)[at] = None;
+        }
+    }
+}
+
+/// The work of the server with this number, while it serves.
+fn serving(server: Serves) -> Option<std::sync::Arc<Finishing>> {
+    let at = server.at()?;
+    SERVERS.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(at)?.clone()
+}
+
 impl Finishing {
+    /// Where the request being polled on this thread counts the work it finishes, given its
+    /// app's: with the server that accepted its connection where that server was given the
+    /// router alone, so a second server of the same router is not told of this one's stop;
+    /// else with the app, which one server serves.
+    pub(crate) fn of(app: &std::sync::Arc<Finishing>) -> std::sync::Arc<Finishing> {
+        let server = crate::client::server();
+        if server.alone() {
+            if let Some(own) = serving(server) {
+                return own;
+            }
+        }
+        app.clone()
+    }
+
+    /// The stop of the server that accepted the connection of the request being polled on this
+    /// thread: none for a tower service's server, or on another task.
+    pub(crate) fn stop_here() -> Option<Signal> {
+        serving(crate::client::server()).map(|work| work.stop.clone())
+    }
+
     /// Counts one piece of work until the guard is dropped.
     pub(crate) fn enter(self: &std::sync::Arc<Self>) -> Counted {
         self.running.fetch_add(1, std::sync::atomic::Ordering::AcqRel);

@@ -18,8 +18,8 @@ CopyButton follows this rule; it cannot cancel the clipboard write itself.
 | a client navigation | the Navigation API's `event.signal` | another navigation starts |
 | a request on the server | `req.signal()`, or `signal: corten::Signal` as an extractor | the response was sent (`Abort::Responded`), the client left (`Disconnected`), or the deadline passed (`Deadline`) |
 | a task of the app's ([`App::task`](app.md#tasks)) | its argument | shutdown began (`Abort::Shutdown`); `serve` then waits for it up to `App::shutdown_grace` |
-| [a protocol switch](app.md#websockets-and-relays) or [a CONNECT tunnel](app.md#connect-tunnels) | the callback's `Signal` | shutdown began, or the serving future that accepted the connection was dropped while the process goes on (`Abort::Shutdown`), even for clones kept after the callback returned |
-| work a handler finishes ([`Signal::finish`](#work-that-must-finish)) | its argument | the request's signal aborted (the client left, the deadline passed), or shutdown began |
+| [a protocol switch](app.md#websockets-and-relays) or [a CONNECT tunnel](app.md#connect-tunnels) | the callback's `Signal` | shutdown began, the server that accepted the connection was stopped (a `Server` given the app or its router, at its own `stop`), or its serving future was dropped while the process goes on (`Abort::Shutdown`), even for clones kept after the callback returned |
+| work a handler finishes ([`Signal::finish`](#work-that-must-finish)) | its argument | the request's signal aborted (the client left, the deadline passed), or shutdown began: the process's for `serve`, its own stop for a `Server` given the app or its router |
 | a read started ahead ([`Ahead`](views.md#the-document)) | none: dropping it stops it | the handler answered without awaiting it, the client left, or the deadline passed |
 | a layout read ([`LayoutRead`](views.md#the-document)) | none: dropping it stops it | the answer draws no layout (a redirect, a JSON answer), the page gave the value, or the client left; past the deadline it draws nothing |
 
@@ -168,9 +168,13 @@ and `serve` waits for that request as for any other, up to its deadline (with `d
 for as long as it takes): a slow step that ignores the signal holds shutdown that long. Once the
 handler is gone, `serve` waits for the work after the app's tasks, within the same
 `App::shutdown_grace`; past it the work is left to end with the process, and logged. A panic in
-the work is the handler's while the handler awaits it, and is logged once it is gone. An app that
-serves its router another way (its own hyper loop around `App::router`) runs the work to its end,
-but it is not told of shutdown or waited for. The work takes what it uses by value (it is `Send +
+the work is the handler's while the handler awaits it, and is logged once it is gone. A `Server`
+given the app does all of this at its own stop. Given the app's router, it does it for the
+work of the requests it accepted, within its own grace, so that a second server of the same
+router is not told of the first one's stop. An app that
+serves its router another way (its own hyper loop around `App::router`, the router as a tower
+service) runs the work to its end, but it is not told of shutdown or waited for; neither is
+work a request starts on another task than its connection's under a router's server. The work takes what it uses by value (it is `Send +
 'static`). Keep only what must finish in it: the rest of the handler is still dropped when the
 connection finds that its client left (a read or write error, or the quiet bound after a clean FIN, above), which is what stops it.
 

@@ -371,9 +371,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
-        // The same app, whose policy says it is served only over HTTPS.
         // The same app inside a tower layer that does nothing (`App::layer`).
         Some("api-layer") => App::new(Routes::new()).api(url::api).layer(tower_layer::Identity::new()),
+        // The same app, whose policy says it is served only over HTTPS.
         Some("api-hsts") => App::new(Routes::new()).api(url::api).policy(corten::security::Policy::new().hsts()),
         Some("planned-json") => App::new(Routes::new()).api(planned_json::api),
         Some("planned-text") => App::new(Routes::new())

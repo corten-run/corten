@@ -1980,7 +1980,12 @@ rules something out.
     three cannot be confused, the router's error as a `Service` is a type of its own with no
     value, `RouterError`, not `Infallible`: a router is then never also "an infallible tower
     service", and one inside a service of the app's own is that service. A consumer that asks
-    for `Infallible` maps it (`map_err(Infallible::from)`). These are not competing HTTP implementations
+    for `Infallible` maps it (`map_err(Infallible::from)`), as does a tower layer of the app's
+    own whose service asks it of the service inside. A router is `Clone`, so what a server's
+    stop tells (work a handler finishes, a kept page made again, a live stream) is found by
+    the number of the server that accepted the request, lent to the connection beside its
+    peer's address, and not kept in the router
+    ([Router layers](router-layers.md#built-beside-the-steps)). These are not competing HTTP implementations
     or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
     No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a

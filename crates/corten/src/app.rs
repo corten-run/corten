@@ -9,7 +9,7 @@ use crate::{
     api::{Api, Mount},
     assets::Assets,
     cache::{self, Seen},
-    client::Peer,
+    client::{Accepted, Peer},
     handler::Request,
     listener::Listener,
     middleware::Middleware,
@@ -21,7 +21,7 @@ use crate::{
     security::{Applied, Csp, NonceSlot, Origin, Policy},
     signal::{self, Watch},
     sse::Event,
-    task::{Finishing, Running, Task},
+    task::{Finishing, Running, Serves, Serving, Task},
     Mode, Signal,
 };
 
@@ -554,6 +554,9 @@ pub(crate) struct Connections {
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
     pub strict_pipelining: bool,
+    /// The number its connections carry once it serves (`serve_started`); none until then, and
+    /// for a tower service's server.
+    pub(crate) server: Serves,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
@@ -641,6 +644,7 @@ impl Default for Connections {
             free_after: None,
             tunnels: false,
             strict_pipelining: false,
+            server: Serves::NONE,
         }
     }
 }
@@ -650,10 +654,10 @@ impl Default for Connections {
 /// serves it ([`App::server`]), and its router as [`App::router`] says.
 ///
 /// For a tower service it drives the service on each connection, without an [`App`]. No
-/// application policy is added: the service owns origin
-/// checks, response security, cache policy, error handling, and any request deadline. The server
-/// enforces HTTP framing and checks the request target and authority without restricting which
-/// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
+/// application policy is added: the service owns origin checks, response security, cache
+/// policy, error handling, and any request deadline. The server enforces HTTP framing and
+/// checks the request target and authority without restricting which hosts are allowed. It
+/// refuses CONNECT, ignores upgrade offers, and never sends a `101`.
 /// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
 /// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
@@ -761,10 +765,15 @@ impl Server {
     ///
     /// A custom `stop` future stops this server without starting process-wide drain.
     /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
-    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`].
-    /// Separately spawned work is not cancelled or waited for by `Server`; give it its own
-    /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
-    /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
+    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`]. Given an
+    /// [`App`] or its router, the server's own stop does the same for what it accepted: its
+    /// live streams ([`crate::live`]) end, its callbacks are told, and the work its handlers
+    /// finish ([`crate::Signal::finish`]) is told and waited for.
+    /// For a tower service, separately spawned work is not cancelled or waited for by `Server`;
+    /// give it its own stop signal. Passing `app.router()` serves that router on the app's
+    /// connection with its routes' deadlines at the drain, and uses neither the App's
+    /// connection settings nor its tasks ([`App::router`]). Convert service errors to
+    /// responses before serving.
     /// `Server::serve_tcp` keeps the backlog already chosen on each supplied TCP listener; it
     /// does not apply `serve`'s shared-listener sizing to an app-owned socket.
     ///
@@ -912,16 +921,17 @@ impl Server {
     }
 }
 
-/// What a [`Server`] serves: an [`App`], with everything [`serve`] gives it; a [`Router`] taken
-/// out of its app ([`App::router`]), on the same connection, with the work its handlers finish and
-/// its routes' deadlines kept and its tasks not run; or any infallible tower service
+/// What a [`Server`] serves: an [`App`], with everything [`serve`] gives it, at a stop of the
+/// caller's own; a [`Router`] taken out of its app ([`App::router`]), on the same connection,
+/// with its routes' deadlines kept, the work its own requests' handlers finish told and waited
+/// for, and its tasks not run; or any infallible tower service
 /// (`Service<Request, Response = Response, Error = Infallible>`, `Clone + Send`, its future
 /// `Send`), a clone for each connection, with no application policy added.
 ///
 /// Sealed: what a connection needs of what it serves is not an interface an app implements. A
 /// service with another error type is not one, nor is a [`Router`] inside a tower layer of the
-/// app's own, whose error is the router's ([`crate::RouterError`]): put the layer on the app
-/// with [`App::layer`] and give the server the app.
+/// app's own, whose error is the router's: [`crate::RouterError`] gives the two ways on, the
+/// layer on the app ([`App::layer`]) or the router's error mapped.
 ///
 /// ```compile_fail
 /// use corten::{App, Routes, Server};
@@ -941,8 +951,7 @@ impl Server {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not something a `corten::Server` serves",
     label = "not an `App`, a `Router` or an infallible tower service",
-    note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future",
-    note = "a `Router` inside a tower layer has the router's error type: put the layer on the app with `App::layer` and give the server the `App`"
+    note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future"
 )]
 pub trait Serve: serving::Sealed {}
 impl<S: serving::Sealed> Serve for S {}
@@ -1025,8 +1034,14 @@ pub(crate) struct Started {
     router: Router,
     connections: Connections,
     tasks: Vec<Task>,
+    /// The work this server tells of its stop and waits for: the app's, or its own where it
+    /// was given a router `alone`.
     finishing: Arc<Finishing>,
     grace: Duration,
+    /// Given a router without its app, which is `Clone` and may be served by another server
+    /// now or again later: the work its handlers finish is this server's own, told of this
+    /// server's stop and no other ([`Finishing::of`]).
+    alone: bool,
 }
 
 impl Started {
@@ -1036,18 +1051,32 @@ impl Started {
     /// connection offers a tunnel, which is an app's setting ([`App::connect`]).
     pub(crate) fn bare(router: Router, server: Connections) -> Started {
         let grace = server.drain.grace;
-        let (finishing, drain) = match router.kept() {
+        let drain = match router.kept() {
             Some(kept) => {
                 if kept.tasks {
-                    tracing::warn!(
-                        "corten: this Server serves a Router whose App has tasks (App::task), which do not run here: tasks belong to whoever serves the App. Give this Server the App itself to run them (app.server().serve_on(listeners, app, stop)); for a second listener of an app served elsewhere, where they already run, nothing is missing"
-                    );
+                    warn_seen(TASKS_NOT_RUN, |line| eprintln!("{line}"));
                 }
-                (kept.finishing.clone(), Drain { grace, most: grace.max(kept.drain.most), each: kept.drain.each })
+                Drain { grace, most: grace.max(kept.drain.most), each: kept.drain.each }
             }
-            None => (Arc::default(), Drain { grace, most: grace, each: false }),
+            None => Drain { grace, most: grace, each: false },
         };
-        Started { router, connections: Connections { drain, tunnels: false, ..server }, tasks: Vec::new(), finishing, grace }
+        let connections = Connections { drain, tunnels: false, ..server };
+        Started { router, connections, tasks: Vec::new(), finishing: Arc::default(), grace, alone: true }
+    }
+}
+
+/// What a server given a router alone says once as it starts, where the router's app had tasks.
+pub(crate) const TASKS_NOT_RUN: &str = "corten: this Server serves a Router whose App has tasks (App::task), which do not run here: tasks belong to whoever serves the App. Give this Server the App itself to run them (app.server().serve_on(listeners, app, stop)); for a second listener of an app served elsewhere, where they already run, nothing is missing";
+
+/// A warning that has to be seen: logged where the program has set a subscriber, and written
+/// with `stderr` where it has set none. A server given a router alone sets up no log of its
+/// own, as the program that took the router out did not ask for one, and a line logged to no
+/// subscriber goes nowhere.
+pub(crate) fn warn_seen(line: &str, stderr: impl FnOnce(&str)) {
+    if tracing::dispatcher::get_default(|log| log.is::<tracing::subscriber::NoSubscriber>()) {
+        stderr(line);
+    } else {
+        tracing::warn!("{line}");
     }
 }
 
@@ -1071,8 +1100,11 @@ impl<M: Middleware> App<M> {
     /// [`App::per_core`], [`App::strict_pipelining`], [`App::shutdown_grace`]) as a [`Server`],
     /// to serve the app itself with a stop of its own choosing:
     /// `app.server().serve_on(listeners, app, stop)`. With [`crate::shutdown_signal`] as the
-    /// stop that is [`serve_on`]. A setting the app did not name may be set on the server; one
-    /// it did name and the server has otherwise is refused as the server starts.
+    /// stop that is [`serve_on`]. At a stop of its own the server does what [`serve`] does at
+    /// the process's drain: tasks and finishing work are told and waited for, callbacks are
+    /// told, and live streams ([`crate::live`]) end. A setting the app did not name may be set
+    /// on the server; one it did name and the server has otherwise is refused as the server
+    /// starts.
     ///
     /// ```no_run
     /// use corten::{App, Routes};
@@ -1138,7 +1170,7 @@ impl<M: Middleware> App<M> {
         #[cfg(test)]
         let direct = !connections.reference && !connections.eager_policy;
         let router = self.build_router(direct);
-        Started { router, connections, tasks, finishing, grace }
+        Started { router, connections, tasks, finishing, grace, alone: false }
     }
 }
 
@@ -2395,10 +2427,13 @@ impl<M: Middleware> App<M> {
     ///
     /// Tasks belong to whoever serves the `App`: [`serve`] and a [`Server`] given the app run
     /// them, and nothing given its router does. A [`Server`] given the router serves it on the
-    /// connection `serve` uses, tells the work its handlers finish ([`crate::Signal::finish`])
-    /// of its stop and waits for it, and lets a request in progress have its deadline; it offers
-    /// no tunnel ([`App::connect`]), and when the app had tasks it says once, as it starts, that
-    /// they do not run there.
+    /// connection `serve` uses, tells the work the handlers of its own requests finish
+    /// ([`crate::Signal::finish`]) of its stop and waits for it, ends its live streams there,
+    /// and lets a request in progress have its deadline; it offers no tunnel
+    /// ([`App::connect`]), and when the app had tasks it says once, as it starts, that they do
+    /// not run there: in the log where the program set a `tracing` subscriber, on standard
+    /// error where it set none. The router is `Clone`; each server it is given to keeps to
+    /// its own requests, and it may be served again after a stop.
     ///
     /// That is the way to a second listener of another kind. A server takes listeners of one
     /// type, so an app on a public port and on a Unix socket has two servers; given the app
@@ -2439,7 +2474,6 @@ impl<M: Middleware> App<M> {
         let bounds = self.drain().each;
         // What a server given the router alone keeps of the app (`Server`, `Serve`).
         let kept = Arc::new(crate::router::Kept {
-            finishing: self.finishing.clone(),
             drain: self.drain_with(Duration::ZERO),
             tasks: !self.tasks.is_empty(),
         });
@@ -3172,7 +3206,11 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     D: ConnectionData,
     R: FnOnce(&[L], usize),
 {
-    let Started { router, connections, tasks, finishing, grace } = started;
+    let Started { router, connections, tasks, finishing, grace, alone } = started;
+    // Its connections carry its number from here until it returns, so what asks for the
+    // server of a request finds this one's work and stop.
+    let serving = Serving::begin(&finishing, alone);
+    let connections = Connections { server: serving.number(), ..connections };
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {
@@ -3185,6 +3223,7 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     let began = *stopped.get().expect("serving ends only after shutdown begins");
     running.finish(began + grace, grace).await;
     finishing.wait(began + grace, grace).await;
+    drop(serving);
 }
 
 /// The listeners for `host`:`port`; without a host, the IPv4 and IPv6 loopback addresses on one
@@ -3422,6 +3461,7 @@ impl Connections {
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,
+            server: self.server,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
                 head: self.head,
@@ -4250,6 +4290,8 @@ struct Held {
     #[cfg(test)]
     reference: bool,
     tunnels: bool,
+    /// The server's number, which each connection carries beside its peer ([`Accepted`]).
+    server: Serves,
 }
 
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
@@ -4534,6 +4576,7 @@ where
             None if addr.is::<tokio::net::unix::SocketAddr>() => Peer::Local,
             None => Peer::Unknown,
         };
+        let peer = Accepted { peer, server: held.server };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
         let (alive, stop, step) = (alive.clone(), tell(&stop), step.clone());
@@ -4646,7 +4689,7 @@ impl OwnConnection {
     // one of the two and the connection after the step is the same code for both: a second
     // `spawn` for the turns would make `serve`, and what it awaits, twice for every listener.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<W, Raw, F, Io, E, D, S>(self, step: Arc<Step<W>>, io: Raw, service: S, peer: Peer)
+    fn spawn<W, Raw, F, Io, E, D, S>(self, step: Arc<Step<W>>, io: Raw, service: S, peer: Accepted)
     where
         Raw: Send + 'static,
         W: Fn(Raw) -> F + Send + Sync + 'static,
@@ -4675,7 +4718,7 @@ impl OwnConnection {
     /// The step is made inside the task and lives in a scope of its own, so the task keeps room
     /// for the step's state (a TLS handshake holds a whole TLS connection) or for the connection
     /// served after it, not for both: a step the task captured would be kept for its whole life.
-    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Peer) -> impl Future<Output = ()>
+    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Accepted) -> impl Future<Output = ()>
     where
         M: FnOnce() -> F + Send + 'static,
         F: Future<Output = Option<(Io, D)>> + Send + 'static,
@@ -4817,13 +4860,14 @@ where
     })
 }
 
-/// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp). Not a
+/// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp), and its
+/// server's number beside it ([`Accepted`]). Not a
 /// request extension: `http`'s extensions box each value, and one more cost every request 497
 /// instructions whether anything read it or not; this costs 44 (callgrind, keep-alive over TCP).
 #[derive(Clone)]
 pub(crate) struct Connection<S> {
     service: S,
-    peer: Peer,
+    peer: Accepted,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
     /// The deadline of the request it is answering, for shutdown ([`Drain::each`]).

@@ -1698,8 +1698,9 @@ impl Expired {
     /// the app is shutting down.
     pub(crate) fn again(&self, req: &mut Request, missed: &mut Missed) -> Option<Again> {
         let shared = self.signal.shared()?;
-        let stop = shared.finishing.signal();
-        if stop.is_aborted() {
+        // Its server's, as the work a handler finishes ([`crate::task::Finishing::of`]).
+        let stop = crate::task::Finishing::of(&shared.finishing);
+        if stop.signal().is_aborted() {
             return None;
         }
         let signal = shared.kept.as_ref()?.0.claim(&self.entry, || {
@@ -1716,7 +1717,7 @@ impl Expired {
             copy: Arc::downgrade(&self.entry),
             signal,
             until: deadline(shared, req),
-            stop: Some(stop.clone()),
+            stop: Some(stop),
             route: None,
         };
         // It ends with the window as well: what it made after that would replace nothing.
@@ -1777,8 +1778,8 @@ pub(crate) struct Again {
     signal: crate::Signal,
     /// When a run apart from any request ends; a request's own ends with its stages' deadline.
     until: Option<tokio::time::Instant>,
-    /// Shutdown's, of a run apart from any request.
-    stop: Option<crate::Signal>,
+    /// Of a run apart from any request: the work its server counts and tells of its stop.
+    stop: Option<Arc<crate::task::Finishing>>,
     /// Of a request's own run on a route of whole bodies, told when the old answer is given.
     route: Option<Arc<Unkept>>,
 }
@@ -1834,7 +1835,7 @@ impl Again {
     fn replaces(&self, store: &Store, inner: &mut Changing) -> bool {
         let copy = self.copy.upgrade().filter(|copy| !copy.gone());
         if let Some(stop) = &self.stop {
-            let over = stop.is_aborted() || self.until.is_some_and(|until| tokio::time::Instant::now() >= until);
+            let over = stop.signal().is_aborted() || self.until.is_some_and(|until| tokio::time::Instant::now() >= until);
             if over || !copy.as_ref().is_some_and(|copy| copy.written.stands(store)) {
                 return false;
             }
@@ -1883,8 +1884,8 @@ impl Again {
     pub(crate) fn refresh(self, missed: Missed, made: impl Future<Output = Response> + Send + 'static) {
         use tracing::Instrument as _;
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
-        let (Some(shared), Some(stop)) = (self.signal.shared(), self.stop.clone()) else { return };
-        let counted = shared.finishing.enter();
+        let Some(finishing) = self.stop.clone() else { return };
+        let (counted, stop) = (finishing.enter(), finishing.signal().clone());
         let run = async move {
             let again = self;
             {
@@ -2679,7 +2680,7 @@ mod tests {
     /// A run that makes `entry` again apart from any request, unless one may not start.
     fn again(answers: &Answers, entry: &Arc<Entry>) -> Option<Again> {
         let signal = answers.0.claim(entry, crate::Signal::default)?;
-        Some(Again { copy: Arc::downgrade(entry), signal, until: None, stop: Some(crate::Signal::default()), route: None })
+        Some(Again { copy: Arc::downgrade(entry), signal, until: None, stop: Some(Arc::default()), route: None })
     }
 
     /// An answer past its lifetime is found for as long as its windows last, each counted from the

@@ -1393,9 +1393,19 @@ infallible tower service, an `App`, or the `Router` taken out of one. `App::serv
 server `serve` gives an app, and a router's error as a tower service is `RouterError`, a type
 with no value, so that the three cannot overlap. An `App` given to a `Server` is served as
 `serve` serves it, with a stop of the caller's own. A `Router` given to one is served on the
-app's connection, with the work its handlers finish and its routes' deadlines kept, none of
-the app's tasks, and no tunnel offer: its `CONNECT` is the `501` of an app with no endpoint,
-before the endpoint's handler runs.
+app's connection, with its routes' deadlines kept, none of the app's tasks, and no tunnel
+offer: its `CONNECT` is the `501` of an app with no endpoint, before the endpoint's handler
+runs.
+
+A router is `Clone` and may be on two servers at once, or on one after another. So what a
+stop tells belongs to the server that accepted the request, not to the router: the work a
+handler finishes, a kept page made again apart from its request, and a live stream. A
+connection is lent its server's number beside its peer's address (two bytes, in the padding
+of what a poll already lent), and the three ask by it for their server's work and stop. A
+server given a router alone counts that work itself, tells it of its own stop and waits for
+it; a server given the app uses the app's, as `serve` does. A request a layer moved to
+another task has no number there and falls back to the app's work, which a router's server
+neither tells nor waits for.
 
 What it takes from the steps above. Of step 2, one half of the first of its two breaking
 notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
@@ -1451,8 +1461,9 @@ gives the counts and the cycles.
    tests and the doc tests. No cycles were read.
 6. 2026-12-27, [Built beside the steps](#built-beside-the-steps), read and run at the head
    its pull request names: what `Server` does with each of the three it is given, a
-   `CONNECT` on each, the drain's bound, and whether a relay reads the same request through
-   each.
+   `CONNECT` on each, the drain's bound, whether a relay reads the same request through
+   each, and clones of one router on two servers: the work, the kept pages and the live
+   streams of each at the stop of one, and the router served again.
 
 ## The order it is built in
 

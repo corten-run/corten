@@ -43,8 +43,9 @@ for programs that call `select`, which cannot use a file numbered above 1,023.
 Corten does not call `select`, so on Linux it raises the soft limit to the hard one as it starts
 to serve, an `App` or a `corten::Server`
 ([design Choice 100](../design.md#choice-open-files)). If the system refuses, one warning names
-both limits and the app serves with the soft one it had. `Server` sets up no log of its own, so its
-warning reaches only a `tracing` subscriber the app has set. On other systems the limit stays as
+both limits and the app serves with the soft one it had. A `Server` given an `App` sets up the
+app's log as `serve` does. Given a tower service or a router alone it sets up none, so this
+warning reaches only a `tracing` subscriber the program has set. On other systems the limit stays as
 the app was started with it.
 
 1. **The soft limit does not cap connections.** An app that counted on 1,024 to stop at about a

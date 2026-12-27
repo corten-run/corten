@@ -1279,11 +1279,11 @@ struct Dispatch {
 }
 
 /// What a [`crate::Server`] given a bare [`Router`] keeps of the app it was made from
-/// ([`crate::App::router`]): the work its handlers finish, which the server tells of its stop and
-/// waits for, how long its requests may take, which bounds the drain past the server's grace,
-/// and whether the app had tasks, which the server does not run.
+/// ([`crate::App::router`]): how long its requests may take, which bounds the drain past the
+/// server's grace, and whether the app had tasks, which the server does not run. The work its
+/// handlers finish is not here: a router is `Clone`, and each server that serves it tells and
+/// waits for the work of its own connections' requests (`crate::task::Serving`).
 pub(crate) struct Kept {
-    pub(crate) finishing: Arc<crate::task::Finishing>,
     /// The app's drain with no grace of its own: the longest deadline, and whether routes differ.
     pub(crate) drain: crate::app::Drain,
     pub(crate) tasks: bool,
@@ -2031,18 +2031,55 @@ impl Future for RouterFuture {
 
 /// The error of [`Router`] as a tower service. It has no value: a router always answers. It is a
 /// type of its own, not [`Infallible`], so that a [`crate::Server`] can tell a router from any
-/// other tower service and serve it as Corten's own ([`crate::Serve`]). A consumer that asks for
-/// `Error = Infallible` (another server, a tower utility) takes
-/// `router.map_err(std::convert::Infallible::from)` (`tower::ServiceExt`).
+/// other tower service and serve it as Corten's own ([`crate::Serve`]).
+///
+/// Code written for a router whose error was `Infallible` meets it in three places, each
+/// with a change of one line (`map_err` is `tower::ServiceExt`'s and `tower::ServiceBuilder`'s):
+///
+/// 1. A consumer that asks for `Error = Infallible` (another server, a tower utility) takes
+///    `router.map_err(std::convert::Infallible::from)`.
+/// 2. A tower layer of the app's own given to [`crate::App::layer`], whose service asks the
+///    service inside it for `Error = Infallible`, is given the router with its error mapped:
+///    `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`. Or the layer
+///    is written for any inner error that has no value (`S::Error: Into<Infallible>`).
+/// 3. A service around a router given to a [`crate::Server`]
+///    (`server.serve_on(listeners, around(app.router()), stop)`) is no longer taken, as its
+///    error is the router's: `around(app.router().map_err(Infallible::from))` is a tower
+///    service as before, which switches nothing; or the layer goes on the app
+///    ([`crate::App::layer`]) and the server is given the app.
 ///
 /// ```
-/// use corten::{App, RouterError, Routes};
+/// use corten::{http::Request, App, RouterError, Routes, Server};
 /// use std::convert::Infallible;
-/// use tower::ServiceExt;
+/// use tower::{ServiceBuilder, ServiceExt};
+/// # #[derive(Clone)]
+/// # struct Own;
+/// # #[derive(Clone)]
+/// # struct Owned<S>(S);
+/// # impl<S> tower::Layer<S> for Own {
+/// #     type Service = Owned<S>;
+/// #     fn layer(&self, inner: S) -> Owned<S> { Owned(inner) }
+/// # }
+/// # impl<S: tower::Service<Request, Error = Infallible>> tower::Service<Request> for Owned<S> {
+/// #     type Response = S::Response;
+/// #     type Error = Infallible;
+/// #     type Future = S::Future;
+/// #     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> { self.0.poll_ready(cx) }
+/// #     fn call(&mut self, req: Request) -> S::Future { self.0.call(req) }
+/// # }
 ///
-/// fn infallible<S: tower::Service<corten::http::Request, Error = Infallible>>(_: S) {}
+/// // 1. A consumer that asks for `Infallible`.
+/// fn infallible<S: tower::Service<Request, Error = Infallible>>(_: S) {}
 /// infallible(App::new(Routes::new()).router().map_err(Infallible::from));
 /// let _: fn(RouterError) -> Infallible = Infallible::from;
+///
+/// // 2. `Own`'s service asks the service inside it for `Error = Infallible`.
+/// let _app = App::new(Routes::new()).layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from));
+///
+/// // 3. A service around a router, given to a `Server` as a tower service.
+/// let around = ServiceBuilder::new().layer(Own).service(App::new(Routes::new()).router().map_err(Infallible::from));
+/// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+/// let _serve = Server::default().serve_on(listeners, around, std::future::pending());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterError {}

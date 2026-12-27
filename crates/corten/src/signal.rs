@@ -97,9 +97,11 @@ pub enum Abort {
     /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), the
     /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
     /// a CONNECT tunnel's callback gets; a request's never does. The callback's signal aborts
-    /// with it at the first of two: the process's shutdown ([`crate::shutdown_signal`]), or the
-    /// end of the serving future that accepted its connection, dropped while the process goes
-    /// on (a `tokio::select!` or a timeout around [`crate::serve`]).
+    /// with it at the first of three: the process's shutdown ([`crate::shutdown_signal`]); the
+    /// stop of the server that accepted its connection, where that is another (the `stop` a
+    /// [`crate::Server`] was given with the app or its router); or the end of that server's
+    /// serving future, dropped while the process goes on (a `tokio::select!` or a timeout
+    /// around [`crate::serve`]).
     Shutdown,
 }
 
@@ -917,9 +919,14 @@ impl Signal {
     /// on the signal: while its client is still there, the handler awaits the work, and shutdown
     /// waits for the handler up to the [deadline](crate::App::deadline) (none with
     /// `deadline(None)`); once the handler is gone, shutdown waits for the work up to
-    /// [`crate::App::shutdown_grace`] and then leaves it to end with the process. Served another
-    /// way than [`crate::serve`] (an app's own hyper loop around [`crate::App::router`]), the work still runs to its
-    /// end and sees the client leave and the deadline, but is not told of shutdown or waited for.
+    /// [`crate::App::shutdown_grace`] and then leaves it to end with the process. A
+    /// [`crate::Server`] given the app does the same at its stop, and one given the app's router
+    /// ([`crate::App::router`]) does it for the work of the requests it accepted itself, within
+    /// its own grace: another server of the same router is not told of its stop. Served another
+    /// way (an app's own hyper loop around the router, the router as a tower service), or from
+    /// a request a layer of the app's moved to another task under a router's server, the work
+    /// still runs to its end and sees the client leave and the deadline, but is not told of
+    /// shutdown or waited for.
     ///
     /// A step that stopping midway would lose (a paid call whose answer is not recorded yet) is the
     /// exception: the work checks the signal before it starts one and bounds it with a timeout, so
@@ -932,7 +939,7 @@ impl Signal {
         Fut: std::future::Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let finishing = self.shared().map(|shared| shared.finishing.clone());
+        let finishing = self.shared().map(|shared| crate::task::Finishing::of(&shared.finishing));
         let counted = finishing.as_ref().map(|finishing| finishing.enter());
         let own = Signal::untied();
         let run = work(own.clone());

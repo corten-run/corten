@@ -1739,6 +1739,8 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+What follows, down to [An app or its router on a `Server`](#an-app-or-its-router-on-a-server),
+is about a tower service; a `Server` given an `App` or its router serves them as `serve` does.
 The server checks HTTP framing, request-target and authority syntax, including the
 [Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
 authority wins; the original `Host` value still reaches the service unchanged. An authority-form
@@ -1788,17 +1790,21 @@ head timeout and cap; `serve_wrapped_with` gives each request its typed `Connect
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.
 Passing a custom `stop` future stops this server without starting process-wide drain.
-Give separately spawned work its own cancellation: `Server`
+Give separately spawned work its own cancellation: for a tower service `Server`
 neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
 For a tower service `Server` refuses CONNECT and ignores Upgrade offers, including HTTP/1.0 and
 `h2c` offers. If the service answers `101`, the server sends an empty `500` and closes instead.
 
+#### An app or its router on a `Server`
+
 A `Server` also takes an `App`, or the `Router` taken out of one, and serves either on the
 connection `serve` uses (`corten::Serve` is what it takes; an app cannot implement it).
 
 Given the app, it is `serve_on` with a stop of your own: the app's tasks, the work its handlers
-finish, each request's deadline at the drain, protocol switches and tunnels. `app.server()` is
+finish, each request's deadline at the drain, protocol switches and tunnels. At that stop its
+live streams (`corten::live`) end as they do when the process drains, so the server returns
+without waiting out their deadline. `app.server()` is
 the server `serve` gives the app, its connection settings and grace:
 
 ```rust,ignore
@@ -1811,13 +1817,24 @@ starts, with the setting's name, since one of the two would be dropped without a
 layer goes on the app (`app.layer(x)`), not around its router.
 
 Given `app.router()`, the server runs none of the app's tasks, and says so once as it starts
-when the app has any: tasks belong to whoever serves the `App`. It tells the work its handlers
-finish of its stop and waits for it, lets a request in progress have its route's deadline past
-the server's own grace, and commits a route's protocol switch, whose callback hears this
-server's stop. It offers no tunnel: a `CONNECT` gets the `501` of an app with no endpoint, and
-`App::connect`'s handler does not run. The connection settings are the server's. This is the
-way to a second listener of another kind, since a server takes listeners of one type: the
-public port is given the app and a Unix socket beside it the router, so the tasks run once.
+when the app has any: tasks belong to whoever serves the `App`. The line is logged where the
+program has set a `tracing` subscriber and written to standard error where it has set none,
+since this server sets up no log of its own. It lets a request in progress have its route's
+deadline past the server's own grace, ends its live streams at its stop, and commits a route's
+protocol switch, whose callback hears this server's stop. It offers no tunnel: a `CONNECT`
+gets the `501` of an app with no endpoint, and `App::connect`'s handler does not run. The
+connection settings are the server's.
+
+A router is `Clone`, and each server it is given to keeps to its own: the work a handler
+finishes (`Signal::finish`) is told of the stop of the server that accepted its request, and
+that server waits for it, within its grace. Another server of the same router goes on untold,
+and the router can be served again after a stop. The same holds for a kept page being made
+again. A request a layer of the app's moved to another task is the exception: what it
+finishes there is not told of a stop or waited for.
+
+This is the way to a second listener of another kind, since a server takes listeners of one
+type: the public port is given the app and a Unix socket beside it the router, so the tasks
+run once.
 
 ```rust,ignore
 let public = app();
@@ -1832,7 +1849,25 @@ As a tower service the router's error is `corten::RouterError`, which has no val
 `Error = Infallible` takes `app.router().map_err(std::convert::Infallible::from)`
 (`tower::ServiceExt`), and `.oneshot(request).await.unwrap()` reads as before. A router inside
 another service is that service: `Server` does not take it with the router's error, and with the
-error mapped it is a tower service like any other, which switches nothing.
+error mapped it is a tower service like any other, which switches nothing. A tower layer of the
+app's own that asks the service inside it for `Error = Infallible` is given the router the same
+way: `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`.
+
+What changed for `app.router()` on a `Server`, all of it to what `serve` does (before this, a
+`Server` served it as a tower service, and `app.router().map_err(Infallible::from)` still
+does):
+
+1. A route that takes `Upgrade` switches, where it answered `400`.
+2. A handler's own `101` with no switch is sent as written, where the server sent an empty
+   `500` and closed.
+3. A request in progress at the stop has its route's deadline, and a live stream ends at the
+   stop, where both had the server's grace.
+4. The work its handlers finish is told of the stop and waited for.
+5. A `CONNECT`, and a request with a missing or malformed `Host`, reach a tower layer of the
+   app's (`App::layer`), where the connection refused them before the service was called.
+   The app's middleware sees neither, and `App::connect`'s handler does not run.
+6. A missing or malformed `Host` gets the app's `400` with its headers, where it got an empty
+   one; a `CONNECT` gets `501`, also with a body or `Expect`, where those got `400` and `417`.
 
 ## One event loop per core
 
@@ -4829,10 +4864,12 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` when process drain begins, or when the serving future that accepted the
-   connection is dropped while the process goes on (a `tokio::select!` or a timeout around
-   `corten::serve`), even for a clone kept by a task after the callback returns. A callback that
-   starts after either has begun receives an already-aborted signal. Shutdown does not wait for
+   `Abort::Shutdown` when process drain begins, at the stop of the server that accepted the
+   connection where that is another (a `Server` given the app or its router, at the `stop` it
+   was given), or when that server's serving future is dropped while the process goes on (a
+   `tokio::select!` or a timeout around `corten::serve`), even for a clone kept by a task after
+   the callback returns. A callback that
+   starts after one of them has begun receives an already-aborted signal. Shutdown does not wait for
    the callback: the server returns without it, and the socket closes when the callback drops
    the stream. Each wait made on this signal (`signal.aborted()`) allocates once, so a loop
    makes one wait and keeps it, as above; `signal.is_aborted()` takes a lock of the signal's
@@ -4964,8 +5001,9 @@ A `2xx` without admission or without that acceptance (the handler never called
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for shutdown: the process's, or the serving future
-that accepted the connection being dropped while the process goes on. This is
+timeout. Select the callback's `Signal` for shutdown: the process's, the stop of the server
+that accepted the connection, or that server's serving future being dropped while the process
+goes on. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
 returns, and a tunnel meant to go on after its serving future is dropped waits on a stop of
