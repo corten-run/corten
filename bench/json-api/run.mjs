@@ -257,6 +257,11 @@ export async function run(args) {
         if (!qualified) log("Full JSON matrix unqualified: no timing runs will start; all selected rows retained.");
         else if (!options.checkOnly) {
           previous.end = Date.now();
+          // Every timed case, also the one after a failed first case, must find these same upstreams.
+          for (const payload of group.payloads) {
+            previous.lives[payload] = production.life(await inspect(upstreams[payload].name));
+            previous.workers[payload] = { control: (await upstreamSnapshot(payload)).upstreamControl };
+          }
           await own(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host",
             "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount, summary.tools.node.imageId, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
         }

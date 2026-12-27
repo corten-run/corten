@@ -1,7 +1,7 @@
 // Focused production v2 review controls. Each test builds at most one synthetic roster.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { inspectJson, renderJson } from "./report.mjs";
@@ -290,7 +290,10 @@ test("a failed case does not fail the cases after it, and reads between cases st
     fault: { app, key, pass: 1, phase: "sat256" } });
   const [failed, next, last] = f.summary.apps[app].runs[key];
   assert.equal(failed.complete, false);
-  const start = () => ({ ids: new Set(), workers: {}, reads: {}, lives: {}, end: 0 });
+  // As the runner starts: each upstream's identity and workers, read before the first timed case.
+  const opening = f.load(failed.cold.raw);
+  const start = ({ life = opening.upstreamLife, control = opening.upstreamControl.before } = {}) => ({ ids: new Set(), reads: {}, end: 0,
+    lives: { [profile.payload]: life }, workers: { [profile.payload]: { control } } });
   const verify = (run, previous) => verifyRun(f.load(run.cold.raw), [run.warmup, ...Object.values(run.phases)].map((s) => f.load(s.raw)),
     f.load(run.tail), previous);
   assert.throws(() => verify(next, start()), /cross-case upstream reads\/contamination/, "the failed case did read the upstream");
@@ -303,4 +306,17 @@ test("a failed case does not fail the cases after it, and reads between cases st
   const overlapping = start();
   advanceReads(overlapping, profile.payload, { ...tail, afterStopAt: Date.parse(next.cold.containerStartedAt) + 1 });
   assert.throws(() => verify(next, overlapping), /overlapping timing cases/);
+  // An upstream or worker replaced during the failed case refuses the next one.
+  const control = structuredClone(opening.upstreamControl.before);
+  control.workers[1].identity.pid++;
+  for (const [change, message] of [[{ life: { ...opening.upstreamLife, startedAt: new Date(0).toISOString() } }, /upstream replaced\/restarted/],
+    [{ control }, /upstream worker changed between cases/]]) {
+    const replaced = start(change);
+    advanceReads(replaced, profile.payload, tail);
+    assert.throws(() => verify(next, replaced), message);
+  }
+  const runner = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  assert.ok(runner.includes("if (tail) evidence.advanceReads(previous, profile.payload, tail);"), "run.mjs no longer carries a failed case's reads");
+  assert.ok(runner.includes("previous.lives[payload] = production.life(await inspect(upstreams[payload].name));")
+    && runner.includes("previous.workers[payload] = { control: (await upstreamSnapshot(payload)).upstreamControl };"), "run.mjs no longer records the upstreams before timing");
 });

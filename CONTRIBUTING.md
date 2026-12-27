@@ -1742,6 +1742,8 @@ establish a general ranking.
    Keep that filename when the PR opens. Release preparation collects both forms; no rename
    or second push is needed just to add a PR number.
    Say what changed for an app author in one to three lines and link the issue or pull request.
+   A change no app author can see (`bench/`, CI, tests, repository tooling) needs no entry; the
+   pull request says so.
    Put measurements, reasoning and edge cases in the guide, pull request description or design
    Choice, not in the entry.
    Each file holds one top-level `- ` bullet: one to four spaces after the hyphen, then a
