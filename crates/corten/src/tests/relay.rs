@@ -996,8 +996,7 @@ impl Reader {
 fn decoded(text: &str) -> String {
     let mut pieces = text.split('%');
     let mut read = pieces.next().unwrap_or_default().to_owned();
-    let mut pieces = pieces.peekable();
-    while let Some(piece) = pieces.next() {
+    for piece in pieces {
         match piece.get(..2).filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit())) {
             Some(digits) => {
                 read.push(char::from(u8::from_str_radix(digits, 16).unwrap()));
