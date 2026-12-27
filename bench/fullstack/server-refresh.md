@@ -5,6 +5,16 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Vite 8.4.6, 2026-12-27
+
+Vite moves to 8.4.6 (2026-12-24T05:15:29Z) and its bundler Rolldown to 1.6.0
+(2026-12-23T13:56Z): from 8.4.5 in React Router, SvelteKit, TanStack Start and Nuxt, and from
+8.4.4 in Astro. Astro 7.5.3 asks for Rolldown `~1.5.0` itself, so its lock now holds 1.5.1 for
+Astro and 1.6.0 for Vite, and its image, which keeps its production packages, carries both.
+Vite and Rolldown run in the build, not in the server. A different bundler can change the scripts
+and server code an app ships, so earlier results keep their measured inputs. This makes no
+performance claim.
+
 ## Weekly refresh, 2026-12-26
 
 This batch takes only versions that cleared the repository's 72-hour waiting
