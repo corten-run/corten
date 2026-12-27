@@ -136,18 +136,23 @@ type ErasedCell = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Values kept by a request: the first stays in the mutex inline, and the second moves both to a
 /// list. The enum is niche-packed to the size of its `Many` vector on 64-bit targets.
+///
+/// A handed-off connection's signal keeps its server's stop here in place ([`Kept::Stop`]), so
+/// a handoff allocates nothing for it. It is no cell: a lookup sees none, and the first value
+/// the callback's own code keeps moves the stop into the list, as a [`ServerStop`].
 #[derive(Default)]
 enum Kept {
     #[default]
     Empty,
     One(ErasedCell),
     Many(Vec<ErasedCell>),
+    Stop(StopWatch),
 }
 
 impl Kept {
     fn cells(&self) -> &[ErasedCell] {
         match self {
-            Self::Empty => &[],
+            Self::Empty | Self::Stop(_) => &[],
             Self::One(cell) => std::slice::from_ref(cell),
             Self::Many(cells) => cells,
         }
@@ -155,7 +160,7 @@ impl Kept {
 
     fn cells_mut(&mut self) -> &mut [ErasedCell] {
         match self {
-            Self::Empty => &mut [],
+            Self::Empty | Self::Stop(_) => &mut [],
             Self::One(cell) => std::slice::from_mut(cell),
             Self::Many(cells) => cells,
         }
@@ -171,6 +176,7 @@ impl Kept {
     fn remove(&mut self, at: usize) -> ErasedCell {
         match std::mem::take(self) {
             Self::Empty => panic!("cannot remove from empty kept values"),
+            Self::Stop(_) => panic!("a server's stop is not a kept value"),
             Self::One(cell) => {
                 assert_eq!(at, 0);
                 cell
@@ -192,6 +198,7 @@ impl Kept {
         *self = match kept {
             Self::Empty => Self::One(cell),
             Self::One(first) => Self::Many(vec![first, cell]),
+            Self::Stop(stop) => Self::Many(vec![Arc::new(ServerStop::Watched(stop)), cell]),
             Self::Many(mut cells) => {
                 cells.push(cell);
                 Self::Many(cells)
@@ -207,16 +214,17 @@ const LOCALE_INDEX: u16 = 0x7fff;
 
 /// A handed-off connection has private signal state, and nothing aborts it but the two stops it
 /// reads where they are kept: the process's drain ([`DRAIN_REASON`]) and its own server's stop
-/// ([`ServerStop`], among the values the signal keeps).
+/// ([`Kept::Stop`], where the signal keeps its values).
 const HANDED_OFF: u8 = 5;
 
 type StopWatch = tokio::sync::watch::Receiver<Option<crate::app::Closing>>;
 
 /// The stop of the server that accepted a handed-off connection, as the connection's task hears
 /// of it: a closing sent when the server's `stop` future resolves, or the channel closed when
-/// its serving future is dropped without one. Kept by the handed-off [`Signal`] among its values
-/// ([`Inner::found`]), under a type of Corten's own, so a request's signal is no larger for it
-/// and a lookup of the callback's is never taken for it.
+/// its serving future is dropped without one. Kept by the handed-off [`Signal`] where it keeps
+/// its values ([`Inner::found`]): in place ([`Kept::Stop`]), or among them under this type of
+/// Corten's own once the callback keeps one, so a request's signal is no larger for it and a
+/// lookup of the callback's is never taken for it.
 pub(crate) enum ServerStop {
     /// The server was stopping when it took the connection (`crate::app::OwnHttp1::closes`):
     /// such a connection is told of the stop only at the grace, and its work at once.
@@ -224,15 +232,10 @@ pub(crate) enum ServerStop {
     Watched(StopWatch),
 }
 
-impl ServerStop {
-    fn begun(&self) -> bool {
-        match self {
-            Self::Begun => true,
-            // The value is read, not whether it changed: the connection that hands the receiver
-            // over may have seen the closing already.
-            Self::Watched(stop) => stop.has_changed().is_err() || stop.borrow().is_some(),
-        }
-    }
+/// Whether the stop a receiver hears has begun. The value is read, not whether it changed: the
+/// connection that hands the receiver over may have seen the closing already.
+fn begun(stop: &StopWatch) -> bool {
+    stop.has_changed().is_err() || stop.borrow().is_some()
 }
 
 static DRAIN_REASON: AtomicU8 = AtomicU8::new(0);
@@ -605,26 +608,34 @@ impl Signal {
     }
 
     /// The signal of work a connection is handed off to, which aborts at the process's drain or
-    /// at `stop`, its server's, and is aborted from the start where either has begun. The
-    /// server's stop costs the handoff one allocation, and no task or subscription: the signal
-    /// reads it when asked and waits on it only while code waits ([`Signal::aborted`]), with
-    /// one allocation for each such wait.
+    /// at `stop`, its server's, and reads as aborted from the start where either has begun. The
+    /// server's stop costs the handoff a move: no allocation, lock or shared counter, and no
+    /// task or subscription. The handoff does not ask whether the stop has begun; the signal
+    /// reads it when the work asks and waits on it only while code waits
+    /// ([`Signal::aborted`]), with one allocation for each such wait.
     pub(crate) fn handoff(stop: ServerStop) -> Self {
-        if stop.begun() {
-            return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() }));
-        }
-        let found = std::sync::Mutex::new(Kept::One(Arc::new(stop)));
-        Self(Arc::new(Inner { reason: AtomicU8::new(HANDED_OFF), found, ..Inner::default() }))
+        let (reason, found) = match stop {
+            ServerStop::Begun => (Abort::Shutdown as u8 + 1, Kept::Empty),
+            ServerStop::Watched(stop) => (HANDED_OFF, Kept::Stop(stop)),
+        };
+        Self(Arc::new(Inner { reason: AtomicU8::new(reason), found: std::sync::Mutex::new(found), ..Inner::default() }))
     }
 
     /// A handed-off signal's server's stop: whether it has begun, and a receiver to wait on.
     #[cold]
     fn server_stop(&self) -> (bool, Option<StopWatch>) {
         let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match found.cells().iter().find_map(|kept| kept.downcast_ref::<ServerStop>()) {
-            Some(stop) if stop.begun() => (true, None),
-            Some(ServerStop::Watched(stop)) => (false, Some(stop.clone())),
-            _ => (false, None),
+        let stop = match &*found {
+            Kept::Stop(stop) => Some(stop),
+            kept => kept.cells().iter().find_map(|kept| match kept.downcast_ref::<ServerStop>() {
+                Some(ServerStop::Watched(stop)) => Some(stop),
+                _ => None,
+            }),
+        };
+        match stop {
+            Some(stop) if begun(stop) => (true, None),
+            Some(stop) => (false, Some(stop.clone())),
+            None => (false, None),
         }
     }
 
@@ -1535,8 +1546,8 @@ mod tests {
 
     /// The state every request's signal allocates, to the byte where it has been read (Linux on
     /// x86-64; a debug build keeps more): a field added to it for one kind of signal is paid by
-    /// every request, and shows here. A handed-off connection's server's stop is kept among the
-    /// signal's values instead.
+    /// every request, and shows here. A handed-off connection's server's stop is kept where the
+    /// signal keeps its values instead (`Kept::Stop`), which is no larger for it.
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn the_state_a_signal_allocates_has_not_grown() {
@@ -1547,6 +1558,7 @@ mod tests {
             (true, true) => 240,
         };
         assert_eq!(std::mem::size_of::<Inner>(), state);
+        assert_eq!((std::mem::size_of::<Kept>(), std::mem::size_of::<StopWatch>()), (24, 16));
         // A signal is a pointer to it, with or without a server's stop.
         assert_eq!(std::mem::size_of::<Signal>(), std::mem::size_of::<usize>());
     }
@@ -1633,13 +1645,16 @@ mod tests {
         }
     }
 
-    /// The server's stop is kept among the values a signal keeps, where a callback's own lookups
-    /// are: a lookup neither finds it nor loses it.
+    /// The server's stop is kept where a signal keeps its values, in place until the callback's
+    /// own code keeps one and among them after: a lookup neither finds it nor loses it.
     #[tokio::test]
     async fn a_handed_off_signals_lookups_leave_its_servers_stop() {
         let (stopped, stop) = tokio::sync::watch::channel(None);
         let signal = Signal::handoff(ServerStop::Watched(stop));
+        assert!(signal.provided::<u8>().is_none() && !signal.is_aborted());
+        assert!(matches!(*signal.0.found.lock().unwrap(), Kept::Stop(_)));
         assert_eq!(*signal.found::<u32>().get_or_init(|| async { 7 }).await, 7);
+        assert!(matches!(&*signal.0.found.lock().unwrap(), Kept::Many(kept) if kept.len() == 2));
         assert_eq!(*signal.found::<u64>().get_or_init(|| async { 9 }).await, 9);
         assert_eq!(signal.found::<u32>().get(), Some(&7));
         assert!(!signal.is_aborted() && still_waits(&signal).await);
