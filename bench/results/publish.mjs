@@ -116,7 +116,7 @@ function showBrowser({ complete, qualificationPassed, browserVersion, rows }) {
 function client(summary) {
   requireThat(summary.schema === "client-heavy-native/v4", "expected the Client Heavy comparison profile");
   const { rowCount, largeRowCount } = summary.effectiveWorkload;
-  return { rowCount, largeRowCount, rankingEligible: summary.collection.rankingEligible, readyForLoad: summary.readyForLoad,
+  return { rowCount, largeRowCount,
     rows: summary.selectedApps.map((app) => {
       const { outcome, measurements } = summary.cells[app];
       return { app, outcome, samples: measurements.map(({ readyMs, actions, oracle }) => ({
@@ -126,13 +126,11 @@ function client(summary) {
     }) };
 }
 
-function showClient({ rowCount, largeRowCount, rankingEligible, readyForLoad, rows }) {
+function showClient({ rowCount, largeRowCount, rows }) {
   return "Comparison profile: " + code("client-heavy-comparison-v1")
-    + " (" + rowCount + " initial rows; " + largeRowCount + "-row create). Exit 2 is the normal diagnostic exit here."
+    + " (" + rowCount + " initial rows; " + largeRowCount + "-row create)."
     + " Figures are median [min–max] of the recorded passing"
-    + " samples. Mount-ready and action elapsed time are browser-observed; the bracket is a spread, not a confidence interval."
-    + (rankingEligible ? "" : " The saved result does not establish ranking eligibility.")
-    + (readyForLoad ? "" : " The saved result is not ready for load.") + "\n\n"
+    + " samples. Mount-ready and action elapsed time are browser-observed; the bracket is a spread, not a confidence interval.\n\n"
     + table(["Adapter", "Functional result", "Passing samples", "Mount-ready (ms)", "Create " + largeRowCount + " rows (ms)"],
       rows.map(({ app, outcome, samples }) => {
         const passed = samples.filter((p) => p.passed);

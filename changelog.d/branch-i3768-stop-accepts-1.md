@@ -1,0 +1,1 @@
+- With `App::per_core()`, connections waiting in a listener you supplied stay there at shutdown for the next process. A stopping server could still take some and close them unanswered ([#3768 A connection queued at shutdown is now and then gone from a per-core listener](https://github.com/corten-run/corten/issues/3768)).

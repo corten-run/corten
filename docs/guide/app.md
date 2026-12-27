@@ -4700,6 +4700,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
         let mut heard = corten::time::Instant::now();
         let mut ping = corten::time::interval_at(heard + PING, PING);
+        // One wait for the whole loop: the callback's signal allocates for each wait made on it.
+        let mut stopped = std::pin::pin!(signal.aborted());
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
@@ -4719,7 +4721,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
                     let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
-                _ = signal.aborted() => {
+                _ = &mut stopped => {
                     let _ = socket.close(None).await; // shutting down: say goodbye
                     break;
                 }
@@ -4783,9 +4785,17 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` when process drain begins, even for a clone kept by a task after the callback
-   returns. A callback that starts after drain has begun receives an already-aborted signal.
-   Shutdown does not wait for the callback.
+   `Abort::Shutdown` when process drain begins, or when the serving future that accepted the
+   connection is dropped while the process goes on (a `tokio::select!` or a timeout around
+   `corten::serve`), even for a clone kept by a task after the callback returns. A callback that
+   starts after either has begun receives an already-aborted signal. Shutdown does not wait for
+   the callback: the server returns without it, and the socket closes when the callback drops
+   the stream. Each wait made on this signal (`signal.aborted()`) allocates once, so a loop
+   makes one wait and keeps it, as above; `signal.is_aborted()` takes a lock of the signal's
+   own. Work that should go on after its serving future is dropped waits on a stop of the app's
+   own instead of the callback's `Signal`: a `tokio::sync::watch` that a task started before
+   the app serves sets after `corten::shutdown_signal().await`. The callback runs in a task of
+   its own, so it spawns nothing for that (`corten::upgrade::Switch` shows it).
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
    connection counts against `App::max_connections` until the work drops the stream, and
@@ -4910,10 +4920,13 @@ A `2xx` without admission or without that acceptance (the handler never called
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for process shutdown. This is
+timeout. Select the callback's `Signal` for shutdown: the process's, or the serving future
+that accepted the connection being dropped while the process goes on. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
-returns. Shutdown does not wait for the tunnel callback.
+returns, and a tunnel meant to go on after its serving future is dropped waits on a stop of
+the app's own instead.
+Shutdown does not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 
@@ -5987,6 +6000,13 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it; its own failure's where the page cannot be drawn |
+
+With the service worker in control of the page, a link the runtime follows offline shows the offline
+page, except under a `network_only` path. A link to a [`Public`](#caching) page shows the browser's
+cached copy instead while the browser may still use it, its `stale_while_revalidate` time included.
+After a write the runtime sent in that tab, such a link shows the offline page, not a copy from before
+the write. The runtime does not know of a write from another tab, a script's own `fetch` or a form the
+browser sent itself.
 
 The service worker asks for the offline page without cookies or HTTP credentials, since it shows
 the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On

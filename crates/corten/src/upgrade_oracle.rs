@@ -14,7 +14,7 @@ pub(super) struct TunnelHyper(pub(super) HyperRequest);
 #[derive(Clone)]
 pub(super) struct HyperCommit(pub(super) HyperRequest, pub(super) Selection, pub(super) Subprotocol);
 
-pub(super) type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
+pub(super) type StartHyper = Box<dyn FnOnce(OnUpgrade, ServerStop) + Send>;
 pub(super) type HyperWork = (OnUpgrade, StartHyper);
 
 /// The end of a request's offer on hyper's connection that the future handing hyper its answer
@@ -51,12 +51,12 @@ impl HyperOffer {
     }
 
     /// Commit only the offer admitted by the endpoint for this wire request.
-    fn commit_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
+    fn commit_tunnel(&self, commit: Option<&TunnelCommit>, stop: ServerStop) -> bool {
         match (self.0 .0.close(), commit) {
             (Pending::Work((on, start)), Some(TunnelCommit(Registered::Hyper(request))))
                 if Arc::ptr_eq(&self.0 .0, &request.0) =>
             {
-                start(on);
+                start(on, stop);
                 true
             }
             _ => false,
@@ -91,8 +91,12 @@ impl Drop for HyperOffer {
 /// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
 /// (a raw hyper upgrade) is hyper's.
 #[cold]
-pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
-where
+pub(crate) fn finish_hyper<B>(
+    offer: Option<&HyperOffer>,
+    res: &mut http::Response<B>,
+    stop: ServerStop,
+    empty: impl FnOnce(&mut B),
+) where
     B: http_body::Body,
 {
     let commit = res.extensions_mut().remove::<HyperCommit>();
@@ -111,7 +115,7 @@ where
         headers.remove(header::TRANSFER_ENCODING);
         empty(res.body_mut());
         if let Pending::Work((on, start)) = offer.0 .0.close() {
-            start(on);
+            start(on, stop);
         }
     } else {
         let headers =
@@ -134,9 +138,14 @@ where
 /// Finish an HTTP/1.1 CONNECT at the wire, after every app layer. RFC 9931 section 8 requires
 /// a refusal to close without interpreting any following bytes as another HTTP request.
 #[cold]
-pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: Version, res: &mut Response) -> bool {
+pub(crate) fn finish_hyper_connect(
+    offer: Option<&HyperOffer>,
+    request_version: Version,
+    res: &mut Response,
+    stop: ServerStop,
+) -> bool {
     let status = res.status();
-    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit()));
+    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit(), stop));
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
     if switched {
         res.headers_mut().remove(header::CONTENT_LENGTH);
