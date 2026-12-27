@@ -2541,8 +2541,15 @@ impl<M: Middleware> App<M> {
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
-            let foreign = |pattern: &str| !lanes.contains(&pattern) && scopes.of_route(pattern).is_none();
-            router.access_names(scopes.clone(), foreign, |pattern| relays.iter().any(|relay| relay == pattern))
+            router.access_names(scopes.clone(), |pattern| {
+                if relays.iter().any(|relay| relay == pattern) {
+                    crate::router::Leaves::ToOthers
+                } else if !lanes.contains(&pattern) && scopes.of_route(pattern).is_none() {
+                    crate::router::Leaves::ToApis
+                } else {
+                    crate::router::Leaves::None
+                }
+            })
         });
         // With app layers, the route is named inside them and carried out to the log.
         let (inside, outside) = if self.layers.is_empty() { (None, names) } else { (names, None) };

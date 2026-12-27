@@ -792,16 +792,22 @@ fn slot_of(method: &Method) -> Option<usize> {
 #[derive(Clone, Copy)]
 struct Known {
     slots: u16,
-    every: bool,
-    /// A route that says `unchecked_origin` is among them, which takes every method of a list
-    /// ([`crate::relay::PASSED_ON`]) and no other.
-    relays: bool,
+    others: Others,
+}
+
+/// The methods an app takes beside those its routes name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Others {
+    None,
+    /// A list ([`crate::relay::PASSED_ON`]): some route says `unchecked_origin`.
+    PassedOn,
+    /// Every one: some route has a handler for any method.
+    Every,
 }
 
 impl Known {
-    /// `every`: some route takes every method (`any`); `relays`: some route says `unchecked_origin`.
-    fn of<'a>(routes: impl Iterator<Item = &'a Entry>, every: bool, relays: bool) -> Self {
-        let mut known = Known { slots: 1 << GET | 1 << HEAD | 1 << OPTIONS, every, relays };
+    fn of<'a>(routes: impl Iterator<Item = &'a Entry>, others: Others) -> Self {
+        let mut known = Known { slots: 1 << GET | 1 << HEAD | 1 << OPTIONS, others };
         for entry in routes {
             for (at, slot) in entry.slots.iter().enumerate() {
                 if slot.is_some() {
@@ -813,16 +819,20 @@ impl Known {
     }
 
     fn has(self, method: &Method) -> bool {
-        self.every
+        self.others == Others::Every
             || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
-            || self.relays && crate::relay::PASSED_ON.contains(&method.as_str())
+            || self.others == Others::PassedOn && crate::relay::PASSED_ON.contains(&method.as_str())
     }
 
     /// The methods as an `Allow` says them, for `OPTIONS *` ([`Dispatch::unrouted`]).
     fn allow(self) -> HeaderValue {
-        let mut names: Vec<&str> =
-            NAMES.iter().enumerate().filter(|&(at, _)| self.every || self.slots & 1 << at != 0).map(|(_, name)| *name).collect();
-        if self.relays {
+        let mut names: Vec<&str> = NAMES
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| self.others == Others::Every || self.slots & 1 << at != 0)
+            .map(|(_, name)| *name)
+            .collect();
+        if self.others == Others::PassedOn {
             names.extend(crate::relay::PASSED_ON.iter().filter(|name| !names.contains(name)).copied().collect::<Vec<_>>());
         }
         HeaderValue::from_str(&names.join(",")).expect("method names are header text")
@@ -1497,16 +1507,18 @@ impl Router {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
         let mut methods_planned = 0;
-        let (mut every, mut relays) = (false, false);
+        let mut others = Others::None;
         for Placed { path, methods, written, through } in table.routes {
             #[cfg(feature = "agent")]
             let sent = methods.sent;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
-            let relay = methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
-            relays |= relay;
-            every |= !relay && matches!(methods.allow, Allow::Any);
+            others = others.max(match methods.allow {
+                Allow::Any if methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN) => Others::PassedOn,
+                Allow::Any => Others::Every,
+                Allow::Methods(_) => Others::None,
+            });
             let other = match methods.allow {
                 Allow::Any => OtherMethods::Any(methods.fallback.expect("any has a fallback handler").route()),
                 Allow::Methods(names) => {
@@ -1554,7 +1566,7 @@ impl Router {
         }
         let not_found = not_found();
         let not_implemented: Route = Arc::new(Unimplemented);
-        let mut known = Known::of(routes.iter(), every, relays);
+        let mut known = Known::of(routes.iter(), others);
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
@@ -1624,15 +1636,9 @@ impl Router {
     }
 
     /// The names an access line gives the routes: what each is written as, sharing the router's
-    /// copy. `foreign` says which routes an API's prefix may take a request from
-    /// ([`Names::of`]), and `relays` which say `unchecked_origin`; `scopes` decides it for each
-    /// request.
-    pub(crate) fn access_names(
-        &self,
-        scopes: Arc<crate::app::Scopes>,
-        foreign: impl Fn(&str) -> bool,
-        relays: impl Fn(&str) -> bool,
-    ) -> Names {
+    /// copy. `leaves` says which routes may leave a request to another scope ([`Names::of`]);
+    /// `scopes` decides it for each request.
+    pub(crate) fn access_names(&self, scopes: Arc<crate::app::Scopes>, leaves: impl Fn(&str) -> Leaves) -> Names {
         let Inner::Routes(dispatch) = &self.inner else { unreachable!("called before app layers") };
         let mut paths = matchit::Router::new();
         for entry in &dispatch.routes {
@@ -1640,8 +1646,7 @@ impl Router {
                 route: entry.written.map_or_else(|| entry.path.clone(), Arc::from),
                 pattern: entry.path.clone(),
                 written: entry.written,
-                foreign: foreign(entry.path.as_ref()),
-                relays: relays(entry.path.as_ref()),
+                leaves: leaves(entry.path.as_ref()),
             };
             paths.insert(entry.path.as_ref(), named).expect("router paths were already validated");
         }
@@ -2066,11 +2071,16 @@ struct AccessName {
     /// As the router holds it (`/feeds/{name}`), which an API's prefix is compared with.
     pattern: Arc<str>,
     written: Option<&'static str>,
-    /// Whether an API's prefix may take a request it matches ([`crate::app::Scopes::foreign`]).
-    foreign: bool,
-    /// Whether it says `unchecked_origin`, so it answers only paths of its own scope
-    /// ([`crate::app::Scopes::yields`]).
-    relays: bool,
+    leaves: Leaves,
+}
+
+/// Which of the requests a route matches it leaves to another scope, whose `404` answers them.
+pub(crate) enum Leaves {
+    None,
+    /// Those an API's prefix may take ([`crate::app::Scopes::foreign`]).
+    ToApis,
+    /// Those not of its own scope: it says `unchecked_origin` ([`crate::app::Scopes::yields`]).
+    ToOthers,
 }
 
 impl Names {
@@ -2082,8 +2092,12 @@ impl Names {
         if named.written.is_some_and(|written| !crate::route::routes_path(written, path)) {
             return None;
         }
-        if named.foreign && self.scopes.foreign(&named.pattern, path) || named.relays && self.scopes.yields(&named.pattern, path)
-        {
+        let left = match named.leaves {
+            Leaves::None => false,
+            Leaves::ToApis => self.scopes.foreign(&named.pattern, path),
+            Leaves::ToOthers => self.scopes.yields(&named.pattern, path),
+        };
+        if left {
             return None;
         }
         Some(named.route.clone())

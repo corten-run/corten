@@ -519,6 +519,9 @@ impl<T: ?Sized + UncheckedOrigin> Unchecked<T> {
 impl<T: ?Sized> Keeps for Unchecked<T> {}
 
 /// `(WithoutDeadline, WithoutErrorPages, WithoutSameOrigin, UncheckedOrigin)` for a reader.
+type Row = (bool, bool, bool, bool);
+
+/// A reader's [`Row`].
 macro_rules! row {
     ($ty:ty) => {
         (
@@ -595,7 +598,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     // (reader, a route without the deadline may take it, one without the error page may, one
     // without the same-origin check may, one that leaves that check to the server behind it may).
     #[cfg_attr(not(feature = "feed"), allow(unused_mut))]
-    let mut rows: Vec<(&str, (bool, bool, bool, bool))> = vec![
+    let mut rows: Vec<(&str, Row)> = vec![
         ("Params", row!(crate::Params<ApiItem<'static>>)),
         ("State", row!(crate::extract::State<()>)),
         ("Method", row!(http::Method)),
@@ -634,7 +637,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     assert_eq!(row!(Option<crate::Req>), row!(crate::Req));
     assert_eq!(row!(Result<http::Uri, std::convert::Infallible>), (true, true, true, false));
     assert_eq!(row!(Option<crate::Caller<Viewer>>), row!(crate::Caller<Viewer>));
-    let expected: Vec<(&str, (bool, bool, bool, bool))> = vec![
+    let expected: Vec<(&str, Row)> = vec![
         ("Params", (true, true, true, true)),
         ("State", (true, true, true, true)),
         ("Method", (true, true, true, true)),

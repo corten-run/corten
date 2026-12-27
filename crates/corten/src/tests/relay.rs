@@ -590,7 +590,8 @@ async fn a_relay_that_says_unchecked_origin_leaves_the_check_to_the_server_behin
     let bearer = ("authorization", "Bearer visitor");
     let asks = ("access-control-request-method", "PUT");
     // (method, headers, what `any` alone answers, and in the API that allows the partner)
-    let cases: [(&str, &[(&str, &str)], u16, u16); 9] = [
+    type Sent<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Sent, u16, u16); 9] = [
         ("POST", &[], 200, 200),
         ("POST", &[partner, cross], 403, 200),
         ("POST", &[partner, cross, cookie], 403, 403),
