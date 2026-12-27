@@ -28,9 +28,9 @@ less, the piece that crosses it read whole, so a browser still sending reads it;
 when its length says it is longer than that), or with a 400 when it cannot be read. A `Json`
 body is also a 400, as JSON nested too deep is, when a value in it is read through more than 128
 types inside one another (an `Option` holding a value, a newtype), or when it nests more than 8
-levels deep and the structs, enums, tuples and arrays it is read into take more than 128 KiB inside
+levels deep and the structs, enums, tuples and arrays it is read into take more than 96 KiB inside
 one another. Only a type that holds itself comes near that: one of 120 `Option<String>` fields
-reads 45 levels, and one of 40 as deep as JSON nests
+reads 34 levels, and one of 30 as deep as JSON nests
 ([design Limit 35](../design.md#limit-form-nesting)). A
 `Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,

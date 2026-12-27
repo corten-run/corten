@@ -1,5 +1,5 @@
 //! A JSON body, or an agent tool's input, whose type holds itself is read or refused on the 2 MiB
-//! stack a Tokio worker has, however much the type weighs: refused past 8 levels and 128 KiB, and
+//! stack a Tokio worker has, however much the type weighs: refused past 8 levels and 96 KiB, and
 //! read up to there. A debug build takes several times the stack, so it is given more; the release
 //! build is the one this holds. In a file of its own, since a process that runs out of stack ends.
 #![cfg(feature = "json")]
@@ -106,6 +106,21 @@ impl Default for Pad {
     }
 }
 
+/// Thirteen optional arrays, 10,008 bytes a level, held in a `BTreeMap` and read over the
+/// container's default: of the shapes measured, one whose levels take the most stack for their size.
+macro_rules! mapped {
+    ($($field:ident)*) => {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        pub struct Mapped {
+            $($field: Option<[Option<String>; 32]>,)*
+            kids: std::collections::BTreeMap<String, Mapped>,
+        }
+        impl FromJson for Mapped {}
+    };
+}
+mapped! { a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 }
+
 type Eight = Level<Level<Level<Level<Level<Level<Level<Level<u8>>>>>>>>;
 type Nine = Level<Eight>;
 
@@ -123,6 +138,7 @@ handlers! {
     hand_120: Hand120,
     derived_300: Derived300,
     hand_300: Hand300,
+    mapped: Mapped,
     derived_filter: DerivedFilter,
     hand_filter: HandFilter,
     eight: Eight,
@@ -149,6 +165,9 @@ mod url {
     #[route("/hand-filter", post = crate::hand_filter)]
     pub struct HandFilter;
 
+    #[route("/mapped", post = crate::mapped)]
+    pub struct Mapped;
+
     #[route("/eight", post = crate::eight)]
     pub struct Eight;
 
@@ -156,7 +175,7 @@ mod url {
     pub struct Nine;
 }
 
-const REFUSED: &str = "a value nested more than 8 levels deep is read into at most 128 KiB of types";
+const REFUSED: &str = "a value nested more than 8 levels deep is read into at most 96 KiB of types";
 
 /// `body` posted to `path` of the app on a thread with [`STACK`]: the status and the answer.
 fn post(app: fn() -> App, path: &str, body: String) -> (u16, String) {
@@ -180,14 +199,15 @@ fn nested(n: usize, open: &str, close: &str) -> String {
 
 const NEXT: (&str, &str) = ("{\"next\":", "}");
 const NOT: (&str, &str) = ("{\"not\":", "}");
+const KIDS: (&str, &str) = ("{\"kids\":{\"a\":", "}}");
 const AND: (&str, &str) = ("{\"and\":[", "]}");
 
 #[test]
 fn a_body_whose_type_holds_itself_is_read_or_refused_on_a_workers_stack() {
     let routes: fn() -> App = || App::new(url::router());
-    let fits = |size: usize| 128 * 1024 / size;
+    let fits = |size: usize| 96 * 1024 / size;
     let (w120, w300, filter) = (fits(size_of::<Hand120>()), fits(size_of::<Hand300>()), fits(size_of::<HandFilter>()));
-    assert_eq!((w120, w300, filter), (45, 18, 33), "the levels docs/design.md#limit-form-nesting gives");
+    assert_eq!((w120, w300, filter), (34, 13, 25), "the levels docs/design.md#limit-form-nesting gives");
     assert_eq!(size_of::<Derived300>(), size_of::<Hand300>());
     for (path, (open, close), deepest, most) in [
         ("/derived-120", NEXT, w120, 127),
@@ -196,6 +216,7 @@ fn a_body_whose_type_holds_itself_is_read_or_refused_on_a_workers_stack() {
         ("/hand-300", NEXT, w300, 127),
         ("/derived-filter", NOT, filter, 127),
         ("/hand-filter", NOT, filter, 127),
+        ("/mapped", KIDS, fits(size_of::<Mapped>()), 63),
         // An object and an array a level.
         ("/derived-filter", AND, filter, 64),
         ("/hand-filter", AND, filter, 64),
@@ -213,7 +234,7 @@ fn a_body_whose_type_holds_itself_is_read_or_refused_on_a_workers_stack() {
 /// Eight levels are read whatever they weigh, so a type that does not hold itself reads as before.
 #[test]
 fn eight_levels_past_the_size_are_read() {
-    assert!(8 * size_of::<Eight>() > 128 * 1024);
+    assert!(8 * size_of::<Eight>() > 96 * 1024);
     let routes: fn() -> App = || App::new(url::router());
     assert_eq!(post(routes, "/eight", nested(8, NEXT.0, NEXT.1)), (200, "read".to_owned()));
     let (status, text) = post(routes, "/nine", nested(9, NEXT.0, NEXT.1));
@@ -251,7 +272,7 @@ mod tool {
     /// A tool's input is read from the message, by the same rule.
     #[test]
     fn a_tools_input_is_read_or_refused_on_a_workers_stack() {
-        for (tool, (open, close), deepest) in [("wide", NEXT, 45), ("filter", NOT, 33)] {
+        for (tool, (open, close), deepest) in [("wide", NEXT, 34), ("filter", NOT, 25)] {
             // 120 levels: the message is itself read at most 127 levels deep.
             for (levels, reads) in [(deepest, true), (deepest + 1, false), (120, false)] {
                 let input = nested(levels, open, close);

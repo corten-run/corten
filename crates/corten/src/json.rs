@@ -85,7 +85,7 @@
 //! key, a missing or duplicate field, a number it does not parse itself) serde_json reads the text
 //! instead, through that `Deserialize`, so the value, and every error, is
 //! `serde_json::from_slice`'s, but for a value read through more than 128 types inside one another
-//! (an `Option` holding a value, a newtype), or into more than 128 KiB of them past 8 levels, which
+//! (an `Option` holding a value, a newtype), or into more than 96 KiB of them past 8 levels, which
 //! both refuse. The benchmark's 500 responses cost about three fifths of serde_json's instructions
 //! (measured before those bounds, in `docs/design.md#choice-derived-deserialize`, which also says
 //! what they cost a read).
@@ -1579,7 +1579,7 @@ pub mod __private {
 /// limit ([`crate::App::body_limit`], 2 MiB unless set), read by
 /// Corten's reader, or by serde_json where that reader gives up, which also says why one does not
 /// read: a 415 for another content type, a 400 for JSON that does not parse or reads a value
-/// through more than 128 types inside one another, or into more than 128 KiB of them past 8
+/// through more than 128 types inside one another, or into more than 96 KiB of them past 8
 /// levels, and a 422 naming the field for JSON that does not fit `T` ([`BodyRejection`]). Under
 /// [`crate::App::api`], that 422 is a Problem Details document whose `fields` member names that
 /// field's path (`lines[7].qty`).

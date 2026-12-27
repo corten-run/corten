@@ -64,7 +64,7 @@ pub trait FromJson: DeserializeOwned {
 
 /// `s` as a `T`: the same value, or the same error, as `serde_json::from_str`, except that a value
 /// read through more than 128 types inside one another (an `Option` holding a value, a newtype), or
-/// into more than 128 KiB of them past 8 levels, is refused.
+/// into more than 96 KiB of them past 8 levels, is refused.
 pub fn from_str<T: FromJson>(s: &str) -> serde_json::Result<T> {
     match fast(s) {
         Some(value) => Ok(value),
@@ -1724,21 +1724,21 @@ mod tests {
             let chain = |n: usize, open: &str, close: &str| open.repeat(n) + "null" + &close.repeat(n);
             let objects = |n: usize| chain(n, "{\"next\":", "}");
             assert_eq!([size_of::<Object>(), size_of::<Over>(), size_of::<Row>(), size_of::<Empty>()], [4096; 4]);
-            at_most::<Object>(&objects(32), &objects(33));
-            at_most::<Over>(&objects(32), &objects(33));
-            at_most::<Row>(&chain(32, "[0,", "]"), &chain(33, "[0,", "]"));
-            // Fifteen of 280 bytes, then 4,096 bytes a level: 30 of those fit.
+            at_most::<Object>(&objects(24), &objects(25));
+            at_most::<Over>(&objects(24), &objects(25));
+            at_most::<Row>(&chain(24, "[0,", "]"), &chain(25, "[0,", "]"));
+            // Fifteen of 280 bytes, then 4,096 bytes a level: 22 of those fit.
             assert_eq!(size_of::<Outer>(), 280);
             let across =
                 |field: &str, n: usize| "{\"next\":".repeat(14) + &format!("{{\"{field}\":{}}}", objects(n)) + &"}".repeat(14);
             for field in ["empty", "only"] {
-                at_most::<Outer>(&across(field, 30), &across(field, 31));
+                at_most::<Outer>(&across(field, 22), &across(field, 23));
             }
             let beside = format!("[{}]", vec![objects(20); 20].join(","));
             assert_eq!(fast::<Vec<Object>>(&beside).expect("the reader reads it").len(), 20);
             // The innermost value counts though nothing is in it, in either reader.
             let empty = |n: usize| "{\"next\":".repeat(n - 1) + "{}" + &"}".repeat(n - 1);
-            at_most::<Object>(&empty(32), &empty(33));
+            at_most::<Object>(&empty(24), &empty(25));
         };
         std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
