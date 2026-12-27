@@ -1169,12 +1169,36 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
         self
     }
 
+    /// Each route that says `unchecked_origin`, with how it is written where text follows a parameter.
+    pub(crate) fn relays(&self) -> Box<[(Arc<str>, Option<&'static str>)]> {
+        let says = |placed: &&Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
+        self.routes.iter().filter(says).map(|placed| (placed.path.clone(), placed.written)).collect()
+    }
+
     /// The paths of the routes that say `without(..)`, through the app's stages, with their words.
     pub(crate) fn named(&self) -> impl Iterator<Item = (&str, crate::stage::Words)> {
         self.routes
             .iter()
             .filter(|placed| matches!(placed.through, Through::App) && !placed.methods.words.is_empty())
             .map(|placed| (&*placed.path, placed.methods.words))
+    }
+
+    /// How each of the app's `any` routes is written ([`crate::relay::as_read`]) and whether it says
+    /// `unchecked_origin`, where one does and another does not. Else nothing.
+    pub(crate) fn relays_beside_others(&self) -> Box<[(Arc<str>, bool)]> {
+        let any = self.routes.iter().filter(|placed| placed.methods.fallback.is_some()).map(|placed| {
+            let says = placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
+            (crate::relay::as_read(placed.written.unwrap_or(&placed.path)).into(), says)
+        });
+        let mut any: Vec<_> = any.collect();
+        // Of two that read alike `route::chosen` takes the last, which is to be one without the word.
+        any.sort_by_key(|(_, says)| !says);
+        let both = any.first().is_some_and(|(_, says)| *says) && any.last().is_some_and(|(_, says)| !says);
+        if both {
+            any.into()
+        } else {
+            Box::default()
+        }
     }
 
     /// Whether a route's answer is one the app keeps (`Public`: a page or a whole body): an app
@@ -1337,9 +1361,6 @@ struct Entry {
     slots: [Option<Route>; 9],
     other: OtherMethods,
     written: Option<&'static str>,
-    /// What a relay is written as, in place of `written`: its endpoint asks whether a path has the text
-    /// ([`Staged::Endpoint`]).
-    relayed: Option<&'static str>,
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place. None for a relay, whose endpoint has them ([`Staged::Endpoint`]).
     stages: Option<Arc<dyn Stages>>,
@@ -1487,7 +1508,6 @@ impl Entry {
             slots,
             other: self.other.clone(),
             written: self.written,
-            relayed: self.relayed,
             stages: self.stages.clone(),
             plans: self.plans,
             #[cfg(feature = "agent")]
@@ -1526,7 +1546,6 @@ impl Router {
         for Placed { path, methods, mut written, through } in table.routes {
             #[cfg(feature = "agent")]
             let sent = methods.sent;
-            let mut relayed = None;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
@@ -1547,8 +1566,7 @@ impl Router {
                     Some(Staged::Stages(stages, plan)) => (Some(stages), plan),
                     Some(Staged::Endpoint(make)) => {
                         let OtherMethods::Any(route) = other else { panic!("corten: only `any` says unchecked_origin") };
-                        relayed = written.take();
-                        other = OtherMethods::Any(make(route, relayed));
+                        other = OtherMethods::Any(make(route, written.take()));
                         (None, None)
                     }
                     None => (stages.clone(), None),
@@ -1581,7 +1599,6 @@ impl Router {
                 slots,
                 other,
                 written,
-                relayed,
                 stages,
                 plans: planned != 0,
                 #[cfg(feature = "agent")]
@@ -1666,12 +1683,14 @@ impl Router {
         let Inner::Routes(dispatch) = &self.inner else { unreachable!("called before app layers") };
         let mut paths = matchit::Router::new();
         for entry in &dispatch.routes {
-            let written = entry.written.or(entry.relayed);
+            let leaves = leaves(entry.path.as_ref());
+            // A relay's endpoint has how it is written ([`Staged::Endpoint`]).
+            let written = if let Leaves::ToOthers(written) = leaves { written } else { entry.written };
             let named = AccessName {
                 route: written.map_or_else(|| entry.path.clone(), Arc::from),
                 pattern: entry.path.clone(),
                 written,
-                leaves: leaves(entry.path.as_ref()),
+                leaves,
             };
             paths.insert(entry.path.as_ref(), named).expect("router paths were already validated");
         }
@@ -2104,8 +2123,9 @@ pub(crate) enum Leaves {
     None,
     /// Those an API's prefix may take ([`crate::app::Scopes::foreign`]).
     ToApis,
-    /// Those not of its own scope: it says `unchecked_origin` ([`crate::app::Scopes::yields`]).
-    ToOthers,
+    /// Those not of its own scope, or another relay's: it says `unchecked_origin`
+    /// ([`crate::app::Scopes::yields`]). With how it is written, where text follows a parameter.
+    ToOthers(Option<&'static str>),
 }
 
 impl Names {
@@ -2120,7 +2140,7 @@ impl Names {
         let left = match named.leaves {
             Leaves::None => false,
             Leaves::ToApis => self.scopes.foreign(&named.pattern, path),
-            Leaves::ToOthers => self.scopes.yields(&named.pattern, path),
+            Leaves::ToOthers(_) => self.scopes.yields(&named.pattern, path),
         };
         if left {
             return None;

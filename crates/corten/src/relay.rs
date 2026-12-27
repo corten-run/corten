@@ -476,6 +476,20 @@ pub(crate) fn read_again(path: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(read))
 }
 
+/// Whether `read`, the reading of `path` ([`read_again`]), left nothing out and made no `/` of an
+/// encoded one, so that every server that decodes `path` finds the same segments in it.
+pub(crate) fn has_one_reading(path: &str, read: &str) -> bool {
+    let slashes = |path: &str| path.bytes().filter(|&byte| byte == b'/').count();
+    slashes(path) == slashes(read) && decoded(path).is_some_and(|path| path == read)
+}
+
+/// A route's pattern as a reading in lowercase is compared with it: its text as [`read_again`] leaves it.
+pub(crate) fn as_read(pattern: &str) -> String {
+    let text = |segment: &str| segment.split(';').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let segments = pattern.split('/').map(|at| if at.starts_with('{') { at.to_ascii_lowercase() } else { text(at) });
+    segments.collect::<Vec<_>>().join("/")
+}
+
 /// Whether every server reads `segment` as it is: a name, its last character no dot, with nothing in it
 /// that [`read_again`] looks for.
 fn is_plain(segment: &str) -> bool {

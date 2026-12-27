@@ -735,6 +735,23 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         "/x/%20",
         "/x/%20;v",
         "/x/...",
+        // Corten's own, whatever the case and with nothing after its prefix.
+        "/Health/live",
+        "/health/%6Cive",
+        "//health/ready",
+        "/Corten/",
+        "/corten//",
+        "/%63orten/",
+        // Another relay's, which leaves the check to Corten.
+        "//checked/form",
+        "/Checked/form",
+        "/%63hecked/form",
+        "/checked;a/form",
+        "/checked%2Fform",
+        "/./checked/form",
+        "/checked./form",
+        "/partner/Checked/form",
+        "/partner//checked/form",
     ];
     for path in elsewhere {
         for method in ["GET", "POST", "PROPFIND", "OPTIONS"] {
@@ -774,6 +791,10 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/partner/x", "OldPartner"),
         ("/files/a.zip", "Archive"),
         ("/files/a%2Fb.zip", "Archive"),
+        ("/checked", "Elsewhere"),
+        ("/checked-in/form", "Elsewhere"),
+        ("/a/checked/form", "Elsewhere"),
+        ("/a//Checked/form", "Elsewhere"),
     ];
     for (path, want) in relayed {
         for path in [path.to_owned(), format!("{path}?at=/../n/x%00")] {
@@ -795,6 +816,147 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
     }
     let (_, _, headers, body) = asked(&router, "GET", "/%6E/x", &html).await;
     assert!(headers["content-type"].to_str().unwrap().starts_with("text/html") && body.contains("Not found"), "{body}");
+}
+
+/// What guards an area is not gone around: its middleware runs for its relay, and for a path that
+/// another relay leaves to it. The routes Corten serves with an API's are its own, whatever the case.
+#[tokio::test]
+async fn a_path_left_to_another_scope_meets_what_that_scope_has() {
+    #[derive(Clone)]
+    struct Ran(Arc<Mutex<Vec<&'static str>>>, &'static str);
+    impl crate::Middleware for Ran {
+        async fn call(&self, req: Request, next: impl crate::Next) -> crate::response::Response {
+            self.0.lock().unwrap().push(self.1);
+            next.run(req).await
+        }
+    }
+    #[derive(crate::Route)]
+    #[route("/moved/guarded")]
+    struct Guarded;
+
+    let ran = Arc::<Mutex<Vec<&'static str>>>::default();
+    let (app, area) = (Ran(ran.clone(), "app"), Ran(ran.clone(), "area"));
+    let guarded = || {
+        let companion = |path: &'static str| (format!("/kept{path}"), crate::router::get(own));
+        let mut methods = crate::route::get(own);
+        methods.2 = Some(crate::route::Companion(Arc::new(companion)));
+        methods
+    };
+    let router = App::new(left::router())
+        .dev(false)
+        .policy(Policy::new().any_host())
+        .middleware(app)
+        .area(move |desk| left_desk::area(desk).middleware(area.clone()))
+        .api(move |api| left_moved::api(api).route::<Guarded>(guarded()))
+        .router();
+    for (path, want) in [
+        ("/n/x", &["app", "area"][..]),
+        ("/x", &["app"]),
+        ("//n/x", &["app", "area"]),
+        ("/n/../x", &["app", "area"]),
+        ("/checked/x", &["app"]),
+        ("//checked/x", &["app"]),
+    ] {
+        asked(&router, "POST", path, &[]).await;
+        assert_eq!(ran.lock().unwrap().split_off(0), want, "{path}");
+    }
+    assert_eq!(asked(&router, "GET", "/kept/moved/guarded", &[]).await.0, StatusCode::OK);
+    for path in ["/Kept/moved/guarded", "/kept//moved/guarded", "/kept/moved/%67uarded"] {
+        let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
+        assert_eq!((status, by), (StatusCode::NOT_FOUND, None), "{path}");
+    }
+    assert_eq!(asked(&router, "GET", "/kept/moved", &[]).await.1.as_deref(), Some("Elsewhere"));
+}
+
+/// Relays of one scope beside each other, some of which leave the check to Corten.
+#[crate::routes]
+mod beside {
+    #[route("/{*rest}", any = leave, unchecked_origin)]
+    pub struct Rest<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/n/{*rest}", any = leave)]
+    pub struct CheckedN<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/n/n/{*rest}", any = leave, unchecked_origin)]
+    pub struct InN<'a> {
+        pub rest: &'a str,
+    }
+
+    #[route("/a/{id}", any = leave)]
+    pub struct CheckedA<'a> {
+        pub id: &'a str,
+    }
+
+    #[route("/a/{id}/{*rest}", any = leave, unchecked_origin)]
+    pub struct InA<'a> {
+        pub id: &'a str,
+        pub rest: &'a str,
+    }
+
+    #[route("/a/{id}/n", any = leave)]
+    pub struct CheckedInA<'a> {
+        pub id: &'a str,
+    }
+
+    #[route("/an", any = leave_one)]
+    pub struct CheckedAn;
+
+    /// A server that takes no account of case reads it as [`CheckedAn`]'s.
+    #[route("/aN", any = leave_one, unchecked_origin)]
+    pub struct SpelledAn;
+
+    #[route("/Form.;v/{name}.ZIP", any = leave)]
+    pub struct CheckedForm<'a> {
+        pub name: &'a str,
+    }
+}
+
+fn beside_app() -> App {
+    App::new(beside::router()).dev(false).policy(Policy::new().any_host())
+}
+
+/// A path that a relay with the word matches, and that the server behind may read as one of a relay
+/// without it, is a 404; what no server reads so goes on.
+#[tokio::test]
+async fn a_relay_with_the_word_leaves_the_paths_of_one_without_it() {
+    let router = beside_app().router();
+    for (path, want) in [
+        ("/form", Some("Rest")),
+        ("/An", None),
+        ("/aN", None),
+        ("/an/", None),
+        ("/an;v", None),
+        ("/an/x", Some("Rest")),
+        ("//an/x", Some("Rest")),
+        ("/A/x", None),
+        ("/a/x/", None),
+        ("/A/x%20y", None),
+        ("/A/x/y", Some("Rest")),
+        ("/A/x%2Fy", None),
+        ("/a/x/y", Some("InA")),
+        ("/a/x/%6E", None),
+        ("/a/x/y%20z", Some("InA")),
+        ("/N/x", None),
+        ("/n/N/x", Some("CheckedN")),
+        ("/n/n/x", Some("InN")),
+        ("/n/n/x%2Fy", Some("InN")),
+        ("/n/n/.", None),
+        ("//n/n./x", None),
+        ("/N/n/x;v", Some("Rest")),
+        ("/form/x.zip", None),
+        ("/FORM/x%20y.zip", None),
+        ("/form/x;y.zip", None),
+        ("/form/x.txt", Some("Rest")),
+        ("/x%2Fy", Some("Rest")),
+    ] {
+        let (status, by, _, _) = asked(&router, "POST", path, &[]).await;
+        let want = (if want.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND }, want.map(str::to_owned));
+        assert_eq!((status, by), want, "{path}");
+    }
 }
 
 /// A prefix whose own name ends in a dot holds its paths, and those a server on Windows takes for them.
@@ -1064,24 +1226,32 @@ fn named(path: &str) -> Option<Named> {
     segments.iter().any(|segment| decoded(segment) != *segment).then_some(Named::EscapedStill)
 }
 
-/// Every path of a few pieces, read by a server of every kind: one that any of them reads in another
-/// scope than the relay's is never passed on. What is refused though all of them agree on the relay's
-/// scope has one of the spellings the guide names, so what the rule costs is known.
-#[tokio::test]
-async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    // `%25` makes an escape of the digits after it, so some are among the pieces. A slash after a `;`
-    // takes four to lead elsewhere, and the first eight are enough for it.
-    const PIECES: [&str; 17] =
-        ["/", ";", "a", "%2F", "%5C", "%2E", "/n", "..", "\\", ".", "%3B", "n", "%25", "%20", "2E", "2F", "6E"];
-    let router = left_app().router();
-    let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
+// `%25` makes an escape of the digits after it, so some are among the pieces. A slash after a `;`
+// takes four to lead elsewhere, and the first eight are enough for it.
+const PIECES: [&str; 17] =
+    ["/", ";", "a", "%2F", "%5C", "%2E", "/n", "..", "\\", ".", "%3B", "n", "%25", "%20", "2E", "2F", "6E"];
+
+/// Every path of one of `starts` and up to three of [`PIECES`], or four of the first eight.
+fn hard_paths(starts: &[&str]) -> std::collections::BTreeSet<String> {
+    let starts: Vec<String> = starts.iter().map(|&start| start.to_owned()).collect();
+    let mut paths: std::collections::BTreeSet<String> = starts.iter().cloned().collect();
     for (pieces, longest) in [(&PIECES[..], 3), (&PIECES[..8], 4)] {
-        let mut last = vec!["/".to_owned(), "/n/".to_owned()];
+        let mut last = starts.clone();
         for _ in 0..longest {
             last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
             paths.extend(last.iter().cloned());
         }
     }
+    paths
+}
+
+/// Every path of a few pieces, read by a server of every kind: one that any of them reads in another
+/// scope than the relay's is never passed on. What is refused though all of them agree on the relay's
+/// scope has one of the spellings the guide names, so what the rule costs is known.
+#[tokio::test]
+async fn no_server_reads_a_path_passed_on_in_another_scope() {
+    let router = left_app().router();
+    let paths = hard_paths(&["/", "/n/"]);
     let (mut passed, mut refused) = (0, 0);
     let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
     for path in &paths {
@@ -1111,6 +1281,57 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
         paths.len(),
         Reader::every(&PIECES.concat()).len()
     );
+    assert!(passed > 1000 && refused > 1000, "both kinds are among them");
+}
+
+/// Whether the path of `segments` is one of [`beside`]'s relays without the word, with or without the
+/// `/` it ends in.
+fn is_checked(segments: &[String]) -> bool {
+    let of = |segments: &[String]| {
+        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        let is_some = |rest: &[&str]| !matches!(rest, [] | [""]);
+        match segments[..] {
+            ["n", "n", ref rest @ ..] if is_some(rest) => false,
+            ["n", ref rest @ ..] => is_some(rest),
+            ["a", id] | ["a", id, "n"] => !id.is_empty(),
+            _ => segments == ["an"],
+        }
+    };
+    of(segments) || segments.split_last().is_some_and(|(last, before)| last.is_empty() && of(before))
+}
+
+/// As [`no_server_reads_a_path_passed_on_in_another_scope`], for the relays of one scope: a path that a
+/// server of any kind reads as one of a relay without the word is not passed on by one with it.
+#[tokio::test]
+async fn no_server_reads_a_path_passed_on_as_one_of_a_relay_without_the_word() {
+    let router = beside_app().router();
+    let paths = hard_paths(&["/", "/n/", "/a/"]);
+    let (mut passed, mut refused, mut agreed) = (0, 0, 0);
+    for path in &paths {
+        let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
+        let readers = Reader::every(path);
+        match by.as_deref() {
+            Some("Rest" | "InN" | "InA") => {
+                passed += 1;
+                for reader in readers {
+                    let segments = reader.reads(path);
+                    assert!(!is_checked(&segments), "{path} read as {segments:?} by {reader:?}");
+                }
+            }
+            Some(_) => (),
+            None if path != "/" => {
+                assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+                refused += 1;
+                if named(path).is_none() && !readers.iter().any(|reader| is_checked(&reader.reads(path))) {
+                    agreed += 1;
+                    let left_out = ["//", ";", "%3B", ".", "%2E", "%20", "%2F", "%5C"].iter().any(|part| path.contains(part));
+                    assert!(left_out, "{path} is refused, and has one reading, which is no such relay's");
+                }
+            }
+            None => (),
+        }
+    }
+    eprintln!("{} paths: {passed} passed on, {refused} refused, of them read alike by all {agreed}", paths.len());
     assert!(passed > 1000 && refused > 1000, "both kinds are among them");
 }
 
@@ -1335,6 +1556,8 @@ async fn a_relay_with_the_word_serves_a_list_of_methods() {
             assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
         }
     }
+    // A relay without the word takes any method, so an app with one knows them all.
+    assert_eq!(asked(&left_app().router(), "PURGE", "/own", &[]).await.0, StatusCode::METHOD_NOT_ALLOWED);
     // The app has the list's methods and no other: what the whole server takes, and what a route
     // that has none of them answers.
     let router = alone().router();
@@ -1390,14 +1613,26 @@ fn the_access_log_names_no_relay_for_a_path_it_does_not_answer() {
     let _logs = log_to(&lines);
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let router = left_app().access_log(true).router();
-    for path in ["/x", "/%6E/x", "/n/x", "/n/n/x", "/x/../y", "/corten/none", "/checked/%6E"] {
+    let paths = [
+        ("/x", Some("/{*rest}")),
+        ("/%6E/x", None),
+        ("/n/x", Some("/n/{*rest}")),
+        ("/n/n/x", None),
+        ("/x/../y", None),
+        ("/corten/none", None),
+        ("/checked/%6E", Some("/checked/{*rest}")),
+        ("/%63hecked/x", None),
+        ("/files/a.txt", None),
+        ("/files/a.zip", Some("/files/{name}.zip")),
+    ];
+    for (path, _) in paths {
         runtime.block_on(asked(&router, "GET", path, &[]));
     }
     let log = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     let named: Vec<Option<&str>> = (log.lines().filter(|line| line.contains("corten::access")))
         .map(|line| line.split_once(" route=\"").and_then(|(_, rest)| rest.split('"').next()))
         .collect();
-    assert_eq!(named, [Some("/{*rest}"), None, Some("/n/{*rest}"), None, None, None, Some("/checked/{*rest}")], "{log}");
+    assert_eq!(named, paths.map(|(_, route)| route), "{log}");
 }
 
 #[crate::routes]
@@ -1431,7 +1666,8 @@ fn a_relay_with_the_word_at_a_path_of_corten_s_own_is_refused_at_startup() {
 }
 
 async fn leave_one(_: RelayRequest) -> Relay {
-    Relay::new(StatusCode::OK, http::HeaderMap::new(), Body::empty())
+    let headers = http::HeaderMap::from_iter([(http::HeaderName::from_static("x-asked"), HeaderValue::from_static("One"))]);
+    Relay::new(StatusCode::OK, headers, Body::empty())
 }
 
 #[test]

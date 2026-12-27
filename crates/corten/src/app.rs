@@ -2496,8 +2496,7 @@ impl<M: Middleware> App<M> {
             unstaged
         });
         // What each area's and API's requests meet, resolved once and given to each route's entry.
-        let scopes = Arc::new(Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy));
-        shared.scopes = Some(scopes.clone());
+        let mut scopes = Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy);
         owned.extend(self.areas.into_iter().map(|area| area.routes));
         // One table: a path routed in two of them (the app's routes and an area's) is one route
         // with the methods of both. The unstaged routes are beside the others, each in its lane
@@ -2511,6 +2510,9 @@ impl<M: Middleware> App<M> {
         if let Some(unstaged) = unstaged {
             table = table.merge(unstaged);
         }
+        scopes.relays = table.relays_beside_others();
+        let scopes = Arc::new(scopes);
+        shared.scopes = Some(scopes.clone());
         // An app with no route eligible to keep a page has none for a write to drop, so its writes
         // are not counted. Under `corten dev` every load is the handler's, so a change shows on the
         // next one: the store stands so the code that decides what it keeps runs as it does in a
@@ -2520,7 +2522,7 @@ impl<M: Middleware> App<M> {
         let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
         shared.untimed = saying(crate::stage::Words::DEADLINE);
         shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
-        let relays: Box<[String]> = if self.access_log { saying(crate::stage::Words::UNCHECKED_ORIGIN) } else { Box::default() };
+        let relays = if self.access_log { table.relays() } else { Box::default() };
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -2542,8 +2544,8 @@ impl<M: Middleware> App<M> {
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
             router.access_names(scopes.clone(), |pattern| {
-                if relays.iter().any(|relay| relay == pattern) {
-                    crate::router::Leaves::ToOthers
+                if let Some((_, written)) = relays.iter().find(|(relay, _)| **relay == *pattern) {
+                    crate::router::Leaves::ToOthers(*written)
                 } else if !lanes.contains(&pattern) && scopes.of_route(pattern).is_none() {
                     crate::router::Leaves::ToApis
                 } else {
@@ -4801,6 +4803,9 @@ pub(crate) struct Scopes {
     /// Each area's and API's, innermost prefix first, so the first whose prefix holds a path is
     /// its own.
     prefixed: Vec<(String, Arc<Scope>)>,
+    /// The app's `any` routes, where one says `unchecked_origin` and another does not
+    /// ([`crate::router::Table::relays_beside_others`]).
+    relays: Box<[(Arc<str>, bool)]>,
 }
 
 impl Scopes {
@@ -4890,7 +4895,7 @@ impl Scopes {
                 middleware: Default::default(),
             })
         };
-        Scopes { own_paths, own: app(true), app: app(false), prefixed }
+        Scopes { own_paths, own: app(true), app: app(false), prefixed, relays: Box::default() }
     }
 
     /// The scope of the requests at `path`: Corten's own, else the innermost area's or API's whose
@@ -4942,15 +4947,16 @@ impl Scopes {
 
     /// The scope whose `404` answers a request at `path` in place of a relay of `scope`: the one
     /// `path` is in as sent, or as the server behind the relay may read it, where that is another;
-    /// `scope` itself for a path that servers read differently ([`crate::relay::read_again`]). None for
-    /// a path the relay passes on.
+    /// `scope` itself for a path that servers read differently ([`crate::relay::read_again`]) and for one
+    /// that server may read as an `any` route's that does not say the word. None for a path the relay
+    /// passes on.
     fn instead_of<'a>(&'a self, scope: &'a Arc<Scope>, path: &str) -> Option<&'a Arc<Scope>> {
         let sent = self.at(path);
         if !Arc::ptr_eq(sent, scope) {
             return Some(sent);
         }
         let Some(read) = crate::relay::read_again(path) else { return Some(scope) };
-        let read = if self.own_paths.contains_in_any_case(&read) {
+        let by = if self.own_paths.contains_in_any_case(&read) {
             &self.own
         } else {
             self.prefixed
@@ -4958,7 +4964,39 @@ impl Scopes {
                 .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, &read))
                 .map_or(&self.app, |(_, scope)| scope)
         };
-        (!Arc::ptr_eq(read, scope)).then_some(read)
+        if !Arc::ptr_eq(by, scope) {
+            return Some(by);
+        }
+        (!self.relays.is_empty() && self.is_checked(path, &read)).then_some(scope)
+    }
+
+    /// Whether `path`, whose reading is `read`, may be read as a path of an `any` route that leaves the
+    /// same-origin check to Corten: the route the router picks for it, without a last `/` a catch-all
+    /// matched too. Where the reading left something out, a server that keeps it finds other segments
+    /// for a parameter, so the longest text before one decides, and a route with the word counts only
+    /// where `path` has its text as sent and all that follows is its own.
+    fn is_checked(&self, path: &str, read: &str) -> bool {
+        let has_one = crate::relay::has_one_reading(path, read);
+        let read = &*read.to_ascii_lowercase();
+        let picked = |read| crate::route::chosen(&self.relays, read);
+        if has_one {
+            return match picked(read) {
+                Some((pattern, true)) => {
+                    pattern.contains("{*") && read.strip_suffix('/').and_then(picked).is_some_and(|(_, says)| !says)
+                }
+                found => found.is_some(),
+            };
+        }
+        let holding = self.relays.iter().filter_map(|(pattern, says)| {
+            let (text, rest) = pattern.split_at(pattern.find('{').unwrap_or(pattern.len()));
+            let holds = match rest {
+                "" => !says && text.trim_end_matches('/') == read.trim_end_matches('/'),
+                _ if *says => rest.starts_with("{*") && read.len() > text.len() && after_in_any_case(text, path).is_some(),
+                _ => read.starts_with(text),
+            };
+            holds.then_some((text.len(), !says))
+        });
+        holding.max().is_some_and(|(_, checked)| checked)
     }
 
     /// The API whose prefix holds `path`, if one does.
