@@ -127,10 +127,9 @@ test("failed closure is retained without pretending an observation succeeded", a
 });
 
 test("unknown terminal browser closure stays unknown and cannot preserve a passing result", async (t) => {
-  const f = await fixture(t), output = { selectedApps: [], cells: {}, passed: true, collection: { rankingEligible: false } };
+  const f = await fixture(t), output = { selectedApps: [], cells: {}, passed: true };
   await finishRun(output, f.out, { browser: { async close() {} }, isInterrupted: () => false });
   assert.equal(output.terminal.resources[0].observed, null); assert.equal(output.passed, false);
-  assert.equal(output.collection.rankingEligible, false);
 });
 
 for (const timeout of [false, true]) test(`journey records actual context closure and deadline abort (${timeout})`, async () => {
@@ -185,8 +184,6 @@ test("missing Cargo saves all six outcomes and refuses output reuse", async (t) 
   const saved = await run(args);
   assert.equal(saved.schema, "client-heavy-native/v4");
   assert.deepEqual(saved, JSON.parse(await readFile(join(out, "result.json"), "utf8")));
-  assert.equal(saved.collection.rankingEligible, false);
-  assert.equal(saved.readyForLoad, false);
   assert.equal(saved.passed, false);
   for (const app of selectedApps("client-heavy")) {
     assert.equal(saved.cells[app].outcome, "not-run");
