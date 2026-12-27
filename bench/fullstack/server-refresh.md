@@ -37,8 +37,10 @@ only and make no performance claim.
   (2026-12-23T17:56Z).
 - Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router, SvelteKit and
   TanStack Start.
-- Both Rails apps move Bootsnap from 1.26.2 to 1.27.1 (2026-12-23T09:19Z) and Bundler to
-  4.1.4 (2026-12-23T05:05Z).
+- Both Rails apps move Bootsnap from 1.26.2 to 1.27.1 (2026-12-23T09:19Z). Live, whose
+  Dockerfile installs Bundler itself, moves it from 4.0.24 to 4.1.4 (2026-12-23T05:05Z).
+  Fullstack keeps 4.0.20, the version its Ruby image ships: with a newer one in the lock,
+  `bundle install` downloads that version and starts again.
 - FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
 - ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
   parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
