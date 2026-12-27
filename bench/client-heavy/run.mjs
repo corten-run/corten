@@ -15,6 +15,7 @@ import { launchBrowser, browserIdentity, nodeIdentity } from "./launch.mjs";
 export { options } from "./contract.mjs";
 
 export const comparisonSchema = "client-heavy-native/v4";
+export const exitCode = ({ passed }) => passed ? 0 : 1;
 
 export async function serve(directory) {
   const base = resolve(directory);
@@ -329,6 +330,6 @@ export async function run(args) {
   return output;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { const result = await run(process.argv.slice(2)); process.exitCode = result.passed ? 0 : 1; }
+  try { process.exitCode = exitCode(await run(process.argv.slice(2))); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }
