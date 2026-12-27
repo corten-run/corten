@@ -100,9 +100,10 @@ Requests a second for a two-byte answer, the sum of two query parameters:
    comes next; on 8 CPUs its rounds and Proa's overlap. On the two-byte answer ntex serves the most
    at every size, 31% more than Corten with `per_core()` on 1 CPU and 11% more on 8.
 2. From 1 to 8 CPUs Corten serves 6.1 to 6.5 times as much. Up to 4 CPUs it keeps pace with the
-   CPUs with `per_core()` (4.1 and 4.0 times). From 4 to 8 every server spends more CPU time on a
-   request: on JSON 11 to 24% more for Corten, Proa, ntex and Axum, and 1 to 3% more for FastAPI
-   and Drogon, which answer the fewest. What it goes to was not looked into.
+   CPUs with `per_core()` (4.1 and 4.0 times). The step from 4 to 8 costs every server CPU time: a JSON
+   answer took Corten with `per_core()` 18.5 µs on 1 CPU, 18.1 on 4 and 22.5 on 8. From 4 to 8 that
+   is 24% more; Proa, Axum and ntex took 19, 15 and 11% more, and Drogon and FastAPI, which answer
+   the fewest, 3 and 1%. What it goes to was not looked into.
 3. On one CPU the default runtime's p99 is 70 ms against 6 to 10 ms with `per_core()`, and Axum's,
    on the same kind of runtime, is alike. The guide says
    [what to do on one CPU](guide/app.md#one-event-loop-per-core).
@@ -118,7 +119,7 @@ against the median, at the size where it was largest: differences smaller than t
 This is one host (a 48-CPU cloud VM, Xeon Platinum 8280, Linux 7.0), one connection count and two
 answers with no database, upstream, TLS or compression. Loopback leaves out the network, and a
 client that waits for each answer measures a server that is always busy, not a latency at the rate
-an app sees. The entries differ in what they do beyond the answer. FastAPI's runs at least four
+an app sees. The entries differ in what they do beyond the answer. FastAPI's entry runs at least four
 processes, so on 1 and 2 CPUs they share them. The client had 32 CPUs and used at most 10.2. The
 [scripts, every round and the image ids](https://github.com/corten-run/corten/tree/evidence/cpu-scaling-1447/cpu-scaling-1447) are kept.
 
