@@ -40,9 +40,8 @@ The browser clock runs from mount or dispatch through settling, not through
 the subsequent DOM checks for an action. These ranges are not confidence
 intervals. Fresh contexts do not reset browser or host caches.
 
-Exit 2 means the diagnostic completed successfully, not that the apps are
-ranked or ready for load. Exit 1 means failure. The old browser rounds used
-different fixtures and are not comparable.
+The runner exits 0 when every app passes and 1 otherwise. Three samples an app show a
+range, not a ranking. The old browser rounds used different fixtures and are not comparable.
 
 ## Browser inputs
 

@@ -558,6 +558,7 @@ pub mod middleware;
 pub mod openapi;
 mod page;
 pub mod pwa;
+mod relay;
 mod response;
 pub mod route;
 mod router;
@@ -804,6 +805,7 @@ pub use page::{
     Action, Corten, DrawnPatch, ErrorPageFn, Failure, FormPatch, Mode, Nav, NavLink, NavLinks, NavTarget, NavTo, Notice,
     ReadAgain, ReadAgainFrom, ReadAgainWithoutJavaScript, ReadNow, Req, MODE_HEADER,
 };
+pub use relay::RelayRequest;
 pub use route::{routes, Elsewhere, Href, Local, Methods, OnSite, Params, ParamsRejection, Prefix, Route, Routes, UrlValue};
 pub use router::{Router, RouterError};
 pub use script::{event, Handler, Ref, Script};

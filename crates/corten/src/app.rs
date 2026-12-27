@@ -4437,7 +4437,9 @@ where
     // wait for each connection, as the loop made, registered with the channel and left it again
     // each time, and a poll of it at each accept wake took the channel's lock. It ends when
     // shutdown begins or the server is gone, and is not polled after it has ended: the loop stops
-    // there.
+    // there. The channel stores the stop, then wakes its waits one after another, every open
+    // connection's among them, so each poll first reads whether one is stored, without the lock: a
+    // worker woken before its turn by a freed permit or a new connection accepts nothing more.
     let mut hearing = Hearing(None);
     let mut shutdown = stop.clone();
     let mut stopping = std::pin::pin!(async move {
@@ -4445,7 +4447,10 @@ where
     });
     macro_rules! stopped {
         () => {
-            std::future::poll_fn(|cx| hearing.poll(cx, stopping.as_mut()))
+            std::future::poll_fn(|cx| match stop.has_changed() {
+                Ok(false) => hearing.poll(cx, stopping.as_mut()),
+                _ => std::task::Poll::Ready(()),
+            })
         };
     }
     // Only a worker needs a future around both selects to observe every wait. Expand

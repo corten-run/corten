@@ -216,7 +216,7 @@ table's third column. An app implements it for an extractor of its own that need
 `App` makes (step 7, not built).
 
 Every reader Corten implements (`FromRequest`, `FromRequestParts` and
-`OptionalFromRequestParts`), the stages a route that takes it keeps, and whether a
+`OptionalFromRequestParts`, and `RelayRequest`, which is none of them), the stages a route that takes it keeps, and whether a
 `standalone` module may take it. "Both" is `deadline` and `error_pages`; in an
 API, where `error_pages` is no word, it is `deadline` alone. "Asker" says whether the reader may
 tell who is asking, so that its route keeps the same-origin check too:
@@ -229,6 +229,7 @@ tell who is asking, so that its route keeps the same-origin check too:
 | `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | No | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)), so a route without `deadline` takes none (guarantee 2) |
 | `Violations` | `deadline` | No | No | A body; the reports are a page's policy's |
 | `Request` | Both | Yes | Yes | The whole request: its body, its headers and every extension a stage put there |
+| `RelayRequest` | Both | Yes | No | The whole request but its extensions, for a handler that answers a `Relay` or a `Result` of one: it reads the body limit and the trusted proxies from the signal, and marks no caller. It implements no reader trait, so a handler that answers anything else, and an extractor of the app's, cannot read it |
 | `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
 | `ConnectionInfo<T>` | Nothing | Yes | No, until step 7 decides it | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
 | `ClientIp` | `deadline` | Yes | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
@@ -245,7 +246,7 @@ The rows that said `cache_rule` and `security_headers` before step 5 (`HeaderMap
 columns with their words. `tests::words` lists the crate's `FromRequest`, `FromRequestParts` and
 `OptionalFromRequestParts` impls against the table's rows and asks each row's type which word
 traits it implements, so a reader added without a row, or a row that disagrees
-with its impls, fails `cargo test`.
+with its impls, fails `cargo test`. `RelayRequest`'s row is named in the test itself.
 
 ### Answers
 
@@ -997,9 +998,10 @@ to the issue that stays open for them.
    1,408 both ways), and the handed-off stream's transport from 88 bytes to 104
    ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3); and neither a wait
    nor a check on a handed-off signal is run by any case of the kit (kind 5). A request's
-   `Signal` and the task of an `App`'s connection did not grow. No cycles were read. What
-   follows records the counts and the sizes; whether they settle the step is the
-   maintainer's to decide.
+   `Signal` and the task of an `App`'s connection did not grow. No cycles were read, so
+   the step's cost in time is not known. What follows records the counts and the sizes, which
+   the maintainer accepted without cycles on 2026-12-27, the count at +0.54% with them
+   ([#3761 Tell handed-off work of its own server's stop](https://github.com/corten-run/corten/pull/3761)).
 
    Built. Counted with the kit on one host, this step (`89dcdb2155`) against `e07cb29764`,
    instructions a request as the median of five windows of 1,000: `switch-own` 33,959 to

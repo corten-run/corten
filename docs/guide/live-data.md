@@ -580,11 +580,12 @@ the first and a disconnected client cannot resume on the old rows. At Rust's las
 This is not a browser cursor guarantee: the JavaScript client accepts only safe integer sequences.
 With a Postgres-backed clustered feed, `Write::commit` rolls the transaction back if an upsert's
 key differs from its row's id. A follower also refuses a live or retained patch with mismatched
-ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch makes the clustered follower
-reload from Postgres even if no later update arrives. `Feed::backfill` requires rows that can be
-deserialized so it can check older patch values before admitting them to replay. If a clustered
-feed loads rows successfully but refuses the retained patch batch, clients needing that history
-load a new snapshot instead.
+ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch, or one it cannot read
+(`ApplyError::Invalid`) and does not have already, makes the clustered follower reload from Postgres
+even if no later update arrives. `Feed::backfill` requires rows that can be deserialized so it can
+check older patch values before admitting them to replay. If a clustered feed loads rows
+successfully but refuses the retained patch batch, clients needing that history load a new
+snapshot instead.
 
 Once the upgraded server is serving trusted rows, refresh any replica that may have loaded an
 affected snapshot or applied a patch with mismatched ids. A replica can hold the wrong row even
@@ -994,8 +995,8 @@ Next to the `JSON.parse` it follows, its cost was within a timing's noise in Chr
 snapshot, a snapshot that is not one and a patch that is not one is checked in Chromium, Firefox and WebKit by `scripts/smoke.mjs`, and from a `sync`
 in all three except a `sync` on a stream already open, which WebKit skips. What the cluster does on the
 way is logged through the app's subscriber, as the feed's own events are (target `corten::feed`,
-fields `instance` and `feed`): a warning for a gap in a feed's patches (`have`, `got`) and the
-reload it starts, a patch dropped as invalid, a reload, the JetStream consumer or a resubscribe
+fields `instance` and `feed`): a warning for a gap in a feed's patches (`have`, `got`) or a patch
+it cannot read and the reload either starts, a reload, the JetStream consumer or a resubscribe
 that failed, and a feed loaded with no replay log (clients that move to the instance resync), and
 `relay active` and `relay standing by` as the relay's lease moves, so a log pipeline counts gaps
 and failovers. `Cluster::start` starts the relay before `serve` installs Corten's default

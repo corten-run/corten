@@ -84,8 +84,8 @@ If the droplet is already gone, collection removes `.upload/` and returns the
 saved exit code when the results were unpacked. Otherwise it reports the lost
 results and exits non-zero.
 
-`remote.json` records the runner's exit code; Client Heavy's runner exits 2
-even on a pass. [Fullstack Browser](fullstack-browser/README.md) exits zero only for a full
+`remote.json` records the runner's exit code.
+[Fullstack Browser](fullstack-browser/README.md) exits zero only for a full
 pass. Its `summary.json` lists the outcome of each case. A failure may leave only partial results or a
 log; an unobserved exit has a null exit code. On the launcher, Ctrl-C requests cleanup, not
 collection. If create is not acknowledged, the launcher checks the exact name
