@@ -520,7 +520,7 @@ mod tests {
         std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
 
-    /// A `T` reads [`stack::FREE_LEVELS`] deep and is refused 100 deep, from text, from bytes, from a
+    /// A `T` reads [`stack::FREE_LEVELS`] deep and is refused 60 deep, from text, from bytes, from a
     /// `Value` and as a body (a 400), before its read has used much more than the bound.
     fn is_bounded<T: de::DeserializeOwned + std::fmt::Debug>(open: &str, close: &str) {
         let name = std::any::type_name::<T>();
@@ -582,6 +582,56 @@ mod tests {
             assert!(USED.get() > 2 * 900, "{} KiB, twice the bound", USED.get());
             let error = from_str::<By<HEAVY>>(&chain(levels + 1, "[", "]"), start()).unwrap_err();
             assert!(refused(&error) && error.to_string().starts_with(TOO_LARGE), "{error}");
+        });
+    }
+
+    /// An enum that takes more stack than the bound before it reads a variant's fields, a tuple's
+    /// or, as `FIELDS`, a struct's.
+    #[derive(Debug)]
+    struct Late<const FIELDS: bool>;
+
+    impl<'de, const FIELDS: bool> Deserialize<'de> for Late<FIELDS> {
+        fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            struct Read<const FIELDS: bool>;
+            impl<'de, const FIELDS: bool> Visitor<'de> for Read<FIELDS> {
+                type Value = Late<FIELDS>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a variant that holds a number")
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    seq.next_element::<u8>().map(|_| Late)
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    map.next_entry::<String, u8>().map(|_| Late)
+                }
+                fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                    framed::<{ 35 * FRAME }, _>(|| {
+                        let (_, variant) = data.variant::<String>()?;
+                        if FIELDS {
+                            variant.struct_variant(&["n"], Read)
+                        } else {
+                            variant.tuple_variant(1, Read)
+                        }
+                    })
+                }
+            }
+            de.deserialize_enum("Late", &["late"], Read)
+        }
+    }
+
+    /// A variant's fields are looked at too, not only the enum: they are read with what the enum's
+    /// own visitor has used since.
+    #[test]
+    fn a_variants_fields_are_held_by_the_stack_the_enum_used() {
+        fn held<const FIELDS: bool>(text: &str) {
+            let free = stack::FREE_LEVELS as u32;
+            assert!(from_str::<Late<FIELDS>>(text, start().at_level(free - 1)).is_ok(), "{text} at a free level");
+            let error = from_str::<Late<FIELDS>>(text, start().at_level(free)).expect_err(text);
+            assert!(error.to_string().starts_with(TOO_LARGE), "{text}: {error}");
+        }
+        with_stack(|| {
+            held::<false>(r#"{"late":[1]}"#);
+            held::<true>(r#"{"late":{"n":1}}"#);
         });
     }
 

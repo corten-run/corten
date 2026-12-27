@@ -30,8 +30,9 @@ is also a 400, as JSON nested too deep is, when a value in it is read through mo
 inside one another (an `Option` holding a value, a newtype), or when it nests more than 8 levels
 deep and reading it has used more than 1 MiB of stack. Only a type that holds itself and has many
 fields comes near that, and how deep it reads then is the build's: a debug build uses several times
-the stack of a release and refuses sooner. A type of a few fields reads as deep as JSON nests. An
-enum with `#[serde(tag = "..")]` or `#[serde(untagged)]` that holds itself is outside that bound
+the stack of a release and refuses sooner. A type of a few fields reads as deep as JSON nests. A
+type that holds itself through `#[serde(tag = "..")]`, `untagged` or `flatten` is outside that
+bound, and a wide one can still use up a worker's stack, which ends the process
 ([design Limit 35](../design.md#limit-form-nesting) says what to do about it). A
 `Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,

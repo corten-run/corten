@@ -6,9 +6,10 @@
 
 /// How many KiB of stack a read may have used where it goes into a level more than [`FREE_LEVELS`]
 /// deep. Of the 2,048 a Tokio worker has, the look sees neither the level it lets a read into, with
-/// the innermost value (about 330 at most, measured), nor the frames the read began in (17 in a
-/// server of the default stages, 74 in a debug build, measured), so about 670 are left to an app's
-/// own.
+/// the innermost value, nor the frames the read began in. The first took at most about 330 in a
+/// release build, for an innermost value up to 32 KB, and about 600 in a debug build; the second 17
+/// in a server of the default stages, 74 in a debug build (all measured). So a release build leaves
+/// an app's own frames about 670.
 const MAX_STACK: u32 = 1024;
 
 /// The levels never refused for the stack they took: a type that does not hold itself is read as

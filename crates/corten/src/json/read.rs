@@ -1689,6 +1689,49 @@ mod tests {
         std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
 
+    /// serde_json goes on from the levels Corten's reader is in: a value it is handed eight levels
+    /// deep has none left that is free.
+    #[test]
+    fn the_levels_of_a_read_are_counted_across_both_readers() {
+        /// Eight of these take more stack than the bound.
+        #[derive(Debug)]
+        struct Wide<T>(#[allow(dead_code)] T);
+        impl<'de, T: Deserialize<'de>> Deserialize<'de> for Wide<T> {
+            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                T::deserialize(de).map(Wide)
+            }
+        }
+        impl<T: FromJson> FromJson for Wide<T> {
+            #[inline(never)]
+            fn __read(r: &mut super::Reader<'_>) -> super::R<Self> {
+                let mut frame = [0u8; 256 * 1024];
+                std::hint::black_box(&mut frame);
+                let value = T::__read(r).map(Wide);
+                std::hint::black_box(&frame);
+                value
+            }
+        }
+        #[derive(Debug, FromJson)]
+        #[allow(dead_code)]
+        struct Ours {
+            next: Option<Wide<Box<Ours>>>,
+            theirs: Option<Theirs>,
+        }
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Theirs {
+            n: u8,
+        }
+        impl FromJson for Theirs {}
+
+        let test = || {
+            let across = |ours: usize| "{\"next\":".repeat(ours - 1) + "{\"theirs\":{\"n\":1}}" + &"}".repeat(ours - 1);
+            assert!(fast::<Ours>(&across(7)).is_some(), "the eighth level is serde_json's");
+            assert!(fast::<Ours>(&across(8)).is_none(), "the ninth level is serde_json's");
+        };
+        std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
+    }
+
     /// What reading JSON costs, for callgrind: `JSON_READS` (200) reads of a listing with an
     /// `Option`, a newtype, a nested struct and a list of rows, by Corten's reader, or with
     /// `READ_WITH=serde` by serde_json (the same fields, read through an empty impl). Counted at
