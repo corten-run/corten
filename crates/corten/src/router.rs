@@ -1483,9 +1483,7 @@ impl Entry {
 
 impl OtherMethods {
     /// An `any` handler, the route's `405` for an app-known method, or the app's `501`.
-    /// Out of the code every request runs, which is asked for a route's own methods alone.
     #[cold]
-    #[inline(never)]
     fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> &'a Route {
         match self {
             Self::Any(route) => route,

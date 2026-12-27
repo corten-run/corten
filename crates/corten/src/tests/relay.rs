@@ -1083,9 +1083,14 @@ async fn a_refusal_of_a_relay_with_the_word_is_never_shared() {
         (&shares, "GET", "/a/../b", 404),
         (&forgets, "GET", "/x", 500),
     ] {
-        let (status, _, headers, _) = asked(router, method, path, &[]).await;
-        assert_eq!(status.as_u16(), want, "{method} {path}");
+        let request = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
+        let answer = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status().as_u16(), want, "{method} {path}");
+        let headers = answer.headers();
         assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{method} {path}: {headers:?}");
+        // The error page is drawn in its place, so its header alone does not show the mark, which an
+        // app's own error page and another app that relays this answer are settled by.
+        assert!(answer.extensions().get::<crate::cache::Unshared>().is_some(), "{method} {path}: not marked");
     }
     let (_, _, headers, _) = asked(&shares, "GET", "/x", &[]).await;
     assert_eq!(headers["cache-control"], "public, max-age=60", "what it passes on is the middleware's to say");
