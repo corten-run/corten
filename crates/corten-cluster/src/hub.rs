@@ -738,11 +738,10 @@ mod tests {
         let broken = Message { generation: "g1".into(), update: Update::Patch(String::new()) };
         hub.slots().insert("k1".into(), Slot::Ready(feed.clone()));
         let seen = Capture::default();
-        let gap = tracing::subscriber::with_default(seen.clone(), || {
-            let gap = hub.apply(&feed, "k1", &skips);
-            hub.on_message("k1", broken);
-            gap
-        });
+        let capture = seen.install();
+        let gap = hub.apply(&feed, "k1", &skips);
+        hub.on_message("k1", broken);
+        drop(capture);
         assert!(!gap, "a gap reloads the feed");
         assert!(
             matches!(hub.slots().get("k1"), Some(Slot::Loading { current: Some(current), .. }) if super::same(current, &feed)),
