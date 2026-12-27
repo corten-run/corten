@@ -709,7 +709,7 @@ macro_rules! raw_body {
         })*
     };
 }
-raw_body!(bytes::Bytes, String, crate::body::Body, crate::http::Request);
+raw_body!(bytes::Bytes, String, crate::body::Body, crate::http::Request, crate::RelayRequest);
 
 /// Nothing a client sends that the document shows: what the server holds or works out.
 macro_rules! nothing {

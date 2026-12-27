@@ -31,7 +31,7 @@ not remove that requirement.
 | Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Open files | on Linux serving raises the process's soft limit to its hard one ([Deploying](deploy.md#open-files)) | the hard limit: `LimitNOFILE=` in a systemd unit, `docker run --ulimit nofile=` |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
-| Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
+| Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, a `RelayRequest` passes on as much, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
 | Logs | errors, warnings and other `tracing` events at `INFO` and above to stdout, one line each, as `tracing-subscriber`'s `fmt()` writes them without targets (`2026-11-06T21:20:29.018154Z  WARN corten: ...`), in its colors when stdout is a terminal and `NO_COLOR` is unset; control characters other than a tab are escaped in every field, so request text cannot start a line of its own or send the terminal a command; spans are not printed (feature `log`, a subscriber of Corten's own with no dependency) | set your own `tracing` subscriber first (`tracing_subscriber::fmt().init()` for spans, filters such as `RUST_LOG` or JSON lines); `serve` then leaves it alone |
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, and one per route an agent calls through a route tool, target `corten::access::tool`, at a measured cost ([below](#access-logs)) |
@@ -238,7 +238,7 @@ and the answer is the client's 408 (`Failure::Failed`, as a stalled upload's `?`
 client that stops sending a form is not told the server was slow. With the defaults the deadline
 (30 seconds) comes before an upload's idle time (`Upload::idle`, a minute), so it is the deadline
 that answers a stalled upload, with that 408. A deadline that passes while a body over an
-`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String` or `Bytes` (`App::body_limit`, 2 MiB unless set),
+`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String`, `Bytes` or a `RelayRequest` whose length was said (`App::body_limit`, 2 MiB unless set),
 is read past is the 413 that read gives. Only a request
 `corten::serve` reads from its connection is marked as waiting for its body; through
 `app.router()` served another way that deadline is the 503 (the 413 still holds). A connection
@@ -946,7 +946,9 @@ wrote there. List only the addresses requests reach the app from through the pro
 can reach the app directly from a listed address can name any address it likes.
 
 `ClientIp` tells who is asking, so a `Public` handler cannot take it, and an answer that read it is
-private like one that read a `Caller`. Where the address cannot be known (a Unix socket and no
+private like one that read a `Caller`. A handler that only passes the request on to another server
+reads the address from its [`RelayRequest`](#relays) instead, which leaves that server's
+`Cache-Control` as it is. Where the address cannot be known (a Unix socket and no
 proxy, a listener of the app's own whose address is not a socket address, a test's request
 without `.peer(..)`), `ClientIp` is a 500 that says why and `Option<ClientIp>` is `None`. A test
 gives the request an address with `.peer(ip)` ([Testing an app](#testing-an-app)). The peer is at hand while
@@ -1460,8 +1462,8 @@ Dropping `live` closes the stream, as leaving the page does. To connect again as
 The test client starts none of the app's tasks, so a test of a task runs its function itself with
 `Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
-`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
-`Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
+`Signal`, `Req`, `Nonce`, body extractors, `RelayRequest`, `ClientIp` (including
+`Option<ClientIp>`), `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
 skips the stages that supply their context. The 2 MiB body limit is an app default, not a
 fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
 there is no CSP nonce slot. [Middleware that edits a request](#your-own-middleware) should preserve its
@@ -3050,7 +3052,7 @@ What the word needs and does, each checked when the crate compiles unless it say
    `Api::allow_any_origin` for every one. Where an API's prefix is `/`, every path is the API's and
    there is nowhere to declare such a route: give the API a prefix such as `/api`.
 2. The handler takes nothing that can tell who is asking: not `Caller` or `Option<Caller>`,
-   `HeaderMap`, the whole `Request`, `ConnectionInfo`, `ClientIp`, `ClientZone`, `Upgrade`,
+   `HeaderMap`, the whole `Request`, `RelayRequest`, `ConnectionInfo`, `ClientIp`, `ClientZone`, `Upgrade`,
    `LiveSince` or `feed::Since`. It takes the route's `Params`, `State`, `Signal`, `Req` and a body.
    An extractor of the app's own is refused unless the app implements
    `corten::stage::WithoutSameOrigin` for it, which says it never reads who is asking, from the
@@ -4661,8 +4663,8 @@ value (with `JSON.stringify`'s form, `2` reads as an integer and `2.5` as a floa
    (its schema is any JSON value). `Raw` has no `Serialize`, so a feed row, which serde writes,
    holds `Box<serde_json::value::RawValue>` instead (serde_json's `raw_value` feature; for
    generated types its schema is any JSON value). A patch is one line, so it leaves out the line
-   breaks between that JSON's tokens. A follower (`Feed::follow`, `corten-cluster`) refuses a patch
-   whose row has a `RawValue` field, so use one in a feed of one process. JavaScript's number form comes from
+   breaks between that JSON's tokens; followers and `Replica` read it as the patch has it.
+   JavaScript's number form comes from
    `serde_json::Serializer::with_formatter` over a type that derives `Serialize`, with a
    `Formatter` whose `write_f64` and `write_f32` write it (`-0.0` as `0`, digits below `1e21` and
    down to `1e-6`, an exponent outside that), sent with `Raw::new`.
@@ -4698,6 +4700,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
         let mut heard = corten::time::Instant::now();
         let mut ping = corten::time::interval_at(heard + PING, PING);
+        // One wait for the whole loop: the callback's signal allocates for each wait made on it.
+        let mut stopped = std::pin::pin!(signal.aborted());
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
@@ -4717,7 +4721,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
                     let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
-                _ = signal.aborted() => {
+                _ = &mut stopped => {
                     let _ = socket.close(None).await; // shutting down: say goodbye
                     break;
                 }
@@ -4781,9 +4785,17 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` when process drain begins, even for a clone kept by a task after the callback
-   returns. A callback that starts after drain has begun receives an already-aborted signal.
-   Shutdown does not wait for the callback.
+   `Abort::Shutdown` when process drain begins, or when the serving future that accepted the
+   connection is dropped while the process goes on (a `tokio::select!` or a timeout around
+   `corten::serve`), even for a clone kept by a task after the callback returns. A callback that
+   starts after either has begun receives an already-aborted signal. Shutdown does not wait for
+   the callback: the server returns without it, and the socket closes when the callback drops
+   the stream. Each wait made on this signal (`signal.aborted()`) allocates once, so a loop
+   makes one wait and keeps it, as above; `signal.is_aborted()` takes a lock of the signal's
+   own. Work that should go on after its serving future is dropped waits on a stop of the app's
+   own instead of the callback's `Signal`: a `tokio::sync::watch` that a task started before
+   the app serves sets after `corten::shutdown_signal().await`. The callback runs in a task of
+   its own, so it spawns nothing for that (`corten::upgrade::Switch` shows it).
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
    connection counts against `App::max_connections` until the work drops the stream, and
@@ -4908,10 +4920,13 @@ A `2xx` without admission or without that acceptance (the handler never called
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for process shutdown. This is
+timeout. Select the callback's `Signal` for shutdown: the process's, or the serving future
+that accepted the connection being dropped while the process goes on. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
-returns. Shutdown does not wait for the tunnel callback.
+returns, and a tunnel meant to go on after its serving future is dropped waits on a stop of
+the app's own instead.
+Shutdown does not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 
@@ -4949,7 +4964,8 @@ A page route's is `PageOr<Relay>`, a page or the relayed answer. A JSON route's 
 `Result<JsonResponse, JsonError>`: `Ok(Json(value).into())` for its own answer and
 `Ok(relay.into())` for the upstream's, which stays the upstream's (its status, headers and
 failure body, its encoding) as a `Relay` is anywhere. A route that only relays returns `Relay`:
-its own failures (a path that does not parse) are then the error page, and it can be `Public`.
+its own failures (a path that does not parse) are then the error page, and it can be `Public`
+(with `Request` in place of the `RelayRequest` below).
 A JSON route that relays some requests is never `Public`, as no `JsonResponse` is, so a shared
 cache keeps neither of its answers.
 
@@ -4974,8 +4990,41 @@ without a parameter has no `Params`, so it takes a handler without one, `any = r
 calls the same forwarding code:
 
 ```rust,ignore
-async fn relay<R: FromUrl>(_: Params<R>, req: Request) -> corten::Result<Relay> {
-    legacy::forward(req).await // the old server's answer, as Relay::new(status, headers, body)
+/// The old server: its scheme and host, no path and no slash after them.
+const OLD: &str = "http://old.internal:8080";
+
+/// Follows no redirect, since a `Location` is the visitor's to follow, and takes no proxy from the
+/// environment, which would get the visitor's cookies.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy();
+    client.build().expect("a client starts")
+});
+
+async fn relay<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Result<Relay> {
+    let mut headers = request.headers;
+    if let Some(client) = request.client {
+        headers.insert("x-forwarded-for", HeaderValue::try_from(client.to_string())?);
+    }
+    // Only in an app that lists its hosts with `Policy::host`.
+    if let Some(host) = request.host {
+        headers.insert("x-forwarded-host", host);
+    }
+    // Only in an app served over HTTPS alone.
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+
+    // A stream has no length of its own, so write the one the visitor said. A write with no body
+    // says 0, without which some servers refuse it.
+    let length = http_body::Body::size_hint(&request.body).exact();
+    if let Some(length) = length.filter(|length| *length > 0 || !request.method.is_safe()) {
+        headers.insert("content-length", length.into());
+    }
+    // The address is put together as text, never with a URL library's `join`.
+    let mut old = CLIENT.request(request.method, format!("{OLD}{}", request.uri));
+    if length != Some(0) {
+        old = old.body(reqwest::Body::wrap_stream(request.body.into_data_stream()));
+    }
+    let answer = old.headers(headers).send().await?;
+    Ok(Relay::new(answer.status(), answer.headers().clone(), Body::from_stream(answer.bytes_stream())))
 }
 
 #[corten::routes]
@@ -4988,10 +5037,75 @@ pub mod url {
 }
 ```
 
+This is the form for reqwest, with its `stream` feature and the `http-body` crate. Its
+`Body::wrap` does not take the body, which is not `Sync`; a stream does, and without the length
+line every request would go out chunked, which some old servers refuse.
+
+Never resolve `request.uri` against the old server's address with a URL library's `join`. A path may
+begin with two slashes, and `//evil.example/x` joined to any address is `http://evil.example/x`: a
+link on any site would send the visitor's cookies there. An HTTP client may also resolve `..` and its
+encoded form (`%2e%2e`) before it sends, so a relay that is to reach only part of the old server
+checks the path for them first.
+
 A catch-all outside an `App::api` does not reach under its prefix: with an API at `/api/v2`,
 `/api/{*rest}` relays `/api/v1/..` and `/api/v2` answers its own unknown URLs with its JSON 404.
 What the old server still serves under the API's prefix is relayed from the API's own module, a
 `#[route("/api/v2/{*rest}", any = relay)]` there, so it meets the API's settings.
+
+`RelayRequest` is the request to pass on, as fields: the method, the path and query as sent, the
+headers, the unread body, the host the request asked for and the visitor's address. Corten takes
+out of the headers what belongs to one connection and what a visitor can write about itself:
+
+1. What was said to this connection alone: `Connection` and what it names, `Keep-Alive`,
+   `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+   `Transfer-Encoding`, `Upgrade` and `Expect`. A relay does not pass a protocol switch on: a
+   WebSocket's route takes [`Upgrade`](#websockets-and-relays).
+2. What a visitor can write about itself: every `X-Forwarded-*`, `Forwarded` and `X-Real-IP`. Write
+   the ones the old server reads, as above, from `client`, the address as `ClientIp` finds it
+   through the [proxies the app trusts](#the-clients-address), and `host`. The lines of a
+   proxy in front of the app are dropped too, `X-Forwarded-Proto` included: the app knows its scheme,
+   and writes `https` only if it is served over HTTPS alone. Write `X-Forwarded-Host` from `host`
+   only where the app lists its hosts with `Policy::host`: elsewhere a client can name an IP address,
+   or under `any_host` any host, and an old server that writes links from it would mail them. If the
+   old server believes a header of another name, remove it or write it yourself: another for the
+   address (`X-Client-IP`, `True-Client-IP`), or one that changes what is asked (`X-Original-URL`,
+   `X-Rewrite-URL`, `X-HTTP-Method-Override`).
+3. `Host`. The HTTP client sends the old server's own name. An old server that compares `Origin`
+   with its host refuses every write until it is given the visitor's, so write `host` where it reads it.
+4. `Content-Length`. The body says its length where the request did, so one the handler changes
+   does not go out with the old one: write it from the body, as above, or give the body to an HTTP
+   client that takes an `http_body::Body` and reads the length itself.
+
+`Via` and `Max-Forwards` are the handler's: they go on as sent, and a relay that is to count as a
+gateway (RFC 9110 7.6) adds its own `Via` and answers an `OPTIONS` or a `TRACE` whose `Max-Forwards`
+is 0. The body's trailers are not passed on.
+
+`Cookie` and `Authorization` go on, several `Cookie` lines (HTTP/2) as one, joined with `"; "`. The
+app's own session cookie is among them, so take it out where the old server is not to act as the
+visitor, and a `Set-Cookie` that server answers with comes back for the app's host: leave it out of
+the relay's headers where it is not to write there. A `Location` with the old server's own address
+reaches the visitor as written, so rewrite it to the app's, or have that server write relative ones.
+
+The handler's whole answer must be the old server's,
+`Relay` or a `Result` of one, or the app does not compile; one that also answers for itself
+(`PageOr<Relay>`, a `JsonResponse`) or is `Public` takes `corten::http::Request`, and both lists
+are its own to keep. Reading `client` here does not make the answer private, as `ClientIp`
+does: the old server's `Cache-Control` goes out as it sent it, so a page that server makes for an
+address must say so itself.
+
+The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or API's
+own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
+passes the limit on the way, ends in an error, so the old server never takes the part it got for the
+whole. The visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
+it gave a complete one; an answer still streaming when the body passes the limit breaks off. The 413
+needs the HTTP client's error passed on with its source, as `?` does above, and over HTTP/2 to the
+old server reqwest does not keep it: that visitor gets a 500 and the log an error line, while the
+old server sees a reset and never a short body. An old server reached over `https` may choose HTTP/2
+by itself, so build the client with `.http1_only()` to keep the 413 there.
+
+If the old server takes uploads, raise the limit of the area or API its relay is in, and its
+deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins its
+answer.
 
 ## Other protocols
 

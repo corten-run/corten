@@ -40,6 +40,17 @@ mod more {
     }
 }
 
+/// A route whose handler passes the request on, in the API's document.
+#[crate::routes(api = super::api::ApiRoot, openapi = super::api::ApiDoc)]
+mod passed_on {
+    #[route("/api/old", post = pass_on)]
+    pub struct Old;
+}
+
+async fn pass_on(_: crate::RelayRequest) -> crate::Result<crate::Relay> {
+    unimplemented!("only described")
+}
+
 /// Another, in no document.
 #[crate::routes(api = super::api::ApiRoot)]
 mod unsaid {
@@ -152,6 +163,15 @@ async fn an_api_s_other_modules_add_to_its_document() {
             assert_eq!(&paths[path], operations, "{path}");
         }
     }
+}
+
+/// A handler that takes the request to pass on is documented, its body as any content.
+#[tokio::test]
+async fn a_relay_s_request_is_described_as_any_body() {
+    let doc = document(App::new(Routes::new()).api(|routes| passed_on::api(api::api(routes)))).await;
+    let post = &doc["paths"]["/api/old"]["post"];
+    assert_eq!(post["requestBody"]["content"], json!({ "*/*": { "schema": {} } }));
+    assert!(post["responses"]["2XX"].is_object(), "{post}");
 }
 
 /// A module whose routes go in a document the API does not serve does not start.

@@ -8,6 +8,8 @@ import { parseStatsSample, summarizeSamples } from "./stats.mjs";
 import { leanApps, leanProfile, recordedLeanApps, wideLayout } from "./contract.mjs";
 import { workerPhaseSchema, workerCommand, verifyWorkers, workerHeadroom } from "./apparatus.mjs";
 import { observeLoadLimits, verifyLoadLimits } from "./cgroup.mjs";
+import { leadSeconds } from "../load-lead.js";
+import { withoutLead } from "../load-tool.mjs";
 
 // k6 is stopped this long after its configured duration, and a worker control request is
 // bounded by the second; workers-producer.test.mjs checks both against the workers' own deadline.
@@ -118,7 +120,8 @@ function healthy(info, summary, name, image, role, memory, status) {
 
 export function verifyTimedPhase(summary, subject, { readJson, readText }, previous = {}) {
   const { app, source, target, phase, seconds, instance } = subject;
-  const metrics = readTimedLoad(readJson(`${phase}.json`)), proof = readJson(`${phase}-cpu-counters.json`), receipt = readJson(`${phase}-boundary.json`);
+  const exported = readJson(`${phase}.json`), lead = phase === "fixed" ? 0 : leadSeconds;
+  const metrics = readTimedLoad(lead ? withoutLead(exported, "catalog") : exported), proof = readJson(`${phase}-cpu-counters.json`), receipt = readJson(`${phase}-boundary.json`);
   const appName = `${summary.runId}-${app}`, upstreamName = `${summary.runId}-upstream`, loadName = `${summary.runId}-k6`;
   const names = [appName, upstreamName], sampled = [...names, loadName];
   const wide = wideGenerator(summary);
@@ -164,7 +167,7 @@ export function verifyTimedPhase(summary, subject, { readJson, readText }, previ
   const load = receipt.after.load, start = Date.parse(load.state.StartedAt), end = Date.parse(load.state.FinishedAt);
   assert.equal(load.state.ExitCode, receipt.exit.code);
   assert.ok(Number.isFinite(start) && Number.isFinite(end) && start >= proof.startedAt && end <= proof.finishedAt
-    && end - start >= seconds * 1000 && end - start <= (seconds + 25) * 1000, "timed native duration incomplete");
+    && end - start >= (seconds + lead) * 1000 && end - start <= (seconds + 25) * 1000, "timed native duration incomplete");
   if (wide) {
     same(receipt.loadLimits?.binding, loadLimitsBinding(summary, subject, load.id, load.state.StartedAt), "load cgroup phase binding differs");
     const { observations, pid } = receipt.loadLimits;
