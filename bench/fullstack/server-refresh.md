@@ -5,6 +5,27 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Laravel on FrankenPHP 1.14.3, 2026-12-27
+
+Both Laravel recipes move from FrankenPHP 1.14.2 to the same digest-pinned
+[FrankenPHP 1.14.3](https://github.com/php/frankenphp/releases/tag/v1.14.3) image
+([#3725 Both Laravel benchmark apps build on FrankenPHP 1.14.2 while 1.14.3 is a security release for seven advisories that also hangs less on reloads and does less work per request](https://github.com/corten-run/corten/issues/3725)). PHP stays 8.6.1 ZTS and `mbstring` is still installed explicitly.
+The release was published 2026-12-24T23:08Z and this change lands after
+2026-12-27T23:08Z. It fixes seven advisories, one of them in the built-in Mercure
+hub, which neither app uses. By reading, none of the seven reaches these apps as
+configured. The project also reports less work per request in worker mode, so do
+not read a change in Laravel's rows across this date as Corten's or the runner's.
+
+Both Composer locks take what has cleared the 72-hour wait: Laravel 13.49.0
+(2026-12-22T15:23Z), Livewire 4.4.13 (2026-12-14T16:10Z), whose notes say it
+includes security fixes, from 4.4.12 in Fullstack and 4.4.11 in Live, and smaller
+moves in packages they bring in. Live also takes Reverb 1.15.0 (2026-12-08T15:19Z) and Echo 2.6.5
+(2026-12-23T19:57Z). Carbon stays on 3.16.1, because 3.17.0 (2026-12-26T11:48Z)
+is inside the wait, as are newer Guzzle, CommonMark and `nette/utils` releases.
+
+These are inputs to future builds. Saved results keep the images they recorded,
+and this makes no performance claim.
+
 ## Vite 8.4.6, 2026-12-27
 
 Vite moves to 8.4.6 (2026-12-24T05:15:29Z) and its bundler Rolldown to 1.6.0
@@ -64,9 +85,9 @@ only and make no performance claim.
   ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686),
   [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
   the newest node-pre-gyp and archiver still ask for them.
-- Both Laravel apps wait for FrankenPHP 1.14.3 and Carbon 3.17.0, which fix published
-  advisories and are still inside the waiting period
-  ([#3725 Both Laravel benchmark apps build on FrankenPHP 1.14.2 while 1.14.3 is a security release for seven advisories that also hangs less on reloads and does less work per request](https://github.com/corten-run/corten/issues/3725)).
+- Both Laravel apps waited for FrankenPHP 1.14.3, which they
+  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and still wait for Carbon 3.17.0.
+  Both fix published advisories.
 
 ## Language images and Puma, 2026-12-26
 
