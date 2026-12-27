@@ -1352,7 +1352,7 @@ struct ShelfId;
 #[component(js)]
 fn ShelfPart(size: u32, patched: bool) -> impl Patch {
     html! {
-        <section id={ShelfId} on:connect={patched.then(|| js::address(url::Shelf { size: Some(size) }))}>
+        <section id={ShelfId} on:connect={patched.then(|| js::address(url::Shelf { size: Some(size) }, signal))}>
             <form method="get" action={url::Shelf { size: None }} data-patch>
                 <label>"Size" <input name="size" inputmode="numeric" value={size}></label>
                 <button>"Show"</button>
@@ -1818,6 +1818,6 @@ mod tests {
         assert!(page.contains("<p>Size 3</p>") && !page.contains("shelf_part.address"), "{page}");
         let patch = app.get(&url::Shelf { size: Some(3) }).mode(Mode::Action).await;
         let patch = patch.text();
-        assert!(patch.contains(r#"shelf_part.address("/smoke/shelf?size=3")"#) && patch.contains("<p>Size 3</p>"), "{patch}");
+        assert!(patch.contains(r#"shelf_part.address("/smoke/shelf?size=3",$s)"#) && patch.contains("<p>Size 3</p>"), "{patch}");
     }
 }

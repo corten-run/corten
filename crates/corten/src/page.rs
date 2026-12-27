@@ -4472,7 +4472,7 @@ impl Req {
     /// A `#[derive(Href)]` enum is a page of the app when each of its variants is:
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)] #[route("/inventory")] struct Inventory;
     /// #[derive(Route)] #[route("/pull-sheet/{id}")] struct PullSheet<'a> { id: &'a str }
@@ -4488,7 +4488,7 @@ impl Req {
     /// and not when one of them may go to another site:
     ///
     /// ```compile_fail,E0277
-    /// use corten::{prelude::*, Elsewhere, Href};
+    /// use corten::{prelude::*, Elsewhere};
     ///
     /// #[derive(Route)] #[route("/inventory")] struct Inventory;
     ///

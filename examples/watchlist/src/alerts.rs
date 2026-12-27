@@ -261,7 +261,7 @@ pub(crate) fn page(
     Params(at): Params<url::Alerts>,
 ) -> impl Future<Output = HtmlResult<Patches>> {
     let read = store.read(Instant::now(), visitor.known(), at.saved);
-    render_read(req, viewer, url::Alerts { saved: at.saved }, read)
+    render_read(req, viewer, at, read)
 }
 
 /// The smoke-only route holds the status, not the store. Unknown receipts remain unknown.
