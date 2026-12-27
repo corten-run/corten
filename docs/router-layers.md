@@ -725,7 +725,9 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    the case that shows it, and no case that does not hand off may move.
 
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
-stop on, where it starts the work, and the signal keeps that receiver in the place it keeps
+stop on, where it starts the work. The receiver travels in the stream's own allocation, so
+the starter takes the one argument it took before, and the work's signal takes it from there
+as the work starts and keeps it in the place it keeps
 its values (`found`): in place, so the handoff is a move with no allocation, lock or shared
 counter, and in the list under a type of Corten's own once the callback's code keeps a value
 of its own there, so its lookups neither find it nor lose it. The handoff does not ask

@@ -146,7 +146,27 @@ enum Kept {
     Empty,
     One(ErasedCell),
     Many(Vec<ErasedCell>),
-    Stop(StopWatch),
+    Stop(StopKept),
+}
+
+/// A server's stop kept in place. Its receiver is let go out of line, so that dropping a
+/// request's values, which never hold one, stays as short as it was: with the receiver's own
+/// drop in it, every request's signal paid a call for it (12 instructions a request, counted).
+struct StopKept(Option<StopWatch>);
+
+impl Drop for StopKept {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(stop) = self.0.take() {
+            let_go(stop);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn let_go(stop: StopWatch) {
+    drop(stop);
 }
 
 impl Kept {
@@ -198,7 +218,10 @@ impl Kept {
         *self = match kept {
             Self::Empty => Self::One(cell),
             Self::One(first) => Self::Many(vec![first, cell]),
-            Self::Stop(stop) => Self::Many(vec![Arc::new(ServerStop::Watched(stop)), cell]),
+            Self::Stop(mut stop) => match stop.0.take() {
+                Some(stop) => Self::Many(vec![Arc::new(ServerStop::Watched(stop)), cell]),
+                None => Self::One(cell),
+            },
             Self::Many(mut cells) => {
                 cells.push(cell);
                 Self::Many(cells)
@@ -613,12 +636,19 @@ impl Signal {
     /// task or subscription. The handoff does not ask whether the stop has begun; the signal
     /// reads it when the work asks and waits on it only while code waits
     /// ([`Signal::aborted`]), with one allocation for each such wait.
+    #[inline]
     pub(crate) fn handoff(stop: ServerStop) -> Self {
-        let (reason, found) = match stop {
-            ServerStop::Begun => (Abort::Shutdown as u8 + 1, Kept::Empty),
-            ServerStop::Watched(stop) => (HANDED_OFF, Kept::Stop(stop)),
+        let stop = match stop {
+            ServerStop::Begun => return Self(Arc::new(Inner { reason: AtomicU8::new(Abort::Shutdown as u8 + 1), ..Inner::default() })),
+            ServerStop::Watched(stop) => stop,
         };
-        Self(Arc::new(Inner { reason: AtomicU8::new(reason), found: std::sync::Mutex::new(found), ..Inner::default() }))
+        let mut inner = Inner { reason: AtomicU8::new(HANDED_OFF), ..Inner::default() };
+        let found = inner.found.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // What it replaces keeps nothing, so there is nothing to drop: dropping it here would be
+        // a second place a request's values are dropped, and the code that drops them, which
+        // every request runs, would no longer be laid out in its one caller.
+        std::mem::forget(std::mem::replace(found, Kept::Stop(StopKept(Some(stop)))));
+        Self(Arc::new(inner))
     }
 
     /// A handed-off signal's server's stop: whether it has begun, and a receiver to wait on.
@@ -626,7 +656,7 @@ impl Signal {
     fn server_stop(&self) -> (bool, Option<StopWatch>) {
         let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let stop = match &*found {
-            Kept::Stop(stop) => Some(stop),
+            Kept::Stop(stop) => stop.0.as_ref(),
             kept => kept.cells().iter().find_map(|kept| match kept.downcast_ref::<ServerStop>() {
                 Some(ServerStop::Watched(stop)) => Some(stop),
                 _ => None,
@@ -1558,7 +1588,7 @@ mod tests {
             (true, true) => 240,
         };
         assert_eq!(std::mem::size_of::<Inner>(), state);
-        assert_eq!((std::mem::size_of::<Kept>(), std::mem::size_of::<StopWatch>()), (24, 16));
+        assert_eq!((std::mem::size_of::<Kept>(), std::mem::size_of::<StopKept>()), (24, 16));
         // A signal is a pointer to it, with or without a server's stop.
         assert_eq!(std::mem::size_of::<Signal>(), std::mem::size_of::<usize>());
     }

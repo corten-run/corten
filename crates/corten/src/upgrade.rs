@@ -310,8 +310,11 @@ impl Upgrade {
             }
             On::Native(native) => native
                 .0
-                .register(Box::new(|stream, stop| {
-                    tokio::spawn(async move { run(stream, Signal::handoff(stop)).await });
+                .register(Box::new(|mut stream| {
+                    tokio::spawn(async move {
+                        let signal = stream.signal();
+                        run(stream, signal).await
+                    });
                 }))
                 .then_some(Registered::Native(native)),
         };
@@ -437,8 +440,11 @@ where
         if let Some(TunnelNative(offer)) = req.extensions_mut().remove::<TunnelNative>() {
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(())) {
-                *pending = Pending::Work(Box::new(move |stream, stop| {
-                    tokio::spawn(async move { run(stream, Signal::handoff(stop)).await });
+                *pending = Pending::Work(Box::new(move |mut stream| {
+                    tokio::spawn(async move {
+                        let signal = stream.signal();
+                        run(stream, signal).await
+                    });
                 }));
                 return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
             }
@@ -586,8 +592,11 @@ impl WebSocketKey {
     }
 }
 
-/// Starts a callback on its socket, with the stop of the server that accepted the connection.
-type Start = Box<dyn FnOnce(Stream, ServerStop) + Send>;
+/// Starts a callback on its socket. The stream carries the stop of the server that accepted the
+/// connection ([`Stream::signal`]), so the starter takes what it took before the stop was told:
+/// one argument more made its task's future a value copied through `tokio::spawn` (about 50
+/// instructions a switch, counted).
+type Start = Box<dyn FnOnce(Stream) + Send>;
 enum Pending<W, H> {
     Open(H),
     Admitted(H),
@@ -646,7 +655,7 @@ impl Offered {
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         if let Pending::Work(start) = self.native.0.close() {
-            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))), stop);
+            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix, stop }))));
         }
     }
 }
@@ -1038,8 +1047,22 @@ enum StreamIo {
     Native(Box<dyn Transport>),
 }
 
-trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+trait Transport: AsyncRead + AsyncWrite + Unpin + Send {
+    /// The stop of the server that handed the socket off, taken once, for its work's signal.
+    fn stop(&mut self) -> ServerStop {
+        ServerStop::Begun
+    }
+}
+
+/// The reference connection gives its work the stop itself (`oracle::StartHyper`).
+#[cfg(test)]
+impl Transport for TokioIo<Upgraded> {}
+
+impl<I: AsyncRead + AsyncWrite + Unpin + Send> Transport for Switched<I> {
+    fn stop(&mut self) -> ServerStop {
+        std::mem::replace(&mut self.stop, ServerStop::Begun)
+    }
+}
 
 impl Stream {
     fn io(&mut self) -> Pin<&mut dyn Transport> {
@@ -1048,6 +1071,12 @@ impl Stream {
             StreamIo::Hyper(io) => io,
             StreamIo::Native(io) => io.as_mut(),
         })
+    }
+
+    /// The signal of the work this stream is handed to, made once, as the work starts: it hears
+    /// the stop of the server that accepted the connection ([`Signal::handoff`]).
+    fn signal(&mut self) -> Signal {
+        Signal::handoff(self.io().get_mut().stop())
     }
 
     /// Whether Corten's own HTTP/1.1 connection handed this stream off, not hyper's.
@@ -1093,6 +1122,8 @@ impl AsyncWrite for Stream {
 struct Switched<I> {
     io: I,
     prefix: bytes::Bytes,
+    /// The stop of the server that accepted the connection, until the work's signal takes it.
+    stop: ServerStop,
 }
 
 impl<I: AsyncRead + Unpin> AsyncRead for Switched<I> {
