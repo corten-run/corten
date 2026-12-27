@@ -5,6 +5,77 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Weekly refresh, 2026-12-26
+
+This batch takes only versions that cleared the repository's 72-hour waiting
+period. Earlier results keep their measured inputs. These are future build inputs
+only and make no performance claim.
+
+- ntex moves from 4.12.4 to 4.13.4 (2026-12-21T18:51:56Z) and its exact Tokio pin
+  from 1.54.1 to 1.55.0 (2026-12-20T19:49:08Z). Two of ntex's
+  own defaults change what its [JSON API](../json-api/README.md) rows measure, and the app keeps
+  both, as an ntex user would get them. Since 4.13.0 ntex encodes JSON with `serde_json`, where
+  4.12 used `sonic-rs`, which leaves the lock with the crates only it used. Since 4.13.3
+  `Compress` compresses a small in-memory answer when it is made and sends it with
+  `Content-Length` instead of in chunks. The timed requests ask for no compression, so only the
+  first is in their figures. Do not read a change in ntex's rows across this date as Corten's or
+  the runner's.
+- The ntex, proa, axum + Maud, Leptos and Topcoat locks, and Live's Leptos and Topcoat
+  locks, take what Cargo's three-day resolver allows, among them Tokio 1.55.0,
+  thiserror 2.0.24, uuid 1.30.0, ntex-h2 4.10.0 and fearless_simd 1.4.0.
+- Astro moves from 7.5.2 to 7.5.3 (2026-12-21T21:27Z) and `@astrojs/node` from
+  11.2.1 to 11.2.2 (2026-12-21T21:26Z).
+- Nuxt moves from 4.6.4 to 4.7.1 (2026-11-30T16:09Z). It was held for packages in its
+  graph, Vite 8.4.5 and Nuxt devtools among them, that have now cleared the wait.
+- SvelteKit's app moves Kit from 3.5.3 to 3.7.0 (2026-12-22T22:26:47Z), the Node adapter
+  from 6.0.7 to 6.0.8 (2026-12-22T00:27Z), the Vite plugin from 7.3.3 to 7.4.0
+  (2026-12-21T19:26Z) and Svelte from 5.62.0 to
+  5.63.0 (2026-12-20T17:11Z).
+- TanStack Router moves from 1.171.0 to 1.172.1 (2026-12-23T18:20Z), Start from 1.170.1 to
+  1.170.3 (2026-12-23T18:19Z), the Vite React plugin from 6.3.1 to 6.4.0
+  (2026-12-22T10:20Z) and Nitro from 3.0.261103-rc to 3.0.26122300
+  (2026-12-23T17:56Z).
+- Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router, SvelteKit and
+  TanStack Start.
+- Both Rails apps move Bootsnap from 1.26.2 to 1.27.1 (2026-12-23T09:19Z). Live, whose
+  Dockerfile installs Bundler itself, moves it from 4.0.24 to 4.1.4 (2026-12-23T05:05Z).
+  Fullstack keeps 4.0.20, the version its Ruby image ships: with a newer one in the lock,
+  `bundle install` downloads that version and starts again.
+- FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
+- ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
+  parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
+
+### Held
+
+- `npm audit` still lists css-what and domutils under Astro. They come with svgo
+  4.1.0, the newest release, whose own ranges keep the fixed versions out. The app
+  has no SVG for it to optimize.
+- Under Nuxt it still lists tar 7 and minimatch 10
+  ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686),
+  [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
+  the newest node-pre-gyp and archiver still ask for them.
+- Both Laravel apps wait for FrankenPHP 1.14.3 and Carbon 3.17.0, which fix published
+  advisories and are still inside the waiting period
+  ([#3725 Both Laravel benchmark apps build on FrankenPHP 1.14.2 while 1.14.3 is a security release for seven advisories that also hangs less on reloads and does less work per request](https://github.com/corten-run/corten/issues/3725)).
+
+## Language images and Puma, 2026-12-26
+
+The Python, Ruby and Elixir images move to their rebuilds on Debian `trixie-20261218`, the base
+the [Debian security refresh](../workloads/version-refresh-rust.md#debian-security-refresh-2026-12-24)
+describes. The Python and Ruby versions stay the same; the Elixir image now has OTP 29.2.1.
+
+| Image | New pinned index digest | Pushed |
+| --- | --- | --- |
+| `python:3.15.3-slim` | `sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a` | 2026-12-23T14:08Z |
+| `ruby:4.0.10-slim` | `sha256:a8dbaa17068941812c9eeee3cfccf8ee4e46ca862eb70edf12659bc261b49f57` | 2026-12-23T22:58Z |
+| `elixir:1.20.5-otp-29` | `sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854` | 2026-12-22T02:47Z |
+
+Both Rails locks move Puma from 8.2.0 to [8.2.1](https://rubygems.org/gems/puma/versions/8.2.1)
+(2026-12-23T14:47:55Z) for
+[GHSA-g9rf-rjhq-wqqj](https://github.com/puma/puma/security/advisories/GHSA-g9rf-rjhq-wqqj):
+one client that sends a body in 1-byte chunks can stall other connections. Nothing else moves in
+either lock. Earlier results keep their measured inputs; these are future build inputs only.
+
 ## Remix 3.5.0 in Client Heavy, 2026-12-25
 
 `bench/browser` moves Remix from 3.3.0 to 3.5.0 (2026-12-16T20:02:49Z). 3.4.0 was skipped because it kept

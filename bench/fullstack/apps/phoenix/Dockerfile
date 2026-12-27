@@ -1,6 +1,6 @@
 # Modeled on `mix phx.gen.release --docker`: build a release, run it on a slim Debian.
 # The toolchain alone, which bench/fullstack/build.mjs builds the app with.
-FROM elixir:1.20.5-otp-29@sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e AS tools
+FROM elixir:1.20.5-otp-29@sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854 AS tools
 WORKDIR /app
 ENV MIX_ENV=prod
 RUN mix local.hex --force && mix local.rebar --force

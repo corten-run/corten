@@ -6,7 +6,7 @@
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="MessageFormat" Version="8.0.0" />
+    <PackageReference Include="MessageFormat" Version="8.0.1" />
     <Content Update="marketplace-labels.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Remove="tests/**/*.cs" />
     <Content Remove="tests/**" />
