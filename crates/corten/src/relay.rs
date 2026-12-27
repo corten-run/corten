@@ -6,6 +6,10 @@ use std::{
     marker::PhantomData,
     net::IpAddr,
     pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     task::{Context, Poll},
 };
 
@@ -19,7 +23,7 @@ use crate::{
     extract::{BodyRejection, FromRequestParts},
     handler::{Handler, Request},
     response::{IntoResponse, Response},
-    ClientIp, Relay,
+    ClientIp, Error, Relay,
 };
 
 /// A request to pass on to another server, for a handler that answers with that server's answer
@@ -36,18 +40,22 @@ use crate::{
 /// }
 ///
 /// async fn pass_on<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Result<Relay> {
+///     // Put after the old server's scheme and host as text, never joined as a URL.
+///     let url = format!("http://old.internal:8080{}", request.uri);
 ///     let mut headers = request.headers;
 ///     // The old server reads the visitor's address and host here, and only this app writes them.
 ///     if let Some(client) = request.client {
 ///         headers.insert("x-forwarded-for", HeaderValue::try_from(client.to_string())?);
 ///     }
+///     // In an app that lists its hosts with `Policy::host`: elsewhere a client can name any.
 ///     if let Some(host) = request.host {
 ///         headers.insert("x-forwarded-host", host);
 ///     }
+///     // In an app served over HTTPS alone.
 ///     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-///     // `request.method`, `request.uri`, `headers` and `request.body` go to the app's HTTP client,
-///     // and what it answers comes back as the relay.
-///     let (status, headers, body) = (StatusCode::OK, HeaderMap::new(), Body::from("from the old server"));
+///     // `request.method`, `url`, `headers` and `request.body` go to the app's HTTP client (the app
+///     // guide, Relays, has the form for reqwest), and what it answers comes back as the relay.
+///     let (status, headers, body) = (StatusCode::OK, HeaderMap::new(), Body::from(url));
 ///     Ok(Relay::new(status, headers, body))
 /// }
 /// # fn main() { let _ = App::new(url::router()).router(); }
@@ -63,14 +71,23 @@ use crate::{
 ///    the same name. The handler writes the ones that server reads, from `client` and `host`. An
 ///    app behind a proxy of its own loses that proxy's lines too: `client` is read from them
 ///    first, and the app knows its scheme from its settings. Any other name that server believes
-///    (`X-Client-IP`, `True-Client-IP`) is the handler's to remove.
+///    is the handler's to remove: another for the address (`X-Client-IP`, `True-Client-IP`), or one
+///    that changes what is asked (`X-Original-URL`, `X-Rewrite-URL`, `X-HTTP-Method-Override`).
 /// 3. `Host`: it is `host`. An HTTP client sends the server's own name unless the handler says
 ///    otherwise. A server that compares `Origin` with its host needs the visitor's.
 /// 4. `Content-Length`: the body says its own length ([`http_body::Body::size_hint`], exact where
 ///    the client said one), so a body the handler changes never goes out with the old one. An
-///    HTTP client given the body as an `http_body::Body` frames it from that.
+///    HTTP client given the body as an `http_body::Body` frames it from that; one that takes a
+///    stream needs the length written.
+///
+/// `Via` and `Max-Forwards` go on as sent: a handler that is to count as a gateway (RFC 9110 7.6)
+/// adds its own `Via` and reads `Max-Forwards` of an `OPTIONS` or a `TRACE`.
 ///
 /// `Cookie` and `Authorization` are in it: the server behind the route is the one that reads them.
+/// The app's own session cookie is one of them, so take it out where that server is not to act as
+/// the visitor. Several `Cookie` lines, as a browser may send over HTTP/2, are one line, joined
+/// with `"; "` (RFC 9113 8.2.3).
+///
 /// So a handler takes this only where its whole answer is that server's, a [`crate::Relay`] or a
 /// `Result` of one, and neither it nor its `client` makes the answer private: the server's own
 /// `Cache-Control` speaks for it. A page, text, JSON, a `PageOr`, a `NoStore` or a
@@ -146,8 +163,10 @@ use crate::{
 /// unless set, or the area's or API's own): an old server that takes uploads needs it raised where
 /// its relay is. A request that says it is longer is a 413 before the handler runs. One that does
 /// not say, and passes the limit on its way, ends in an error (a [`BodyRejection`] with a 413) in
-/// place of its end, so the server behind the route never gets a cut body as a whole one, and the
-/// handler answers what its HTTP client's failure becomes. Its trailers are not passed on.
+/// place of its end, so the server behind the route never gets a cut body as a whole one. If the
+/// handler then returns an `Err`, its HTTP client's failure most often, the visitor gets the 413 in
+/// its place; a `Relay` it returns stands, since a server may answer before it has read the body.
+/// A body's trailers are not passed on.
 ///
 /// **What Corten still does.** The route is held to every stage, as with any handler: a write from
 /// another site is a 403 before it. A request without the deadline stage's signal is a 500.
@@ -157,11 +176,17 @@ pub struct RelayRequest {
     pub method: Method,
     /// The path and query as sent, not decoded. Never a host, also where the client sent a whole
     /// URL (a request through a proxy): that is `host`.
+    ///
+    /// Put it after the other server's scheme and host as text,
+    /// `format!("http://old.internal:8080{}", request.uri)`. Never resolve it against a base with a
+    /// URL library's `join`: a path may begin with two slashes, and `//evil.example/x` joined to any
+    /// base is a URL on `evil.example`, which the request then goes to with the visitor's cookies.
     pub uri: Uri,
     /// The host the request asked for, with its port, as the host check read it: the request
-    /// line's where it names one, else the `Host` line. It is one of the app's names where the app
-    /// lists them ([`Policy::host`](crate::security::Policy::host)). `None` where a request names
-    /// none (HTTP/1.0).
+    /// line's where it names one, else the `Host` line. It is one of the app's names only where the
+    /// app lists them ([`Policy::host`](crate::security::Policy::host)); elsewhere it can be any IP
+    /// address, or any name at all under `Policy::any_host`, so do not pass it on there to a server
+    /// that writes links from it. `None` where a request names none (HTTP/1.0).
     pub host: Option<HeaderValue>,
     /// The visitor's address, as [`ClientIp`] finds it through the proxies the app trusts. `None`
     /// where it cannot be known (a Unix socket and no proxy).
@@ -173,8 +198,9 @@ pub struct RelayRequest {
 }
 
 impl RelayRequest {
-    /// Reads it, or answers why not.
-    async fn read(req: Request) -> Result<Self, Response> {
+    /// Reads it, or answers why not; and, for a body that does not say its length, what says
+    /// whether it passed the limit.
+    async fn read(req: Request) -> Result<(Self, Option<PassedLimit>), Response> {
         let (parts, body) = req.into_parts();
         let limit = crate::extract::body_limit(&parts.extensions).map_err(IntoResponse::into_response)?;
         let client = ClientIp::unmarked(&parts.extensions, &parts.headers).map_err(IntoResponse::into_response)?;
@@ -188,19 +214,23 @@ impl RelayRequest {
         };
         leave_out(&mut headers);
         let size = body.size_hint();
-        let body = if size.lower() > limit as u64 {
+        let (body, passed) = if size.lower() > limit as u64 {
             // Refused as every reader of a whole body refuses it: read past up to a bound, so a
             // client that is still sending reads the answer.
             return Err(match crate::extract::whole(body, limit).await {
                 Err(refused) => refused.into_response(),
                 Ok(_) => over_limit().into_response(),
             });
+        } else if body.is_end_stream() || body.held().is_some() {
+            // Nothing to come after its bytes.
+            (body, None)
         } else if size.exact().is_some() {
-            body
+            (Body::new(PassedOn { body, limit: None }), None)
         } else {
-            Body::new(Limited { body, left: Some(limit) })
+            let passed = PassedLimit::default();
+            (Body::new(PassedOn { body, limit: Some((limit, passed.clone())) }), Some(passed))
         };
-        Ok(RelayRequest { method, uri, host, client: client.map(|ClientIp(ip)| ip), headers, body })
+        Ok((RelayRequest { method, uri, host, client: client.map(|ClientIp(ip)| ip), headers, body }, passed))
     }
 }
 
@@ -239,10 +269,22 @@ fn leave_out(headers: &mut HeaderMap) {
     for name in [header::EXPECT, header::HOST, header::CONTENT_LENGTH] {
         headers.remove(name);
     }
+    join_cookies(headers);
     let own: Vec<HeaderName> = headers.keys().filter(|name| says_who_asks(name.as_str())).cloned().collect();
     for name in own {
         headers.remove(name);
     }
+}
+
+/// Makes one `Cookie` line of several, which HTTP/2 lets a client send and a server that reads
+/// one line would lose all but the first of (RFC 9113 8.2.3).
+fn join_cookies(headers: &mut HeaderMap) {
+    if headers.get_all(header::COOKIE).iter().nth(1).is_none() {
+        return;
+    }
+    let lines: Vec<&[u8]> = headers.get_all(header::COOKIE).iter().map(HeaderValue::as_bytes).collect();
+    let line = HeaderValue::from_bytes(&lines.join(&b"; "[..])).expect("header values joined with visible text are one");
+    headers.insert(header::COOKIE, line);
 }
 
 /// Whether a proxy writes the header `name` to say who asked it, in either spelling: a server that
@@ -261,38 +303,58 @@ fn over_limit() -> BodyRejection {
     BodyRejection::new(StatusCode::PAYLOAD_TOO_LARGE, "the request body is over the route's limit")
 }
 
-/// A body that did not say its length, up to `left` bytes more. Over that (`None`) every read is
-/// an error, never the body's end.
-struct Limited {
+/// Set once a body that did not say its length has passed the limit. The body may be read on another
+/// task (an HTTP client's connection), so it is shared; it is one request's alone.
+#[derive(Clone, Default)]
+struct PassedLimit(Arc<AtomicBool>);
+
+/// A request's body without its trailers, which are the client's word on headers this reader takes
+/// out. One that did not say its length has up to so many bytes more: over that every read is an
+/// error, never the body's end.
+struct PassedOn {
     body: Body,
-    left: Option<usize>,
+    limit: Option<(usize, PassedLimit)>,
 }
 
-impl http_body::Body for Limited {
+impl http_body::Body for PassedOn {
     type Data = Bytes;
     type Error = crate::body::BoxError;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        if self.limit.as_ref().is_some_and(|(_, passed)| passed.0.load(Ordering::Relaxed)) {
+            return Poll::Ready(Some(Err(over_limit().into())));
+        }
         loop {
-            let Some(left) = self.left else { return Poll::Ready(Some(Err(over_limit().into()))) };
             let frame = match std::task::ready!(Pin::new(&mut self.body).poll_frame(cx)) {
                 Some(Ok(frame)) => frame,
                 Some(Err(error)) => return Poll::Ready(Some(Err(error))),
                 None => return Poll::Ready(None),
             };
-            // Trailers are the client's word on headers this reader takes out: skipped.
             let Ok(piece) = frame.into_data() else { continue };
-            self.left = left.checked_sub(piece.len());
-            if self.left.is_some() {
-                return Poll::Ready(Some(Ok(http_body::Frame::data(piece))));
+            if let Some((left, passed)) = &mut self.limit {
+                let Some(now) = left.checked_sub(piece.len()) else {
+                    // Seen by the handler after the error is: whatever carries that to it orders the two.
+                    passed.0.store(true, Ordering::Relaxed);
+                    return Poll::Ready(Some(Err(over_limit().into())));
+                };
+                *left = now;
             }
+            return Poll::Ready(Some(Ok(http_body::Frame::data(piece))));
         }
     }
 
+    fn is_end_stream(&self) -> bool {
+        self.limit.is_none() && self.body.is_end_stream()
+    }
+
     fn size_hint(&self) -> http_body::SizeHint {
-        let mut size = http_body::SizeHint::new();
-        size.set_lower(self.body.size_hint().lower());
-        size
+        let size = self.body.size_hint();
+        if self.limit.is_none() {
+            return size;
+        }
+        let mut least = http_body::SizeHint::new();
+        least.set_lower(size.lower());
+        least
     }
 }
 
@@ -305,14 +367,37 @@ pub struct Relaying<Args>(PhantomData<fn() -> Args>);
 /// An answer that is another server's and nothing else: what a handler that takes a
 /// [`RelayRequest`] returns. The compiler says so in `RouteHandler`'s note.
 #[doc(hidden)]
-pub trait RelayAnswer: sealed::Sealed {}
-impl RelayAnswer for Relay {}
-impl<E> RelayAnswer for Result<Relay, E> {}
+pub trait RelayAnswer: sealed::Sealed {
+    /// Whether the handler has no answer of another server: an `Err`, asked before it is made a
+    /// response, which logs it.
+    fn failed(&self) -> bool;
+}
+
+impl RelayAnswer for Relay {
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
+impl RelayAnswer for Result<Relay, Error> {
+    fn failed(&self) -> bool {
+        self.is_err()
+    }
+}
+
+#[cfg(feature = "json")]
+impl RelayAnswer for Result<Relay, crate::JsonError> {
+    fn failed(&self) -> bool {
+        self.is_err()
+    }
+}
 
 mod sealed {
     pub trait Sealed {}
     impl Sealed for crate::Relay {}
-    impl<E> Sealed for Result<crate::Relay, E> {}
+    impl Sealed for Result<crate::Relay, crate::Error> {}
+    #[cfg(feature = "json")]
+    impl Sealed for Result<crate::Relay, crate::JsonError> {}
 }
 
 macro_rules! relays {
@@ -350,11 +435,15 @@ macro_rules! relays {
                         };
                     )*
                     drop(state);
-                    let request = match RelayRequest::read(Request::from_parts(parts, body)).await {
-                        Ok(request) => request,
+                    let (request, passed) = match RelayRequest::read(Request::from_parts(parts, body)).await {
+                        Ok(read) => read,
                         Err(refused) => return crate::cache::unshared(refused),
                     };
-                    self($($ty,)* request).await.into_response()
+                    let answer = self($($ty,)* request).await;
+                    if passed.is_some_and(|passed| passed.0.load(Ordering::Relaxed)) && answer.failed() {
+                        return over_limit().into_response();
+                    }
+                    answer.into_response()
                 }
             }
         }

@@ -6,7 +6,9 @@
 //!
 //! A handler is an async function whose arguments implement [`FromRequestParts`], the last one
 //! [`FromRequest`] (it may take the body), and whose result is any
-//! [`IntoResponse`](crate::http::IntoResponse). The router boxes its future once.
+//! [`IntoResponse`](crate::http::IntoResponse). A second form, in `crate::relay`, has a
+//! [`RelayRequest`](crate::RelayRequest) last, which is neither, and a [`Relay`](crate::Relay) or a
+//! `Result` of one as its result. The router boxes its future once.
 
 use std::{convert::Infallible, future::Future};
 

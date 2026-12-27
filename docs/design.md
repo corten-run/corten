@@ -1241,6 +1241,11 @@ rules something out.
     extractor written against `corten::extract` compiles as it was, and one written against axum's
     paths compiles with its `use` changed. `Option<T>` and `Result<T, T::Rejection>` read as they
     did, and so do `String`, `Bytes`, `Body` and the whole `Request` as a handler's last argument.
+    `RelayRequest`, the request a relay passes on, is a last argument that implements none of these
+    traits: a handler that takes it has a second `Handler` impl, which also asks that its answer is
+    a `Relay` or a `Result` of one. A `FromRequest` impl cannot see the answer, and the reader gives
+    the visitor's cookies and address without making the answer private, which is right only where
+    the whole answer is the other server's.
     A tuple of extractors no longer reads as one: axum's impls for tuples were a second way to
     read two values, which an extractor does by reading each in turn, so one that delegated to a
     tuple changes. Before, these were re-exports of axum's (axum's
@@ -2099,8 +2104,9 @@ rules something out.
        It has landed (`crates/corten/src/handler.rs`): `Handler`, `FromRequestParts`,
        `OptionalFromRequestParts`, `FromRequest` and `State` are Corten's, one `Handler` impl per
        arity reading the arguments in axum's order, the head's first and the last from the whole
-       request. The dispatch suite passes unchanged, and so do every crate test and doctest but
-       the message test, whose second error now names Corten's trait in Corten's words. What an
+       request (and since, one more per arity for a last `RelayRequest`,
+       [Choice 21](#choice-own-extractors)). The dispatch suite passes unchanged, and so do every
+       crate test and doctest but the message test, whose second error now names Corten's trait in Corten's words. What an
        app sees is in the changelog: an extractor's `impl` names `corten::extract`, not axum; axum's
        own extractors (`Path`, `Query`, `Extension`, ..) and `axum::extract::State` no longer fill a
        handler argument and fail to compile, where `Path` and `RawPathParams` were refused at

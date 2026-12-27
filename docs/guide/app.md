@@ -238,7 +238,7 @@ and the answer is the client's 408 (`Failure::Failed`, as a stalled upload's `?`
 client that stops sending a form is not told the server was slow. With the defaults the deadline
 (30 seconds) comes before an upload's idle time (`Upload::idle`, a minute), so it is the deadline
 that answers a stalled upload, with that 408. A deadline that passes while a body over an
-`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String` or `Bytes` (`App::body_limit`, 2 MiB unless set),
+`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String`, `Bytes` or a `RelayRequest` whose length was said (`App::body_limit`, 2 MiB unless set),
 is read past is the 413 that read gives. Only a request
 `corten::serve` reads from its connection is marked as waiting for its body; through
 `app.router()` served another way that deadline is the 503 (the 413 still holds). A connection
@@ -4977,17 +4977,39 @@ without a parameter has no `Params`, so it takes a handler without one, `any = r
 calls the same forwarding code:
 
 ```rust,ignore
+/// The old server: its scheme and host, no path and no slash after them.
+const OLD: &str = "http://old.internal:8080";
+
+/// Follows no redirect: a `Location` is the visitor's to follow.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client starts")
+});
+
 async fn relay<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Result<Relay> {
     let mut headers = request.headers;
     if let Some(client) = request.client {
         headers.insert("x-forwarded-for", HeaderValue::try_from(client.to_string())?);
     }
+    // Only in an app that lists its hosts with `Policy::host`.
     if let Some(host) = request.host {
         headers.insert("x-forwarded-host", host);
     }
+    // Only in an app served over HTTPS alone.
     headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-    // The old server's answer, as Relay::new(status, headers, body).
-    legacy::forward(request.method, request.uri, headers, request.body).await
+
+    // The address is put together as text, never with a URL library's `join`.
+    let mut old = CLIENT.request(request.method, format!("{OLD}{}", request.uri));
+    // A request with no body is sent without one. A stream has no length of its own, so write the
+    // one the visitor said.
+    let length = http_body::Body::size_hint(&request.body).exact();
+    if length != Some(0) {
+        if let Some(length) = length {
+            headers.insert("content-length", length.into());
+        }
+        old = old.body(reqwest::Body::wrap_stream(request.body.into_data_stream()));
+    }
+    let answer = old.headers(headers).send().await?;
+    Ok(Relay::new(answer.status(), answer.headers().clone(), Body::from_stream(answer.bytes_stream())))
 }
 
 #[corten::routes]
@@ -5000,6 +5022,14 @@ pub mod url {
 }
 ```
 
+This is the form for reqwest, with its `stream` feature and the `http-body` crate. Its
+`Body::wrap` does not take the body, which is not `Sync`; a stream does, and without the length
+line every request would go out chunked, which some old servers refuse.
+
+Never resolve `request.uri` against the old server's address with a URL library's `join`. A path may
+begin with two slashes, and `//evil.example/x` joined to any address is `http://evil.example/x`: a
+link on any site would send the visitor's cookies there.
+
 A catch-all outside an `App::api` does not reach under its prefix: with an API at `/api/v2`,
 `/api/{*rest}` relays `/api/v1/..` and `/api/v2` answers its own unknown URLs with its JSON 404.
 What the old server still serves under the API's prefix is relayed from the API's own module, a
@@ -5007,7 +5037,7 @@ What the old server still serves under the API's prefix is relayed from the API'
 
 `RelayRequest` is the request to pass on, as fields: the method, the path and query as sent, the
 headers, the unread body, the host the request asked for and the visitor's address. Corten takes
-out of the headers what must not go on, so a relay keeps no such list:
+out of the headers what belongs to one connection and what a visitor can write about itself:
 
 1. What was said to this connection alone: `Connection` and what it names, `Keep-Alive`,
    `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
@@ -5016,16 +5046,29 @@ out of the headers what must not go on, so a relay keeps no such list:
 2. What a visitor can write about itself: every `X-Forwarded-*`, `Forwarded` and `X-Real-IP`. Write
    the ones the old server reads, as above, from `client`, the address as `ClientIp` finds it
    through the [proxies the app trusts](#the-clients-address), and `host`. The lines of a
-   proxy in front of the app are dropped too, `X-Forwarded-Proto` included: the app knows its scheme.
-   If the old server believes a header of another name (`X-Client-IP`, `True-Client-IP`), remove it
-   or write it yourself.
+   proxy in front of the app are dropped too, `X-Forwarded-Proto` included: the app knows its scheme,
+   and writes `https` only if it is served over HTTPS alone. Write `X-Forwarded-Host` from `host`
+   only where the app lists its hosts with `Policy::host`: elsewhere a client can name an IP address,
+   or under `any_host` any host, and an old server that writes links from it would mail them. If the
+   old server believes a header of another name, remove it or write it yourself: another for the
+   address (`X-Client-IP`, `True-Client-IP`), or one that changes what is asked (`X-Original-URL`,
+   `X-Rewrite-URL`, `X-HTTP-Method-Override`).
 3. `Host`. The HTTP client sends the old server's own name. An old server that compares `Origin`
    with its host refuses every write until it is given the visitor's, so write `host` where it reads it.
 4. `Content-Length`. The body says its length where the request did, so one the handler changes
-   does not go out with the old one: give the HTTP client the body as an `http_body::Body`, or
-   write a length that you know.
+   does not go out with the old one: write it from the body, as above, or give the body to an HTTP
+   client that takes an `http_body::Body` and reads the length itself.
 
-`Cookie` and `Authorization` go on. The handler's whole answer must then be the old server's,
+`Via` and `Max-Forwards` are the handler's: they go on as sent, and a relay that is to count as a
+gateway (RFC 9110 7.6) adds its own `Via` and answers an `OPTIONS` or a `TRACE` whose `Max-Forwards`
+is 0. The body's trailers are not passed on.
+
+`Cookie` and `Authorization` go on, several `Cookie` lines (HTTP/2) as one, joined with `"; "`. The
+app's own session cookie is among them, so take it out where the old server is not to act as the
+visitor, and a `Set-Cookie` that server answers with comes back for the app's host: leave it out of
+the relay's headers where it is not to write there.
+
+The handler's whole answer must be the old server's,
 `Relay` or a `Result` of one, or the app does not compile; one that also answers for itself
 (`PageOr<Relay>`, a `JsonResponse`) or is `Public` takes `corten::http::Request`, and both lists
 are its own to keep. Reading `client` here does not make the answer private, as `ClientIp`
@@ -5035,7 +5078,10 @@ address must say so itself.
 The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or API's
 own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
 passes the limit on the way, ends in an error, so the old server never takes the part it got for the
-whole. If the old server takes uploads, raise the limit of the area or API its relay is in.
+whole; the visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
+it gave one. If the old server takes uploads, raise the limit of the area or API its relay is in,
+and its deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins
+its answer.
 
 ## Other protocols
 
