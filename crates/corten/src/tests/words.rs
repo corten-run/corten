@@ -595,6 +595,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         ("Upload", row!(crate::Upload<()>)),
         ("HeaderMap", row!(http::HeaderMap)),
         ("Request", row!(crate::handler::Request)),
+        ("RelayRequest", row!(crate::RelayRequest)),
         ("Caller", row!(crate::Caller<Viewer>)),
         ("ConnectionInfo", row!(crate::ConnectionInfo<u8>)),
         ("ClientIp", row!(crate::ClientIp)),
@@ -632,6 +633,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         ("Upload", (false, true, true)),
         ("HeaderMap", (true, true, false)),
         ("Request", (false, false, false)),
+        ("RelayRequest", (false, false, false)),
         ("Caller", (true, false, false)),
         ("ConnectionInfo", (true, true, false)),
         ("ClientIp", (false, true, false)),
@@ -651,7 +653,9 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         let (_, want) = expected.iter().find(|(name, _)| name == reader).expect("every row is in the table");
         assert_eq!(row, want, "{reader}: (without deadline, without error pages, without the same-origin check)");
     }
-    let found = impls_of(&["FromRequest", "FromRequestParts", "OptionalFromRequestParts"]);
+    let mut found = impls_of(&["FromRequest", "FromRequestParts", "OptionalFromRequestParts"]);
+    // The one reader that implements none of them: only a handler that answers a `Relay` takes it.
+    assert!(found.insert("RelayRequest".to_string()));
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(found, listed, "a reader added without a row in docs/router-layers.md (Readers), or a row without its reader");
 }

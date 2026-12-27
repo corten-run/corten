@@ -6126,7 +6126,7 @@ pub mod __private {
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
-        note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
+        note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response (`Relay` or a `Result` of one where it takes `RelayRequest`)"
     )]
     pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
         type Handler: Handler<T, S, Output = Self::Out> + crate::answer::Signature<T, Args = Self::Args>;

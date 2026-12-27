@@ -9,6 +9,7 @@ async fn extractors_reject_a_router_missing_its_stages() {
     use crate::{security::Nonce, upgrade::Upgrade, ClientIp, ClientZone, Signal, Upload};
     use std::collections::BTreeMap;
 
+    let ran = || crate::Relay::new(StatusCode::OK, http::HeaderMap::new(), Body::from("handler ran"));
     let routes = Table::new()
         .route("/signal", get(|_: Signal| async { "handler ran" }))
         .route("/page", get(|_: Req| async { "handler ran" }))
@@ -21,6 +22,7 @@ async fn extractors_reject_a_router_missing_its_stages() {
         .route("/ip", get(|_: ClientIp| async { "handler ran" }))
         .route("/optional-ip", get(|_: Option<ClientIp>| async { "handler ran" }))
         .route("/zone", get(|_: Option<ClientZone>| async { "handler ran" }))
+        .route("/relay", get(move |_: crate::RelayRequest| async move { ran() }))
         .route("/upgrade", get(|_: Upgrade| async { "handler ran" }))
         .route("/optional-upgrade", get(|switch: Option<Upgrade>| async move { switch.is_none().to_string() }));
     #[cfg(feature = "json")]
@@ -43,6 +45,7 @@ async fn extractors_reject_a_router_missing_its_stages() {
         ("/ip", "GET", "", "", "trusted proxies"),
         ("/optional-ip", "GET", "", "", "trusted proxies"),
         ("/zone", "GET", "", "", "client zone settings"),
+        ("/relay", "GET", "", "", "body limit"),
         ("/upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
         ("/optional-upgrade", "GET", "", "", "allowed origins and HTTPS setting"),
         #[cfg(feature = "json")]
