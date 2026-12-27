@@ -77,6 +77,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `relay-client` | `relay`: an app without an API | `GET /old`, to a route that reads the visitor's address with `ClientIp`, writes it in the headers it would pass on, and answers a `Relay` made in the probe: no other server is asked | `127.0.0.1`, `Cache-Control: private, no-cache` |
 | `server-tower-get` | `server-tower`: a tower service of the probe's own on `Server::serve_on`, with no `App`; it reads nothing of the request | The `pipeline` request | `ok` |
 | `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
+| `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
+| `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
 | `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
@@ -374,7 +376,11 @@ Corten's connection with no `App` around it
 a service. What the second reads above `get` is not `Server`'s alone: the router `App::router`
 gives away keeps the app's stages but not the direct way to the wire that `serve` gives it. A
 change to how `Server` is given what it serves is read in these two beside `get` and
-`pipeline`. A `Server`
+`pipeline`. Where the commit's Corten serves a router given to a `Server` on the app's
+connection (`corten::Serve`), `server-router-get` counts that connection, and
+`server-app-get` counts the app itself on the server it gives, which is `get`'s work by
+another way in. `layer-get` is `get` through a tower layer of the app's, the one place a
+request passes the structure that holds the layer. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
 neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any

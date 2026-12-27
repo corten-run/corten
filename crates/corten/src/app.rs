@@ -645,8 +645,12 @@ impl Default for Connections {
     }
 }
 
-/// Corten's HTTP/1 server and connection limits, without an [`App`]. It drives an infallible
-/// tower service on each connection. No application policy is added: the service owns origin
+/// Corten's HTTP/1 server and connection limits. It serves what [`Serve`] names: an infallible
+/// tower service, an [`App`] or the [`Router`] taken out of one. An app is served as [`serve`]
+/// serves it ([`App::server`]), and its router as [`App::router`] says.
+///
+/// For a tower service it drives the service on each connection, without an [`App`]. No
+/// application policy is added: the service owns origin
 /// checks, response security, cache policy, error handling, and any request deadline. The server
 /// enforces HTTP framing and checks the request target and authority without restricting which
 /// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
@@ -1519,6 +1523,11 @@ impl<M: Middleware> App<M> {
     /// the target and port before returning success;
     /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
     /// carrying that acceptance opens a tunnel; any other becomes a closing `501`.
+    ///
+    /// The tunnel is the app's: [`serve`] and a [`Server`] given the app offer it. A [`Server`]
+    /// given the app's router alone ([`App::router`]) does not, and answers a `CONNECT` as an
+    /// app with no handler does, without running this one, which may open its connection to
+    /// the target before it asks for the tunnel.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,

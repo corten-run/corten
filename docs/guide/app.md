@@ -1791,10 +1791,48 @@ Passing a custom `stop` future stops this server without starting process-wide d
 Give separately spawned work its own cancellation: `Server`
 neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
-Passing `app.router()` uses the router but ignores the
-App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
-Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
-sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
+For a tower service `Server` refuses CONNECT and ignores Upgrade offers, including HTTP/1.0 and
+`h2c` offers. If the service answers `101`, the server sends an empty `500` and closes instead.
+
+A `Server` also takes an `App`, or the `Router` taken out of one, and serves either on the
+connection `serve` uses (`corten::Serve` is what it takes; an app cannot implement it).
+
+Given the app, it is `serve_on` with a stop of your own: the app's tasks, the work its handlers
+finish, each request's deadline at the drain, protocol switches and tunnels. `app.server()` is
+the server `serve` gives the app, its connection settings and grace:
+
+```rust,ignore
+app.server().serve_on(corten::listeners(3000).await?, app, stop).await
+```
+
+A setting the app does not name may be set on that server. One the app names and the server
+has otherwise (`App::max_connections(100)` given to `Server::default()`) stops the server as it
+starts, with the setting's name, since one of the two would be dropped without a word. A tower
+layer goes on the app (`app.layer(x)`), not around its router.
+
+Given `app.router()`, the server runs none of the app's tasks, and says so once as it starts
+when the app has any: tasks belong to whoever serves the `App`. It tells the work its handlers
+finish of its stop and waits for it, lets a request in progress have its route's deadline past
+the server's own grace, and commits a route's protocol switch, whose callback hears this
+server's stop. It offers no tunnel: a `CONNECT` gets the `501` of an app with no endpoint, and
+`App::connect`'s handler does not run. The connection settings are the server's. This is the
+way to a second listener of another kind, since a server takes listeners of one type: the
+public port is given the app and a Unix socket beside it the router, so the tasks run once.
+
+```rust,ignore
+let public = app();
+let public = public.server().serve_on(corten::listeners(3000).await?, public, corten::shutdown_signal());
+let socket = tokio::net::UnixListener::bind("/run/app.sock")?;
+let local = corten::Server::default().serve_on(vec![socket], app().router(), corten::shutdown_signal());
+tokio::try_join!(public, local)?;
+```
+
+As a tower service the router's error is `corten::RouterError`, which has no value, so that a
+`Server` can tell a router from any other service. A server or a tower utility that asks for
+`Error = Infallible` takes `app.router().map_err(std::convert::Infallible::from)`
+(`tower::ServiceExt`), and `.oneshot(request).await.unwrap()` reads as before. A router inside
+another service is that service: `Server` does not take it with the router's error, and with the
+error mapped it is a tower service like any other, which switches nothing.
 
 ## One event loop per core
 

@@ -471,8 +471,10 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
 Like the rest of the page it is a design: only its first step, the stop path, is built
-([Handoff steps](#handoff-steps)), and the standalone `Server` still refuses `CONNECT` and
-never sends a `101`
+([Handoff steps](#handoff-steps)), and the standalone `Server`, which is a `Server` given a
+tower service, still refuses `CONNECT` and never sends a `101`. A `Server` given an `App` or
+the `Router` taken out of one is not standalone in this page's sense: it serves them on the
+app's connection ([Built beside the steps](#built-beside-the-steps))
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
 `1c6cdb6586`, a bare file name being under `crates/corten/src/`, and tests are named by
 their function in `crates/corten/src/tests/`.

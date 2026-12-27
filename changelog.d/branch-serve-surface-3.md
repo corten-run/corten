@@ -1,0 +1,1 @@
+- A `Server` takes an `App` (`corten::Serve`): `app.server().serve_on(listeners, app, stop)` is `serve_on` with a stop of your own, with the app's tasks, switches and tunnels. A setting the app names and the server has otherwise stops it at startup ([Serve without an app](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#serve-without-an-app)).
