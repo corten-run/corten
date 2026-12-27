@@ -734,23 +734,23 @@ How the signal learns of the stop is the code step's. What it may spend is not:
 As step 1 built it: the connection's task gives the work the receiver it heard its server's
 stop on, where it starts the work. The receiver travels in the stream's own allocation, so
 the starter takes the one argument it took before, and the work's signal takes it from there
-as the work starts and keeps it in the place it keeps
-its values (`found`): in place, so the handoff is a move with no allocation, lock or shared
-counter, and in the list under a type of Corten's own once the callback's code keeps a value
-of its own there, so its lookups neither find it nor lose it. The handoff takes no lock to
-ask whether the stop has begun: the connection says whether its task had heard it, and then
-the work is given a signal that has aborted and keeps no receiver, as is work on a connection
-a worker took from its queue at shutdown, whose task is told of the stop only at the grace.
-Otherwise the receiver handed over has not seen the stop, so `Signal::is_aborted` and
-`Signal::reason` read the process's drain and then whether the receiver's channel changed or
-its sender is gone: the signal's own lock and one load, with no write to anything the
-server's sockets share, where reading the channel's value took a lock they all share and
-cloning the receiver to read it wrote counters they all share. `Signal::aborted` waits on
-the two, in a box (an allocation for each wait of handed-off work), since held in place the two waits made the
-future of every wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64,
-measured at `da85123b9d` and on this step). Work that waits in a loop keeps one wait across
-it, as the guide's WebSocket example and the `Upgrade` example do. An app meets all of this
-in one case until step 2: its serving future dropped while the process goes on.
+as the work starts and keeps it in the place it keeps its values (`found`): in place, so the
+handoff is a move with no allocation, lock or shared counter, and in the list under a type
+of Corten's own once the callback's code keeps a value of its own there, so its lookups
+neither find it nor lose it. The handoff takes no lock to ask whether the stop has begun:
+the connection says whether its task had heard it, and then the work is given a signal that
+has aborted and keeps no receiver, as is work on a connection a worker took from its queue
+at shutdown, whose task is told of the stop only at the grace. Otherwise the receiver handed
+over has not seen the stop, so `Signal::is_aborted` and `Signal::reason` read the process's
+drain and then whether the receiver's channel changed or its sender is gone: the signal's
+own lock and one load, with no write to anything the server's sockets share, where reading
+the channel's value took a lock they all share and cloning the receiver to read it wrote
+counters they all share. `Signal::aborted` waits on the two, in a box (an allocation for
+each wait of handed-off work), since held in place the two waits made the future of every
+wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64, measured at
+`da85123b9d` and on this step). Work that waits in a loop keeps one wait across it, as the
+guide's WebSocket example and the `Upgrade` example do. An app meets all of this in one case
+until step 2: its serving future dropped while the process goes on.
 
 ### The smallest API
 
