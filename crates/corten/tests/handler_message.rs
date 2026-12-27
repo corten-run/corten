@@ -26,6 +26,7 @@
 //!     the markup is checked in the same build.
 //! 12. A list the server draws empty, for a script that takes its rows, is told to keep its loop, at
 //!     the ref or at the handler call.
+//! 13. A handler named through `Self` is refused at that word, for a method and for an action.
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -330,6 +331,30 @@ fn data_where_no_get_handler_can_answer_it_says_why() {
         let (ok, stderr) = build_main("data-where-message", &app(route));
         assert!(!ok, "{route} compiled");
         assert!(stderr.contains(said), "the reason for {route}: {stderr}");
+    }
+}
+
+/// `Self` as a handler's first segment, refused at the word (`^` before it here): the macro writes
+/// the path in an `impl` of its own, where rustc's error named the macro's type.
+#[test]
+fn a_handler_named_through_self_says_to_name_its_type() {
+    for (route, key) in [
+        ("#[route(\"/\", get = ^Self::show)]", "get"),
+        ("#[route(\"/\", get = Shop::show, post(sku) = ^Self::set)]", "post(sku)"),
+    ] {
+        let line = format!("    {route}");
+        let column = line.find('^').expect("the word the error points at") + 1;
+        let above = "use corten::prelude::*;\n\n#[corten::routes]\nmod url {\n    use super::Shop;\n\n";
+        let main = format!(
+            "{above}{}\n    pub struct Home;\n}}\n\npub struct Shop;\n\nimpl Shop {{\n    async fn show(req: Req) -> HtmlResult {{\n        req.redirect(&url::Home)\n    }}\n    async fn set(req: Req) -> HtmlResult {{\n        req.redirect(&url::Home)\n    }}\n}}\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n",
+            line.replace('^', "")
+        );
+        let said = format!("error: a module of routes has no Self, even inside an impl's function: name the handler's type itself, {key} = Shop::show");
+        let place = format!("--> src/main.rs:{}:{column}", above.lines().count() + 1);
+        let (ok, stderr) = build_main("self-handler-message", &main);
+        assert!(!ok, "{route} compiled");
+        let lines: Vec<String> = stderr.lines().map(|line| line.trim_start().replace('\\', "/")).collect();
+        assert!(lines.windows(2).any(|pair| pair[0] == said && pair[1] == place), "{route}: {said} {place}: {stderr}");
     }
 }
 
