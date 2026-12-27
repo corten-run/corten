@@ -428,9 +428,9 @@ was never served left the others a shorter queue.
 
 FastAPI's page over HTTP can still time out at 256 users, later in the phase. That is its client's
 own behavior and stays in the results: HTTPX's connection pool can give one idle connection to
-several waiting reads, only one of them gets it, and the others wait again behind newer reads. A
-few lose often enough to pass 10 seconds. The app keeps HTTPX's pool as it is, because a FastAPI
-app with the same client meets the same limit.
+several waiting reads, only one of them gets it, and the others have to try again. The slowest
+reads are those that lose most often. The app keeps HTTPX's pool as it is, because a FastAPI app
+with the same client meets the same limit.
 
 The k6 producer adds exhaustive counters for successful responses, request
 timeouts (native error code 1050), HTTP 429/5xx responses, and invalid/unclassified
