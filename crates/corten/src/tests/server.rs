@@ -4208,7 +4208,14 @@ async fn long_waiting_connections_hear_of_shutdown(rounds: usize, per_core: bool
         }));
         let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut busy = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let mut silent = tokio::net::TcpStream::connect(addr).await.unwrap();
+        // One still in a worker's queue when shutdown begins is served apart, under the grace. The
+        // others are accepted by then, as they are answered.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (accepted, taken) = tokio::sync::oneshot::channel();
+        crate::app::ACCEPT_WAITERS.lock().unwrap().push((socket.local_addr().unwrap(), accepted));
+        let mut silent = socket.connect(addr).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), taken).await.expect("the silent connection is accepted").unwrap();
         let mut piece = [0u8; 1024];
         for _ in 0..40 {
             for client in [&mut idle, &mut busy] {
