@@ -1063,25 +1063,29 @@ fn named(path: &str) -> Option<Named> {
 /// scope has one of the spellings the guide names, so what the rule costs is known.
 #[tokio::test]
 async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    // `%25` makes an escape of the escape's own digits, so these are among the pieces.
+    // The first twelve are read to a length of four. `%25` makes an escape of the digits after it, so
+    // some are among the rest.
     const PIECES: [&str; 17] =
         ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", "..", "%25", "%20", "2E", "2F", "6E"];
-    const LONGEST: usize = 3;
     let router = left_app().router();
     let readers = Reader::every();
-    let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
-    let mut last = paths.clone();
-    for _ in 0..LONGEST {
-        last = last.iter().flat_map(|path| PIECES.map(|piece| format!("{path}{piece}"))).collect();
-        paths.extend(last.iter().cloned());
+    let mut paths = std::collections::BTreeSet::new();
+    for (pieces, longest) in [(&PIECES[..12], 4), (&PIECES[..], 3)] {
+        let mut last = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
+        for _ in 0..longest {
+            paths.extend(last.iter().cloned());
+            last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
+        }
+        paths.extend(last);
     }
     let (mut passed, mut refused) = (0, 0);
     let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
     for path in &paths {
+        let mut differing = readers.iter().filter(|reader| reader.differs_on(path));
         let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
         if let Some(by) = by {
             passed += 1;
-            for reader in readers.iter().filter(|reader| reader.differs_on(path)) {
+            for reader in differing {
                 let segments = reader.reads(path);
                 assert_eq!(scope_of(&segments), Some(by.as_str()), "{path} read as {segments:?} by {reader:?}");
             }
@@ -1092,7 +1096,7 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
         let sent = scope_of(&path[1..].split('/').map(str::to_owned).collect::<Vec<_>>());
         // A catch-all matches one byte or more after its slash.
         let matched = !matches!(path.as_str(), "/" | "/n" | "/n/");
-        if matched && sent.is_some() && readers.iter().all(|reader| scope_of(&reader.reads(path)) == sent) {
+        if matched && sent.is_some() && differing.all(|reader| scope_of(&reader.reads(path)) == sent) {
             let named = named(path);
             assert!(named.is_some(), "{path} is refused, and every server reads it in the relay's scope");
             *agreed.entry(named.unwrap()).or_default() += 1;
