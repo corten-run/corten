@@ -601,7 +601,7 @@ pub use answer::{
 #[cfg(feature = "json")]
 pub use answer::{JsonError, JsonResponse, JsonResult};
 pub use api::Api;
-pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Server};
+pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Serve, Server};
 pub use caller::{Caller, Challenge, Identify, Refused};
 pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// Form field names as constants: `#[derive(Fields)] struct AlertInput { email: String }`
@@ -805,7 +805,7 @@ pub use page::{
     ReadAgain, ReadAgainFrom, ReadAgainWithoutJavaScript, ReadNow, Req, MODE_HEADER,
 };
 pub use route::{routes, Elsewhere, Href, Local, Methods, OnSite, Params, ParamsRejection, Prefix, Route, Routes, UrlValue};
-pub use router::Router;
+pub use router::{Router, RouterError};
 pub use script::{event, Handler, Ref, Script};
 pub use signal::{Abort, Shutdown, Signal};
 pub use style::Style;

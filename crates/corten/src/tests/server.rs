@@ -4721,8 +4721,23 @@ mod own_stop {
         drop(stream);
     }
 
+    /// How a test's app is served.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub(super) enum By {
+        /// As `serve` does, with a stop of the test's own (`app::run`).
+        Run,
+        /// The public way to the same: `app.server().serve_on(listeners, app, stop)`.
+        Server,
+        /// Its router taken out of it, on a `Server` with the app's grace.
+        Bare,
+    }
+
     /// With `hold`, a handler waits for a permit of `Served::answer` before it answers.
     pub(super) async fn serve(per_core: bool, hold: bool, settings: impl FnOnce(App) -> App) -> Served {
+        serve_by(By::Run, per_core, hold, settings).await
+    }
+
+    pub(super) async fn serve_by(by: By, per_core: bool, hold: bool, settings: impl FnOnce(App) -> App) -> Served {
         let (started, starts) = mpsc::unbounded_channel();
         let (ended, ends) = mpsc::unbounded_channel();
         let (holding, held) = mpsc::unbounded_channel();
@@ -4761,9 +4776,18 @@ mod own_stop {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let stopped = async {
             let _ = stopped.await;
-        }));
+        };
+        let server = match by {
+            By::Run => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
+            By::Server => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+            By::Bare => {
+                let server = crate::Server::default().shutdown_grace(GRACE);
+                let server = if per_core { server.per_core() } else { server };
+                tokio::spawn(server.serve_on(listeners, app.router(), stopped))
+            }
+        };
         Served { addr, stop: Some(stop), server, started: starts, ended: ends, answer, held }
     }
 
@@ -7957,4 +7981,272 @@ async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     }
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// The public way to serve an app with a stop of its own, `app.server().serve_on(listeners, app,
+/// stop)`, is the server `serve` gives it: its switch and its tunnel are handed off, and their
+/// work is told when that server stops, while a second server's is left alone.
+#[tokio::test]
+async fn an_app_on_its_own_server_tells_the_work_it_handed_off() {
+    use own_stop::*;
+    let (mut first, mut second) =
+        (serve_by(By::Server, false, false, |app| app).await, serve_by(By::Server, false, false, |app| app).await);
+    let (work, others) = (open(&mut first).await, open(&mut second).await);
+    untold(&mut first, &work, "before the stop");
+    first.stop();
+    tokio::time::timeout(WAIT, &mut first.server).await.expect("the server returns without its callbacks").unwrap().unwrap();
+    told(&mut first, &work, "the stopped server").await;
+    untold(&mut second, &others, "the server that has not stopped");
+    closes_when_dropped(work, "after the server returned").await;
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+    told(&mut second, &others, "the second server").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_an_app_on_its_own_server_tells_the_work_it_handed_off() {
+    use own_stop::*;
+    let mut served = serve_by(By::Server, true, false, |app| app).await;
+    let work = open(&mut served).await;
+    untold(&mut served, &work, "before the stop");
+    served.stop();
+    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns without its callbacks").unwrap().unwrap();
+    told(&mut served, &work, "the stopped server").await;
+}
+
+/// A router taken out of its app and given to a `Server` is served on Corten's own connection:
+/// its route that takes `Upgrade` switches, and the work is told when that server stops, from
+/// the first day it can switch there. It offers no tunnel, which is an app's setting: its
+/// `CONNECT` is the `501` an app with no endpoint answers, and nothing starts.
+#[tokio::test]
+async fn a_bare_router_on_a_server_switches_tells_its_work_and_offers_no_tunnel() {
+    a_bare_router_switches(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_a_bare_router_on_a_server_switches_tells_its_work_and_offers_no_tunnel() {
+    a_bare_router_switches(true).await;
+}
+
+async fn a_bare_router_switches(per_core: bool) {
+    use own_stop::*;
+    let (mut first, mut second) =
+        (serve_by(By::Bare, per_core, false, |app| app).await, serve_by(By::Bare, per_core, false, |app| app).await);
+    let mut open = Vec::new();
+    for served in [&mut first, &mut second] {
+        let mut tunnel = send(served.addr, CONNECT).await;
+        head(&mut tunnel, b"HTTP/1.1 501").await;
+        assert!(served.started.try_recv().is_err(), "a refused tunnel starts nothing");
+        let mut ws = send(served.addr, WS).await;
+        head(&mut ws, b"HTTP/1.1 101").await;
+        let switch = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the switch's callback").unwrap();
+        open.push([(ws, switch)]);
+    }
+    let (others, work) = (open.pop().unwrap(), open.pop().unwrap());
+    untold(&mut first, &work, "before the stop");
+    first.stop();
+    tokio::time::timeout(WAIT, &mut first.server).await.expect("the server returns without its callback").unwrap().unwrap();
+    for (_, started) in &work {
+        let ended = tokio::time::timeout(WAIT, first.ended.recv()).await.expect("the callback is told");
+        assert_eq!(ended, Some(crate::Abort::Shutdown));
+        assert_eq!((started.kept.reason(), started.kept.is_aborted()), (Some(crate::Abort::Shutdown), true));
+    }
+    untold(&mut second, &others, "the server that has not stopped");
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+}
+
+/// The same router as a tower service (its error mapped, as another server needs it) is not
+/// Corten's own on a `Server`: its route that takes `Upgrade` is refused and nothing starts.
+#[tokio::test]
+async fn a_router_as_a_tower_service_on_a_server_does_not_switch() {
+    use own_stop::*;
+    use tower::ServiceExt;
+    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Table::new().route(
+        "/ws",
+        get(move |upgrade: crate::upgrade::Upgrade| {
+            let started = started.clone();
+            async move {
+                upgrade.websocket(move |_stream, _signal| async move {
+                    let _ = started.send(());
+                })
+            }
+        }),
+    );
+    let service = App::new(Routes::from(routes)).router().map_err(std::convert::Infallible::from);
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::Server::default().serve_on(listeners, service, async {
+        let _ = stopped.await;
+    }));
+    let mut ws = send(addr, WS).await;
+    head(&mut ws, b"HTTP/1.1 400").await;
+    assert!(starts.try_recv().is_err());
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.expect("the server returns").unwrap().unwrap();
+}
+
+/// An app given to a server whose settings differ from one the app named is refused as the
+/// server starts, by the name of the setting; one written out with its default value counts as
+/// named. A setting the app did not name is the server's to set.
+#[tokio::test]
+async fn an_app_given_to_a_server_with_another_setting_is_refused_as_it_starts() {
+    use own_stop::WAIT;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))));
+    /// The panic's message when the server refuses the app, and `None` when it served a request.
+    async fn refused(app: App, server: crate::Server) -> Option<String> {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut serving = tokio::spawn(server.serve_on(listeners, app, async {
+            let _ = stopped.await;
+        }));
+        tokio::select! {
+            ended = &mut serving => {
+                let panic = ended.expect_err("a server that ends before its stop was refused").into_panic();
+                Some(panic.downcast_ref::<String>().cloned().unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string()))
+            }
+            answer = raw_get(addr, "/", "") => {
+                assert!(answer.ends_with("hi"), "{answer}");
+                stop.send(()).unwrap();
+                tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+                None
+            }
+        }
+    }
+    let default = crate::Server::default;
+    let says = |refusal: Option<String>, name: &str| {
+        let refusal = refusal.unwrap_or_else(|| panic!("{name}: served"));
+        assert!(refusal.contains(&format!("the App sets {name},")) && refusal.contains("app.server()"), "{refusal}");
+    };
+    says(refused(app().max_connections(5), default()).await, "max_connections");
+    says(refused(app().header_timeout(Duration::from_secs(30)), default().header_timeout(None)).await, "header_timeout");
+    says(refused(app().send_timeout(None), default()).await, "send_timeout");
+    says(refused(app().max_request_head(1024), default()).await, "max_request_head");
+    says(refused(app().shutdown_grace(Duration::from_secs(1)), default()).await, "shutdown_grace");
+    says(refused(app().strict_pipelining(true), default()).await, "strict_pipelining");
+    // Named and the same, unnamed and different, and the app's own server with one more setting.
+    assert_eq!(refused(app().shutdown_grace(Duration::from_secs(1)), default().shutdown_grace(Duration::from_secs(1))).await, None);
+    assert_eq!(refused(app(), default().header_timeout(None).max_connections(3).shutdown_grace(Duration::from_secs(1))).await, None);
+    let named = app().max_connections(5).send_timeout(None);
+    let server = named.server().header_timeout(Duration::from_secs(9));
+    assert_eq!(refused(named, server).await, None);
+}
+
+/// A server given the app runs its tasks and stops them at its stop. Given the app's router it
+/// runs none, and says so once as it starts, naming both ways; a router whose app has no task
+/// says nothing.
+#[tokio::test]
+async fn a_server_runs_an_apps_tasks_and_says_that_a_bare_routers_do_not_run() {
+    use own_stop::WAIT;
+    let app = |ran: tokio::sync::mpsc::UnboundedSender<Option<crate::Abort>>| {
+        App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))).task("ticks", move |signal: Signal| async move {
+            let _ = ran.send(None);
+            let _ = ran.send(Some(signal.aborted().await));
+        })
+    };
+    for given_app in [true, false] {
+        let (ran, mut runs) = tokio::sync::mpsc::unbounded_channel();
+        let app = app(ran);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = if given_app {
+            tokio::spawn(app.server().serve_on(listeners, app, stopped))
+        } else {
+            tokio::spawn(crate::Server::default().serve_on(listeners, app.router(), stopped))
+        };
+        assert!(raw_get(addr, "/", "").await.ends_with("hi"));
+        if given_app {
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.expect("the task starts"), Some(None));
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+        let rest: Vec<_> = std::iter::from_fn(|| runs.try_recv().ok()).collect();
+        assert_eq!(rest, if given_app { vec![Some(crate::Abort::Shutdown)] } else { vec![] }, "given the app: {given_app}");
+    }
+    #[cfg(feature = "log")]
+    {
+        let (ran, _runs) = tokio::sync::mpsc::unbounded_channel();
+        let lines = Lines(Arc::default());
+        {
+            let _logging = log_to(&lines);
+            let _ = crate::app::Started::bare(app(ran).router(), crate::Server::default().0);
+            let _ = crate::app::Started::bare(App::new(Routes::new()).router(), crate::Server::default().0);
+        }
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.matches("which do not run here").count(), 1, "{text}");
+        assert!(text.contains("Give this Server the App itself") && text.contains("a second listener of an app served elsewhere"), "{text}");
+    }
+}
+
+/// A router taken out of its app keeps its requests' deadline on a `Server`: a request in
+/// progress when the server stops is answered past the server's grace, as `serve` lets it. The
+/// same router as a tower service has the grace alone, and its request is cut.
+#[tokio::test]
+async fn a_bare_router_on_a_server_drains_to_its_requests_deadline() {
+    use own_stop::{send, WAIT};
+    use tokio::io::AsyncReadExt;
+    use tower::ServiceExt;
+    for bare in [true, false] {
+        let (entered, mut enters) = tokio::sync::mpsc::unbounded_channel();
+        let routes = Table::new().route(
+            "/slow",
+            get(move || {
+                let entered = entered.clone();
+                async move {
+                    let _ = entered.send(());
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    "done"
+                }
+            }),
+        );
+        let router = App::new(Routes::from(routes)).router();
+        let server = crate::Server::default().shutdown_grace(Duration::from_millis(50));
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = if bare {
+            tokio::spawn(server.serve_on(listeners, router, stopped))
+        } else {
+            tokio::spawn(server.serve_on(listeners, router.map_err(std::convert::Infallible::from), stopped))
+        };
+        let mut socket = send(addr, b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+        tokio::time::timeout(WAIT, enters.recv()).await.expect("the handler runs").unwrap();
+        stop.send(()).unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(WAIT, socket.read_to_end(&mut answer)).await.expect("the connection closes");
+        let answer = String::from_utf8_lossy(&answer);
+        if bare {
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("done"), "{answer}");
+        } else {
+            assert!(!answer.contains("done"), "a tower service has the server's grace alone: {answer}");
+        }
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+    }
+}
+
+/// `Server::serve_tcp` takes an app as it takes a tower service.
+#[tokio::test]
+async fn serve_tcp_serves_an_app() {
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(app.server().serve_tcp(listeners, app, async {
+        let _ = stopped.await;
+    }));
+    assert!(raw_get(addr, "/", "").await.ends_with("hi"));
+    stop.send(()).unwrap();
+    tokio::time::timeout(own_stop::WAIT, serving).await.expect("the server returns").unwrap().unwrap();
 }
