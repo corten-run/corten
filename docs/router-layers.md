@@ -204,7 +204,8 @@ What it does, and why each part is there:
 3. `Cookie` and `Authorization` are off the request before the middleware runs, held in its extensions
    under a type no app can name, and given back to the handler alone. A line of either name that is
    there by then is the app's and stays. Without what was held the answer is a `500`, logged.
-4. It answers its own scope's paths and no others, since an area's middleware is what guards the area.
+4. It answers its own scope's paths and no others, since an area's middleware is what guards the area,
+   and no path that may be read as one of an `any` route without the word, whose check is Corten's.
    Every request is checked, whatever the pattern, on the path as sent and as the server behind may read
    it, and a path that servers read in more ways than one reading holds is a `404`
    ([Choice 28](design.md#choice-fixed-stages) has the list). `Scopes::instead_of` decides it, in front

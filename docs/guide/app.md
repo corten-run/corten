@@ -2315,7 +2315,9 @@ before it (a route that says `unstaged` goes through none;
    A coding with no weight still has weight 1. Corten does not recode a response with a
    `Content-Digest` or `Repr-Digest` header, or one that names either field in `Trailer`:
    the digest would not describe the new bytes.
-2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
+2. A write another site sent is refused (`Failure::CrossSite`), unless its route
+   [leaves that to the server behind it](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)
+   or takes [a form post from any site](#a-form-post-from-a-site-not-known-in-advance). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
 4. The deadline and the panic catch start (`Failure::TimedOut`, `Failure::Panicked`).
@@ -4974,7 +4976,9 @@ old server behind a catch-all route. `any = relay` serves every method there, th
 names included (`OPTIONS`, `PROPFIND`), so the upstream answers them, not Corten's 405 or 501.
 Since the upstream may implement any method, an app with a relay anywhere implements every one:
 at a path the app routes itself, a method its route lacks is a 405 with that route's `Allow`,
-`PROPFIND` included, never a 501 ([error pages](#error-pages)). Corten
+`PROPFIND` included, never a 501 ([error pages](#error-pages)). Where every such route says
+[`unchecked_origin`](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it), the app
+implements the methods that word passes on, and any other is a 501. Corten
 still answers what it answers for every route first: a write from another site is a 403 (unless
 [the server behind checks them itself](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)), and
 under an API that allows other origins a CORS preflight from one of them is Corten's (one from
@@ -5057,8 +5061,8 @@ What the old server still serves under the API's prefix is relayed from the API'
 headers, the unread body, the host the request asked for and the visitor's address. Corten takes
 out of the headers what belongs to one connection and what a visitor can write about itself:
 
-1. What was said to this connection alone: `Connection` and what it names, `Keep-Alive`,
-   `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+1. What was said to this connection alone: `Connection` and what it names (but not `Origin` or a
+   `Sec-Fetch-*`, which say where a write came from), `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
    `Transfer-Encoding`, `Upgrade` and `Expect`. A relay does not pass a protocol switch on: a
    WebSocket's route takes [`Upgrade`](#websockets-and-relays).
 2. What a visitor can write about itself: every `X-Forwarded-*`, `Forwarded` and `X-Real-IP`. Write
@@ -5161,6 +5165,18 @@ spelling Corten reads goes around the area's middleware (`/%61dmin/x`, `//admin/
 module of the area, a second one where the first says `caller = ..`. An old server that has an `/Admin`
 of its own beside the app's `/admin` cannot be reached at it. `/corten/` is always Corten's, and
 `/assets/` in an app with static files.
+
+An `any` route without the word keeps its paths too, however they are spelled. Beside `/{*rest}` with
+the word and `/old/{*rest}` without it, another site's write to `/old/x` is Corten's 403, and `//old/x`,
+`/Old/x` and `/old%2Fx` are a 404 and no way around that. Three things to know of such a pair:
+
+1. `/old` and `/old/` are not `/old/{*rest}`'s: give them routes without the word as well.
+2. Where a path has something that some servers keep and others leave out (an empty or `.` segment, a `;`
+   parameter, a last dot or space, an encoded slash), a route without the word holds every such path
+   that begins with the text before its first parameter: beside `/{section}/edit` without the word,
+   `/a//b` is a 404.
+3. A route that relays under `post` or another method, and any other route of the app's own, is not among
+   them: the relay with the word passes on another spelling of its path (`//own`, `/Own`).
 
 A path that servers read in different ways is a 404 too, wherever it leads, and the old server never
 sees it:
@@ -6155,8 +6171,8 @@ to. CloudFront's stock `5xxErrorRate` and Cloudflare's error-rate notifications 
 apart, since neither filters by method (Cloudflare's Monitors may; the deploy guide says what to
 check); an alert built from access logs leaves out `status = 501 AND method not in the app's served methods` (the methods
 its routes name, with `GET`, `HEAD` and `OPTIONS`), which hides neither a handler's `501` to
-a method it serves nor any other 5xx. An app with an `any` route answers no such `501` and
-leaves nothing out ([Deploying](deploy.md#monitoring)).
+a method it serves nor any other 5xx. An app with an `any` route without `unchecked_origin` answers no
+such `501` and leaves nothing out ([Deploying](deploy.md#monitoring)).
 
 Without `App::error_page`, a browser's failure is Corten's plain document: no stylesheet of the app's, no
 navigation. That is right for an API or a first sketch; an app with a layout sets one so a failure
