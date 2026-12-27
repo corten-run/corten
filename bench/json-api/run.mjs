@@ -291,7 +291,11 @@ export async function run(args) {
           }, cleanupFailure(name));
           evidence.verifyRun(probe, observations, tail, previous);
           result.complete = true;
-        } catch (error) { result.failed = error.message; throw error; }
+        } catch (error) {
+          result.failed = error.message;
+          if (tail) evidence.advanceReads(previous, profile.payload, tail);
+          throw error;
+        }
         finally {
           for (const stage of c.phases) entry.aggregates[profile.key][stage] = { ...c.aggregate(entry.runs[profile.key].filter((r) => r.phases[stage]?.metrics).map((r) => r.phases[stage].metrics)), asked: options.passes };
           entry.projections[profile.key] = outcomes.timedCaseProjection(entry.runs[profile.key].map((r) => ({ pass: r.pass,

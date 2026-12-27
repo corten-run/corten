@@ -259,6 +259,13 @@ export function joinWorkers(previous, next) {
   }
 }
 
+// The next case of this payload starts from these counts. A failed case advances
+// them too: its own reads are not contamination of the cases after it.
+export function advanceReads(previous, payload, tail) {
+  previous.reads[payload] = tail.after;
+  previous.end = tail.afterStopAt;
+}
+
 export function verifyRun(cold, observations, tail, previous) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   const payload = cold.identity.payload;
@@ -297,8 +304,7 @@ export function verifyRun(cold, observations, tail, previous) {
   same(tail.before, previousReads, "post-phase upstream tail reads"); same(tail.after, tail.before, "upstream reads during app teardown");
   assert.ok(Number.isSafeInteger(tail.beforeStopAt) && tail.beforeStopAt >= previousEnd
     && Number.isSafeInteger(tail.afterStopAt) && tail.afterStopAt >= tail.beforeStopAt, "missing/invalid app cleanup read window");
-  previous.reads[payload] = tail.after;
   previous.lives[payload] = cold.upstreamLife;
   previous.workers[payload] = { control: lastWorkers.control, samples: lastWorkers.samples ?? previous.workers[payload]?.samples };
-  previous.end = tail.afterStopAt;
+  advanceReads(previous, payload, tail);
 }

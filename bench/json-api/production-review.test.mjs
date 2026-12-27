@@ -9,7 +9,7 @@ import { writer } from "./artifacts.mjs";
 import { descriptor, loadConfig, runtimeContext, sha256 } from "./contract.mjs";
 import { capturePhase } from "./phase.mjs";
 import { phaseFixture, productionFixture } from "./production-fixtures.mjs";
-import { verifyRun } from "./evidence.mjs";
+import { advanceReads, verifyRun } from "./evidence.mjs";
 import { deriveProductionPhase } from "./production.mjs";
 import { timedCaseProjection } from "./timed-outcomes.mjs";
 
@@ -282,4 +282,25 @@ test("review F3: an earlier faulted pass keeps its replayed normal99 phases and 
   assert.deepEqual(byPhase.sat256.incompletePasses, [1]); assert.equal(cells[0].phases.sat256.state, "missing");
   assert.ok(cells.slice(1).every((c) => Object.values(c.phases).every((p) => p.state === "passed")));
   assert.ok(row.rps.unverifiedPartial);
+});
+
+test("a failed case does not fail the cases after it, and reads between cases still refuse", async (t) => {
+  const group = descriptor(), app = group.apps[0], profile = group.cases.find((p) => p.source === "api"), key = profile.key;
+  const f = await productionFixture(scratch(t, "json-v2-cascade-"), { passes: 3, cells: [`${app}/${key}`],
+    fault: { app, key, pass: 1, phase: "sat256" } });
+  const [failed, next, last] = f.summary.apps[app].runs[key];
+  assert.equal(failed.complete, false);
+  const start = () => ({ ids: new Set(), workers: {}, reads: {}, lives: {}, end: 0 });
+  const verify = (run, previous) => verifyRun(f.load(run.cold.raw), [run.warmup, ...Object.values(run.phases)].map((s) => f.load(s.raw)),
+    f.load(run.tail), previous);
+  assert.throws(() => verify(next, start()), /cross-case upstream reads\/contamination/, "the failed case did read the upstream");
+  const previous = start();
+  advanceReads(previous, profile.payload, f.load(failed.tail));
+  verify(next, previous); verify(last, previous);
+  const extra = start(), tail = f.load(failed.tail);
+  advanceReads(extra, profile.payload, { ...tail, after: { ...tail.after, synthetic: tail.after.synthetic - 1 } });
+  assert.throws(() => verify(next, extra), /cross-case upstream reads\/contamination/);
+  const overlapping = start();
+  advanceReads(overlapping, profile.payload, { ...tail, afterStopAt: Date.parse(next.cold.containerStartedAt) + 1 });
+  assert.throws(() => verify(next, overlapping), /overlapping timing cases/);
 });
