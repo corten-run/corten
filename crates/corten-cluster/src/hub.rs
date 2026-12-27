@@ -304,9 +304,17 @@ impl<S: Source> Hub<S> {
                 );
                 false
             }
+            // Its write is in Postgres and not in this feed, and a feed whose every patch is refused
+            // never sees a gap.
             Err(e) => {
-                tracing::warn!(target: "corten::feed", instance = %self.options.instance, feed = %key, error = %e, "patch dropped");
-                true
+                tracing::warn!(
+                    target: "corten::feed",
+                    instance = %self.options.instance,
+                    feed = %key,
+                    error = %e,
+                    "patch cannot be read: reloading the feed"
+                );
+                false
             }
         }
     }
@@ -706,8 +714,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gap_and_a_dropped_patch_are_warnings_the_apps_subscriber_sees_with_the_feed() {
-        // Never connected: applying a patch reads nothing from Postgres.
+    async fn a_gap_and_an_unreadable_patch_reload_with_a_warning_the_apps_subscriber_sees() {
+        // Never connected: applying a patch reads nothing from Postgres, and the reload has not run yet.
         let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
         let hub = Hub::new(pool, NoRows, Arc::new(Options { instance: "a1".into(), ..Options::default() }));
         let feed = Feed::follow("g1", 10, vec![Item { id: "i".into(), n: 0 }]);
@@ -727,8 +735,8 @@ mod tests {
         });
         assert!(!gap, "a gap reloads the feed");
         assert!(
-            matches!(hub.slots().get("k1"), Some(Slot::Ready(current)) if super::same(current, &feed)),
-            "an invalid patch is dropped and the same feed goes on"
+            matches!(hub.slots().get("k1"), Some(Slot::Loading { current: Some(current), .. }) if super::same(current, &feed)),
+            "a patch that cannot be read reloads the feed, which is served meanwhile"
         );
         let seen = seen.0.lock().unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");
@@ -737,7 +745,7 @@ mod tests {
             assert!(seen[0].contains(field), "{field} in {}", seen[0]);
         }
         assert!(seen[1].starts_with("WARN corten::feed"), "{}", seen[1]);
-        assert!(seen[1].contains("feed=k1") && seen[1].contains("patch dropped"), "{}", seen[1]);
+        assert!(seen[1].contains("feed=k1") && seen[1].contains("patch cannot be read"), "{}", seen[1]);
     }
 
     #[tokio::test]

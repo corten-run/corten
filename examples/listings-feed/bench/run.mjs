@@ -41,7 +41,7 @@ const logs = (name) => {
 };
 
 /** corten-cluster's events (target corten::feed) and the server's start, as each instance logs them. */
-const clusterLine = /relay (active|standing by)|gap in the feed|patch dropped|reloading the feed|JetStream|replay log|listening/;
+const clusterLine = /relay (active|standing by)|gap in the feed|patch cannot be read|reloading the feed|JetStream|replay log|listening/;
 
 async function until(what, test, ms = 60_000) {
   const end = Date.now() + ms;
