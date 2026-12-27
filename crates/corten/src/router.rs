@@ -818,9 +818,6 @@ impl Known {
         known
     }
 
-    /// Asked only of a request no handler takes, and out of the code every request runs.
-    #[cold]
-    #[inline(never)]
     fn has(self, method: &Method) -> bool {
         self.others == Others::Every
             || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
@@ -1486,7 +1483,9 @@ impl Entry {
 
 impl OtherMethods {
     /// An `any` handler, the route's `405` for an app-known method, or the app's `501`.
+    /// Out of the code every request runs, which is asked for a route's own methods alone.
     #[cold]
+    #[inline(never)]
     fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> &'a Route {
         match self {
             Self::Any(route) => route,
