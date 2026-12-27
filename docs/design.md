@@ -2675,7 +2675,9 @@ rules something out.
     through Corten's reader 20,836 and 21,020, against 20,544 before either bound, and through
     serde_json alone 32,346 and 32,600, against 31,695. A whole `POST` with the listing's body read
     by serde_json alone costs 20,810 and 20,830, against 20,780, and one with the filter's 52,899
-    and 52,387, against 52,762.
+    and 52,387, against 52,762; 2026-12-27, that bound at 96 KiB where it was 128, `ca6aeb8d` against
+    `ba4e9c2c`: the listing and the filter cost the same instructions through either reader (one
+    run each).
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
