@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { loadCommand } from "./raw-contract.mjs";
 import * as marketplaceContract from "./run-contract.mjs";
 import { afterPhase, appStop, cpuSettings, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, profileStop, readLoadSummary, readOutcome, resultSchema, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
+import { timedThresholds } from "../load-lead.js";
 test("only HTTP-source app containers receive the outbound socket settings", () => {
   const setup = { name: "mkt-app", network: "mkt-net", cpus: cpuSettings({}),
     fixtureDir: "/round/fixtures", apiBase: "http://mkt-upstream:8080", image: "image-id", group: null };
@@ -89,9 +90,10 @@ test("what an app fails to serve is its outcome; a summary that is not a measure
     // a 200 of the wrong kind is a parity failure; the status check must agree with the failures
     k6({ checks: { passes: 190, fails: 10 } }, { kind: [90, 10] }), k6({}, { status: [99, 1] }), k6({ http_req_failed: { value: 0.1 } }, { status: [100, 0] }), { ...k6(), root_group: undefined }]) assert.throws(() => readOutcome(s));
 });
-test("the load script has no thresholds, so a phase an app cannot serve does not stop the later ones (#1128)", () => {
+test("the load script's thresholds limit nothing, so a phase an app cannot serve does not stop the later ones (#1128)", () => {
   const script = readFileSync(new URL("./load.js", import.meta.url), "utf8");
-  assert.doesNotMatch(script, /^\s*thresholds\s*:/m);
+  assert.deepEqual(script.match(/^\s*thresholds\s*:.*$/gm)?.map((line) => line.trim()), ['thresholds: mode === "fixed" ? {} : timedThresholds("marketplace"),']);
+  assert.ok(Object.values(timedThresholds("marketplace")).every((limits) => limits.length === 0));
   assert.match(script, /http\.setResponseCallback\(http\.expectedStatuses\(200\)\)/);
 });
 test("complete stopped traffic parses without successful requests, but never without the full k6 schema", () => {
