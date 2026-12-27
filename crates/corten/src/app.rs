@@ -5940,6 +5940,8 @@ impl<S: Steps> crate::router::Stages for FromAnySite<S> {
 struct Relays<S: Steps> {
     layer: Arc<Layer<S>>,
     scope: Arc<Scope>,
+    /// The route as written, where text follows a parameter: a path without the text is not its.
+    written: Option<&'static str>,
     stages: Arc<dyn crate::router::Stages>,
     unknown: Unknown,
     route: Route,
@@ -5951,7 +5953,10 @@ type Unknown = Arc<[(Arc<Scope>, Arc<dyn crate::router::Stages>)]>;
 
 impl<S: Steps> crate::router::Endpoint for Relays<S> {
     fn call(&self, mut req: Request) -> crate::router::Answering {
-        if let Some(scope) = self.layer.scopes.instead_of(&self.scope, req.uri().path()) {
+        let (scopes, path) = (&self.layer.scopes, req.uri().path());
+        let part = self.written.is_some_and(|written| !crate::route::routes_path(written, path));
+        let other = if part { Some(scopes.at(path)) } else { scopes.instead_of(&self.scope, path) };
+        if let Some(scope) = other {
             req.extensions_mut().remove::<crate::router::MatchedPath>();
             let (_, stages) = self.unknown.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
             return stages.clone().run(req, &crate::router::not_found());
@@ -6036,7 +6041,9 @@ fn staged<S: Steps>(
             .expect("every scope has its stages");
         if words.has(Words::UNCHECKED_ORIGIN) {
             let (layer, scope, stages, unknown) = (layer.clone(), scope.clone(), stages.clone(), unknown.clone());
-            return Some(Staged::Endpoint(Box::new(move |route| Arc::new(Relays { layer, scope, stages, unknown, route }))));
+            return Some(Staged::Endpoint(Box::new(move |route, written| {
+                Arc::new(Relays { layer, scope, written, stages, unknown, route })
+            })));
         }
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
         Some(Staged::Stages(stages.clone(), plan.cloned()))

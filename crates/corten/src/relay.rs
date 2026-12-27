@@ -2,6 +2,7 @@
 //! handler that takes one.
 
 use std::{
+    borrow::Cow,
     future::Future,
     marker::PhantomData,
     net::IpAddr,
@@ -436,8 +437,12 @@ impl Endpoint for Unchecked {
 /// `..` first of all, however it is spelled; a `\` as sent; an encoded slash or `\` after a `;` of the
 /// same segment; a control byte, where some cut the path; and a segment that has an escape still once
 /// it is decoded ([`is_escaped`]).
-pub(crate) fn read_again(path: &str) -> Option<String> {
+pub(crate) fn read_again(path: &str) -> Option<Cow<'_, str>> {
     const SLASHES: [char; 2] = ['/', '\\'];
+    // Most paths have nothing to read in more ways than one, and are their own reading.
+    if path.strip_prefix('/').is_some_and(|names| names.split('/').all(is_plain)) {
+        return Some(Cow::Borrowed(path));
+    }
     let mut read = String::with_capacity(path.len());
     let mut open = true;
     for segment in path.split('/') {
@@ -468,7 +473,14 @@ pub(crate) fn read_again(path: &str) -> Option<String> {
     if open {
         read.push('/');
     }
-    Some(read)
+    Some(Cow::Owned(read))
+}
+
+/// Whether every server reads `segment` as it is: a name, its last character no dot, with nothing in it
+/// that [`read_again`] looks for.
+fn is_plain(segment: &str) -> bool {
+    !matches!(segment.as_bytes().last(), None | Some(b'.'))
+        && segment.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'%' | b'\\' | b';'))
 }
 
 /// Whether `prefix`, an area's or an API's, holds the path whose reading is `read`

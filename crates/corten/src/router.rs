@@ -1252,9 +1252,10 @@ pub(crate) enum Staged {
     /// The router runs them, with the route.
     Stages(Arc<dyn Stages>, Option<crate::app::ReadPlans>),
     /// A relay's (`unchecked_origin`): they are in the endpoint this makes of its handler, which
-    /// decides whether the path is the relay's before they run. The router calls it as it is, so a
-    /// request counts one set of stages, as any other does.
-    Endpoint(Box<dyn FnOnce(Route) -> Route>),
+    /// decides whether the path is the relay's before they run, and is given how the route is written
+    /// where text follows a parameter. The router calls it as it is, so a request counts one set of
+    /// stages, as any other does.
+    Endpoint(Box<dyn FnOnce(Route, Option<&'static str>) -> Route>),
 }
 
 /// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
@@ -1336,6 +1337,9 @@ struct Entry {
     slots: [Option<Route>; 9],
     other: OtherMethods,
     written: Option<&'static str>,
+    /// What a relay is written as, in place of `written`: its endpoint asks whether a path has the text
+    /// ([`Staged::Endpoint`]).
+    relayed: Option<&'static str>,
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place. None for a relay, whose endpoint has them ([`Staged::Endpoint`]).
     stages: Option<Arc<dyn Stages>>,
@@ -1483,6 +1487,7 @@ impl Entry {
             slots,
             other: self.other.clone(),
             written: self.written,
+            relayed: self.relayed,
             stages: self.stages.clone(),
             plans: self.plans,
             #[cfg(feature = "agent")]
@@ -1518,9 +1523,10 @@ impl Router {
         let mut routes = Vec::with_capacity(table.routes.len());
         let mut methods_planned = 0;
         let mut others = Others::None;
-        for Placed { path, methods, written, through } in table.routes {
+        for Placed { path, methods, mut written, through } in table.routes {
             #[cfg(feature = "agent")]
             let sent = methods.sent;
+            let mut relayed = None;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
@@ -1541,7 +1547,8 @@ impl Router {
                     Some(Staged::Stages(stages, plan)) => (Some(stages), plan),
                     Some(Staged::Endpoint(make)) => {
                         let OtherMethods::Any(route) = other else { panic!("corten: only `any` says unchecked_origin") };
-                        other = OtherMethods::Any(make(route));
+                        relayed = written.take();
+                        other = OtherMethods::Any(make(route, relayed));
                         (None, None)
                     }
                     None => (stages.clone(), None),
@@ -1574,6 +1581,7 @@ impl Router {
                 slots,
                 other,
                 written,
+                relayed,
                 stages,
                 plans: planned != 0,
                 #[cfg(feature = "agent")]
@@ -1658,10 +1666,11 @@ impl Router {
         let Inner::Routes(dispatch) = &self.inner else { unreachable!("called before app layers") };
         let mut paths = matchit::Router::new();
         for entry in &dispatch.routes {
+            let written = entry.written.or(entry.relayed);
             let named = AccessName {
-                route: entry.written.map_or_else(|| entry.path.clone(), Arc::from),
+                route: written.map_or_else(|| entry.path.clone(), Arc::from),
                 pattern: entry.path.clone(),
-                written: entry.written,
+                written,
                 leaves: leaves(entry.path.as_ref()),
             };
             paths.insert(entry.path.as_ref(), named).expect("router paths were already validated");
@@ -1862,32 +1871,28 @@ impl Dispatch {
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
-        let routed = 'routed: {
-            let Ok(found) = self.paths.at(path) else { break 'routed None };
-            let entry = &self.routes[*found.value];
-            let head = match *req.method() {
-                Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
-                Method::HEAD => HeadRoute::OfGet,
-                _ => HeadRoute::NotHead,
-            };
-            let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
-            // A segment without the text the route writes after its parameter is not the
-            // route's, whatever the method; no other route answers it either.
-            let route = match entry.written {
-                Some(written) if !crate::route::routes_path(written, path) => {
-                    // A relay's stages are its endpoint's ([`Staged::Endpoint`]).
-                    if entry.stages.is_none() {
-                        break 'routed None;
-                    }
-                    &self.not_found
-                }
-                _ => entry.pick(req.method(), self),
-            };
-            #[cfg(feature = "agent")]
-            let sent = entry.sent;
-            #[cfg(not(feature = "agent"))]
-            let sent = ();
-            Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
+        let routed = match self.paths.at(path) {
+            Ok(found) => {
+                let entry = &self.routes[*found.value];
+                let head = match *req.method() {
+                    Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
+                    Method::HEAD => HeadRoute::OfGet,
+                    _ => HeadRoute::NotHead,
+                };
+                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
+                // A segment without the text the route writes after its parameter is not the
+                // route's, whatever the method; no other route answers it either.
+                let route = match entry.written {
+                    Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
+                    _ => entry.pick(req.method(), self),
+                };
+                #[cfg(feature = "agent")]
+                let sent = entry.sent;
+                #[cfg(not(feature = "agent"))]
+                let sent = ();
+                Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
+            }
+            Err(_) => None,
         };
         let Some((route, stages, matched, plans, sent)) = routed else {
             self.fill(&mut req);
