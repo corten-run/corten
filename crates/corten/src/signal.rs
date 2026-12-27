@@ -98,8 +98,8 @@ pub enum Abort {
     /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
     /// a CONNECT tunnel's callback gets; a request's never does. The callback's signal aborts
     /// with it at the first of two: the process's shutdown ([`crate::shutdown_signal`]), or the
-    /// stop of the server that accepted its connection, which is that server's `stop` future
-    /// resolving or its serving future being dropped.
+    /// end of the serving future that accepted its connection, dropped while the process goes
+    /// on (a `tokio::select!` or a timeout around [`crate::serve`]).
     Shutdown,
 }
 
@@ -253,13 +253,20 @@ pub(crate) enum ServerStop {
     /// The server was stopping when it took the connection (`crate::app::OwnHttp1::closes`):
     /// such a connection is told of the stop only at the grace, and its work at once.
     Begun,
+    /// A receiver that has not seen the stop: the connection that hands it over says so, and
+    /// hands over [`ServerStop::Begun`] where its task had heard the stop (`Offered::stopping`),
+    /// so the signal reads whether the receiver's value changed and never the value.
     Watched(StopWatch),
 }
 
-/// Whether the stop a receiver hears has begun. The value is read, not whether it changed: the
-/// connection that hands the receiver over may have seen the closing already.
+/// Whether the stop a receiver hears has begun: the channel's value changed since the receiver
+/// was made (a closing is the one value a server sends), or the server is gone. One load of the
+/// channel's version, which no other socket's check writes: reading the value took the channel's
+/// lock, shared by every socket its server handed off (measured in a program apart, a release
+/// build: about 34 ns a check, and about a microsecond with eight threads checking a signal
+/// each, where this form was 9 to 10 ns with one thread and with eight).
 fn begun(stop: &StopWatch) -> bool {
-    stop.has_changed().is_err() || stop.borrow().is_some()
+    stop.has_changed().unwrap_or(true)
 }
 
 static DRAIN_REASON: AtomicU8 = AtomicU8::new(0);
@@ -755,7 +762,10 @@ impl Signal {
         }
     }
 
-    /// Whether the signal has aborted: a cheap check for a loop on a blocking thread.
+    /// Whether the signal has aborted: a cheap check for a loop on a blocking thread. One load
+    /// for a request's, a task's or finished work's signal. The signal a protocol switch's or a
+    /// CONNECT tunnel's callback gets also takes a lock of its own, which no other socket
+    /// shares, and loads its server's stop: still cheap, and a few times the one load.
     pub fn is_aborted(&self) -> bool {
         self.abort_code() != 0
     }
@@ -794,6 +804,14 @@ impl Signal {
     }
 
     /// Resolves when the signal aborts (at once if it has), with the reason.
+    ///
+    /// The signal a protocol switch's or a CONNECT tunnel's callback gets waits on two things,
+    /// the process's shutdown and its own server's stop, and each call here allocates once for
+    /// them (320 bytes). Work that waits in a loop makes the wait once and keeps it across the
+    /// loop, as the example at [`crate::upgrade::Upgrade`] does; a new wait in every pass is an
+    /// allocation for every message. Other signals' waits allocate nothing.
+    ///
+    /// The future is `Send` and `Sync` for every signal.
     pub async fn aborted(&self) -> Abort {
         if self.0.reason.load(Ordering::Relaxed) == HANDED_OFF {
             return match self.handed_off() {
@@ -809,9 +827,10 @@ impl Signal {
     /// stop closes the channel, which ends the wait as a closing does. In a box, an allocation
     /// for each wait of handed-off work: held in place, the two waits made the future of every
     /// wait on a signal, a handler's and a task's too, 344 bytes where it was 128 (a debug
-    /// build, Linux on x86-64).
+    /// build, Linux on x86-64). The box is `Sync` as well as `Send`, as the wait in place was:
+    /// the future of [`Signal::aborted`] holds it across its await.
     #[cold]
-    fn handed_off(&self) -> Option<Pin<Box<dyn std::future::Future<Output = Abort> + Send>>> {
+    fn handed_off(&self) -> Option<Pin<Box<dyn std::future::Future<Output = Abort> + Send + Sync>>> {
         let stop = match self.server_stop() {
             (true, _) => return None,
             (false, stop) => stop,
@@ -1657,18 +1676,19 @@ mod tests {
     }
 
     /// Work handed off once its server's stop has begun starts with a signal that has aborted:
-    /// where the closing was sent, where the receiver handed over had seen it already (as a
-    /// draining connection's has), where the server is gone, and on a connection taken at
-    /// shutdown, which hears of the stop only at the grace.
+    /// where the closing was sent and the connection's task has not heard it yet, where the
+    /// server is gone, and where the connection says the stop has begun (its task had heard the
+    /// closing, as a draining connection's has, or was given the connection at shutdown). A
+    /// receiver that has seen the closing is never handed over as watched: read by whether its
+    /// value changed, it would say nothing, which is why the connection says
+    /// (`work_handed_off_while_its_server_drains_starts_aborted` holds that order on a server).
     #[tokio::test]
     async fn a_signal_handed_off_during_the_stop_starts_aborted() {
         let (stopped, stop) = tokio::sync::watch::channel(None);
-        let mut seen = stop.clone();
         stopped.send(Some(closing())).unwrap();
-        seen.borrow_and_update();
         let (gone, left) = tokio::sync::watch::channel(None);
         drop(gone);
-        let stops = [ServerStop::Watched(stop), ServerStop::Watched(seen), ServerStop::Watched(left), ServerStop::Begun];
+        let stops = [ServerStop::Watched(stop), ServerStop::Watched(left), ServerStop::Begun];
         for stop in stops {
             let signal = Signal::handoff(stop);
             assert_eq!((signal.reason(), signal.is_aborted()), (Some(Abort::Shutdown), true));
@@ -1694,6 +1714,21 @@ mod tests {
             (signal.reason(), tokio::time::timeout(WAIT, signal.aborted()).await.ok()),
             (Some(Abort::Shutdown), Some(Abort::Shutdown))
         );
+    }
+
+    /// The wait on a signal is `Send` and `Sync`, a handed-off signal's too, whose two waits are
+    /// in a box: an app keeps the wait in a `Pin<Box<dyn Future + Send + Sync>>` or in a value
+    /// that must be `Sync`, and did before handed-off signals had a second wait.
+    #[tokio::test]
+    async fn the_wait_on_a_signal_is_send_and_sync() {
+        fn send_and_sync<T: Send + Sync>(_: &T) {}
+        let (_stopped, stop) = tokio::sync::watch::channel(None);
+        let (request, handed_off) = (Signal::untied(), Signal::handoff(ServerStop::Watched(stop)));
+        send_and_sync(&request.aborted());
+        send_and_sync(&handed_off.aborted());
+        let (task, _shutdown) = Signal::task();
+        let kept: Pin<Box<dyn std::future::Future<Output = Abort> + Send + Sync>> = Box::pin(async move { task.aborted().await });
+        drop(kept);
     }
 
     /// What a wait on a signal holds: a handler or a task that selects on `Signal::aborted`

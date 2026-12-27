@@ -4395,11 +4395,12 @@ impl OwnConnection {
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
                 // The work is given this server's stop, which the task heard of on `ends.stop`.
                 // A connection taken at shutdown hears of it only at the grace; its work at once.
-                // Which it is, is read from what the task was given (`http`, a copy of which went
-                // to the connection), so the task keeps nothing more for it: a flag of its own
-                // made the optimized task 1,032 bytes where 1,024 is its bound
-                // (`a_connection_task_fits_a_block_of_1024_bytes`).
-                let stop = if http.closes { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                // The connection says whether it had heard the stop (`Offered::stopping`), so the
+                // task keeps nothing for it: a flag of the task's own made the optimized task
+                // 1,032 bytes where 1,024 is its bound
+                // (`a_connection_task_fits_a_block_of_1024_bytes`). Where it had not, the task's
+                // receiver has not seen the stop, which is what the signal reads.
+                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
                 offer.start(io, read, stop);
             }
         }

@@ -969,6 +969,9 @@ struct Conn<I> {
     /// left unread. (One that failed as the app read it closes the connection without a word, as
     /// with hyper, which stops reading there and does not note that it will close.)
     unkept: bool,
+    /// The connection was taken at shutdown (`OwnHttp1::closes`): its server was stopping before
+    /// its task began, which the work it hands its socket to is told (`Offered::stopping`).
+    taken: bool,
     switch: Option<SwitchRequest>,
 }
 
@@ -1106,6 +1109,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             feed: None,
             ends: false,
             unkept: false,
+            taken: false,
             switch: None,
             io,
             inbox: Inbox::new(),
@@ -3172,6 +3176,7 @@ where
     conn.defers = R::defers(&service);
     // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
     conn.unkept = http.closes;
+    conn.taken = http.closes;
     let serve = async move {
         // Where the connection closes with input unread behind its last answer, what the closing
         // drain may read ([`Conn::start_drain`]).
@@ -3299,7 +3304,11 @@ where
                     // It is not counted in `ahead`: no head is parsed behind it, and the wait at the
                     // count came before its own head was parsed.
                     conn.send().await.ok()?;
-                    let Some(SwitchRequest::Offered(offer)) = conn.switch.take() else { return None };
+                    let Some(SwitchRequest::Offered(mut offer)) = conn.switch.take() else { return None };
+                    // Whether the connection has heard its server's stop, which only it can say
+                    // without a lock: its task set `closing` when it heard, or was given the
+                    // connection once the stop had begun.
+                    offer.stopping = conn.taken || closing.load(Relaxed);
                     break offer;
                 }
                 if coding != Coding::Length(0) {

@@ -4842,18 +4842,27 @@ mod own_stop {
 /// ([#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
 #[tokio::test]
 async fn a_stopped_server_tells_the_work_it_handed_off() {
-    a_stopped_server_tells_its_handed_off_work(false).await;
+    a_stopped_server_tells_its_handed_off_work(false, true).await;
+}
+
+/// The reference connection, hyper's, is given its server's stop as Corten's own is, so the
+/// tests that hold the two connections equal compare the same signal: its work is not told
+/// before the stop, and is told at it.
+#[tokio::test]
+async fn the_reference_connection_tells_the_work_it_handed_off() {
+    a_stopped_server_tells_its_handed_off_work(false, false).await;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_a_stopped_server_tells_the_work_it_handed_off() {
-    a_stopped_server_tells_its_handed_off_work(true).await;
+    a_stopped_server_tells_its_handed_off_work(true, true).await;
 }
 
-async fn a_stopped_server_tells_its_handed_off_work(per_core: bool) {
+async fn a_stopped_server_tells_its_handed_off_work(per_core: bool, native: bool) {
     use own_stop::*;
-    let (mut first, mut second) = (serve(per_core, false, |app| app).await, serve(per_core, false, |app| app).await);
+    let served = || serve(per_core, false, move |app| app.test_connection(native));
+    let (mut first, mut second) = (served().await, served().await);
     let (work, others) = (open(&mut first).await, open(&mut second).await);
     untold(&mut first, &work, "before the stop");
     let began = std::time::Instant::now();
@@ -4901,7 +4910,9 @@ async fn a_dropped_server_tells_its_handed_off_work(per_core: bool) {
 
 /// A switch or a tunnel committed while its server drains still starts, with a `Signal` that has
 /// aborted already: the request was in progress when the stop came, the drain let it finish, and
-/// its answer handed the socket off.
+/// its answer handed the socket off. The connection's task had heard the closing before the
+/// handoff, so its receiver had seen it and shows no change; the connection says so itself
+/// (`Offered::stopping`), and the work is given a signal that has aborted.
 #[tokio::test]
 async fn work_handed_off_while_its_server_drains_starts_aborted() {
     handed_off_during_the_drain(false).await;
@@ -5055,6 +5066,7 @@ async fn a_connection_taken_at_shutdown_hands_off_work_that_starts_aborted() {
         assert!(matches!(closed, Ok(Ok(0))), "{closed:?}");
     }
 }
+
 /// What a stopped server leaves with a callback that still holds its socket is the socket's
 /// alone: the thread of the server's clock ends once the callback drops the stream, though a
 /// clone of its `Signal`, which keeps the server's stop, is still held. The stream is one value
