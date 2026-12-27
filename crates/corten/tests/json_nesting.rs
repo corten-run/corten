@@ -187,7 +187,7 @@ fn a_body_whose_type_holds_itself_is_read_or_refused_on_a_workers_stack() {
     let routes: fn() -> App = || App::new(url::router());
     let fits = |size: usize| 128 * 1024 / size;
     let (w120, w300, filter) = (fits(size_of::<Hand120>()), fits(size_of::<Hand300>()), fits(size_of::<HandFilter>()));
-    assert_eq!((w120, w300, filter), (45, 18, 33), "the levels docs/design.md, Limit 35, gives");
+    assert_eq!((w120, w300, filter), (45, 18, 33), "the levels docs/design.md#limit-form-nesting gives");
     assert_eq!(size_of::<Derived300>(), size_of::<Hand300>());
     for (path, (open, close), deepest, most) in [
         ("/derived-120", NEXT, w120, 127),
