@@ -271,19 +271,41 @@ async fn a_relay_s_request_drops_the_trailers_of_a_body_that_says_its_length() {
     }
 }
 
+/// An HTTP client's failure, with its cause as its source.
+#[derive(Debug)]
+struct Failed(Box<dyn std::error::Error + Send + Sync>);
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("error sending request")
+    }
+}
+
+impl std::error::Error for Failed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
 /// A body that did not say its length and passed the limit is the visitor's 413 where the handler
-/// has no answer for it, and not a failure of the app's: nothing is logged. An answer of the other
-/// server's stands, and so does a failure for a reason of its own.
+/// returns an error that has the body's among its sources, and not a failure of the app's: nothing
+/// is logged. An error that has lost it, or that is about something else, stays what it is, and so
+/// does an answer of the other server's.
 #[tokio::test]
 async fn a_relay_that_fails_over_the_limit_is_the_visitor_s_413() {
     /// Sends the body, eight bytes of it at most, to a server that takes all of it or stops.
     async fn sent(request: RelayRequest) -> crate::Result<Relay> {
         let path = request.uri.path().to_string();
         let read = request.body.collect().await;
-        match path.as_str() {
-            "/early" => assert!(read.is_err(), "over the limit"),
-            "/down" => return Err(crate::Error::new("the old server is down")),
-            _ => drop(read.map_err(|error| crate::Error::new(error.to_string()))?),
+        match (path.as_str(), read) {
+            ("/early", read) => assert!(read.is_err(), "over the limit"),
+            ("/down", _) => return Err(crate::Error::new("the old server is down")),
+            ("/another", Err(_)) => return Err(crate::extract::BodyRejection::new(StatusCode::PAYLOAD_TOO_LARGE, "another"))?,
+            ("/text", Err(error)) => return Err(crate::Error::new(error.to_string())),
+            ("/bare", Err(error)) => return Err(crate::Error::new(error)),
+            ("/io", Err(error)) => return Err(Failed(std::io::Error::other(error).into()))?,
+            ("/status", Err(error)) => return Err(crate::Error::new(Failed(error)).with_status(StatusCode::BAD_GATEWAY)),
+            (_, read) => drop(read.map_err(|error| Failed(Failed(Failed(error).into()).into()))?),
         }
         Ok(Relay::new(StatusCode::OK, http::HeaderMap::new(), Body::from("the upstream's")))
     }
@@ -298,9 +320,15 @@ async fn a_relay_that_fails_over_the_limit_is_the_visitor_s_413() {
     const UNDER: &[&str] = &["1234", "5678"];
     for (path, body, want) in [
         ("/old", OVER, StatusCode::PAYLOAD_TOO_LARGE),
+        ("/bare", OVER, StatusCode::PAYLOAD_TOO_LARGE),
+        ("/io", OVER, StatusCode::PAYLOAD_TOO_LARGE),
+        ("/status", OVER, StatusCode::PAYLOAD_TOO_LARGE),
         #[cfg(feature = "json")]
         ("/json", OVER, StatusCode::PAYLOAD_TOO_LARGE),
         ("/early", OVER, StatusCode::OK),
+        ("/text", OVER, StatusCode::INTERNAL_SERVER_ERROR),
+        ("/down", OVER, StatusCode::INTERNAL_SERVER_ERROR),
+        ("/another", OVER, StatusCode::INTERNAL_SERVER_ERROR),
         ("/old", UNDER, StatusCode::OK),
         ("/down", UNDER, StatusCode::INTERNAL_SERVER_ERROR),
     ] {

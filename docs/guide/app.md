@@ -5028,7 +5028,9 @@ line every request would go out chunked, which some old servers refuse.
 
 Never resolve `request.uri` against the old server's address with a URL library's `join`. A path may
 begin with two slashes, and `//evil.example/x` joined to any address is `http://evil.example/x`: a
-link on any site would send the visitor's cookies there.
+link on any site would send the visitor's cookies there. An HTTP client may also resolve `..` and its
+encoded form (`%2e%2e`) before it sends, so a relay that is to reach only part of the old server
+checks the path for them first.
 
 A catch-all outside an `App::api` does not reach under its prefix: with an API at `/api/v2`,
 `/api/{*rest}` relays `/api/v1/..` and `/api/v2` answers its own unknown URLs with its JSON 404.
@@ -5078,10 +5080,14 @@ address must say so itself.
 The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or API's
 own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
 passes the limit on the way, ends in an error, so the old server never takes the part it got for the
-whole; the visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
-it gave one. If the old server takes uploads, raise the limit of the area or API its relay is in,
-and its deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins
-its answer.
+whole. The visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
+it gave one. The 413 needs the HTTP client's error passed on with its source, as `?` does above, and
+over HTTP/2 to the old server reqwest does not keep it: that visitor gets a 500 and the log an error
+line, while the old server sees a reset and never a short body.
+
+If the old server takes uploads, raise the limit of the area or API its relay is in, and its
+deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins its
+answer.
 
 ## Other protocols
 

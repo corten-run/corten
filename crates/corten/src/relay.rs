@@ -6,10 +6,6 @@ use std::{
     marker::PhantomData,
     net::IpAddr,
     pin::Pin,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
     task::{Context, Poll},
 };
 
@@ -163,10 +159,12 @@ use crate::{
 /// unless set, or the area's or API's own): an old server that takes uploads needs it raised where
 /// its relay is. A request that says it is longer is a 413 before the handler runs. One that does
 /// not say, and passes the limit on its way, ends in an error (a [`BodyRejection`] with a 413) in
-/// place of its end, so the server behind the route never gets a cut body as a whole one. If the
-/// handler then returns an `Err`, its HTTP client's failure most often, the visitor gets the 413 in
-/// its place; a `Relay` it returns stands, since a server may answer before it has read the body.
-/// A body's trailers are not passed on.
+/// place of its end, so the server behind the route never gets a cut body as a whole one. The visitor
+/// gets that 413 where the handler returns an `Err` with it among its sources, as its HTTP client's
+/// failure passed on with `?` mostly has it. An `Err` that has lost it, made of the failure's text or
+/// by a client that does not keep it, stays the 500 or other status it says. A `Relay` the handler
+/// returns stands, since a server may answer before it has read the body. A body's trailers are not
+/// passed on.
 ///
 /// **What Corten still does.** The route is held to every stage, as with any handler: a write from
 /// another site is a 403 before it. A request without the deadline stage's signal is a 500.
@@ -198,9 +196,8 @@ pub struct RelayRequest {
 }
 
 impl RelayRequest {
-    /// Reads it, or answers why not; and, for a body that does not say its length, what says
-    /// whether it passed the limit.
-    async fn read(req: Request) -> Result<(Self, Option<PassedLimit>), Response> {
+    /// Reads it, or answers why not.
+    async fn read(req: Request) -> Result<Self, Response> {
         let (parts, body) = req.into_parts();
         let limit = crate::extract::body_limit(&parts.extensions).map_err(IntoResponse::into_response)?;
         let client = ClientIp::unmarked(&parts.extensions, &parts.headers).map_err(IntoResponse::into_response)?;
@@ -214,7 +211,7 @@ impl RelayRequest {
         };
         leave_out(&mut headers);
         let size = body.size_hint();
-        let (body, passed) = if size.lower() > limit as u64 {
+        let body = if size.lower() > limit as u64 {
             // Refused as every reader of a whole body refuses it: read past up to a bound, so a
             // client that is still sending reads the answer.
             return Err(match crate::extract::whole(body, limit).await {
@@ -223,14 +220,12 @@ impl RelayRequest {
             });
         } else if body.is_end_stream() || body.held().is_some() {
             // Nothing to come after its bytes.
-            (body, None)
-        } else if size.exact().is_some() {
-            (Body::new(PassedOn { body, limit: None }), None)
+            body
         } else {
-            let passed = PassedLimit::default();
-            (Body::new(PassedOn { body, limit: Some((limit, passed.clone())) }), Some(passed))
+            let left = if size.exact().is_some() { Left::Said } else { Left::Bytes(limit) };
+            Body::new(PassedOn { body, left })
         };
-        Ok((RelayRequest { method, uri, host, client: client.map(|ClientIp(ip)| ip), headers, body }, passed))
+        Ok(RelayRequest { method, uri, host, client: client.map(|ClientIp(ip)| ip), headers, body })
     }
 }
 
@@ -299,21 +294,44 @@ fn starts(name: &str, with: &str) -> bool {
     name.len() >= with.len() && name.bytes().zip(with.bytes()).all(|(a, b)| a == b || (a == b'_' && b == b'-'))
 }
 
+const OVER_LIMIT: &str = "the request body is over the route's limit";
+
 fn over_limit() -> BodyRejection {
-    BodyRejection::new(StatusCode::PAYLOAD_TOO_LARGE, "the request body is over the route's limit")
+    BodyRejection::new(StatusCode::PAYLOAD_TOO_LARGE, OVER_LIMIT)
 }
 
-/// Set once a body that did not say its length has passed the limit. The body may be read on another
-/// task (an HTTP client's connection), so it is shared; it is one request's alone.
-#[derive(Clone, Default)]
-struct PassedLimit(Arc<AtomicBool>);
+/// Whether `error` came of a body that passed the limit: [`over_limit`] is the error it holds or one
+/// of that error's sources.
+fn came_of_the_limit(error: &Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&*error.source);
+    while let Some(error) = cause {
+        if error.downcast_ref::<BodyRejection>().is_some_and(|refused| refused.to_string() == OVER_LIMIT) {
+            return true;
+        }
+        // An `io::Error` names as its source the source of the error it was made of, not that error.
+        cause = match error.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref) {
+            Some(made_of) => Some(made_of),
+            None => error.source(),
+        };
+    }
+    false
+}
+
+/// What a [`PassedOn`] body may still have.
+enum Left {
+    /// What it said, which its connection holds it to.
+    Said,
+    /// So many bytes, for one that did not say.
+    Bytes(usize),
+    /// Nothing: it passed the limit, and every read of it is that error, never its end.
+    Over,
+}
 
 /// A request's body without its trailers, which are the client's word on headers this reader takes
-/// out. One that did not say its length has up to so many bytes more: over that every read is an
-/// error, never the body's end.
+/// out, and held to the route's limit where it did not say its length.
 struct PassedOn {
     body: Body,
-    limit: Option<(usize, PassedLimit)>,
+    left: Left,
 }
 
 impl http_body::Body for PassedOn {
@@ -321,35 +339,33 @@ impl http_body::Body for PassedOn {
     type Error = crate::body::BoxError;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
-        if self.limit.as_ref().is_some_and(|(_, passed)| passed.0.load(Ordering::Relaxed)) {
-            return Poll::Ready(Some(Err(over_limit().into())));
-        }
         loop {
+            if let Left::Over = self.left {
+                return Poll::Ready(Some(Err(over_limit().into())));
+            }
             let frame = match std::task::ready!(Pin::new(&mut self.body).poll_frame(cx)) {
                 Some(Ok(frame)) => frame,
                 Some(Err(error)) => return Poll::Ready(Some(Err(error))),
                 None => return Poll::Ready(None),
             };
             let Ok(piece) = frame.into_data() else { continue };
-            if let Some((left, passed)) = &mut self.limit {
-                let Some(now) = left.checked_sub(piece.len()) else {
-                    // Seen by the handler after the error is: whatever carries that to it orders the two.
-                    passed.0.store(true, Ordering::Relaxed);
-                    return Poll::Ready(Some(Err(over_limit().into())));
-                };
-                *left = now;
+            if let Left::Bytes(left) = self.left {
+                self.left = left.checked_sub(piece.len()).map_or(Left::Over, Left::Bytes);
+                if let Left::Over = self.left {
+                    continue;
+                }
             }
             return Poll::Ready(Some(Ok(http_body::Frame::data(piece))));
         }
     }
 
     fn is_end_stream(&self) -> bool {
-        self.limit.is_none() && self.body.is_end_stream()
+        matches!(self.left, Left::Said) && self.body.is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
         let size = self.body.size_hint();
-        if self.limit.is_none() {
+        if let Left::Said = self.left {
             return size;
         }
         let mut least = http_body::SizeHint::new();
@@ -368,27 +384,29 @@ pub struct Relaying<Args>(PhantomData<fn() -> Args>);
 /// [`RelayRequest`] returns. The compiler says so in `RouteHandler`'s note.
 #[doc(hidden)]
 pub trait RelayAnswer: sealed::Sealed {
-    /// Whether the handler has no answer of another server: an `Err`, asked before it is made a
-    /// response, which logs it.
-    fn failed(&self) -> bool;
+    /// The error the handler returned in place of another server's answer.
+    fn error(&self) -> Option<&Error>;
 }
 
 impl RelayAnswer for Relay {
-    fn failed(&self) -> bool {
-        false
+    fn error(&self) -> Option<&Error> {
+        None
     }
 }
 
 impl RelayAnswer for Result<Relay, Error> {
-    fn failed(&self) -> bool {
-        self.is_err()
+    fn error(&self) -> Option<&Error> {
+        self.as_ref().err()
     }
 }
 
 #[cfg(feature = "json")]
 impl RelayAnswer for Result<Relay, crate::JsonError> {
-    fn failed(&self) -> bool {
-        self.is_err()
+    fn error(&self) -> Option<&Error> {
+        match self {
+            Err(crate::JsonError::Error(error)) => Some(error),
+            _ => None,
+        }
     }
 }
 
@@ -435,12 +453,13 @@ macro_rules! relays {
                         };
                     )*
                     drop(state);
-                    let (request, passed) = match RelayRequest::read(Request::from_parts(parts, body)).await {
+                    let request = match RelayRequest::read(Request::from_parts(parts, body)).await {
                         Ok(read) => read,
                         Err(refused) => return crate::cache::unshared(refused),
                     };
                     let answer = self($($ty,)* request).await;
-                    if passed.is_some_and(|passed| passed.0.load(Ordering::Relaxed)) && answer.failed() {
+                    // Before it is made a response, which logs it as the app's failure.
+                    if answer.error().is_some_and(came_of_the_limit) {
                         return over_limit().into_response();
                     }
                     answer.into_response()
