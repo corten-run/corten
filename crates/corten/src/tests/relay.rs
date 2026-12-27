@@ -1070,15 +1070,18 @@ fn named(path: &str) -> Option<Named> {
 /// scope has one of the spellings the guide names, so what the rule costs is known.
 #[tokio::test]
 async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    // `%25` makes an escape of the digits after it, so some are among the pieces.
+    // `%25` makes an escape of the digits after it, so some are among the pieces. A slash after a `;`
+    // takes four to lead elsewhere, and the first eight are enough for it.
     const PIECES: [&str; 17] =
-        ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", "..", "%25", "%20", "2E", "2F", "6E"];
+        ["/", ";", "a", "%2F", "%5C", "%2E", "/n", "..", "\\", ".", "%3B", "n", "%25", "%20", "2E", "2F", "6E"];
     let router = left_app().router();
     let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
-    let mut last = paths.clone();
-    for _ in 0..3 {
-        last = last.iter().flat_map(|path| PIECES.map(|piece| format!("{path}{piece}"))).collect();
-        paths.extend(last.iter().cloned());
+    for (pieces, longest) in [(&PIECES[..], 3), (&PIECES[..8], 4)] {
+        let mut last = vec!["/".to_owned(), "/n/".to_owned()];
+        for _ in 0..longest {
+            last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
+            paths.extend(last.iter().cloned());
+        }
     }
     let (mut passed, mut refused) = (0, 0);
     let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
