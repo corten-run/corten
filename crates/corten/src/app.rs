@@ -4392,12 +4392,7 @@ impl OwnConnection {
                 &ending,
             ));
             // Awaited once, as the step is, so the two share the task's room (`until_done`).
-            let handed = until_done(conn, &mut ends, &ending).await;
-            // Taken from the task whether or not the socket is handed off: taken only where it
-            // is, the task kept a note of which across its waits, eight bytes where its service
-            // leaves it none to spare.
-            let stop = ends.stop;
-            if let Some((io, read, offer)) = handed {
+            if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
                 // The work is given this server's stop, which the task heard of on `ends.stop`.
                 // A connection taken at shutdown hears of it only at the grace; its work at once.
                 // The connection says whether it had heard the stop (`Offered::stopping`), so the
@@ -4405,8 +4400,17 @@ impl OwnConnection {
                 // 1,032 bytes where 1,024 is its bound
                 // (`a_connection_task_fits_a_block_of_1024_bytes`). Where it had not, the task's
                 // receiver has not seen the stop, which is what the signal reads.
-                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(stop) };
+                // The receiver leaves the task on every path from here, and on the other (below):
+                // left behind on one, the task kept a note of which across its waits.
+                let stop = if offer.stopping {
+                    drop(ends.stop);
+                    ServerStop::Begun
+                } else {
+                    ServerStop::Watched(ends.stop)
+                };
                 offer.start(io, read, stop);
+            } else {
+                drop(ends.stop);
             }
         }
     }
