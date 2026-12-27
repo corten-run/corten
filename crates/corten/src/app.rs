@@ -4362,9 +4362,6 @@ impl OwnConnection {
         // captured, it lies with the task's other small values (the peer, `tunnels`); a local of
         // the task's body took eight bytes of its own.
         let ending = std::sync::atomic::AtomicBool::new(false);
-        // Whether the connection was taken at shutdown, for the stop its handed-off work is
-        // given: captured as `ending` is, since `http` goes to the connection.
-        let emptied = http.closes;
         async move {
             use crate::signal::ServerStop;
             use std::task::Poll;
@@ -4398,7 +4395,11 @@ impl OwnConnection {
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
                 // The work is given this server's stop, which the task heard of on `ends.stop`.
                 // A connection taken at shutdown hears of it only at the grace; its work at once.
-                let stop = if emptied { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                // Which it is, is read from what the task was given (`http`, a copy of which went
+                // to the connection), so the task keeps nothing more for it: a flag of its own
+                // made the optimized task 1,032 bytes where 1,024 is its bound
+                // (`a_connection_task_fits_a_block_of_1024_bytes`).
+                let stop = if http.closes { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
                 offer.start(io, read, stop);
             }
         }
