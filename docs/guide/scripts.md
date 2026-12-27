@@ -1395,7 +1395,9 @@ The parameter's type says whose rows it holds: `Holds<Row, HTMLTableSectionEleme
 `Holds<Row, HTMLTemplateElement>` for the template). `tsc` then rejects `rows(body, Card)` and
 `rows(plainElement, Row)`, and the Rust compiler rejects passing a ref whose element the markup
 does not fill with `Row`s only: the ref must be on the element whose children are a loop of
-`<Row .. />` (or on a `<template>` holding one `<Row .. />`), with nothing else beside them. A
+`<Row .. />` (or on a `<template>` holding one `<Row .. />`), with nothing else beside them. A list
+the server draws empty, for the script to fill, keeps its loop, over an empty list:
+`for id in [0; 0] { <Row id={id} .. /> }`. It draws nothing and says whose rows the list holds. A
 component that takes such a ref as a prop names its type
 `Ref<el::HTMLTableSectionElement, RowsOf<{ view_id("Row") }>>`.
 

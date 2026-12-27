@@ -14596,6 +14596,39 @@ rules something out.
     two were 502 and 532 (four rounds).
     Nothing is changed for it.
 
+    Revisited 2026-12-27 ([#1447 Benchmark: measure and report application scaling at 1, 2, 4 and 8 vCPUs](https://github.com/corten-run/corten/issues/1447)):
+    does the guide's "keep the default on few CPUs" hold on one? No run above had fewer than 2. On
+    one it does not. The entry at Corten 0.7.1 (Tokio 1.54.1) ran on CPUs of a 48-vCPU VM (Xeon
+    Platinum 8280, Linux 7.0) with HttpArena's requests from gcannon on 32 others, in three
+    interleaved 5-second rounds with no errors; median p99 in milliseconds, by open connections:
+
+    | Load | Server CPUs | Runtime | 256 | 512 | 1,024 |
+    |---|---:|---|---:|---:|---:|
+    | `/json/50` | 1 | default | 5.3 | 67.1 | 172.9 |
+    | `/json/50` | 1 | default, `global_queue_interval(1)` | 5.2 | 7.8 | 18.2 |
+    | `/json/50` | 1 | `per_core` | 4.7 | 10.6 | 19.7 |
+    | `/json/50` | 2 | default | 4.0 | 20.3 | 51.0 |
+    | `/json/50` | 2 | default, `global_queue_interval(1)` | 4.0 | 59.6 | 10.6 |
+    | `/json/50` | 2 | `per_core` | 2.6 | 5.3 | 10.0 |
+    | `baseline`'s GET | 1 | default | 2.8 | 71.1 | 167.9 |
+    | `baseline`'s GET | 1 | default, `global_queue_interval(1)` | 2.7 | 4.4 | 9.9 |
+    | `baseline`'s GET | 1 | `per_core` | 2.8 | 5.6 | 11.1 |
+    | `baseline`'s GET | 2 | default | 2.5 | 15.9 | 39.5 |
+    | `baseline`'s GET | 2 | default, `global_queue_interval(1)` | 2.3 | 31.0 | 5.7 |
+    | `baseline`'s GET | 2 | `per_core` | 1.4 | 2.8 | 5.0 |
+
+    A worker of Tokio's shared runtime queues 256 tasks of its own and moves half of them to a queue
+    all workers share when that is full. A busy worker looks there once every 2 to 127 tasks, by how
+    long they take, and with one worker no other takes them. So up to 256 ready connections are
+    served in turn and the rest wait: the median falls (4.4 ms against 9.4 on JSON at 512) and the
+    p99 rises. Looking there first each time removes it on one CPU, which is what shows the cause; on
+    2 CPUs with 512 connections it made the p99 worse, so the guide does not offer it. A
+    single-threaded Tokio runtime (`current_thread`) that calls `serve` did as `per_core` does.
+    `per_core` served 3 to 12% more on one CPU at 64 to 1,024 connections. What the default is kept
+    for, that a blocked handler leaves other workers running, it does not give with one worker, so
+    the guide now says to try `per_core` there. It is not switched on by itself: `block_in_place`
+    works on the caller's runtime with one worker and panics on these.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
     CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
@@ -14630,7 +14663,8 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-25, connections of ten requests on 8 CPUs against hyper at `2078eed560`
+    Last checked: 2026-12-27, the default, `global_queue_interval(1)` and `per_core` on 1 and 2 CPUs
+    at 0.7.1 (above); 2026-12-25, connections of ten requests on 8 CPUs against hyper at `2078eed560`
     (above); 2026-12-24, Tokio's event interval at 61 and less, for the default on 8 to 32 CPUs
     and for hyper on 24, at `220f962366` (above); 2026-12-24, the default, `per_core` and hyper on
     2 to 32 CPUs at `f9f8c157df` (above); 2026-12-23, Tokio 1.55.0's current-thread scheduler against 1.54.2: a wake from
