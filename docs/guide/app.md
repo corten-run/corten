@@ -37,7 +37,7 @@ not remove that requirement.
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, and one per route an agent calls through a route tool, target `corten::access::tool`, at a measured cost ([below](#access-logs)) |
 | Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
 | Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
-| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a route that goes without some ([below](#a-route-without-some-stages)); `without(same_origin)` for one post that a form on any site may send ([below](#a-form-post-from-a-site-not-known-in-advance)) |
+| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a route that goes without some ([below](#a-route-without-some-stages)); `without(same_origin)` for one post that a form on any site may send ([below](#a-form-post-from-a-site-not-known-in-advance)); `unchecked_origin` for a relay to a server that checks other sites' writes itself ([below](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)) |
 | Languages | none | `.messages::<Msg>()`: `req.t()` and `req.lang()` follow `Accept-Language`, or the locale a page's URL names (a `Locale<Msg>` route field the handler gives `req.set_locale`, [Views](views.md#a-locale-in-the-url)); each page says its locale in `Content-Language` |
 | Visitors' time zones | not known: dates are UTC unless a zone is given | `.client_zone()`: the runtime keeps the browser's zone in a `corten-zone` cookie, `Option<ClientZone>` reads its name and, with the `zones` feature, `req.zone()` gives it with its rules; `.zoned_dates()` (`zones` feature) also writes dates in it ([Views](views.md)) |
 | Dev mode | when `CORTEN_DEV` is set (`corten dev` sets it): errors shown on the page, open pages reload after a rebuild, and the browser's console names a form control drawn with a value its own attributes refuse (a stored `250` under `step="100"`), which stops its form being sent, and a live region drawn inside another (`errors.form_message()` inside the kit's destructive `Alert`), which a screen reader may announce twice, and a handler given a form field its form does not have as the handler takes it (`js::fill(f.weight)` where the form draws `weight` as a select, or no `weight`), with what the form has, which the runtime would refuse when the handler runs ([Scripts](scripts.md#form-fields)), and it warns of a closed `<dialog>` or popover that a rule inside `@media` or `@container` gives a `display` (a filters rail drawn in place from a breakpoint, or an open look written without `[open]`), which the components' stylesheet keeps hidden, with the rule for each, from `/corten/dev.js` and the modules it imports, `/corten/on.js` (the `data-on` parser) and `/corten/field.js` (the field lookup), which only a dev server serves | `.dev(bool)` |
@@ -4975,7 +4975,8 @@ names included (`OPTIONS`, `PROPFIND`), so the upstream answers them, not Corten
 Since the upstream may implement any method, an app with a relay anywhere implements every one:
 at a path the app routes itself, a method its route lacks is a 405 with that route's `Allow`,
 `PROPFIND` included, never a 501 ([error pages](#error-pages)). Corten
-still answers what it answers for every route first: a write from another site is a 403, and
+still answers what it answers for every route first: a write from another site is a 403 (unless
+[the server behind checks them itself](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)), and
 under an API that allows other origins a CORS preflight from one of them is Corten's (one from
 any other origin reaches the old server, and the write after it is still refused). It is
 the route's only handler, which the module checks when it compiles, so `any` is named in a
@@ -5069,7 +5070,8 @@ out of the headers what belongs to one connection and what a visitor can write a
    or under `any_host` any host, and an old server that writes links from it would mail them. If the
    old server believes a header of another name, remove it or write it yourself: another for the
    address (`X-Client-IP`, `True-Client-IP`), or one that changes what is asked (`X-Original-URL`,
-   `X-Rewrite-URL`, `X-HTTP-Method-Override`).
+   `X-HTTP-Method-Override` and
+   [their like](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
 3. `Host`. The HTTP client sends the old server's own name. An old server that compares `Origin`
    with its host refuses every write until it is given the visitor's, so write `host` where it reads it.
 4. `Content-Length`. The body says its length where the request did, so one the handler changes
@@ -5106,6 +5108,95 @@ by itself, so build the client with `.http1_only()` to keep the 413 there.
 If the old server takes uploads, raise the limit of the area or API its relay is in, and its
 deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins its
 answer.
+
+### A relay that leaves the same-origin check to the server behind it
+
+Corten refuses another site's write before a relay's handler runs. Some servers take such writes on
+purpose and check them themselves: a sign-in server that any provider's page may post back to, or
+one with its own list of sites. The relay in front of it says `unchecked_origin`, and Corten passes
+every request on, whichever site sent it, with the visitor's cookies and `Authorization`. A CORS
+preflight goes to that server too, also in an API that allows other origins.
+
+```rust,ignore
+#[route("/auth/{*rest}", any = relay, unchecked_origin)]
+pub struct Auth<'a> { pub rest: &'a str }
+```
+
+The handler is the one [above](#relays). Give the word to the narrowest path that needs it, and know
+this first, the most important at the top:
+
+1. **The server behind the route must refuse other sites' writes itself**, by `Origin` and
+   `Sec-Fetch-Site`, on every method that writes, and answer its own preflights. One that relied on
+   Corten's check, or on its cookie being `SameSite`, can be written to by every site from the day the
+   word is added, and no test of the app fails. Both lines go on as the visitor's browser sent them; a
+   handler that takes them out switches that server's check off.
+2. The word is only for a server that has such a check. For any other, leave it out: `any = relay`
+   passes everything else on, and Corten refuses the rest. A webhook needs no word either: a
+   provider's server sends no `Origin`, and `post = relay` takes it.
+3. Corten hides `Cookie` and `Authorization` from the app's own code, and nothing else that says who is
+   asking. A header that a proxy in front adds, a client certificate, the address, a key in a header
+   of the app's own (`X-Api-Key`, which a script on another site can send once the server behind
+   says yes to its preflight) and what an `App::layer` found are still there while a middleware runs,
+   on another site's write too. It must not act on them for such a route.
+4. A `Cookie` or `Authorization` line that a middleware writes replaces the visitor's, and so goes out
+   with a write from any site.
+5. Which paths the relay answers (below) says which program answers. It is no guard in front of the
+   old server, which keeps its own for its own `/admin`. Corten cannot see that a server takes its
+   route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), rewrites it by rules
+   of its own, folds or normalizes letters beyond ASCII, reads an overlong UTF-8 `/`, reads a Windows
+   stream name (`admin::$..`), or takes the method from a form's `_method`.
+6. A middleware that turns away whoever is not signed in turns every request to the relay away. One
+   that counts or logs by user finds no user.
+7. The error page for a server that is down is drawn as for a visitor who is not signed in.
+8. The old server shares the app's origin: it is sent the app's session cookie, and can set any cookie
+   for the host. Take the app's own out of `headers`, and out of a `Set-Cookie`, where it should not.
+   Under `Policy::without_default_cache_control`, an answer it sends with no `Cache-Control` goes out
+   with none, so that server must say `private` itself.
+
+**The paths it answers.** A relay with the word answers the paths of the area, the API or the app that
+its module declares, and leaves the others to a 404. So `/{*rest}` in the app's module may stand before
+a whole old server, beside an area at `/admin`: `/admin/nothing-here` is that area's 404, and no
+spelling Corten reads goes around the area's middleware (`/%61dmin/x`, `//admin/x`, `/Admin/x`,
+`/admin;v=1/x`, `/admin%2Fx`, `/admin./x`). What the old server still serves there is relayed from a
+module of the area, a second one where the first says `caller = ..`. An old server that has an `/Admin`
+of its own beside the app's `/admin` cannot be reached at it. `/corten/` is always Corten's, and
+`/assets/` in an app with static files.
+
+A path that servers read in different ways is a 404 too, wherever it leads, and the old server never
+sees it:
+
+1. a `..` segment, however it is spelled, and any other name of dots and spaces alone but `.`;
+2. a `\`;
+3. a control byte, encoded or not;
+4. an encoded `/` or `\` after a `;` in the same segment (`/a;path=b%2Fc`);
+5. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`
+   before two hex digits (`/100%2520off`). A `%25` before anything else goes on (`/100%25`).
+
+A path passed on goes on as it was sent. One that is not UTF-8 once decoded (`/caf%E9`) is a 400, as
+for every relay that takes `Params`. `{*rest}` matches one byte or more, so a server at `/legacy` takes
+three routes: `/legacy`, `/legacy/` and `/legacy/{*rest}`.
+
+**What else changes on such a route**, checked when the crate compiles unless it says otherwise:
+
+1. `any = ..` is its only handler, with no `without(..)`, `unstaged`, `tool`, `data`, `rows`,
+   `patches`, `gives` or `no_store`, in a module without `caller = ..`. `relay = ..` is an error that
+   names both forms.
+2. The handler takes `RelayRequest` last, before it any of `Params`, `State`, `Method`, `Uri`,
+   `Version` and `Signal`, and nothing else. It answers a `Relay` or a `Result` of one.
+3. At run time, `Cookie` and `Authorization` are off the request until the handler has it. They
+   travel in the request's extensions, so a middleware that makes a new `Request` must move those
+   over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
+4. Seven more headers are taken out, with `_` for `-` too, which name another path or method than the
+   one Corten checked: `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
+   `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`.
+5. It passes on `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`, `PROPFIND`,
+   `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK` and `REPORT`. Any other method, `TRACE` and
+   `CONNECT` too, is a 405.
+6. It passes no WebSocket on. That path keeps `any = ..` with [`Option<Upgrade>`](#websockets-and-relays)
+   and Corten's check.
+
+The host check, the deadline, the body limit, the middleware, the security headers and the cache rule
+are as on every relay ([design Choice 28](../design.md#choice-fixed-stages)).
 
 ## Other protocols
 

@@ -883,7 +883,8 @@ rules something out.
    goes out as it was made, so none of the four is seen. Such a route's handler takes no `Req`, so
    it draws nothing for a form of the runtime's: a cookie there is a middleware's or a JSON answer's.
    Nor is a cookie seen that the answer of a `without(same_origin)` route removes, since the route
-   gets the request without its cookies; one it sets always counts as changed.
+   gets the request without its cookies, nor one a relay that says `unchecked_origin` removes, whose
+   cookies its handler alone finds; one it sets always counts as changed.
 
    Stands on: platform (`fetch` follows a 303 itself, drops the fragment from `response.url` and
    refuses another origin the CSP's `connect-src` or CORS does not allow, and `redirect: "manual"`
@@ -2906,14 +2907,15 @@ rules something out.
 28. <a id="choice-fixed-stages"></a>**A request uses one fixed stage order. An app's own steps are one
     `Middleware` tuple in that order. A route may keep every stage, name which of four it goes
     without, or use `unstaged`; one `post` outside an API may also go without the same-origin
-    check.** The stages
+    check, and a relay may leave that check to the server behind it.** The stages
     are `corten::middleware`'s and are resolved at compile time. `Server` does not choose or reorder
     `App` stages ([Choice 25](#choice-axum-router)). The page-tag stage may skip a `GET` hash, but
     not an otherwise taggable `HEAD`, because a same-length older page must not be freshened
     ([Limit 21](#limit-etag)).
 
     A route's stack is built once. Every route keeps the safety floor: the host check, same-origin
-    check for writes (but for `same_origin`, below), panic response, response security headers, API
+    check for writes (but for `same_origin` and `unchecked_origin`, below), panic response, response
+    security headers, API
     JSON failures and HSTS where configured.
     `without(deadline, error_pages, compression, allowed_origins)` is the only partial form of the
     stages. It is a typed route form: each of the route's handlers, a write's as a read's, is held
@@ -2953,6 +2955,55 @@ rules something out.
     is named for an API, whose sites are its own to allow, and allowing it later breaks no app;
     an origin the app decides per request, which would be decided by what another site sent; and
     taking the credentials off every cross-site write of every route in place of refusing it.
+
+    `any = pass_on, unchecked_origin` passes every request of a relay on, whichever site sent it, with
+    the visitor's cookies and `Authorization`, and leaves a preflight to the server behind: some
+    servers take other sites' writes on purpose and check them themselves (an auth server whose
+    callback any provider posts, a server with a list of its own). It is the one route that may have
+    another site's write and the visitor in one request, and that the server behind refuses the
+    writes it does not want is the first guarantee here that no compiler, startup or test of the app
+    holds. So the word is long, is said on the route alone, and gives up nothing else: every stage but
+    the check and the API's allowed origins runs. What Corten holds is that the app finds no cookie
+    or `Authorization` on such a request, and that it goes nowhere the route was not declared for:
+
+    1. The handler takes `RelayRequest`, which only a handler that answers a `Relay` can, and beside
+       it `Params`, `State`, `Method`, `Uri`, `Version` and `Signal` (`stage::UncheckedOrigin`,
+       sealed: no extractor of an app's own is one). Its module names no caller.
+    2. `Cookie` and `Authorization` are off the request while the app's middleware, what it provides,
+       layout reads and the error page run, in an extension of a type no app can name, and the handler
+       alone gets them back. A middleware's line of either name replaces the visitor's. Where a
+       middleware made a new request and lost them, the answer is a 500 with a log line, never an
+       anonymous request passed on.
+    3. It answers the paths of the area, the API or the app its module declares and no others. An area's
+       middleware is what guards the area, and an app-level relay would go around it. So the path is
+       compared with every prefix as sent and as the server behind may read it: decoded once, a
+       decoded `\` a `/`, `;` parameters, empty and `.` segments and the dots and spaces a name ends
+       in left out, without ASCII case. A spelling that servers read in more ways than that is a
+       404: a `..` or another name of dots and spaces alone but `.`, a `\` as sent, a control byte,
+       an encoded slash after a `;`, and an escape left after one decoding. The path goes on as
+       sent.
+    4. The headers that name another path or method to a server that reads them are taken off
+       (`X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
+       `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `_` read as `-`), and
+       `Connection` cannot name `Origin` or a `Sec-Fetch-*` away. It serves HTTP's own methods but
+       `TRACE` and `CONNECT`, and WebDAV's.
+
+    Not covered, and said in the guide: a server that takes its route from something else than the path
+    (`/index.php/admin/x`, `?r=admin/x`), rewrite rules of its own, case folding or normalizing beyond
+    ASCII and overlong UTF-8, Windows stream names (`admin::$..`), a method a form's body names
+    (`_method`), and an identity found by another way than the two headers (what a proxy adds, the
+    connection's address or certificate, a tower layer's work, a network the visitor is on).
+    `Methods::__unchecked_origin`, hidden, checks no handler, as `__without` checks none: a call written
+    by hand gives any handler such writes with the credentials.
+
+    Not chosen: `any` alone passing other sites' writes on, since a server that relied on Corten's
+    check would lose it unseen; `relay = ..`, a second spelling of `any` that does not say what is
+    given up, and is an error that names both forms; the word for one method, since a server's own
+    check covers all it serves; a list of the sites that may write through one relay, which serves a
+    server whose sites are known in advance, and no app has asked for; working out a path with `..`
+    in place of refusing it, for which no fixed number of readings is enough; answering under an
+    area's prefix with the area's settings, which goes around its module; and refusing to start
+    where the pattern reaches another prefix, which would leave no `/{*rest}` before an old server.
 
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox
@@ -3600,11 +3651,20 @@ rules something out.
     `Stack::staged` gives a route that names the word); platform (a browser sends no
     `SameSite=Lax` cookie on another site's `POST`, and sends it on the top-level `GET` a redirect
     makes of it, draft-ietf-httpbis-rfc6265bis-20, 5.6.7, which the guide's second request rests on;
+    a browser lets no script write `Origin`, `Connection` or a `Sec-Fetch-*`, by the Fetch standard;
     a browser gives a script no answer that says `*` to a request with credentials, by the Fetch
     standard); reasoned (the guide's checks follow OpenID Connect Core 1.0, 3.2.2.11 and
     15.5.2, the `nonce` compared and bound to the browser; RFC 9700, 2.1, a `state` used once and bound to
     the browser, and 4.4.2, the provider asked kept with it); bet (an app that names `same_origin` makes
-    the checks the guide shows, which Corten cannot see);
+    the checks the guide shows, which Corten cannot see); measured (`unchecked_origin`'s paths, read
+    by its own code and a model of 1,536 ways to read a path, apart from an app: of every path of up
+    to four of 17 pieces chosen to be hard, 171,634, 91,888 are passed on, none of which any reader
+    finds in another scope; 52,711 are refused though every reader agrees, 30,153 with a `\`, 11,415
+    with a name of dots and spaces, 7,200 with an encoded slash after a `;` and 3,943 with a `%25`
+    before two hex digits, which a server that decodes once reads as text; the pieces say nothing of
+    how often a real path has one); bet (the server behind a relay that says `unchecked_origin`
+    refuses the writes it does not want, on every method, as the guide's first warning asks, and
+    reads a path in no way the list above leaves out);
     value (one way to do each thing, Value 5, and good defaults with easy
     overrides, Value 7; one place that says what goes around a route, the stages or an unstaged
     route's lane, for 71 to 86 instructions that keep the route inside the bound below, Value 5
@@ -3620,8 +3680,12 @@ rules something out.
     lines change, an admitted field other than `Accept-Encoding` (whose one
     negotiation the planned writer already applies) starts to affect a stage, or a different answer
     class wins a byte-identical comparison; an app must have another site's post and the visitor in
-    one request, which `same_origin` refuses, or finds the visitor on such a route by a way the guide
-    does not name; an API has a post that only a form on a site not known in advance can send, and
+    one request, which `same_origin` refuses, other than to pass it on to a server that checks it
+    (`unchecked_origin`; this condition was met by such a relay on 2026-12-27), or finds the visitor
+    on such a route by a way the guide does not name; a server behind a relay that says
+    `unchecked_origin` is found reading a path that was passed on as another scope's, or needs one
+    that is refused; an app must let sites it can name write through one relay; an API has a post
+    that only a form on a site not known in advance can send, and
     that `Api::allow_any_origin` cannot let in; a browser keeps something to identify its visitor by,
     other than a cookie, that an API open to any origin takes for a caller;
     an app needs a step at a stage the tuple's place cannot
@@ -3771,7 +3835,10 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
+    Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
+    `corten::stage` at `6b76d5278f`, its paths read by a model of 1,536 readers and its form of `..`
+    by the `url` crate 2.5.9, with no other server and no browser run;
+    2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
     2026-12-24, words on a write and beside a body reader, by `tests::words` and the
     counts at `90e7ad2517` against `18247eb5ea`;
@@ -18066,8 +18133,12 @@ by design; where it is known, a limit says what would lift it or why it is so.
     what its path can reach ([Choice 28](#choice-fixed-stages)). Its handlers may read a body only
     while it keeps `deadline`. The same-origin check on a write goes only from a route outside an API
     whose one handler is a `post` that cannot learn who is asking (`without(same_origin)`), so no
-    route
-    takes a post from any site and knows its visitor in the same request.
+    route of the app's own takes a post from any site and knows its visitor in the same request; and
+    from a relay whose handler passes the request on to a server that makes the check
+    (`unchecked_origin`), which Corten cannot see it do. Such a relay answers no path that another
+    area's or API's prefix holds in any spelling Corten reads, and is a 404 for a path that servers read
+    differently (a `..`, a `\`, a control byte, an encoded slash after a `;`, a name of dots and spaces,
+    an escape left after one decoding, so a literal `%25` before two hex digits too).
     An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,
