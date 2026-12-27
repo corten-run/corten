@@ -5887,6 +5887,10 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it; its own failure's where the page cannot be drawn |
 
+Offline, a link shows the offline page, unless it leads to a [`Public`](#caching) page of which the
+browser's cache still holds a fresh copy: then it shows that copy. It never shows one from before a
+write the page has sent; it shows the offline page.
+
 The service worker asks for the offline page without cookies or HTTP credentials, since it shows
 the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
 the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page and its layout,
