@@ -7,7 +7,7 @@
 /// How many KiB of stack a read may have used where it goes into a level more than [`FREE_LEVELS`]
 /// deep. Of the 2,048 a Tokio worker has, the look sees neither the level it lets a read into, with
 /// the innermost value (about 330 at most, measured), nor the frames the read began in (17 in a
-/// server of the default stages, 75 in a debug build, measured), so about 670 are left to an app's
+/// server of the default stages, 74 in a debug build, measured), so about 670 are left to an app's
 /// own.
 const MAX_STACK: u32 = 1024;
 

@@ -2676,8 +2676,14 @@ rules something out.
     serde_json alone 32,346 and 32,600, against 31,695. A whole `POST` with the listing's body read
     by serde_json alone costs 20,810 and 20,830, against 20,780, and one with the filter's 52,899
     and 52,387, against 52,762; 2026-12-27, that bound at 96 KiB where it was 128, `ca6aeb8d` against
-    `ba4e9c2c`: the listing and the filter cost the same instructions through either reader (one
-    run each).
+    `ba4e9c2c`: the listing and the filter cost the same instructions through either reader (one run
+    each); 2026-12-27, the bound on the stack a read has used, which replaces that one, `1ccfc981`
+    against `5ea50a34` (the same way): the form 8,686 instructions against 8,637, the order 25,520
+    against 25,319, a route's own parameters 4,250 against 4,187, the listing 3,942 against 3,903
+    through Corten's reader and 5,575 against 5,434 through serde_json alone, and the filter 20,898
+    against 20,529 and 32,311 against 31,692. A whole `POST` with the listing's body read by
+    serde_json alone costs 20,850 against 20,780 (0.34% more), and one with the filter's 53,223
+    against 52,761 (0.87% more).
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -18066,45 +18072,61 @@ by design; where it is known, a limit says what would lift it or why it is so.
     is likewise read through at most 128 types inside one another (an `Option` holding a value, a
     newtype), as Corten's reader and serde_json hand it to a type, in a `Json` body,
     `corten::json::from_str` and `from_slice`, and an agent tool's input; a deeper one is refused as
-    JSON nested too deep is (a 400 for a body). So is one past 8 levels whose levels take more than
-    96 KiB in all: a level is one struct, enum, tuple or array of more than 128 bytes that is being
-    read, and takes its size in memory, an enum read through a variant with fields twice, since
-    serde reads it so (a list or a map is a pointer and a length, so what it holds counts). A level
-    takes up to 17 times its size of stack while it is read (measured), so this bounds the stack of
-    a type that holds itself, which serde_json's 127 levels do not for a type of many fields. Newly
-    refused are only values more than 8 levels deep: a type of 120 `Option<String>` fields that
-    holds itself (2,888 bytes) reads 34 levels, one of 300 reads 13, a search filter of 20 columns
-    with eight tests each (3,896 bytes) 25, and one of 30 fields or fewer as deep as serde_json
-    reads. The number was chosen so that a type nested past 8 levels, but for what is left to the
-    app below, takes at most 1.6 MiB (1,638 KiB) of the 2 MiB a Tokio worker has, and the rest is
-    left to the frames beneath the reader. Measured on 116 cases, `Json` bodies and tool inputs read
-    and refused, in release builds by this repository's profile, by the one `corten new` writes and
-    by Cargo's default one: the most is 1,614 KiB, for a type of 10,776 bytes held in a `BTreeMap`,
-    read over its container's `#[serde(default)]` and inside three to five newtypes a level (1,598
-    KiB with none); the 120 fields take at most 1,454 KiB in such a map and 1,102 KiB in a `Box`,
-    and the filter 1,502 and 943 KiB. Three things are left to the app. One is a type inside a chain
-    of newtypes at every level: a newtype is counted as a type and its size is not, though it moves
-    the value once more. Up to five a level stay in the 1.6 MiB; seven around 5,400 bytes take 1,646
-    KiB, eight around 6,168 take 1,662, ten around 8,472 take 1,854, and thirteen around 10,776 take
-    2,221, which a worker does not have. One is a type whose eight levels alone are too much for the
-    stack, from about 15 KB a level: a body of any depth takes 1,854 KiB, read or refused, for a
-    type of 13,848 bytes held in a `BTreeMap` and 2,141 for one of 16,152, and fifteen newtypes
-    around 15,368 bytes take 2,669 KiB for the eight levels. One is a debug build, whose levels take
-    about 27 times their size (measured on the 120 fields), so 96 KiB of them do not fit in 2 MiB.
-    The bounds count what the readers hand to a type. A `Deserialize` that reads through a
-    deserializer it makes itself is outside the readers and the bounds: serde's derive for an
-    `untagged`, internally tagged (`tag`) or adjacently tagged enum, or for a struct with a
-    `flatten` field, which keeps a copy of the value and reads it again (an adjacently tagged one
-    when its content comes before its tag), and one that reads a `Value` and then
+    JSON nested too deep is (a 400 for a body). A JSON value's arrays and objects nest at most 100
+    levels in Corten's reader and 127 in serde_json, so that bound is serde_json's own: a tree that
+    reads one type per array or object reads as deep as serde_json reads it, and one that reads two
+    a level (a newtype of an `Option`) half as deep.
+
+    Those counts do not bound the stack, since a level is frames the compiler makes, whose size
+    follows neither from the type's size nor from its number of fields and changes with the build.
+    So every one of these readers also looks at the stack itself: a read that goes more than 8
+    levels deep is refused in the same way once it has used more than 1 MiB of stack since it began.
+    A level is an array, an object or an enum in JSON (a struct in a list is two), a group or rows
+    in a form's names, and in one form or query value a type it is read through. Eight levels are
+    never refused for it, so that a type of fixed depth reads as it did on a thread with room for
+    it. How deep a type reads past them is the build's, not a number to rely on: a type of 120
+    `Option<String>` fields with a `BTreeSet` of itself reads 50 levels of itself in this
+    repository's release profile, 30 in the one `corten new` writes and in Cargo's default one, and
+    11 in a debug build; an enum of 16 bytes with such a struct in a `Box` reads 71 in the first and
+    as deep as serde_json reads in the others; and a comment of six fields with a list of itself
+    reads 40 levels and more in a debug build too. An app's test of a deep value of a wide type may
+    so get a 400 in a debug build where a release reads it.
+
+    The number is what 2 MiB, a Tokio worker's stack, leaves: 1,024 KiB for the read, up to about
+    330 KiB for the level it goes into after the last look, with the innermost value (measured, a
+    type of 15 KB inside 15 newtypes), and 17 KiB above the read in a server of the default stages
+    over HTTP/1.1 (74 in a debug build), so about 670 KiB are left to the app's own frames there,
+    its middleware and what its handler calls. Measured on 155 types that hold themselves in a
+    release build, 85 of them in all three profiles and in a debug build, read and refused as `Json`
+    bodies, forms, parameters and tool inputs: past the 8 levels the most a release build of the
+    three profiles takes, with all that is above the read, is 1,230 KiB.
+
+    Three things are left to the app. One is a type so large that eight levels alone are too much:
+    in a release build of this repository's profile between 24 and 28 KB a level, or 15 KB inside a
+    chain of 15 newtypes, and in a debug build between 300 and 400 `Option<String>` fields (7 and 10
+    KB), or 5 KB inside five newtypes. Give the threads that read it a larger stack
+    (`thread_stack_size` on the runtime's builder), or the type fewer levels or narrower ones. One
+    is a type read from a copy of the value, by a deserializer that is not the readers': serde's
+    derive for an `untagged`, internally tagged (`tag`) or adjacently tagged enum, or for a struct
+    with a `flatten` field, which keeps a copy of the value and reads it again (an adjacently tagged
+    one when its content comes before its tag), and a `Deserialize` that reads a `Value` and then
     `serde_json::from_value`, a string and then `serde_json::from_str`, or through
-    `IntoDeserializer`. `#[derive(FromJson)]` refuses `tag` and `flatten`, so a type that uses them
-    is read by serde, with `impl FromJson for T {}`; an app that uses any of these on a type it
-    reads from a request bounds that type's depth itself, for its cost too: an `untagged` enum with
-    two variants that each hold the enum tries both at every level, so a value that fits neither
-    costs about twice as much for each level (from reading serde's derive, not measured). A JSON
-    value's arrays and objects nest at most 100 levels in Corten's reader and 127 in serde_json, so
-    the types bound is serde_json's own: a tree that reads one type per array or object (an optional
-    field of its own type) reads as deep as serde_json reads it, and one that reads two a level (a
-    newtype of an `Option`) half as deep. The bounds are constants (`MAX_NESTING`, `form/de.rs`;
-    `MAX_TYPES`, `MAX_SIZE` and `FREE_LEVELS`, `json/nest.rs`), not settings: an app whose forms or
-    JSON nest deeper is one that would raise them.
+    `IntoDeserializer`; one that calls `corten::json::from_str` begins a new read, with bounds of
+    its own. A block of `#[serde(tag = "type")]` that holds itself in a `Box`, beside a boxed type
+    of 60 `Option<String>` fields, takes 431 KiB at the 126 levels serde_json reads in the profile
+    `corten new` writes, 975 beside 150 fields, 1,870 beside 300 and 2,461, more than a worker has,
+    beside 400; an `untagged` one takes about as much, and neither more than 175 KiB in this
+    repository's profile and Cargo's default one, or 527 in a debug build. Leave such an enum to
+    serde's default form (`{"hero": {..}}`), which the readers see, or bound its depth, or give the
+    threads a larger stack. An `untagged` enum's cost needs a bound of the app's too: one with two
+    variants that each hold the enum tries both at every level, so a value that fits neither costs
+    about twice as much for each level (from reading serde's derive, not measured).
+    `#[derive(FromJson)]` refuses `tag` and `flatten`, so a type that uses them is read by serde,
+    with `impl FromJson for T {}`. One is a thread with less than 2 MiB: a smaller
+    `thread_stack_size`, or a current-thread runtime on Windows, whose main thread has 1 MiB; run
+    the app on threads of 2 MiB or more.
+
+    Under AddressSanitizer the bound on the stack holds with `detect_stack_use_after_return=0` only:
+    with it on, a local's address is not on the stack (measured). The bounds are constants
+    (`MAX_NESTING`, `form/de.rs`; `MAX_TYPES`, `json/nest.rs`; `MAX_STACK` and `FREE_LEVELS`,
+    `stack.rs`), not settings: an app whose forms or JSON nest deeper is one that would raise them.
