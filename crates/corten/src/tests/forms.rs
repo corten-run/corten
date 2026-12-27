@@ -1541,3 +1541,89 @@ async fn what_a_date_and_time_field_costs() {
         std::hint::black_box(bytes);
     }
 }
+
+/// Through an app, a form reads a name 32 levels deep and a value inside 32 types, and refuses
+/// one more of either: a 422 for a body or an upload, a 400 for a `GET`'s query. Each depth is
+/// checked just past the bound before it is checked far past it, so a missing bound fails there.
+#[tokio::test]
+async fn a_form_past_a_nesting_bound_is_refused_through_an_app() {
+    use crate::{form::Form, Upload};
+    use serde::{de::DeserializeOwned, Deserialize};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Branch {
+        #[serde(default)]
+        a: BTreeMap<u32, Branch>,
+        b: Option<u32>,
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Values {
+        at: Option<In31<u32>>,
+        past: Option<In32<u32>>,
+        itself: Option<Linked>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Linked(#[allow(dead_code)] Option<Box<Linked>>);
+
+    async fn form<T: DeserializeOwned + Send>(_: Form<T>) -> &'static str {
+        "read"
+    }
+    async fn upload<T: DeserializeOwned + Send>(upload: Upload<T>) -> crate::Result<&'static str> {
+        upload.fields().await?;
+        Ok("read")
+    }
+    let table = Table::new()
+        .route("/names", get(form::<Branch>).post(form::<Branch>))
+        .route("/values", get(form::<Values>).post(form::<Values>))
+        .route("/upload/names", crate::router::post(upload::<Branch>))
+        .route("/upload/values", crate::router::post(upload::<Values>));
+    // In dev mode the page of an upload's refusal, which its handler passes on, says why.
+    let app = App::new(Routes::from(table)).dev(true).router();
+    let ask = |method: &str, uri: String, kind: &str, body: String| {
+        let req = Request::builder().method(method).uri(uri).header("host", "localhost").header("accept", "text/plain");
+        let req = if method == "POST" { req.header("content-type", kind) } else { req };
+        let answer = app.clone().oneshot(req.body(Body::from(body)).unwrap());
+        async move {
+            let res = answer.await.unwrap();
+            let status = res.status();
+            (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+    };
+
+    let rows = |times: usize| format!("{}b", "a[0].".repeat(times));
+    let names = "names nest at most 32 deep";
+    let types = "a value nests at most 32 types deep";
+    for (path, name, refused) in [
+        ("/names", rows(16), None),
+        ("/names", rows(17), Some(names)),
+        ("/names", rows(1_500), Some(names)),
+        ("/values", "at".to_owned(), None),
+        ("/values", "past".to_owned(), Some(types)),
+        ("/values", "itself".to_owned(), Some(types)),
+    ] {
+        let part = format!("--x\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n1\r\n--x--\r\n");
+        let pair = format!("{name}=1");
+        let query = format!("{path}?{}", pair.replace('[', "%5B").replace(']', "%5D"));
+        let answers = [
+            (ask("POST", path.to_owned(), "application/x-www-form-urlencoded", pair).await, StatusCode::UNPROCESSABLE_ENTITY),
+            (ask("GET", query, "", String::new()).await, StatusCode::BAD_REQUEST),
+            (
+                ask("POST", format!("/upload{path}"), "multipart/form-data; boundary=x", part).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ];
+        let name = &name[..name.len().min(40)];
+        for ((status, text), refusal) in answers {
+            match refused {
+                None => assert_eq!((status, &text[..]), (StatusCode::OK, "read"), "{path} {name}"),
+                Some(why) => {
+                    assert_eq!(status, refusal, "{path} {name}");
+                    assert!(text.contains(why), "{path} {name}: {}", &text[text.len().saturating_sub(200)..]);
+                }
+            }
+        }
+    }
+}

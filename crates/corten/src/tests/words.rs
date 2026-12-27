@@ -949,13 +949,13 @@ async fn words_send(
     method: &str,
     uri: &str,
     headers: &[(&str, &str)],
-    body: &'static str,
+    body: &str,
 ) -> (StatusCode, http::HeaderMap, String) {
     let mut req = Request::builder().method(method).uri(uri).header("host", "localhost");
     for (name, value) in headers {
         req = req.header(*name, *value);
     }
-    let (parts, body) = router.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap().into_parts();
+    let (parts, body) = router.clone().oneshot(req.body(Body::from(body.to_owned())).unwrap()).await.unwrap().into_parts();
     (parts.status, parts.headers, String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned())
 }
 
@@ -1396,6 +1396,66 @@ async fn a_post_from_any_site_reaches_the_route_that_says_so_and_no_other() {
     let router = App::new(words_returns_least::router()).dev(false).router();
     let (status, _, body) = words_send(&router, "POST", "/return-least", WORDS_SITES[0], "").await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"), "beside every other word");
+}
+
+/// Bodies read into a type on routes that say `without(..)`, another site's form's among them.
+#[cfg(feature = "json")]
+#[crate::routes]
+mod words_nested {
+    #[route("/nested-json", post = words_nested_json, without(same_origin))]
+    pub struct Json;
+
+    #[route("/nested-form", post = words_nested_form, without(same_origin, compression))]
+    pub struct Form;
+
+    #[route("/nested-named", get = words_text, post(save) = words_nested_form, without(error_pages))]
+    pub struct Named;
+}
+
+/// Two types to an array, which ends: without the bound a deep one reads.
+#[cfg(feature = "json")]
+#[derive(crate::FromJson)]
+struct WordsTree(#[allow(dead_code)] Option<Vec<WordsTree>>);
+
+#[cfg(feature = "json")]
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct WordsNested {
+    at: Option<In31<u32>>,
+    past: Option<In32<u32>>,
+}
+
+#[cfg(feature = "json")]
+async fn words_nested_json(_: crate::Json<WordsTree>) -> &'static str {
+    "read"
+}
+
+#[cfg(feature = "json")]
+async fn words_nested_form(_: crate::Form<WordsNested>) -> &'static str {
+    "read"
+}
+
+/// A word empties its own stage alone: what a body is read through stays bounded.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_route_that_goes_without_a_stage_still_bounds_how_deep_its_body_nests() {
+    let router = App::new(words_nested::router()).dev(false).router();
+    let arrays = |n: usize| "[".repeat(n) + &"]".repeat(n);
+    let (json, form) = (("content-type", "application/json"), ("content-type", "application/x-www-form-urlencoded"));
+    let own: &[(&str, &str)] = &[("origin", "https://localhost"), ("sec-fetch-site", "same-origin")];
+    for (path, site, kind, body, status, says) in [
+        ("/nested-json", WORDS_SITES[0], json, arrays(64), StatusCode::OK, "read"),
+        ("/nested-json", WORDS_SITES[0], json, arrays(65), StatusCode::BAD_REQUEST, "a value nests at most 128 types deep"),
+        ("/nested-form", WORDS_SITES[0], form, "at=1".to_owned(), StatusCode::OK, "read"),
+        ("/nested-form", WORDS_SITES[0], form, "past=1".to_owned(), StatusCode::UNPROCESSABLE_ENTITY, "types deep"),
+        ("/nested-named?do=save", own, form, "at=1".to_owned(), StatusCode::OK, "read"),
+        ("/nested-named?do=save", own, form, "past=1".to_owned(), StatusCode::UNPROCESSABLE_ENTITY, "types deep"),
+    ] {
+        let headers = [site, &[kind]].concat();
+        let (got, _, text) = words_send(&router, "POST", path, &headers, &body).await;
+        assert_eq!(got, status, "{path}: {text}");
+        assert!(text.contains(says), "{path}: {text}");
+    }
 }
 
 /// Nothing on such a route finds who is asking, whatever the browser sent and whichever site the

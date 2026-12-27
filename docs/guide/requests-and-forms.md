@@ -25,7 +25,13 @@ Corten depends on no web framework ([design Choice 21](../design.md#choice-own-e
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
 rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
 less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
-when its length says it is longer than that), or with a 400 when it cannot be read. A
+when its length says it is longer than that), or with a 400 when it cannot be read. A `Json`
+body is also a 400, as JSON nested too deep is, when a value in it is read through more than 128
+types inside one another (an `Option` holding a value, a newtype), or when it nests more than 8
+levels deep and the structs, enums, tuples and arrays it is read into take more than 128 KiB inside
+one another. Only a type that holds itself comes near that: one of 120 `Option<String>` fields
+reads 45 levels, and one of 40 as deep as JSON nests
+([design Limit 35](../design.md#limit-form-nesting)). A
 `Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,
 unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
@@ -897,7 +903,10 @@ below) read what a browser sends the way it sends it, a key once per value. A fo
 `expecting`), so the names a form posts, a link writes and the handler reads are one list. An
 attribute that reads the type some other way (`flatten`, `with`, `deserialize_with`, `from`,
 `try_from`, `transparent`, `remote`, `tag`, `untagged`) does not compile; such a field needs a
-type of its own that implements `Deserialize`.
+type of its own that implements `Deserialize`. serde's derive reads a type with `flatten`, `tag`
+or `untagged` through a copy it keeps, outside the readers' nesting bounds, so an app that reads
+one that can hold itself from a request bounds its depth itself
+([design Limit 35](../design.md#limit-form-nesting)).
 
 | Field type | Reads | A browser sends |
 |---|---|---|
@@ -1518,6 +1527,14 @@ words, and rows that reach it through another type (a `Rule` with rows of `Group
 naming `SHAPE`. That error at a `#[derive(Fields)]` means such rows. A group of groups and rows in
 a group do not compile, and neither does `#[serde(flatten)]`: a group is named under its field so
 two of one type cannot clash.
+
+A type with a `Deserialize` of its own can hold itself, so the readers bound the depth too. A name
+nests at most 32 levels deep, each `.` or `[` it is read through one level
+(`domains[seller-portal].contact.zip` is three), in a body, a `GET`'s query string and an upload's
+fields alike, and at each level one value is read through at most 32 types inside one another (an
+`Option`, a newtype, a list's element), there and in a route's `Params`. A deeper name or value
+refuses the request as a value that does not fit does, naming the key (a path parameter's only in an
+API, in `fields`) ([design Limit 35](../design.md#limit-form-nesting)).
 
 A refusal no single field explains (a rule across fields, or a service the handler wrote to
 saying no: "The policy was retired meanwhile.") is the form's own message:

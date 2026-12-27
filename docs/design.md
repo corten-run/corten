@@ -2676,7 +2676,8 @@ rules something out.
     common enough that their serde_json read shows in a measured page or API, which would ask for a
     reader that repeats serde's inferred bounds or reads past a word it does not know; or rustc stops
     reporting that `SHAPE` cycle, or those doctests stop failing on a new toolchain, which would ask
-    for another refusal of rows that reach their own type, or a depth the reader keeps to.
+    for another refusal of rows that reach their own type (the reader's depth is bounded either
+    way, [Limit 35](#limit-form-nesting)).
 
     Last checked: 2026-11-06, the form read at `8cd5934e`; 2026-11-08, the JSON read for `FromJson`
     at `a791d9ba` and `58b8c2f8`; 2026-11-09, serde_derive 1.0.229 at `b44bd54b` (the twin tests, on
@@ -2697,7 +2698,22 @@ rules something out.
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
     against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
     1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
-    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`; 2026-12-26, what
+    the bounds of [Limit 35](#limit-form-nesting) cost a read, before, on `5ea50a34`, and after, on
+    `cf94cfdc` (callgrind, 1,200 reads less 200 over 1,000, three runs each, all three the same, in
+    a release program that calls the public readers on the values of the `what_reading_*_costs`
+    tests, so its figures are not comparable with those above): the seven-field form 8,638 and 8,646
+    instructions, an order with a group and three rows 25,349 and 25,400, a route's own parameters
+    4,000 and 3,972, a JSON listing through Corten's reader 3,939 and 3,930, and through serde_json
+    alone 5,466 and 5,563 (1.8% more; 0.14% more of a whole `POST` with that body, 20,780 and
+    20,810, in a copy of `bench/request-cost` whose `json-write` reads it); 2026-12-26, the bound on
+    what a JSON value's types take, `f0c8ad12` and `63ab5609` (the same way, against `5ea50a34`):
+    the listing through Corten's reader 3,923 and 3,924 instructions, and through serde_json alone
+    5,561 and 5,559. A search filter that holds itself, of seven values of 3,896 bytes, costs
+    through Corten's reader 20,836 and 21,020, against 20,544 before either bound, and through
+    serde_json alone 32,346 and 32,600, against 31,695. A whole `POST` with the listing's body read
+    by serde_json alone costs 20,810 and 20,830, against 20,780, and one with the filter's 52,899
+    and 52,387, against 52,762.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -18605,3 +18621,52 @@ by design; where it is known, a limit says what would lift it or why it is so.
     sequence. Revisit when deployments need raw stream ordering
     ([#1657 Measure JetStream atomic batch publish for the cluster relay, so a disconnect cannot store a feed's later patches without the earlier ones](https://github.com/corten-run/corten/issues/1657));
     see [Choice 63](#choice-cluster-feed-subjects) for other criteria.
+
+35. <a id="limit-form-nesting"></a>A form's or query string's names nest at most 32 deep: each `.`
+    or `[` a name is read through is one level (`domains[seller-portal].contact.zip` is three), in a
+    urlencoded body, a `GET`'s query string read by `Form` and an `Upload`'s text fields alike; a
+    level is counted where the type reads a group or rows, so a key under a field that is neither
+    (an `Option`'s `x.y`) is not one. One value is likewise read through at most 32 types inside one
+    another (an `Option`, a newtype, a list's element) at each level of its name, the count starting
+    again at a group or a row, in a form and in a route's own parameters (`Params`: its query
+    parameters, prefixed entries and path parameters), whose names do not nest. A deeper name or
+    value refuses the request as a value that does not fit its type does (a 422 for a body, a 400
+    for a query string or a path), naming the key in a body or a query string; a path parameter's
+    refusal names it only in an API, in `fields`. A type that holds itself (rows, a `Box`, a list or
+    an `Option` of itself) is read a level at a time, so the bound keeps a request's cost and depth
+    proportional to its length. A derived form nests at most a handful of levels; 32 leaves room for
+    more. A JSON value is likewise read through at most 128 types inside one another (an `Option`
+    holding a value, a newtype), as Corten's reader and serde_json hand it to a type, in a `Json`
+    body, `corten::json::from_str` and `from_slice`, and an agent tool's input; a deeper one is
+    refused as JSON nested too deep is (a 400 for a body). So is one past 8 levels whose levels take
+    more than 128 KiB in all: a level is one struct, enum, tuple or array of more than 128 bytes
+    that is being read, and takes its size in memory, an enum read through a variant with fields
+    twice, since serde reads it so (a list or a map is a pointer and a length, so what it holds
+    counts). A level takes several times its size of stack while it is read, so this bounds the
+    stack of a type that holds itself, which serde_json's 127 levels do not for a type of many
+    fields. Newly refused are only values more than 8 levels deep: a type of 120 `Option<String>`
+    fields that holds itself (2,888 bytes) reads 45 levels, one of 300 reads 18, a search filter of
+    20 columns with eight tests each (3,896 bytes) 33, and one of 40 fields or fewer as deep as
+    serde_json reads. Measured in release builds, by this repository's profile and by Cargo's
+    default one, through a `Json` body, those types take at most 991 KiB of stack, the filter 1,206
+    KiB, and a struct holding one of the 120 fields inline 1,084 KiB, of the 2 MiB a Tokio worker
+    has. Two things are left to the app: a type whose eight levels alone are too much for the stack,
+    from about 25 KB a level (computed: 2 MiB over eight levels at 9.4 times their size, the most
+    measured), and a debug build, whose levels take about 27 times their size (measured on the 120
+    fields), so 128 KiB of them do not fit in 2 MiB. The bounds count what the readers hand to a
+    type. A `Deserialize` that reads through a deserializer it makes itself is outside the readers
+    and the bounds: serde's derive for an `untagged`, internally tagged (`tag`) or adjacently tagged
+    enum, or for a struct with a `flatten` field, which keeps a copy of the value and reads it again
+    (an adjacently tagged one when its content comes before its tag), and one that reads a `Value`
+    and then `serde_json::from_value`, a string and then `serde_json::from_str`, or through
+    `IntoDeserializer`. `#[derive(FromJson)]` refuses `tag` and `flatten`, so a type that uses them
+    is read by serde, with `impl FromJson for T {}`; an app that uses any of these on a type it
+    reads from a request bounds that type's depth itself, for its cost too: an `untagged` enum with
+    two variants that each hold the enum tries both at every level, so a value that fits neither
+    costs about twice as much for each level (from reading serde's derive, not measured). A JSON
+    value's arrays and objects nest at most 100 levels in Corten's reader and 127 in serde_json, so
+    the types bound is serde_json's own: a tree that reads one type per array or object (an optional
+    field of its own type) reads as deep as serde_json reads it, and one that reads two a level (a
+    newtype of an `Option`) half as deep. The bounds are constants (`MAX_NESTING`, `form/de.rs`;
+    `MAX_TYPES`, `MAX_SIZE` and `FREE_LEVELS`, `json/nest.rs`), not settings: an app whose forms or
+    JSON nest deeper is one that would raise them.

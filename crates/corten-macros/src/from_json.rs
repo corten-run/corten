@@ -159,6 +159,12 @@ fn read(field: &Field) -> TokenStream {
     q("(&::corten::json::__read::Read::<__A0>::new()).__read(__r)?", &[ty(field)])
 }
 
+/// Reads the field's value one type further in: a newtype's or a transparent struct's, which
+/// takes no byte of its own, so the reader bounds how many it reads a value through.
+fn read_inside(field: &Field) -> TokenStream {
+    q("{ __r.enter()?; let __v = __A0; __r.leave(); __v }", &[read(field)])
+}
+
 /// What a field the object leaves out (or a skipped one) is: its own default, the container's,
 /// or (not skipped) what serde makes of a missing field.
 fn fallback_value(container: &Container, field: &Field) -> TokenStream {
@@ -206,7 +212,8 @@ fn pattern(name: &str, aliases: &[String]) -> TokenStream {
     pattern
 }
 
-/// A struct with named fields, from an object.
+/// A struct with named fields, from an object: its members are read inside it, so the reader
+/// bounds what the values inside one another take.
 fn object(container: &Container, fields: &[Field]) -> TokenStream {
     if container.default.is_some() {
         return object_over_default(container, fields);
@@ -243,6 +250,7 @@ fn object(container: &Container, fields: &[Field]) -> TokenStream {
     arms.extend(unknown);
     q(
         "__A0
+        __r.enter_value::<Self>()?;
         if __r.object()? {
             loop {
                 match __r.key()? { __A1 }
@@ -251,6 +259,7 @@ fn object(container: &Container, fields: &[Field]) -> TokenStream {
                 }
             }
         }
+        __r.leave_value::<Self>();
         __A2
         ::core::result::Result::Ok(Self { __A3 })",
         &[vars, arms, container_default(container), build],
@@ -304,6 +313,7 @@ fn object_over_default(container: &Container, fields: &[Field]) -> TokenStream {
     q(
         "let mut __out: Self = __A0;
         __A1
+        __r.enter_value::<Self>()?;
         if __r.object()? {
             loop {
                 match __r.key()? { __A2 }
@@ -312,6 +322,7 @@ fn object_over_default(container: &Container, fields: &[Field]) -> TokenStream {
                 }
             }
         }
+        __r.leave_value::<Self>();
         __A3
         ::core::result::Result::Ok(__out)",
         &[start, vars, arms, after],
@@ -326,7 +337,7 @@ fn tuple(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
     }
     let mut build = TokenStream::new();
     if let [field] = fields {
-        build.extend(q("0: __A0,", &[read(field)]));
+        build.extend(q("0: __A0,", &[read_inside(field)]));
         return Ok(q("::core::result::Result::Ok(Self { __A0 })", &[build]));
     }
     let mut steps = TokenStream::new();
@@ -340,10 +351,12 @@ fn tuple(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
         build.extend(q("__A0: __A1,", &[field.member.clone().into(), var(index)]));
     }
     Ok(q(
-        "if !__r.array()? {
+        "__r.enter_value::<Self>()?;
+        if !__r.array()? {
             return ::core::result::Result::Err(::corten::json::__read::Fallback);
         }
         __A0
+        __r.leave_value::<Self>();
         ::core::result::Result::Ok(Self { __A1 })",
         &[steps, build],
     ))
@@ -355,7 +368,7 @@ fn transparent(fields: &[Field], one: &Field) -> TokenStream {
     let mut build = TokenStream::new();
     for field in fields {
         let value = if std::ptr::eq(field, one) {
-            read(field)
+            read_inside(field)
         } else {
             match &field.default {
                 Some(DefaultValue::Path(path)) => q("__A0()", std::slice::from_ref(path)),
