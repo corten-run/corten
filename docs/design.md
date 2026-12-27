@@ -3662,9 +3662,11 @@ rules something out.
     finds in another scope; 52,711 are refused though every reader agrees, 30,153 with a `\`, 11,415
     with a name of dots and spaces, 7,200 with an encoded slash after a `;` and 3,943 with a `%25`
     before two hex digits, which a server that decodes once reads as text; the pieces say nothing of
-    how often a real path has one); bet (the server behind a relay that says `unchecked_origin`
-    refuses the writes it does not want, on every method, as the guide's first warning asks, and
-    reads a path in no way the list above leaves out);
+    how often a real path has one; and what the word costs a relay, 2,058 instructions and two
+    allocations a request over the same relay without it, `relay-unchecked` 19,928 to 21,986 at
+    `dd02aa53b8`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
+    does not want, on every method, as the guide's first warning asks, and reads a path in no way
+    the list above leaves out);
     value (one way to do each thing, Value 5, and good defaults with easy
     overrides, Value 7; one place that says what goes around a route, the stages or an unstaged
     route's lane, for 71 to 86 instructions that keep the route inside the bound below, Value 5
@@ -3836,7 +3838,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
-    `corten::stage` at `d75769b2dc`, its paths read by a model of 1,536 readers and its form of `..`
+    `corten::stage` at `dd02aa53b8`, its paths read by a model of 1,536 readers and its form of `..`
     by the `url` crate 2.5.9, with no other server and no browser run;
     2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
