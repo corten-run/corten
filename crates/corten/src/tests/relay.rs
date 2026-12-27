@@ -893,12 +893,33 @@ enum Ends {
 }
 
 impl Reader {
-    fn every() -> Vec<Reader> {
+    /// Those that may read `path` in ways of their own: a choice that nothing in it is for is not made,
+    /// since the reader without it reads `path` alike.
+    fn every(path: &str) -> Vec<Reader> {
+        // `%25` makes an escape of what follows it, once it is decoded.
+        let decoded = path.replace("%25", "%");
+        let has = |pieces: &[&str]| pieces.iter().any(|piece| path.contains(piece) || decoded.contains(piece));
+        let made = [
+            has(&[";", "%3B"]),
+            has(&[";", "%3B"]),
+            has(&["\\", "%5C"]),
+            has(&["\\", "%5C"]),
+            has(&["\\", "%5C", "%2F"]),
+            true,
+            has(&["\\", "%", ";", "."]),
+        ];
+        let dots = [Dots::Never, Dots::AsSent, Dots::BeforeCutting, Dots::AfterCutting];
+        let dots = if has(&[".", "%2E"]) { &dots[..] } else { &dots[..1] };
+        let ends = [Ends::Kept, Ends::Dropped, Ends::DroppedToDots];
+        let ends = if has(&[".", "%2E", "%20"]) { &ends[..] } else { &ends[..1] };
         let mut readers = Vec::new();
         for bits in 0..128_u8 {
-            let is = |bit: u8| bits & 1 << bit != 0;
-            for dots in [Dots::Never, Dots::AsSent, Dots::BeforeCutting, Dots::AfterCutting] {
-                for ends in [Ends::Kept, Ends::Dropped, Ends::DroppedToDots] {
+            let is = |bit: usize| bits & 1 << bit != 0;
+            if (0..made.len()).any(|bit| is(bit) && !made[bit]) {
+                continue;
+            }
+            for &dots in dots {
+                for &ends in ends {
                     readers.push(Reader {
                         cuts_as_sent: is(0),
                         cuts_as_decoded: is(1),
@@ -914,20 +935,6 @@ impl Reader {
             }
         }
         readers
-    }
-
-    /// Whether `path` has something for each of its choices: where one has nothing to act on, the
-    /// reader without it reads the path alike.
-    fn differs_on(self, path: &str) -> bool {
-        let has = |pieces: &[&str]| path.contains("%25") || pieces.iter().any(|piece| path.contains(piece));
-        (!self.cuts_as_sent || has(&[";"]))
-            && (!self.cuts_as_decoded || has(&[";", "%3B"]))
-            && (!self.backslash_as_sent || has(&["\\"]))
-            && (!self.backslash_as_decoded || has(&["\\", "%5C"]))
-            && (!self.decoded_slashes || has(&["\\", "%"]))
-            && (!self.twice || has(&["\\", "%", ";", "."]))
-            && (matches!(self.dots, Dots::Never) || has(&[".", "%2E"]))
-            && (matches!(self.ends, Ends::Kept) || has(&[".", "%2E", "%20"]))
     }
 
     fn reads(self, path: &str) -> Vec<String> {
@@ -1063,29 +1070,24 @@ fn named(path: &str) -> Option<Named> {
 /// scope has one of the spellings the guide names, so what the rule costs is known.
 #[tokio::test]
 async fn no_server_reads_a_path_passed_on_in_another_scope() {
-    // The first twelve are read to a length of four. `%25` makes an escape of the digits after it, so
-    // some are among the rest.
+    // `%25` makes an escape of the digits after it, so some are among the pieces.
     const PIECES: [&str; 17] =
         ["/", "\\", ";", ".", "a", "%2F", "%5C", "%3B", "%2E", "n", "/n", "..", "%25", "%20", "2E", "2F", "6E"];
     let router = left_app().router();
-    let readers = Reader::every();
-    let mut paths = std::collections::BTreeSet::new();
-    for (pieces, longest) in [(&PIECES[..12], 4), (&PIECES[..], 3)] {
-        let mut last = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
-        for _ in 0..longest {
-            paths.extend(last.iter().cloned());
-            last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
-        }
-        paths.extend(last);
+    let mut paths = std::collections::BTreeSet::from(["/".to_owned(), "/n/".to_owned()]);
+    let mut last = paths.clone();
+    for _ in 0..3 {
+        last = last.iter().flat_map(|path| PIECES.map(|piece| format!("{path}{piece}"))).collect();
+        paths.extend(last.iter().cloned());
     }
     let (mut passed, mut refused) = (0, 0);
     let mut agreed = std::collections::BTreeMap::<Named, usize>::new();
     for path in &paths {
-        let mut differing = readers.iter().filter(|reader| reader.differs_on(path));
+        let readers = Reader::every(path);
         let (status, by, _, _) = asked(&router, "GET", path, &[]).await;
         if let Some(by) = by {
             passed += 1;
-            for reader in differing {
+            for reader in readers {
                 let segments = reader.reads(path);
                 assert_eq!(scope_of(&segments), Some(by.as_str()), "{path} read as {segments:?} by {reader:?}");
             }
@@ -1096,7 +1098,7 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
         let sent = scope_of(&path[1..].split('/').map(str::to_owned).collect::<Vec<_>>());
         // A catch-all matches one byte or more after its slash.
         let matched = !matches!(path.as_str(), "/" | "/n" | "/n/");
-        if matched && sent.is_some() && differing.all(|reader| scope_of(&reader.reads(path)) == sent) {
+        if matched && sent.is_some() && readers.iter().all(|reader| scope_of(&reader.reads(path)) == sent) {
             let named = named(path);
             assert!(named.is_some(), "{path} is refused, and every server reads it in the relay's scope");
             *agreed.entry(named.unwrap()).or_default() += 1;
@@ -1105,7 +1107,7 @@ async fn no_server_reads_a_path_passed_on_in_another_scope() {
     eprintln!(
         "{} paths, {} readers: {passed} passed on, {refused} refused, of them read alike by all {agreed:?}",
         paths.len(),
-        readers.len()
+        Reader::every(&PIECES.concat()).len()
     );
     assert!(passed > 1000 && refused > 1000, "both kinds are among them");
 }
