@@ -185,27 +185,34 @@ export async function steps(orders) {
     const longWordFits = document.documentElement.scrollWidth <= innerWidth && longWordList.getBoundingClientRect().width <= innerWidth;
     longWord.remove();
     // Four names of a few words, long enough to fill their columns: the space between neighbours on
-    // each line, and whether each connector still ends at its own mark.
+    // each line, and whether each connector still ends at its own mark, read from either side.
     const names = /** @type {HTMLElement} */ (flow.cloneNode(true));
     const namesList = /** @type {HTMLElement} */ (names.querySelector("ol"));
     names.style.position = "absolute";
+    names.style.insetInlineStart = "0";
     names.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
     names.style.visibility = "hidden";
     document.body.append(names);
-    const nameLines = ["Prepare the file", "Download it", "Upload it to TCGplayer", "Confirm the upload"].map((name, i) => {
+    const words = ["Prepare the file", "Download it", "Upload it to TCGplayer", "Confirm the upload"].map((name, i) => {
       const text = /** @type {Text} */ ([...namesList.children[i].firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
       text.data = name;
-      const words = document.createRange();
-      words.selectNodeContents(text);
-      return words;
-    }).map((words) => [...words.getClientRects()]);
-    const nameGaps = nameLines.slice(1).flatMap((lines, i) =>
-      lines.flatMap((line) => nameLines[i].filter((before) => Math.abs(before.top - line.top) < 4).map((before) => line.left - before.right)),
-    );
-    const nameMarks = read(namesList);
-    const nameConnectors = nameMarks.slice(1).every((item, i) => {
-      const center = (/** @type {DOMRect} */ mark) => (mark.left + mark.right) / 2;
-      return item.line && Math.abs(item.line.start - center(nameMarks[i].mark) - 14) <= 1 && Math.abs(center(item.mark) - item.line.end - 14) <= 1;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return range;
+    });
+    const named = ["ltr", "rtl"].map((dir) => {
+      names.dir = dir;
+      const lines = words.map((range) => [...range.getClientRects()]);
+      const gaps = lines.slice(1).flatMap((own, i) =>
+        own.flatMap((line) => lines[i].filter((before) => Math.abs(before.top - line.top) < 4)
+          .map((before) => Math.max(line.left - before.right, before.left - line.right))),
+      );
+      const marks = read(namesList);
+      const connectors = marks.slice(1).every((item, i) => {
+        const [from, to] = [marks[i].mark, item.mark].map((mark) => (mark.left + mark.right) / 2).sort((a, b) => a - b);
+        return item.line && Math.abs(item.line.start - from - 14) <= 1 && Math.abs(to - item.line.end - 14) <= 1;
+      });
+      return { dir, gaps, connectors, mirrored: marks[0].mark.left > marks[1].mark.left };
     });
     names.remove();
     extra.remove();
@@ -223,8 +230,7 @@ export async function steps(orders) {
       pageWidth: document.documentElement.scrollWidth <= innerWidth,
       variants,
       longWordFits,
-      nameGaps,
-      nameConnectors,
+      named,
       doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
       mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - variants.at(-1).centers[0]) <= 1,
     };
@@ -238,9 +244,9 @@ export async function steps(orders) {
     JSON.stringify(mobileRows),
   );
   check(
-    "Steps: on a 320px phone neighbouring names that fill their columns keep a space between them, and each connector reaches from mark to mark",
-    mobileRows.nameGaps.length >= 3 && mobileRows.nameGaps.every((gap) => gap >= 7.5) && mobileRows.nameConnectors,
-    JSON.stringify({ nameGaps: mobileRows.nameGaps, nameConnectors: mobileRows.nameConnectors }),
+    "Steps: on a 320px phone neighbouring names that fill their columns keep a space between them, and each connector reaches from mark to mark, right to left too",
+    mobileRows.named.every((row) => row.gaps.length >= 3 && row.gaps.every((gap) => gap >= 7.5) && row.connectors && row.mirrored === (row.dir === "rtl")),
+    JSON.stringify(mobileRows.named),
   );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
   // description shown beside its mark, the line from each mark down to the next, and a failed step
