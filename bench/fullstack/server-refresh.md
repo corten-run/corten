@@ -8,22 +8,29 @@ native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 ## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-29
 
 Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
-(2026-12-26T05:08Z), with the modules it asks for. Its `Run` methods now set a 10-second limit on
-reading a request's headers. The app's default profile starts with `Run`, so it gains that limit and
-the read deadline Go sets for it on each request; the matched profile builds its own server and keeps
-its 30-second limits. Do not read a change in Gin's rows across this date as Corten's or the runner's.
+(2026-12-26T05:08Z), with the modules it asks for. By reading, two of its changes reach the app:
+
+- `Run` now sets a 10-second limit on reading a request's headers, and Go sets a read deadline for it
+  on each request. The default profile takes it. The matched profile builds its own server and keeps
+  its 30-second limits. The Catalog lean profile now builds its own server too, without a header
+  timer, as before and as [that recipe](../catalog/README.md) does for Corten and Express.
+- The access log is written with fewer allocations, in the default and matched profiles.
+
+Do not read a change in Gin's rows across this date as Corten's or the runner's.
 
 Both Laravel apps take:
 
 - Carbon [3.17.0](https://github.com/CarbonPHP/carbon/releases/tag/3.17.0) (2026-12-26T11:58Z), which
   fixes three advisories. By reading, neither app's own code calls the affected functions.
-- Guzzle's promises 3.2.1 and psr7 3.8.0 (2026-12-25T19:48Z), and the test packages PHPUnit 12.5.51,
-  php-code-coverage 12.5.11 and global-state 8.0.5.
+- Guzzle's promises 3.2.1 (2026-12-25T19:49Z) and psr7 3.8.0 (2026-12-25T19:45Z), and the test
+  packages PHPUnit 12.5.51 (2026-12-25T13:20Z), php-code-coverage 12.5.11 (2026-12-25T08:19Z) and
+  global-state 8.0.5 (2026-12-25T11:13Z).
 
-CommonMark stays on 2.11.4. 2.12.0 (2026-12-28T10:47Z) fixes a
+CommonMark stays on 2.11.4. 2.12.0 (2026-12-28T11:09Z) fixes a
 [denial of service in its Embed extension](https://github.com/thephpleague/commonmark/security/advisories/GHSA-5gh6-chcf-gvwv),
-which neither app uses, and is inside the 72-hour wait, as are newer Guzzle, `nette/utils`,
-email-validator and portable-ascii releases.
+which neither app uses, and is inside the 72-hour wait. Composer will not move to 2.11.5, which has
+cleared the wait, because the advisory covers it too. Newer Guzzle, `nette/utils`, email-validator
+and portable-ascii releases are inside the wait.
 
 ASP.NET's test parser moves AngleSharp from 1.11.3 to 1.11.4 (2026-12-25T15:09Z).
 
@@ -153,8 +160,8 @@ only and make no performance claim.
   [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
   the newest node-pre-gyp and archiver still ask for them.
 - Both Laravel apps waited for FrankenPHP 1.14.3, which they
-  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and still wait for Carbon 3.17.0.
-  Both fix published advisories.
+  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and for Carbon 3.17.0, taken on
+  2026-12-29 (above). Both fix published advisories.
 
 ## Language images and Puma, 2026-12-26
 

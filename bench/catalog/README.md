@@ -155,7 +155,7 @@ unbounded search across runtimes, compilers or framework internals.
 | ASP.NET Razor | Minimum request/response data rates unset; native Kestrel header/keepalive timers remain at their defaults after infinite timers caused early connection closure in Linux checks. Razor rendering, source failures and logging remain. |
 | Express | Production EJS view cache; no ETag generation or HTTP header/request/keepalive timers; fresh response rendering remains. |
 | FastAPI | Uvicorn access logging disabled; error logging, worker count, event loop and parser selection unchanged. |
-| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger. |
+| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger or the 10-second header timer Gin's `Run` sets from 1.13. |
 | Drogon | Gzip/Brotli disabled; warning/error logging, release build and existing thread selection retained. |
 
 These use public [Node HTTP options](https://nodejs.org/api/http.html),

@@ -97,9 +97,19 @@ func productionHTTPServer(addr string, handler http.Handler) *http.Server {
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 }
 
+// Gin's Run sets a 10-second header limit from 1.13. The Catalog lean recipe has no header timer for
+// Corten or Express, so it takes the same server without one.
+func leanHTTPServer(addr string, r *gin.Engine) *http.Server {
+	return &http.Server{Addr: addr, Handler: r.Handler()}
+}
+
 func runGin(r *gin.Engine) error {
 	addr := ":" + envOr("PORT", "8080")
-	if os.Getenv("PROFILE") != "matched" {
+	switch os.Getenv("PROFILE") {
+	case "matched":
+	case "catalog-lean":
+		return leanHTTPServer(addr, r).ListenAndServe()
+	default:
 		return r.Run(addr)
 	}
 	limit, err := strconv.Atoi(envOr("MAX_CONNECTIONS", "1000"))

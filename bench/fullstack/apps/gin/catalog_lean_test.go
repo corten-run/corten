@@ -52,6 +52,13 @@ func TestCatalogLeanLoggingAndRecovery(t *testing.T) {
 	}
 }
 
+func TestCatalogLeanServerHasNoTimers(t *testing.T) {
+	s := leanHTTPServer(":0", gin.New())
+	if s.Handler == nil || s.ReadHeaderTimeout != 0 || s.ReadTimeout != 0 || s.WriteTimeout != 0 || s.IdleTimeout != 0 {
+		t.Fatalf("lean server: handler=%v timers=%v %v %v %v", s.Handler != nil, s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout, s.IdleTimeout)
+	}
+}
+
 func TestCatalogLeanDocumentHeaders(t *testing.T) {
 	source := &catalogSource{fixture: map[string]*catalogRecord{"record_1": sampleCatalogRecord()}}
 	baseline := map[string]string{
