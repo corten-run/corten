@@ -1371,13 +1371,13 @@ naming `SHAPE`. That error at a `#[derive(Fields)]` means such rows. A group of 
 a group do not compile, and neither does `#[serde(flatten)]`: a group is named under its field so
 two of one type cannot clash.
 
-A type with a `Deserialize` of its own can hold itself, so the readers bound the depth too. A name
-nests at most 32 levels deep, each `.` or `[` it is read through one level
-(`domains[seller-portal].contact.zip` is three), in a body, a `GET`'s query string and an upload's
-fields alike, and at each level one value is read through at most 32 types inside one another (an
-`Option`, a newtype, a list's element), there and in a route's `Params`. A deeper name or value
-refuses the request as a value that does not fit does, naming the key unless it is a path parameter
-([design Limit 35](../design.md#limit-form-nesting)).
+A type with a `Deserialize` of its own can hold itself, also as the type of a derived form's field,
+so the readers bound the depth too. A name nests at most 32 levels deep, each `.` or `[` it is read
+through one level (`domains[seller-portal].contact.zip` is three), in a body, a `GET`'s query
+string and an upload's fields alike, and at each level one value is read through at most 32 types
+inside one another (an `Option`, a newtype, a list's element), there and in a route's `Params`. A
+deeper name or value refuses the request as a value that does not fit does, naming the key unless
+it is a path parameter ([design Limit 35](../design.md#limit-form-nesting)).
 
 A refusal no single field explains (a rule across fields, or a service the handler wrote to
 saying no: "The policy was retired meanwhile.") is the form's own message:

@@ -192,6 +192,18 @@ macro_rules! rows {
 }
 rows! { a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 }
 
+/// A derived form, whose own depth is fixed when it compiles, with a field of a type that holds
+/// itself.
+#[derive(corten::Fields)]
+pub struct Search {
+    name: String,
+    #[serde(default)]
+    tags: Option<Tags>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Tags(Vec<Tags>);
+
 /// 14 KiB made from a list of itself: a route's parameter that is read through 32 of them.
 #[derive(serde::Deserialize)]
 #[serde(from = "Vec<Listed>")]
@@ -248,6 +260,10 @@ async fn rows(_: corten::Form<Rows>) -> &'static str {
     "read"
 }
 
+async fn search(_: corten::Form<Search>) -> &'static str {
+    "read"
+}
+
 async fn listed(_: corten::Params<url::Listed>) -> &'static str {
     "read"
 }
@@ -286,6 +302,9 @@ mod url {
 
     #[route("/rows", post = crate::rows)]
     pub struct Rows;
+
+    #[route("/search", post = crate::search)]
+    pub struct Search;
 
     #[route("/comment", post = crate::comment)]
     pub struct Comment;
@@ -393,6 +412,18 @@ fn an_ordinary_type_reads_dozens_of_levels() {
     for levels in [1, 9, 40] {
         let body = ended(levels, comment, "{}", "]}");
         assert_eq!(post(routes, "/comment", body), (200, "read".to_owned()), "{levels} levels");
+    }
+}
+
+/// A derived form's field whose type holds itself, which reads one value again and again.
+#[test]
+fn a_derived_forms_field_that_holds_itself_is_refused_on_a_workers_stack() {
+    let routes: fn() -> App = || App::new(url::router());
+    for (body, expected) in [("name=a", 200), ("name=a&tags=1", 422)] {
+        let form = Request::post("/search").header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let (status, text) = ask(routes, form.body(Body::from(body)).unwrap());
+        assert_eq!(status, expected, "{body}: {text}");
+        assert_eq!(text.contains("a value nests at most 32 types deep"), expected == 422, "{body}: {text}");
     }
 }
 

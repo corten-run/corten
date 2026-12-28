@@ -18068,14 +18068,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     for a query string or a path), naming the key in a body or a query string; a path parameter's
     refusal names none. A type that holds itself (rows, a `Box`, a list or an `Option` of itself) is
     read a level at a time, so the bound keeps a request's cost and depth proportional to its
-    length. A derived form nests at most a handful of levels; 32 leaves room for more. A JSON value
-    is likewise read through at most 128 types inside one another (an `Option` holding a value, a
-    newtype), as Corten's reader and serde_json hand it to a type, in a `Json` body,
-    `corten::json::from_str` and `from_slice`, and an agent tool's input; a deeper one is refused as
-    JSON nested too deep is (a 400 for a body). A JSON value's arrays and objects nest at most 100
-    levels in Corten's reader and 127 in serde_json, so that bound is serde_json's own: a tree that
-    reads one type per array or object reads as deep as serde_json reads it, and one that reads two
-    a level (a newtype of an `Option`) half as deep.
+    length. A derived form's groups and rows nest at most a handful of levels, and 32 leaves room
+    for more; a field of one can still have a type of the app's own that holds itself, which these
+    bounds hold. A JSON value is likewise read through at most 128 types inside one another (an
+    `Option` holding a value, a newtype), as Corten's reader and serde_json hand it to a type, in a
+    `Json` body, `corten::json::from_str` and `from_slice`, and an agent tool's input; a deeper one
+    is refused as JSON nested too deep is (a 400 for a body). A JSON value's arrays and objects nest
+    at most 100 levels in Corten's reader and 127 in serde_json, so that bound is serde_json's own:
+    a tree that reads one type per array or object reads as deep as serde_json reads it, and one
+    that reads two a level (a newtype of an `Option`) half as deep.
 
     Those counts do not bound the stack, since a level is frames the compiler makes, whose size
     follows neither from the type's size nor from its number of fields and changes with the build.
@@ -18100,7 +18101,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     its handler calls. Measured on 155 types that hold themselves in a release build, 85 of them in
     all three profiles and in a debug build, and on 41 others in all four, read and refused as
     `Json` bodies, forms, parameters and tool inputs: past the 8 levels the most a release build of
-    the three profiles takes, with all that is above the read, is 1,246 KiB, for a tree of 60 fields
+    the three profiles takes, with all that is above the read, but for serde's own copies (below)
+    and the types whose eight levels alone pass the bound, is 1,246 KiB, for a tree of 60 fields
     that ends in a boxed value of 32 KB.
 
     Three things are left to the app. One is a type so large that eight levels alone are too much:
@@ -18117,15 +18119,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     comes before its tag), and a `Deserialize` that reads a `Value` and then
     `serde_json::from_value`, a string and then `serde_json::from_str`, or through
     `IntoDeserializer`; one that calls `corten::json::from_str` begins a new read, with bounds of
-    its own. Such a type that holds itself can end the process, in every profile. Held inline, about
-    120 `Option<String>` fields are enough where the enum is flattened, in the profile `corten new`
-    writes and in Cargo's default one, and 200 are in all three release profiles, in each of the
-    forms measured. At the 126 levels serde_json reads, an `id` beside a flattened `tag` enum takes
-    2,269 KiB with 120 fields in the first two profiles (1,534 in this repository's) and 2,493 to
-    3,692 with 200; a `tag` enum alone takes 1,486 to 1,534 with 120 and 2,445 to 2,493 with 200;
-    and an `untagged` enum of one or many of a struct 1,518 to 1,630 and 2,477 to 2,669. A `Box`
-    around the wide type does not settle it: a `tag` enum beside a boxed struct of 400 fields takes
-    2,461 in the profile `corten new` writes. In a debug build a JSON Schema type of about 45
+    its own. Such a type that holds itself can end the process, in every release profile. Held
+    inline, about 120 `Option<String>` fields are enough where the enum is flattened, in the profile
+    `corten new` writes and in Cargo's default one, and 200 are in all three release profiles, in
+    each of the forms measured. At the 126 levels serde_json reads, an `id` beside a flattened `tag`
+    enum takes 2,269 KiB with 120 fields in the first two profiles (1,534 in this repository's) and
+    2,493 to 3,692 with 200; a `tag` enum alone takes 1,486 to 1,534 with 120 and 2,445 to 2,493
+    with 200; and an `untagged` enum of one or many of a struct 1,518 to 1,630 and 2,477 to 2,669. A
+    `Box` around the wide type does not settle it: a `tag` enum beside a boxed struct of 400 fields
+    takes 2,461 in the profile `corten new` writes. In a debug build a JSON Schema type of about 45
     fields, with an `untagged` boolean or schema, took 2,030. Leave such an enum to serde's default
     form (`{"hero": {..}}`), which the readers see, or bound its depth, or give the threads a larger
     stack. An `untagged` enum's cost needs a bound of the app's too: one with two variants that each
