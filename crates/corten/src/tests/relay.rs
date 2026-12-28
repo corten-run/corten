@@ -1889,6 +1889,7 @@ async fn nothing_but_the_handler_of_a_relay_with_the_word_finds_who_is_asking() 
         ("cookie", "b=2"),
         ("authorization", "Bearer visitor"),
         ("proxy-authorization", "Basic x"),
+        ("proxy_authorization", "Basic x"),
         ("x-original-url-of", "kept"),
     ];
     headers.extend(another.into_iter().chain(spelled.iter().chain(&mixed).map(String::as_str)).map(|name| (name, "/n/x")));

@@ -5156,8 +5156,8 @@ this first, the most important at the top:
    route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), rewrites it by rules
    of its own, folds or normalizes letters beyond ASCII, reads an overlong UTF-8 `/`, reads a Windows
    stream name (`admin::$..`) or short name (`/ADMIN~1/x`), or takes the method from a form's `_method`.
-   Nor does it see one that decodes a path twice and then drops a `%` that begins no escape: `/admin%25`
-   goes on, as every correctly written percent sign does, and that server finds `/admin` in it.
+   Nor does it see that a server decodes a path twice and then drops a `%` it cannot read: `/admin%25`
+   goes on, as every percent sign written correctly does, and that server sees `/admin`.
 6. A middleware that turns away whoever is not signed in turns every request to the relay away. One
    that counts or logs by user finds no user.
 7. The error page for a server that is down is drawn as for a visitor who is not signed in.
@@ -5220,7 +5220,8 @@ three routes: `/legacy`, `/legacy/` and `/legacy/{*rest}`.
    over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
 4. Seven more headers are taken out, with `_` for `-` too, which name another path or method than the
    one Corten checked: `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
-   `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`.
+   `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`. `Proxy-Authorization`, which no
+   relay passes on, is taken out in both spellings here.
 5. It passes on `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`, `PROPFIND`,
    `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK` and `REPORT`. Any other method, `TRACE` and
    `CONNECT` too, is a 405.

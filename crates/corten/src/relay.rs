@@ -370,7 +370,7 @@ impl Held {
             }
             header::Entry::Vacant(_) => None,
         });
-        let goes = |name: &&HeaderName| **name == header::PROXY_AUTHORIZATION || asks_for_another(name.as_str());
+        let goes = |name: &&HeaderName| is(name.as_str(), "proxy-authorization") || asks_for_another(name.as_str());
         let going: Vec<HeaderName> = headers.keys().filter(goes).cloned().collect();
         for name in going {
             headers.remove(name);
