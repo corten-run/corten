@@ -3686,9 +3686,9 @@ rules something out.
     segment that is there for some servers alone, 20,147 with a `\`, 3,384 with a name of dots and
     spaces, 2,112 with an encoded slash after a `;` and 2,819 with a `%25` before two hex digits,
     which a server that decodes once reads as text; the pieces say nothing of how often a real path
-    has one; and what the word costs a relay whose path is plain, 2,717 instructions and two
-    allocations a request over the same relay without it, `relay-unchecked` 19,929 to 22,646 at
-    `e5c106e197`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
+    has one; and what the word costs a relay whose path is plain, 2,720 instructions and two
+    allocations a request over the same relay without it, `relay-unchecked` 19,928 to 22,648 at
+    `d131bf62bc`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
     does not want, on every method, as the guide's first warning asks, and reads a path in no way
     the list above leaves out);
     value (one way to do each thing, Value 5, and good defaults with easy
@@ -3862,7 +3862,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
-    `corten::stage` at `e5c106e197`, its paths read by a model of 1,536 readers and its form of `..`
+    `corten::stage` at `d131bf62bc`, its paths read by a model of 1,536 readers and its form of `..`
     by the `url` crate 2.5.9, with no other server and no browser run;
     2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
