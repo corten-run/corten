@@ -859,7 +859,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 /// What stands in for a module that is refused, beside its error: its structs as routes and the
 /// function that gives its routes, with none in them, so the app's links and the call that adds the
 /// module are not reported as wrong too. What it does not stand in for is still reported where the
-/// app uses it: a route's tool (`Tools::from_route`), and a module argument after a wrong one.
+/// app uses it, such as a route's tool (`Tools::from_route`) or a module argument after a wrong one.
 pub fn stand_in(args: TokenStream, item: TokenStream) -> TokenStream {
     let mut given = Args::default();
     let _ = parse_args(args, &mut given);

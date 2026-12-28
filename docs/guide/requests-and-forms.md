@@ -1352,10 +1352,9 @@ renders. The key and the value are percent-encoded. The prefix is letters, digit
 no other parameter's name may start with it, and no two prefixes may start one another, because
 the handler could not tell them apart: both are compile errors.
 
-Measured in a release build (Docker on a Windows workstation, best of five runs): the item page's two-field
-alert form reads in 673 ns with `corten::Form` and 871 ns with axum's `Form`, request included.
-200 ids read into a `Vec<String>` in 22.3 µs; one comma-joined field split in the handler took
-6.5 µs, most of the difference being 200 strings instead of one.
+In a release build, the item page's two-field alert form read in 673 ns, request included.
+200 ids read into a `Vec<String>` in 22.3 µs, and one comma-joined field split in the handler took
+6.5 µs (the best of five runs, [measured](../performance.md#reading-a-form)).
 
 In the form, the errors are read within the form's id, the `#[derive(Id)]` of the element a
 refusal replaces: `let e = errors.within(PriceId(id));`. Then `<input name={f.price}
