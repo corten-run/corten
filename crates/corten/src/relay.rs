@@ -182,6 +182,8 @@ use crate::{
 ///
 /// 1. Nothing of the app's but the handler finds who is asking on a write: `Cookie` and `Authorization`
 ///    are off it while its middleware and error page run. One a middleware writes replaces the visitor's.
+///    A read keeps both. Either is a 500 where a middleware made a new request without the old one's
+///    extensions, which hold them or say that it is a read.
 /// 2. The route answers only paths of the area, the API or the app its module declares, and none of
 ///    another route's, as sent or as another server may read it. Any other is a 404, and so is one that
 ///    servers read in different ways.

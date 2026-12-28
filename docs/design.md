@@ -2975,7 +2975,8 @@ rules something out.
        of writes alone. A write is one by the method the route had the request with, whatever a
        middleware has made of it since. A middleware's line of either name replaces the visitor's.
        Where a middleware made a new request and lost them, the answer is a 500 with a log line, never
-       an anonymous request passed on.
+       an anonymous request passed on. A read is marked as one in the same place, so one that lost its
+       extensions is a 500 too: without the mark it could be a write that lost them and was made a read.
     3. It answers the paths of the area, the API or the app its module declares and no others. An area's
        middleware is what guards the area, and an app-level relay would go around it. So the path is
        compared with every prefix as sent and as the server behind may read it: decoded once, `;`

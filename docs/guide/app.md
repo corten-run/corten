@@ -4882,6 +4882,8 @@ until the handler has it. A `GET`, `HEAD` or `OPTIONS` keeps them, as on every r
    with a write from any site.
 4. The two travel in the request's extensions, so a middleware that makes a new `Request` must move
    those over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
+   So does a read, which has nothing hidden but is marked as one there: with the mark gone too, Corten
+   cannot tell it from a write that lost its visitor and was made a `GET`.
 5. The method the request came to the route with decides. A middleware that makes a `GET` of a write
    finds no visitor, and the server behind does. One that makes a write of a `GET` sends another site's
    request on as a write with the visitor's cookies, on a relay without the word too, since Corten's
