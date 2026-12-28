@@ -458,8 +458,9 @@ async function cases(browser, chromium) {
       await tab.page.waitForTimeout(500);
       const since = await tab.shown(from, "loaded");
       const last = since.at(-1);
+      // Loaded once: a document that found itself behind its history again would load without end.
       check(`${what} shows the first of them${signsOut ? ", with nothing typed there" : ", not what was typed in the second"}`,
-        last?.path === first && last.draft !== "the second draft" && (!signsOut || last.draft === ""), events(since));
+        last?.path === first && ["", ...(signsOut ? [] : ["the first draft"])].includes(last.draft) && since.filter((one) => one.event === "new").length === 1, events(since));
     });
   }
   await tab("not kept: a page that asks before it is left", "/smoke/kept", async (tab) => {
