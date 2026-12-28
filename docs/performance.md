@@ -3,8 +3,9 @@
 [Back to the README](../README.md)
 
 Speed at the user's end is Corten's first value, so every claim about it has a measured number.
-This page gathers the comparisons, and [the measurements behind the guides](#measurements-behind-the-guides);
-how each comparison's number is taken is in the benchmark READMEs it links.
+This page gathers the comparisons, and
+[the measurements behind the guides](#measurements-behind-the-guides); how each comparison's number
+is taken is in the benchmark READMEs it links.
 
 The [benchmark results](../bench/results/README.md) list published runs by workload, measured
 commit and date, with host sizes and pass/fail coverage in each report. Compare adapters within
@@ -745,17 +746,17 @@ small ([profile](../bench/browser/README.md#creating-many-rows)).
 
 ## Measurements behind the guides
 
-The guides give the one figure a choice turns on. The readings behind those figures are here, as they
-were taken, with the build and the conditions that were recorded. A reading is not taken again
+The guides give the one figure a choice turns on. The readings behind those figures are here, as
+they were taken, with the build and the conditions that were recorded. A reading is not taken again
 when the code around it changes, so it says what a change did then, not what a request costs now.
 Where a [design Choice](design.md#choices) rests on a reading, the Choice has it.
 
 ### Slow readers
 
 How long `App::send_timeout` lets a slow reader go on depends on how it takes bytes from its socket
-([the guide](guide/app.md)). Measured with 16 KiB buffers and a 2-second `send_timeout`, 5 tries each: a
-tokio-rustls client taking 2 KiB every 125 ms was cut after 5 to 8.5 seconds, while the same rate
-taken evenly from the socket was kept past 30 seconds over TLS and plain HTTP; a plain reader
+([the guide](guide/app.md)). Measured with 16 KiB buffers and a 2-second `send_timeout`, 5 tries
+each: a tokio-rustls client taking 2 KiB every 125 ms was cut after 5 to 8.5 seconds, while the same
+rate taken evenly from the socket was kept past 30 seconds over TLS and plain HTTP; a plain reader
 taking 16 KiB once a second, and `curl --limit-rate 16K` over either, were cut. With the 60-second
 default, a reader taking 2 KiB
 every 4 seconds (512 bytes a second) evenly from its socket was kept past 300 seconds over plain
@@ -801,15 +802,16 @@ compares allocator behavior on the old path; it is not a sizing figure for Corte
 These floods did not measure the read and write buffers a WebSocket library keeps.
 
 With the starter image's settings (jemalloc with that background thread and a 512 KiB thread cache,
-[design Choice 23](design.md#choice-jemalloc-image)), on a quiet Linux host, the floods above left 9.3 to 10.3 MiB where glibc's allocator left
-329 to 354 (card-market's image of `bcf4aa073`, three runs each, as are the figures that follow).
-The cache holds what its threads used and an idle app does not give it back: on eight CPUs
-card-market held 38 to 40 MiB at rest after brotli pages of 9.8 KB to 496 KB, and 40 to 54 after
-bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 16 with a 64 KiB
-cache (and 34 to 35 and 399 to 426 on glibc's allocator). That is the 3 to 5 MiB a CPU the guide
-says to count for it. jemalloc's own rule, up to 20 buffers of
-each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it.
+[design Choice 23](design.md#choice-jemalloc-image)), on a quiet Linux host, the floods above left
+9.3 to 10.3 MiB where glibc's allocator left 329 to 354 (card-market's image of `bcf4aa073`, three
+runs each, as are the figures that follow). The cache holds what its threads used and an idle app
+does not give it back: on eight CPUs card-market held 38 to 40 MiB at rest after brotli pages of 9.8
+KB to 496 KB, and 40 to 54 after bursts of 2,000 slow readers of those pages uncompressed, where it
+held 14 and 16 with a 64 KiB cache (and 34 to 35 and 399 to 426 on glibc's allocator). The 3 to 5
+MiB a CPU the guide says to count is what the 512 KiB cache kept above the 64 KiB one after the
+bursts: 24 to 39 MiB on the eight CPUs ([Choice 23](design.md#choice-jemalloc-image)). jemalloc's
+own rule, up to 20 buffers of each size a thread, allows 57 MiB a thread at the most; no run here
+came near that and none was built to reach it.
 
 ### Corten's own connection
 
@@ -824,8 +826,8 @@ the requests without one behind such a request, each read on Corten's connection
 `unstaged-any-long-split-own` row counts a 4 KiB host name sent in four pieces;
 `unstaged-any-long-own` sends the same request whole.
 
-Behind an upload its handler gave up on, Corten can read and discard up to 24 KiB of additional input
-to see the client's end. The test with a short head and a large body
+Behind an upload its handler gave up on, Corten can read and discard up to 24 KiB of additional
+input to see the client's end. The test with a short head and a large body
 sent at once reads 55,808 bytes in all; that total depends on what the preceding reads
 brought in.
 
@@ -855,7 +857,8 @@ request (5.64% fewer) and 16 to 13 allocations; the compressed `page-browser-own
 path did not use this code. The two earlier idle-memory misses stand as published in the
 [archived header-name comparison](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14329-L14470);
 the later allocator live-byte medians were unchanged.
-The header-name change was decided in the counted lane, without reclassifying either reading
+The maintainer's ruling on 2026-11-29 decides the counted lane for the header-name change without
+reclassifying either reading
 ([#2233 Take the header names a browser usually sends by their bytes on Corten's own HTTP/1.1 connection, the comment of 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)).
 
 ### A listening socket for each worker
@@ -872,8 +875,9 @@ not count until it is measured again
 ### The request path
 
 The stages run in one future of Corten's own; axum's `from_fn`, which Corten used before, boxed the
-rest of the stack again for every request (about 700 instructions). An app's own middleware that only
-passes the request on costs about 230 instructions (its `async fn` moves the request into its future).
+rest of the stack again for every request (about 700 instructions). An app's own middleware that
+only passes the request on costs about 230 instructions (its `async fn` moves the request into its
+future).
 
 Giving each request its connection's peer costs 44 instructions per request whether a handler
 reads it or not (callgrind, release build, keep-alive requests to `serve_on` over TCP, the
@@ -968,17 +972,18 @@ In process the runs of Corten's router did not differ. On the API request most o
 is fewer copies of the request and fewer allocations (`memcpy`, `malloc` and `free`, about 1,100
 fewer), and the rest is axum's route lookup by id and its futures around the stages. With glibc's
 allocator every request in process costs 1,791 to 4,135 less. An unstaged route's checks have
-since moved from its handler to the router, which runs them around it, costing 71 to 86 more ([below](#an-unstaged-route)).
+since moved from its handler to the router, which runs them around it, costing 71 to 86 more
+([below](#an-unstaged-route)).
 
 A text or bytes answer (`String`, `&'static str`, `Bytes`, a `Media`, a static file) used to
 make its header map with its `Content-Type`, with room for six headers, and the security headers
 grew it on every request. It now starts with room for twelve, as JSON's map already did (a
 page's starts with more): what the default policy leaves such an answer with, HSTS and a
-compressed body included (a header beyond those grows the map once, as before). The answer's media type is also read once
-where it was read twice. Counted with `crates/corten/tests/router_cost.rs` (callgrind, release
-build, in-process `oneshot`, the difference between 1,200 and 200 requests over 1,000, the
-median of three runs each, which differed by at most 2; before at `9201e6dd0` with the test as it is at the
-after commit, `89e1d0f16`):
+compressed body included (a header beyond those grows the map once, as before). The answer's media
+type is also read once where it was read twice. Counted with `crates/corten/tests/router_cost.rs`
+(callgrind, release build, in-process `oneshot`, the difference between 1,200 and 200 requests over
+1,000, the median of three runs each, which differed by at most 2; before at `9201e6dd0` with the
+test as it is at the after commit, `89e1d0f16`):
 
 | Request | Before, glibc | After, glibc | Before, jemalloc | After, jemalloc |
 |---|---|---|---|---|
@@ -1019,8 +1024,8 @@ a change to the last stage counts these rows again.
 An answer given its scope's lines this way brought its `Content-Type` and a `Vary` at most, and
 neither `Vary` nor any of the scope's lines is part of an `ETag` or leaves an answer without
 one, so its
-[`ETag`](guide/app.md#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
-its body and its type, as it did. Any other answer's lines are searched as before, and the tag
+[`ETag`](guide/app.md#the-pages-the-app-keeps) is made without looking through its lines: the hash
+takes its body and its type, as it did. Any other answer's lines are searched as before, and the tag
 is the same bytes either way. Counted over a socket with
 [`bench/request-cost`](../bench/request-cost/README.md) (instructions a request, the median
 of three counts, `e87ad02da` before and `10bfc8a21` after):
@@ -1037,21 +1042,21 @@ whether the pass was taken to where the tag is made, and eight on a tagged page.
 
 ### An unstaged route
 
-What an [`unstaged`](guide/app.md#a-route-outside-the-stages) route saves, measured with callgrind on a release build answering the same JSON in process
-(three runs each with jemalloc and glibc, every run the same): 7,030 instructions a request
-unstaged (7,076 in an API's module) with jemalloc, where a plain axum router takes 7,059 and a
-service of no framework that only answers the JSON 3,190, and 7,834 unstaged with glibc's
-allocator (7,882 in an API's module; axum: 8,073; no framework: 3,568). Through the stages
-beside it the same answer takes 17,723 (18,985 with glibc). What the route keeps (the host check, the headers the guide lists, the panic
-catch and an API's JSON) the router runs around its handler in place of the stages, so its 404
-and 405 meet it as its handler's answer does; when that was measured it cost 71 instructions
-more than the same checks written into the handler (86 in an API's module; 67 and 82 with
-glibc), and wall times did not tell them apart.
-The host check, with what
+What an [`unstaged`](guide/app.md#a-route-outside-the-stages) route saves, measured with callgrind
+on a release build answering the same JSON in process (three runs each with jemalloc and glibc,
+every run the same): 7,030 instructions a request unstaged (7,076 in an API's module) with jemalloc,
+where a plain axum router takes 7,059 and a service of no framework that only answers the JSON
+3,190, and 7,834 unstaged with glibc's allocator (7,882 in an API's module; axum: 8,073; no
+framework: 3,568). Through the stages beside it the same answer takes 17,723 (18,985 with glibc).
+What the route keeps (the host check, the headers the guide lists, the panic catch and an API's
+JSON) the router runs around its handler in place of the stages, so its 404 and 405 meet it as its
+handler's answer does; when that was measured it cost 71 instructions more than the same checks
+written into the handler (86 in an API's module; 67 and 82 with glibc), and wall times did not tell
+them apart. The host check, with what
 carries it to the handler, adds 494 to what the route cost without it, about 400 of that the
 check's read of `Host` and its match against the app's names. Refusing what HTTP does not allow
-([Host names](guide/app.md#host-names)) added to a request whose first header line is not `Host`: 17 to 19
-with `Host` second, and 49 to 54 with it last of a browser's eight lines, about where
+([Host names](guide/app.md#host-names)) added to a request whose first header line is not `Host`: 17
+to 19 with `Host` second, and 49 to 54 with it last of a browser's eight lines, about where
 Playwright's WebKit on Linux writes it (its Chromium and Firefox write it first, and so does
 nginx as the deploy guide sets it up). A request with `Host` first is no longer searched for it
 and costs 90 to 126 fewer than before in an app that names its hosts. An app that answers to any
@@ -1071,9 +1076,10 @@ it last of eight; an app that names its hosts pays 2 to 9 fewer than with the fi
 `ea3983d0b` against `3d84f7de4`, as 17 to 28 fewer a request in an app that answers to any
 host and 1 to 9 fewer in one that names its hosts; its hosted job's table counts the change's
 last head against its merge base, with names of 6, 40 and 4,096 bytes as well, and a name under
-`localhost` in one that names its hosts. Corten's own router ([design Choice 25](design.md#choice-axum-router), step 2) took
-1,547 of these from an unstaged request (1,476 since its checks moved to the router) and about 2,900 from one
-through the stages, against axum's router in the same app.
+`localhost` in one that names its hosts. Corten's own router
+([design Choice 25](design.md#choice-axum-router), step 2) took 1,547 of these from an unstaged
+request (1,476 since its checks moved to the router) and about 2,900 from one through the stages,
+against axum's router in the same app.
 
 ### A routes module
 
@@ -1101,10 +1107,10 @@ count each); a failure rebuilds the request for the error page's extractors and 
 
 ### JSON held as bytes
 
-A [`corten::json::Raw`](guide/app.md#json-only-routes) sent again is compressed once, at brotli 9 and gzip 9, and later reads get
-those forms. Measured on a 79 KB document of two catalogue items, in a Linux container on a
-desktop with other builds running (five runs, the coders alternating within each; the median of
-the runs' medians, then the lowest and highest):
+A [`corten::json::Raw`](guide/app.md#json-only-routes) sent again is compressed once, at
+brotli 9 and gzip 9, and later reads get those forms. Measured on a 79 KB document of two catalogue
+items, in a Linux container on a desktop with other builds running (five runs, the coders
+alternating within each; the median of the runs' medians, then the lowest and highest):
 compressing it on every read takes 162 µs (116 to 197) with zstd 1 for 6,577 bytes, and 634 µs
 (444 to 746) with brotli 1 for 7,284, where brotli 2 took 1,754 µs (1,516 to 2,153) for 6,939;
 compressing it once at brotli 9 takes 17 ms (14 to 22), and each read then sends 5,655 bytes.
@@ -1113,7 +1119,7 @@ brotli 1 (12.7 million at brotli 2), and the one compression 15.0 million.
 
 ### Reading a form
 
-Measured in a release build (Docker on a Windows workstation, best of five runs): the item page's two-field
-alert form reads in 673 ns with `corten::Form` and 871 ns with axum's `Form`, request included.
-200 ids read into a `Vec<String>` in 22.3 µs; one comma-joined field split in the handler took
-6.5 µs, most of the difference being 200 strings instead of one.
+Measured in a release build (Docker on a Windows workstation, best of five runs): the item page's
+two-field alert form reads in 673 ns with `corten::Form` and 871 ns with axum's `Form`, request
+included. 200 ids read into a `Vec<String>` in 22.3 µs; one comma-joined field split in the handler
+took 6.5 µs, most of the difference being 200 strings instead of one.

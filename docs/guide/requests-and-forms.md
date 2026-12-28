@@ -1352,9 +1352,9 @@ renders. The key and the value are percent-encoded. The prefix is letters, digit
 no other parameter's name may start with it, and no two prefixes may start one another, because
 the handler could not tell them apart: both are compile errors.
 
-Reading a form is cheap: the item page's two-field alert form reads in 673 ns, request included.
-200 ids read into a `Vec<String>` in 22.3 µs, and one comma-joined field split in the handler in
-6.5 µs ([measured](../performance.md#reading-a-form)).
+In a release build, the item page's two-field alert form read in 673 ns, request included.
+200 ids read into a `Vec<String>` in 22.3 µs, and one comma-joined field split in the handler took
+6.5 µs (the best of five runs, [measured](../performance.md#reading-a-form)).
 
 In the form, the errors are read within the form's id, the `#[derive(Id)]` of the element a
 refusal replaces: `let e = errors.within(PriceId(id));`. Then `<input name={f.price}

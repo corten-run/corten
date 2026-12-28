@@ -77,11 +77,10 @@ sends what it holds to a client reading slower than the server writes, and its w
 each report of room too. How far apart the reports come depends on how the client takes bytes
 from its socket: one that takes them in bursts (a TLS client that reads whole records,
 `curl --limit-rate`) leaves longer gaps than one taking the same rate evenly, over TLS and plain
-HTTP alike. Keep the timeout
-well above the gaps your slowest readers leave: with the 60-second default, a reader taking 2 KiB
-every 4 seconds (512 bytes a second) evenly from its socket was kept past 300 seconds over plain
-HTTP, and a TLS client at that rate, reading whole records, was cut after 123
-([measured](../performance.md#slow-readers)).
+HTTP alike. Keep the timeout well above the gaps your slowest readers leave: with the 60-second
+default, a reader taking 2 KiB every 4 seconds (512 bytes a second) evenly from its socket was kept
+past 300 seconds over plain HTTP, and a tokio-rustls client at that rate, reading whole records, was
+cut after 123 (one try each, [measured](../performance.md#slow-readers)).
 While the connection's task has spent tokio's cooperative budget (a route reading a flood of
 input), a report of room does not start the wait over. A TLS connection's last record, written
 as it closes, is held to it too. The same clock checks it; with both timeouts `None` (behind a
@@ -126,8 +125,9 @@ such as TLS buffers and allocator overhead. The buffer can keep room grown for a
 body while waiting for the rest of the next head. A connection that has waited for a request
 for 6 to 7 seconds after short requests (sooner or later when the server's clock thread runs
 late) holds no read buffer and no buffer of answers: it frees them to the allocator, and its next
-request makes them again. Connections that come later reuse that memory, but the server's resident
-memory [did not fall when measured](../performance.md#waiting-connections), so do not count on resident
+request makes them again, for about 500 to 1,000 instructions more. Connections that come later
+reuse that memory, but the server's resident memory
+[did not fall when measured](../performance.md#waiting-connections), so do not count on resident
 memory falling. Requests that follow each other sooner keep both buffers, and a server with
 neither a header timeout nor a send timeout never frees them
 ([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
@@ -141,30 +141,33 @@ An app that faces clients directly sets `max_connections` from its container's m
 room to spare and measures peak memory under its own traffic, not just the first peak.
 Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
 keeps open within the same cap, each holding what its route keeps for it (a WebSocket
-library's read and write buffers), so it sizes the cap from that too. A feed's live stream that resumes from an old cursor holds its own copy of the
-patches it missed, up to 8 MiB, until its client reads them or `send_timeout` ends it: count that
-for each stream of a feed whose replay log can fill, and cap how many of them one user opens on an
-instance with `corten::feed::Limiter`, whose permit `Feed::live_with` holds for the stream. Leave room
-for the platform's health probes: they wait behind a full cap like any other connection, and a
-platform restarts an app whose liveness probe keeps timing out. Past the cap,
-connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
-CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
-the app accepts it, up to the queued socket's receive buffer. The
+library's read and write buffers), so it sizes the cap from that too. A feed's live stream that
+resumes from an old cursor holds its own copy of the patches it missed, up to 8 MiB, until its
+client reads them or `send_timeout` ends it: count that for each stream of a feed whose replay log
+can fill, and cap how many of them one user opens on an instance with `corten::feed::Limiter`, whose
+permit `Feed::live_with` holds for the stream. Leave room for the platform's health probes: they
+wait behind a full cap like any other connection, and a platform restarts an app whose liveness
+probe keeps timing out. Past the cap, connections wait in each listener's queue. `corten::listeners`
+asks for 1,024 per socket for each CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By
+how Linux queues connections (reasoned), a client chooses how much to send before the app accepts
+it, up to the queued socket's receive buffer. The
 [measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
-bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the image's last
-stage with its background thread and a 512 KiB thread cache, which keeps brotli's buffers between
-responses for a page up to about 200 KB ([design Choice 23](../design.md#choice-jemalloc-image));
-after eight floods of 4,000 unfinished heads card-market held 9.3 to 10.3 MiB with it and 329 to 354
-with glibc's allocator ([measured](../performance.md#memory-after-a-flood-of-heads)).
-The cache holds what its threads used and an idle app does not give it back, so count 3 to 5 MiB a
-CPU for it in the container's memory when responses run to hundreds of KB.
+bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the
+image's last stage with its background thread and a 512 KiB thread cache, which keeps brotli's
+buffers between responses for a page up to about 200 KB
+([design Choice 23](../design.md#choice-jemalloc-image)); on a quiet Linux host, eight floods of
+4,000 unfinished heads left card-market holding 9.3 to 10.3 MiB with it and 329 to 354 with glibc's
+allocator ([measured](../performance.md#memory-after-a-flood-of-heads)). The cache holds what its
+threads used and an idle app does not give it back, so count 3 to 5 MiB a CPU for it in the
+container's memory when responses run to hundreds of KB. jemalloc's own rule allows 57 MiB a thread
+at the most; no run came near that and none was built to reach it.
 
 When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
 Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
 are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
 scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
-that serves those bodies, not per open connection
-([design Choice 23](../design.md#choice-jemalloc-image) has the count). A new encoder starts every
+that serves those bodies, not per open connection (requested bytes, not resident memory;
+[design Choice 23](../design.md#choice-jemalloc-image) has the count). A new encoder starts every
 response; the thread releases its scratch when it exits. Larger bodies still use the allocator as
 before.
 
@@ -471,8 +474,9 @@ limits and [host checks](#host-names) apply. The details are:
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
    of additional input to see the client's end. On reaching the discard limit Corten stops
-   reading and, once what it has written is flushed, starts the same bound, with no FIN seen, since a FIN behind that input could not
-   be seen otherwise (a write that cannot flush is governed by `send_timeout` instead). So a
+   reading and, once what it has written is flushed, starts the same bound, with no FIN seen,
+   since a FIN behind that input could not be seen otherwise (a write that cannot flush is
+   governed by `send_timeout` instead). So a
    client still sending such an upload, whose answer then writes nothing for longer than the
    bound, gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
@@ -588,10 +592,11 @@ targets, including on the line's fields (`corten::access[{status}]=info`). Filte
 skips the line's clock reads and copies, but keeps the switch's wrapper; leaving the switch off
 removes it.
 
-A line costs a parameter route about 54% more instructions: from about 17,700 to 27,300 a request, with
-Corten's subscriber writing to a sink ([design Choice 61](../design.md#choice-access-logs)). Writing the
-line to stdout comes on top: its system call, and any wait when stdout is slow. With the switch off a
-request costs what it did before the switch existed.
+A line took a parameter route from 13,098 instructions a request to 22,295.5 when last measured, on
+2026-11-29 with Rust 1.100.0, Corten's subscriber writing to a sink
+([design Choice 61](../design.md#choice-access-logs)). Writing the line to stdout comes on top: its
+system call, and any wait when stdout is slow. With the switch off a request cost what it did before
+the switch existed, within a dozen instructions.
 
 ## Host names
 
@@ -1626,9 +1631,12 @@ not moved to an idle one, `block_in_place` panics, and a pool opened in `main` k
 that runtime. Off Linux the option does nothing, so the default runtime's cost is the one an
 app has there.
 
-In return, the requests of clients already connected had about half the p99 during the burst that they
-had without turns. On an idle server a burst took 2% to 8% more of the server's CPU time, and one new
-connection at a time cost what it did.
+In return, the requests of clients already connected had about half the p99 during the burst that
+they had without turns. That has its price too: with `per_core()` that p99 is 1.6 to 1.8 times what
+it would be if the newcomers were given no time back, and on the default runtime the server's other
+requests were served at a rate between no change and 8% lower, which two readings did not settle. On
+an idle server a burst took 2% to 8% more of the server's CPU time, and one new connection at a time
+cost what it did.
 
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
@@ -1831,15 +1839,16 @@ The price is the wakes for waits no I/O was going to end, and it falls on an app
 Where the workers have CPU to spare it pays: on four of them, each answering after a 10 ms wait at
 2,000 connections, a client that waits for each answer got 14.6% more answers a second than with
 Tokio's timer, for 6.4% more CPU time a request. Where they are saturated it does not: at 4,000
-connections nothing changed, at 8,000 it cost 10% more CPU a request and is not shown to match Tokio's answers a second or its
-tail, and at 16,000 it gave 3.7% more answers a second, each a little slower
-([design Choice 88](../design.md#choice-worker-timer) has the readings). A wait due on a
+connections no change showed, at 8,000 it cost 10% more CPU a request and is not shown to match
+Tokio's answers a second or its tail, and at 16,000 it gave 3.7% more answers a second, each a
+little slower (a mean response 4.3% longer; [design Choice 88](../design.md#choice-worker-timer) has
+the readings). A wait due on a
 saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
 made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
 or CPU matters more to an app than the gain where workers have CPU to spare, wait with
-`tokio::time` there. Routes that do not wait moved 1% or less. An idle
-worker does not wake, and a worker that has never waited has no queue, timer or task of its own: its
-hooks find nothing to look at.
+`tokio::time` there. Routes that do not wait moved 1% or less, within the
+measurement's spread. An idle worker does not wake, and a worker that has never waited has no queue,
+timer or task of its own: its hooks find nothing to look at.
 
 More costs come with a worker's waits. A worker that has waited keeps one `timerfd` and one task
 for as long as it runs. A wait dropped, polled or reset on another thread than its worker's takes
@@ -1897,9 +1906,9 @@ With 4,096 clients and a new connection every ten requests on a 64-CPU machine, 
 served 5-9% more requests than one socket with 32 workers and three to five times as many with 48 or
 56. Below 32 one socket did better: with 8 or 16 workers, sockets of their own served 4-7% fewer
 ([design Choice 79](../design.md#choice-per-core),
-[the latency](../performance.md#a-listening-socket-for-each-worker)). A worker takes up to 64 connections in a
-row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
-their own cost:
+[the latency](../performance.md#a-listening-socket-for-each-worker)). A worker takes up to 64
+connections in a row from a socket of its own, since one waiting there waits for that worker alone.
+Sockets of their own cost:
 
 1. The share is uneven. Connections go by hash, not to a worker that is free, so a connection
    can wait for a busy worker while another is idle.
@@ -1934,18 +1943,19 @@ port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your
 
 `App` is one middleware around the routes: the same-origin check, the request signal, the
 deadline, the app's middleware, error pages, security headers and compression run in one future
-per request, in a fixed order (`corten::middleware`). Each script Corten serves imports Corten's modules by URL, linked
-once at startup, so pages carry no import map and the CSP's `script-src` is `'self'` with no
-hash. The one inline script Corten writes is the `default` Trusted Types policy, on the pages of
-an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
-(`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
-script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
-map names `corten`; asking for it gives a page that says `<Corten handlers />` the whole runtime, so
-such a page's script imports `corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports the
-runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
-for it, so code that needs them is a served script. A session lookup runs only for a
-handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
-never touch the session store.
+per request, in a fixed order (`corten::middleware`). Each script Corten serves imports Corten's
+modules by URL, linked once at startup, so pages carry no import map and the CSP's `script-src` is
+`'self'` with no hash. The one inline script Corten writes is the `default` Trusted Types policy, on
+the pages of an app whose policy lets scripts load from another host, and the policy then names its
+hash. A nonce is made only when something asks for one (`req.nonce()` in the layout, or a handler
+that takes `Nonce`). A layout's own inline module script under that nonce imports the runtime by its
+URL, `corten::runtime_path()`, since no import map names `corten`; asking for it gives a page that
+says `<Corten handlers />` the whole runtime, so such a page's script imports
+`corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports
+the runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
+for it, so code that needs them is a served script. A session lookup runs only for a handler that
+takes a `Caller`, so static files, the runtime, the health checks and public pages never touch the
+session store.
 
 A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
 taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
@@ -2425,9 +2435,9 @@ so does `serve`'s handling of connections: the head's size and time, connection 
 shutdown, which lets an unstaged route's request run for the longer of the shutdown grace and the
 app's longest deadline, since it records none of its own.
 
-The same JSON takes 7,030 instructions a request from an unstaged route and 17,723 through the stages
-beside it. [Performance](../performance.md#an-unstaged-route) says how that was counted and what the
-host check adds.
+The same JSON takes 7,030 instructions a request from an unstaged route and 17,723 through the
+stages beside it (in process, with jemalloc). [Performance](../performance.md#an-unstaged-route)
+says how that was counted and what the host check adds.
 
 ### A route without some stages
 
@@ -3500,8 +3510,8 @@ app compresses it. What it saves is the handler with what it
 reads, the writing of the JSON, the hash and the compression, and once kept it is given to a
 request that accepts no coding as well. That request saves no hash if it asks for no tag.
 Where its handler makes nothing, an untagged hit measured more than the handler: in a build
-with `compress`, 1.3% more
-cycles for a file of 8,000 bytes and 3.0% more for one of 1,024.
+with `compress`, 1.3% more cycles for a file of 8,000 bytes and 3.0% more for one of 1,024 at the
+mean of five builds of the same code on two CPUs, and up to 7.8% more in one of the ten.
 A smaller body is its handler's for every request: the hash a kept body saves grows
 with its size, and the instructions asking for it costs do not
 ([design Choice 70](../design.md#choice-kept-pages)). A route whose bodies are all under the size
@@ -3714,10 +3724,10 @@ order mark, included), so a corrupt file is an error the app handles, not a brok
 the `Raw` and clone it for each request: with feature `compress`, one sent again is compressed
 once, at brotli 9 and gzip 9, on one background thread that takes them in turn, and later reads
 get those forms instead of compressing it per request (a client that ranks zstd higher still
-gets zstd). For a 79 KB document, compressing it on every read takes 162 µs with
-zstd 1 or 634 µs with brotli 1, and compressing it once at brotli 9 takes 17 ms
-([measured](../performance.md#json-held-as-bytes)). A `Raw` made for one
-request is compressed as any answer is.
+gets zstd). For a 79 KB document, compressing it on every read took about 162 µs with zstd 1 or
+about 634 µs with brotli 1, and compressing it once at brotli 9 about 17 ms
+([measured](../performance.md#json-held-as-bytes) on a desktop with other builds running). A `Raw`
+made for one request is compressed as any answer is.
 
 An endpoint built from a value rather than a function, the MCP endpoint (`agent::Tools`), is
 added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`.
@@ -5898,6 +5908,8 @@ Problem Details document instead
 (`application/problem+json`, `{"title","status","detail"}`).
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them.
-[Performance](../performance.md#the-error-page) counts both, and a request through
+count each); a failure rebuilds the request for the error page's extractors and runs them. When the
+error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
+instructions, and a small page from 21,100 to 21,201.
+[Performance](../performance.md#the-error-page) has both counts, and those of a request through
 [all the stages](../performance.md#the-request-path).
