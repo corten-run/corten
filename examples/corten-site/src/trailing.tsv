@@ -1,0 +1,8 @@
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start	Successful request ms	18.05	Leptos 17.18
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Browser offer / 256-user closed loop	Steady MiB	19.74	Drogon 18.5
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Browser offer / 256-user closed loop	Peak MiB	20.81	Drogon 19.64
+Localized Marketplace	Locale-neutral JSON / Memory source · Identity offer / Cold start	Successful request ms	14.16	Topcoat 13.46
+JSON API	catalog-v1 / api	Peak MiB	13.01	ntex 12.72
+Live Delivery	1,000 clients	Delay p50 ms	7.9	Drogon 7
+Live Delivery	1,000 clients	Delay p99 ms	16.4	Drogon 14.6
+Live Delivery	1,000 clients	CPU µs per delivery	14.6	Drogon 13.41

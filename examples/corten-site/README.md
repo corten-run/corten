@@ -81,9 +81,9 @@ Tests tie what the page says to where it comes from, so one cannot change withou
 
 - the certificate's workload groups to `bench/results/README.md` and each group's report
   (`src/cert.rs`): every group of the index in its order, its commit, day and host, every number
-  and count said of it, who is first where the page says Corten is, and every
-  column where another app did better than Corten in Live Delivery and Localized Marketplace,
-  each worked out from the reports;
+  and count said of it, and who is first where the page says Corten is, each worked out from the
+  reports; the test writes the cells where another app did better than Corten
+  (`src/trailing.tsv`) and the README's table of the groups' results;
 - the current release to the newest heading of `CHANGELOG.md`, where the build is not given the
   published one (`CORTEN_SITE_RELEASE`, below);
 - the components the page counts, and which of them have a script, to every `#[component]` and
@@ -103,11 +103,11 @@ Tests tie what the page says to where it comes from, so one cannot change withou
 - `types/app.d.ts`, the declarations the scripts are type-checked against, to the Rust types
   (`script_types_match_the_server` rewrites it).
 
-Change a number in the README or `docs/performance.md` first, then in `src/cert.rs`. A group
-republished in `bench/results/` fails these tests until `GROUPS` in `src/cert.rs` has its run (one
-`Run` for the groups that share one), and where a number Corten's result gives changed or another
-app moved ahead of Corten, until its result or `TRAILING` says so. The image is built without
-`bench/`, so the page carries each run rather than reading it. The
+Change a number in the README or `docs/performance.md` first, then in `src/cert.rs`; the README's
+table of the workload groups is the other way round, written from `GROUPS` in `src/cert.rs`. A group
+republished in `bench/results/` fails these tests until `GROUPS` has its run (one `Run` for the
+groups that share one) and the numbers its result gives. The image is built without `bench/`, so the
+page carries each run, and where Corten trails, rather than reading them. The
 compiler output in the seam exhibit (`src/cuts.rs`) was captured from real builds of this crate
 with the one line broken as shown: `cargo build -p corten-site` from the repository's root, on
 Linux. An edit that moves a cited line fails the test there until the answer is captured again.

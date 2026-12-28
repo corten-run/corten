@@ -47,22 +47,25 @@ raw archives, credentials, host identifiers, or captured pages.
 
 The site's certificate (`examples/corten-site`) shows each group's run and Corten's result, and
 its tests hold them to this index and the reports. After a republish, run
-`cargo test -p corten-site` and update what fails in `examples/corten-site/src/cert.rs`: the
-group's run in `GROUPS` (its commit and date, in one place for groups that share a run), a number
-in its result, or `TRAILING` where another app now does better than Corten.
+`cargo test -p corten-site` and update what fails in
+`examples/corten-site/src/cert.rs`: the group's run in `GROUPS` (its commit and date, in one place
+for groups that share a run) or a number in its result. The tests also write two files from these,
+the table in the repository's `README.md` and the list of cells where another app does better than
+Corten (`examples/corten-site/src/trailing.tsv`). A run that rewrites one fails, so run it until it
+passes, and commit both with the reports.
 
 <!-- Group index -->
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
 | catalog-page | Lean HTML rendering from memory and an HTTP upstream | `cf73f7e97ea5` | 2026-12-24 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | `e07cb2976457` | 2026-12-27 | [Report](localized-marketplace/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `ae83e0cf9bac` | 2026-12-28 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `2c95a9b3685a` | 2026-12-20 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | `e07cb2976457` | 2026-12-27 | [Report](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `ae83e0cf9bac` | 2026-12-28 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
-| client-heavy | Mounting and updating interactive browser screens | `e07cb2976457` | 2026-12-27 | [Report](client-heavy/report.md) |
-| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `e07cb2976457` | 2026-12-27 | [Report](live-delivery/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `ae83e0cf9bac` | 2026-12-28 | [Report](client-heavy/report.md) |
+| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `ae83e0cf9bac` | 2026-12-28 | [Report](live-delivery/report.md) |
 | recoverable-live | Missed updates, expired history and slow readers in a browser, pass or fail | `ba28a7d6c1c4` | 2026-12-22 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->

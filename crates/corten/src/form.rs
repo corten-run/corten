@@ -127,7 +127,8 @@
 //! A group of fields is a `Fields` struct put in a form with `#[fields(group)]`, named under its
 //! field (`ship_to.street`), and rows are a map from each row's key to one
 //! (`#[fields(rows)]`), named under the key (`lines[7].qty`), so the key puts each value in its
-//! row and each row's field has its own error:
+//! row and each row's field has its own error. A component that draws one takes its names as
+//! [`Names`]:
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -989,6 +990,9 @@ impl<R: crate::Href + ?Sized, C: Render> Render for KeepQuery<'_, R, C> {
 /// Where a form struct's fields are, written in front of each field's name: implemented by
 /// [`Root`], [`Group`], [`Row`] and [`RowGroup`]. Sealed.
 pub trait Place: Copy + PartialEq + std::hash::Hash + fmt::Debug + private::Sealed {
+    /// The names of `T`'s fields here: [`Names`].
+    #[doc(hidden)]
+    type Names<T: Fields>: Copy + fmt::Debug;
     /// The name `name` here, escaped for HTML.
     #[doc(hidden)]
     fn render(&self, name: &'static str, out: &mut String) {
@@ -1051,6 +1055,7 @@ mod private {
 pub struct Root;
 
 impl Place for Root {
+    type Names<T: Fields> = T::Names;
     #[inline]
     fn render(&self, name: &'static str, out: &mut String) {
         escape_into(name, out)
@@ -1085,6 +1090,7 @@ impl Place for Root {
 pub struct Group(&'static str);
 
 impl Place for Group {
+    type Names<T: Fields> = T::InGroup;
     fn render(&self, name: &'static str, out: &mut String) {
         escape_into(self.0, out);
         out.push('.');
@@ -1150,7 +1156,8 @@ impl<P: Place> Row<'_, P> {
     }
 }
 
-impl<P: Place> Place for Row<'_, P> {
+impl<'k, P: Place> Place for Row<'k, P> {
+    type Names<T: Fields> = T::InRow<'k, P>;
     /// The rows' name where they are (`lines`, or `rules[1].conditions`), the key %-encoded (which
     /// leaves only characters HTML takes as they are), then `.name`, with nothing allocated.
     fn render(&self, name: &'static str, out: &mut String) {
@@ -1220,7 +1227,8 @@ impl<P: Place> fmt::Debug for RowGroup<'_, P> {
     }
 }
 
-impl<P: Place> Place for RowGroup<'_, P> {
+impl<'k, P: Place> Place for RowGroup<'k, P> {
+    type Names<T: Fields> = T::InRowGroup<'k, P>;
     fn render(&self, name: &'static str, out: &mut String) {
         self.row.render(self.group, out);
         if !name.is_empty() {
@@ -1433,6 +1441,54 @@ pub trait Fields {
     #[doc(hidden)]
     fn in_row<'k, P: Place>(at: Row<'k, P>) -> Self::InRow<'k, P>;
 }
+
+/// The names of the form struct `T`'s fields where it is at `P`: what a component that draws a group
+/// or a row takes, so it is written once for every form that has one.
+///
+/// | `T` is | Its names |
+/// | --- | --- |
+/// | the form itself (`Order::FIELDS`) | `Names<Order>` |
+/// | a group, `#[fields(group)]` | `Names<Address, Group>` |
+/// | a row, `#[fields(rows)]` | `Names<Line, Row<'k>>` |
+/// | a row of a row | `Names<Part, Row<'k, Row<'k>>>` |
+/// | a group in a row | `Names<Address, RowGroup<'k>>` |
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use corten::{form::{Group, Names, Row}, prelude::*};
+///
+/// #[derive(Fields)]
+/// struct Address { street: String }
+/// #[derive(Fields)]
+/// struct Line { qty: u32 }
+/// #[derive(Fields)]
+/// struct Order { #[fields(group)] ship_to: Address, #[fields(rows)] #[serde(default)] lines: BTreeMap<u32, Line> }
+///
+/// #[component]
+/// fn AddressInputs(f: Names<Address, Group>) -> impl Render {
+///     html! { <input name={f.street}> }
+/// }
+/// #[component]
+/// fn LineInputs<'k>(f: Names<Line, Row<'k>>) -> impl Render {
+///     html! { <input name={f.qty}> }
+/// }
+///
+/// let f: Names<Order> = Order::FIELDS;
+/// let drawn = html! { <AddressInputs f={f.ship_to} /><LineInputs f={f.lines.at(&7)} /> }.to_html();
+/// assert_eq!(drawn, r#"<input name="ship_to.street"><input name="lines[7].qty">"#);
+/// ```
+///
+/// A group's names are not a row's, so a component is never given the wrong ones:
+///
+/// ```compile_fail,E0308
+/// use corten::{form::{Group, Names}, prelude::*};
+///
+/// #[derive(Fields)]
+/// struct Address { street: String }
+///
+/// let _: Names<Address, Group> = Address::FIELDS;
+/// ```
+pub type Names<T, P = Root> = <P as Place>::Names<T>;
 
 /// What a group's names hold where another group or rows would be: nothing, since a group holds
 /// plain fields (refused when the app builds).
