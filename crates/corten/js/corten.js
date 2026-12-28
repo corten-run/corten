@@ -3961,8 +3961,12 @@ const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control"
  * may keep, or its layout was drawn before a write that may have changed who is asking.
  */
 const asksAgain = () => !!unstored || drawnUnder !== markNow();
-/** Takes the page off the document, which loads again if it is shown again. */
+/**
+ * Takes the page off the document, which loads again if it is shown again: as tall as it was, or the
+ * browser notes it at its top, and the page that reload brings starts there.
+ */
 function empty() {
+  document.body.style.minHeight = `${document.documentElement.scrollHeight}px`;
   for (const el of document.querySelectorAll("title, [data-corten-head]")) elementOwn.remove.call(el);
   document.body.replaceChildren();
 }

@@ -416,6 +416,31 @@ async function cases(browser, chromium) {
       kept(since) && since.some((one) => one.event === "new") && last?.says === true && last.focus === "leave" && since.every((one) => !one.says || one.doc === last.doc), events(since));
   });
 
+  // The page is taken off the document as it is left, which must not move it: the link followed takes
+  // focus without a scroll to it.
+  await tab("not kept: a patch, then a link far down the page", "/smoke/kept", async (tab) => {
+    await tab.context.addInitScript(() => {
+      const tall = new CSSStyleSheet();
+      tall.replaceSync("#leave { display: block; margin-top: 3000px }");
+      document.adoptedStyleSheets = [tall];
+    });
+    await tab.page.reload();
+    await tab.press("in-main");
+    await tab.says();
+    const place = () => tab.page.evaluate(() => {
+      const link = document.querySelector("#leave")?.getBoundingClientRect();
+      return { y: Math.round(scrollY), inView: !!link && link.top >= 0 && link.bottom <= innerHeight, focus: document.activeElement?.id };
+    });
+    await tab.page.focus("#leave");
+    await tab.page.waitForTimeout(200);
+    const before = await place();
+    const from = await tab.leaveAndBack("#leave");
+    const since = await tab.shown(from, "focus");
+    const back = await place();
+    // The page asked for again is the server's, which lacks the patch: a line or two shorter.
+    check("Back to a page a patch nothing may keep was drawn in opens where it was left, at the link they left by",
+      kept(since) && since.some((one) => one.event === "new") && before.inView && back.inView && back.focus === "leave" && before.y > 2000 && Math.abs(back.y - before.y) < 200, `${JSON.stringify({ before, back })}; ${events(since)}`);
+  });
   await tab("not kept: a page that asks before it is left", "/smoke/kept", async (tab) => {
     await tab.page.click("#to-statement");
     await tab.says();

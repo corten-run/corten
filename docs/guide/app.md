@@ -3129,9 +3129,9 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
 holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
-off the document as the visitor leaves it, so what they typed there and the place they had scrolled
-to are gone. For a page the browser loaded in full itself, the browser's back/forward cache decides:
-Firefox asks again, and Chromium may show the page as it was left until a cookie of the site
+off the document as the visitor leaves it, so what they typed there is gone; they come back to the
+place they had scrolled to. For a page the browser loaded in full itself, the browser's
+back/forward cache decides: Firefox asks again, and Chromium may show the page as it was left until a cookie of the site
 changes, `HttpOnly` or not. So have a sign-out change one: after a sign-out that changes no cookie in
 this browser (a session ended on the server alone), such a page may be shown again. It goes out
 `private, no-store` (`private`
