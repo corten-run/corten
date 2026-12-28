@@ -3004,10 +3004,11 @@ rules something out.
 
     Not covered, and said in the guide: a server that takes its route from something else than the
     path (`/index.php/admin/x`, `?r=admin/x`), rewrite rules of its own, case folding or normalizing
-    beyond ASCII and overlong UTF-8, Windows stream names (`admin::$..`) and short names
-    (`/ADMIN~1/x`), a method a form's body names (`_method`), and an identity found by another way
-    than the two headers (what a proxy adds, the connection's address or certificate, a tower
-    layer's work, a network the visitor is on).
+    beyond ASCII and overlong UTF-8, a second decoding that drops a `%` which begins no escape
+    (`/admin%25`, which goes on since a percent sign is written so), Windows stream names
+    (`admin::$..`) and short names (`/ADMIN~1/x`), a method a form's body names (`_method`), and an
+    identity found by another way than the two headers (what a proxy adds, the connection's address or
+    certificate, a tower layer's work, a network the visitor is on).
     `Methods::__unchecked_origin`, hidden, checks no handler, as `__without` checks none: a call written
     by hand gives any handler such writes with the credentials.
 

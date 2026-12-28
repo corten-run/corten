@@ -5156,6 +5156,8 @@ this first, the most important at the top:
    route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), rewrites it by rules
    of its own, folds or normalizes letters beyond ASCII, reads an overlong UTF-8 `/`, reads a Windows
    stream name (`admin::$..`) or short name (`/ADMIN~1/x`), or takes the method from a form's `_method`.
+   Nor does it see one that decodes a path twice and then drops a `%` that begins no escape: `/admin%25`
+   goes on, as every correctly written percent sign does, and that server finds `/admin` in it.
 6. A middleware that turns away whoever is not signed in turns every request to the relay away. One
    that counts or logs by user finds no user.
 7. The error page for a server that is down is drawn as for a visitor who is not signed in.
@@ -5179,8 +5181,9 @@ own `/account` and a webhook's `post = relay` keep every spelling of their paths
 `//account`, `/account;x`, `/account/` and `/%61ccount` are a 404. Know three things of it:
 
 1. An old server's own `/Account` beside the app's `/account` cannot be reached. An app with such a relay
-   has no two routes with paths in common once case is left out: `/a/{x}` beside `/A/{*y}`, neither of
-   them the relay, is refused when the app starts, with the names of both.
+   has no two routes with paths in common once case is left out: with `/a/{x}` beside `/A/{*y}`, neither
+   of them the relay, `App::router` panics, so the app does not start, and the message names both. It
+   names one route where servers read its own text in more ways than one, such as `/a/.../b`.
 2. An empty segment, a `.`, one of `;` parameters alone and an encoded `\` are there for some servers and
    not for others. A path with one goes on only where no other route that Corten checks begins as the path
    does before it: beside `/docs/{page}`, `/docs//x` and `//x` are a 404, and `/shop//x` goes on. An app
