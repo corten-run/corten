@@ -8613,8 +8613,8 @@ mod composed {
     /// and for its router alone on a server. The stream ends without its `end` event, so the
     /// browser reconnects, and the server returns well inside its grace and the deadline.
     async fn a_live_stream_ends_at_the_stop(per_core: bool) {
-        for kind in 0..3 {
-            let app = App::new(Routes::from(Table::new().route(
+        let app = || {
+            App::new(Routes::from(Table::new().route(
                 "/live",
                 get(|| async {
                     crate::live(futures_util::StreamExt::chain(
@@ -8622,7 +8622,17 @@ mod composed {
                         futures_util::stream::pending(),
                     ))
                 }),
-            )));
+            )))
+        };
+        a_stream_ends_at_the_stop(per_core, app, "first").await;
+    }
+
+    /// `/live` of `app`, read until `first`, ends at the stop of each kind of server (`run`
+    /// with a stop, the app on its own server, its router alone on a server), without an `end`
+    /// event, and the server returns well inside its grace and the request's deadline.
+    async fn a_stream_ends_at_the_stop(per_core: bool, app: impl Fn() -> App, first: &str) {
+        for kind in 0..3 {
+            let app = app();
             let app = if per_core && kind != 2 { app.per_core() } else { app };
             let server = if per_core { crate::Server::default().per_core() } else { crate::Server::default() };
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
@@ -8638,7 +8648,7 @@ mod composed {
             };
             let mut stream = send(addr, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
             let mut got = Vec::new();
-            while !String::from_utf8_lossy(&got).contains("first") {
+            while !String::from_utf8_lossy(&got).contains(first) {
                 assert!(stream.read_buf(&mut got).await.unwrap() > 0, "kind {kind}");
             }
             stop.send(()).unwrap();
@@ -8658,6 +8668,109 @@ mod composed {
     #[tokio::test]
     async fn per_core_a_live_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
         a_live_stream_ends_at_the_stop(true).await;
+    }
+
+    /// An app whose `/live` is a feed's open stream, which has sent its first lines and then
+    /// waits for a change that does not come.
+    #[cfg(feature = "feed")]
+    fn following() -> App {
+        #[derive(Clone, serde::Serialize)]
+        struct Row;
+
+        impl corten_feed::Row for Row {
+            fn id(&self) -> &str {
+                "test"
+            }
+        }
+
+        let feed = corten_feed::Feed::follow("test", 0, std::iter::empty::<Row>());
+        App::new(Routes::from(Table::new().route(
+            "/live",
+            get(move || {
+                let feed = feed.clone();
+                async move { feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))) }
+            }),
+        )))
+    }
+
+    /// A feed's open stream ends at the stop of the server that accepted its connection, as a
+    /// live stream does: the feed itself watches the process's drain alone, which a stop of a
+    /// server's own never is, so the server would wait out the request's deadline.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_stream_ends_at_the_stop(false, following, "retry").await;
+    }
+
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn per_core_a_feed_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_stream_ends_at_the_stop(true, following, "retry").await;
+    }
+
+    /// The stop of one server of a router leaves a feed stream on another server of the same
+    /// router open; that stream ends at its own server's stop.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_on_another_server_of_the_same_router_goes_on() {
+        let router = following().router();
+        let (_a, stop_a, serving_a) = router_on(router.clone(), crate::Server::default()).await;
+        let (b, stop_b, serving_b) = router_on(router, crate::Server::default()).await;
+        let mut stream = send(b, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+        let mut got = Vec::new();
+        while !String::from_utf8_lossy(&got).contains("retry") {
+            assert!(stream.read_buf(&mut got).await.unwrap() > 0);
+        }
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), stream.read_buf(&mut got)).await;
+        assert!(more.is_err(), "b's stream goes on: {:?} {}", more, String::from_utf8_lossy(&got));
+        stop_b.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut got)).await;
+        ended.expect("b's stream ends at b's stop").unwrap();
+        assert!(String::from_utf8_lossy(&got).ends_with("0\r\n\r\n"));
+        tokio::time::timeout(Duration::from_secs(2), serving_b).await.expect("b returns").unwrap().unwrap();
+    }
+
+    /// A kept page made again apart from its request is counted with the work of the server
+    /// that accepted the request, and ends at that server's stop, where a run counted with the
+    /// router's app would go on untold to its deadline.
+    #[tokio::test]
+    async fn a_kept_page_made_again_ends_at_its_servers_stop() {
+        /// Says when the run that holds it is over, dropped or returned.
+        struct Over(mpsc::UnboundedSender<&'static str>);
+
+        impl Drop for Over {
+            fn drop(&mut self) {
+                let _ = self.0.send("over");
+            }
+        }
+
+        let (told, mut tells) = mpsc::unbounded_channel();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let page = move |req: Req| {
+            let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let told = told.clone();
+            async move {
+                if run == 2 {
+                    let _ = told.send("began");
+                    let _over = Over(told);
+                    req.signal().aborted().await;
+                }
+                let page = req.test_page_for("Made", html! { <p>{format!("made {run}")}</p> });
+                crate::Public::new(Duration::from_secs(1), page).stale_while_revalidate(Duration::from_secs(60))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
+        let (a, stop_a, serving_a) = router_on(router, crate::Server::default()).await;
+        assert!(raw_get(a, "/", "").await.contains("made 1"));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(raw_get(a, "/", "").await.contains("made 1"), "given past its lifetime, and made again apart");
+        assert_eq!(tokio::time::timeout(WAIT, tells.recv()).await.expect("the second run begins").unwrap(), "began");
+        stop_a.send(()).unwrap();
+        let over = tokio::time::timeout(Duration::from_secs(2), tells.recv()).await;
+        assert_eq!(over.expect("the run ends at its server's stop").unwrap(), "over");
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
     }
 
     /// The line about tasks that do not run is logged where the program set a subscriber, and

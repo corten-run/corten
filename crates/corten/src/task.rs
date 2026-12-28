@@ -78,7 +78,8 @@ pub(crate) struct Counted(std::sync::Arc<Finishing>);
 /// peer and lends to the thread while it polls a request (`crate::client::WithPeer`): two
 /// bytes that fill padding wherever the peer is kept, so no request is larger for them and
 /// none reads them. What asks for the server reads the number and looks it up ([`SERVERS`]):
-/// the work a handler finishes, a kept page made again and a live stream as it is made.
+/// the work a handler finishes, a kept page made again, and a live stream or a feed's open
+/// stream as it is made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Serves([u8; 2]);
 

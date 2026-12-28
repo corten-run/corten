@@ -1803,8 +1803,9 @@ connection `serve` uses (`corten::Serve` is what it takes; an app cannot impleme
 
 Given the app, it is `serve_on` with a stop of your own: the app's tasks, the work its handlers
 finish, each request's deadline at the drain, protocol switches and tunnels. At that stop its
-live streams (`corten::live`) end as they do when the process drains, so the server returns
-without waiting out their deadline. `app.server()` is
+live streams (`corten::live`, `corten::live_watch`) and its feeds' open streams (`Feed::live`)
+end as they do when the process drains, so the server returns without waiting out their
+deadline. `app.server()` is
 the server `serve` gives the app, its connection settings and grace:
 
 ```rust,ignore
@@ -1820,7 +1821,8 @@ Given `app.router()`, the server runs none of the app's tasks, and says so once 
 when the app has any: tasks belong to whoever serves the `App`. The line is logged where the
 program has set a `tracing` subscriber and written to standard error where it has set none,
 since this server sets up no log of its own. It lets a request in progress have its route's
-deadline past the server's own grace, ends its live streams at its stop, and commits a route's
+deadline past the server's own grace, ends its live streams and its feeds' open streams at its
+stop, and commits a route's
 protocol switch, whose callback hears this server's stop. It offers no tunnel: a `CONNECT`
 gets the `501` of an app with no endpoint, and `App::connect`'s handler does not run. The
 connection settings are the server's.
@@ -1829,12 +1831,28 @@ A router is `Clone`, and each server it is given to keeps to its own: the work a
 finishes (`Signal::finish`) is told of the stop of the server that accepted its request, and
 that server waits for it, within its grace. Another server of the same router goes on untold,
 and the router can be served again after a stop. The same holds for a kept page being made
-again. A request a layer of the app's moved to another task is the exception: what it
-finishes there is not told of a stop or waited for.
+again.
+
+Three things are outside that, because a request is known by the connection's task that polls
+its handler:
+
+1. A request a layer of the app's moved to another task (a tower layer that spawns the call).
+   Under a router's server, what it finishes there is not told of a stop or waited for.
+   Under any server, an app's too, a live stream or a feed's open stream it makes there does
+   not end at the server's stop: it ends when the process drains or its client leaves, and
+   until then holds the server to the request's deadline.
+2. `Signal::finish` called from the stream of a response's body (after the handler has
+   returned), under a router's server: that work is not told of the stop or waited for. Under
+   an app's server it is told, as it is counted with the app.
+3. `Signal::finish` called inside other finish work or inside an `Ahead` read, under a
+   router's server: both run on a task other than the connection's, so that work is not told
+   or waited for either.
 
 This is the way to a second listener of another kind, since a server takes listeners of one
 type: the public port is given the app and a Unix socket beside it the router, so the tasks
-run once.
+run once. The second server then says its line about tasks at every start, though nothing is
+missing; a program that has set a `tracing` subscriber can filter it there, as it is then a
+`WARN` event of `corten::app` and not a line on standard error.
 
 ```rust,ignore
 let public = app();
@@ -1860,8 +1878,8 @@ does):
 1. A route that takes `Upgrade` switches, where it answered `400`.
 2. A handler's own `101` with no switch is sent as written, where the server sent an empty
    `500` and closed.
-3. A request in progress at the stop has its route's deadline, and a live stream ends at the
-   stop, where both had the server's grace.
+3. A request in progress at the stop has its route's deadline, and a live stream or a feed's
+   open stream ends at the stop, where all had the server's grace.
 4. The work its handlers finish is told of the stop and waited for.
 5. A `CONNECT`, and a request with a missing or malformed `Host`, reach a tower layer of the
    app's (`App::layer`), where the connection refused them before the service was called.

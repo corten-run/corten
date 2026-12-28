@@ -1982,7 +1982,7 @@ rules something out.
     service", and one inside a service of the app's own is that service. A consumer that asks
     for `Infallible` maps it (`map_err(Infallible::from)`), as does a tower layer of the app's
     own whose service asks it of the service inside. A router is `Clone`, so what a server's
-    stop tells (work a handler finishes, a kept page made again, a live stream) is found by
+    stop tells (work a handler finishes, a kept page made again, a live or feed stream) is found by
     the number of the server that accepted the request, lent to the connection beside its
     peer's address, and not kept in the router
     ([Router layers](router-layers.md#built-beside-the-steps)). These are not competing HTTP implementations

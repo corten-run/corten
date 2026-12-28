@@ -1054,7 +1054,10 @@ impl Started {
         let drain = match router.kept() {
             Some(kept) => {
                 if kept.tasks {
-                    warn_seen(TASKS_NOT_RUN, |line| eprintln!("{line}"));
+                    warn_seen(TASKS_NOT_RUN, |line| {
+                        // Advice, so a standard error that cannot be written stops nothing.
+                        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n"));
+                    });
                 }
                 Drain { grace, most: grace.max(kept.drain.most), each: kept.drain.each }
             }

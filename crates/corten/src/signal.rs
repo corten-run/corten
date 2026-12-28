@@ -926,7 +926,9 @@ impl Signal {
     /// way (an app's own hyper loop around the router, the router as a tower service), or from
     /// a request a layer of the app's moved to another task under a router's server, the work
     /// still runs to its end and sees the client leave and the deadline, but is not told of
-    /// shutdown or waited for.
+    /// shutdown or waited for. Under a router's server that also holds for work begun from the
+    /// stream of a response's body, which is polled after the handler has returned, and for
+    /// work begun inside other finish work or an [`crate::Ahead`] read.
     ///
     /// A step that stopping midway would lose (a paid call whose answer is not recorded yet) is the
     /// exception: the work checks the signal before it starts one and bounds it with a timeout, so
