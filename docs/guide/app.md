@@ -4432,7 +4432,7 @@ Under the prefix:
    the type declares and skips the rest; on anything it does not follow (an escaped key, a missing
    or duplicate field) `serde_json` reads the text instead, so the value and every error are
    `serde_json`'s, except that both refuse a value read through more than 128 types inside one
-   another (an `Option` holding a value, a newtype), or into more than 96 KiB of types past 8 levels
+   another (an `Option` holding a value, a newtype), or past 8 levels with more than 1 MiB of stack
    ([design Limit 35](../design.md#limit-form-nesting)). It reads `#[serde(...)]` as serde's
    derive does and refuses one it cannot follow
    (`flatten`, `deserialize_with`); a field of a type with only `Deserialize` is read by

@@ -17,7 +17,7 @@ use std::{borrow::Cow, fmt};
 
 use serde::de::{self, value::StrDeserializer, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::extract::RefusedField;
+use crate::{extract::RefusedField, stack};
 
 pub type Pair<'a> = (Cow<'a, str>, Cow<'a, str>);
 
@@ -180,7 +180,7 @@ pub fn from_bytes<T: de::DeserializeOwned>(bytes: &[u8]) -> Result<T, FormError>
 pub(crate) fn from_pairs<T: de::DeserializeOwned>(mut pairs: Vec<Pair<'_>>) -> Result<T, FormError> {
     // Stable: the values of one key stay in the order they were sent.
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    T::deserialize(Form(&pairs, 0))
+    T::deserialize(Form(&pairs, Wraps::begin()))
 }
 
 /// Calls `read` with a query's pairs sorted by decoded key, keeping equal keys in the order
@@ -289,7 +289,7 @@ pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Op
     match (keyed(pairs, key), default) {
         ([], Some(default)) => Ok(default()),
         ([], None) => T::deserialize(Missing(key)).map_err(|e| e.about(key, missing(key))),
-        (values, default) => T::deserialize(Values(values, 0)).or_else(|e| {
+        (values, default) => T::deserialize(Values(values, Wraps::begin())).or_else(|e| {
             // A word the app no longer has (an old bookmark, an address edited by hand) reads as
             // if the key were missing, so a filter, a sort or a tab falls back to its default
             // instead of refusing the page. A field that must have a value still refuses it.
@@ -374,19 +374,19 @@ pub fn entry<K: de::DeserializeOwned, V: de::DeserializeOwned>(
 
 /// One text read into `T` as a form field's value is.
 pub fn one<T: de::DeserializeOwned>(text: &str) -> Result<T, FormError> {
-    T::deserialize(Values(&[(Cow::Borrowed(""), Cow::Borrowed(text))], 0))
+    T::deserialize(Values(&[(Cow::Borrowed(""), Cow::Borrowed(text))], Wraps::begin()))
 }
 
 /// A path parameter's text read into `T` as axum's `Path` reads one, for a parameter followed by
 /// text in its segment: as a field's value, except that a `bool` is `true` or `false` alone (a
 /// checkbox's `on` is a form's word, not a path's), so a type reads the same wherever it is.
 pub(crate) fn in_path<T: de::DeserializeOwned>(text: &str) -> Result<T, FormError> {
-    T::deserialize(PathText(&[(Cow::Borrowed(""), Cow::Borrowed(text))], 0))
+    T::deserialize(PathText(&[(Cow::Borrowed(""), Cow::Borrowed(text))], Wraps::begin()))
 }
 
 /// [`in_path`] for one of a route's parameters, read in a sequence of them.
 pub(crate) fn path_value<'de, T: de::DeserializeSeed<'de>>(seed: T, text: &str) -> Result<T::Value, FormError> {
-    seed.deserialize(PathText(&[(Cow::Borrowed(""), Cow::Borrowed(text))], 0))
+    seed.deserialize(PathText(&[(Cow::Borrowed(""), Cow::Borrowed(text))], Wraps::begin()))
 }
 
 /// A path parameter `value` that is not a `ty`: Cannot parse `x` to a `u32` for a primitive (axum's
@@ -417,7 +417,7 @@ impl<'de> Deserializer<'de> for Missing<'_> {
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormError> {
-        visitor.visit_seq(List([].iter(), 0))
+        visitor.visit_seq(List([].iter(), Wraps::begin()))
     }
 
     serde::forward_to_deserialize_any! {
@@ -428,13 +428,13 @@ impl<'de> Deserializer<'de> for Missing<'_> {
 
 /// The whole form: a map from each key to its values, and how many newtypes it has been read
 /// through.
-struct Form<'a, 'b>(&'b [Pair<'a>], u8);
+struct Form<'a, 'b>(&'b [Pair<'a>], Wraps);
 
 impl<'de> Deserializer<'de> for Form<'_, '_> {
     type Error = FormError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormError> {
-        visitor.visit_map(Groups::new(self.0, 0, None, 0))
+        visitor.visit_map(Groups::new(self.0, 0, None, 0, self.1.start))
     }
 
     /// A struct's fields, and its groups and rows (`address.street`, `domains[key].max`).
@@ -444,7 +444,7 @@ impl<'de> Deserializer<'de> for Form<'_, '_> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, FormError> {
-        visitor.visit_map(Groups::new(self.0, 0, Some(fields), 0))
+        visitor.visit_map(Groups::new(self.0, 0, Some(fields), 0, self.1.start))
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(self, _: &'static str, visitor: V) -> Result<V::Value, FormError> {
@@ -476,11 +476,13 @@ struct Groups<'a, 'b> {
     all: &'b [Pair<'a>],
     /// How many levels deep these keys are ([`MAX_NESTING`]): 0 only for the form's own.
     depth: u8,
+    /// Where the stack was in use to when the form's read began ([`stack`]).
+    start: stack::At,
 }
 
 impl<'a, 'b> Groups<'a, 'b> {
-    fn new(rest: &'b [Pair<'a>], skip: usize, fields: Option<&'static [&'static str]>, depth: u8) -> Self {
-        Groups { rest, skip, fields, values: &[], nested: None, all: rest, depth }
+    fn new(rest: &'b [Pair<'a>], skip: usize, fields: Option<&'static [&'static str]>, depth: u8, start: stack::At) -> Self {
+        Groups { rest, skip, fields, values: &[], nested: None, all: rest, depth, start }
     }
 
     /// Whether the form sent `key` itself, as a value.
@@ -523,9 +525,11 @@ impl<'de> MapAccess<'de> for Groups<'_, '_> {
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, FormError> {
         let Some((sep, skip)) = self.nested else {
             let values = self.values;
-            return seed.deserialize(Values(values, 0)).map_err(|e| FormError::new(format!("{}: {e}", values[0].0)));
+            return seed
+                .deserialize(Values(values, Wraps::of(self.start)))
+                .map_err(|e| FormError::new(format!("{}: {e}", values[0].0)));
         };
-        nested_value(self.values, sep, skip, self.depth, seed)
+        nested_value(self.values, sep, skip, (self.depth, self.start), seed)
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -539,23 +543,34 @@ fn nested_value<'de, V: DeserializeSeed<'de>>(
     pairs: &[Pair<'_>],
     sep: u8,
     skip: usize,
-    depth: u8,
+    (depth, start): (u8, stack::At),
     seed: V,
 ) -> Result<V::Value, FormError> {
     let full = pairs.first().map_or("", |(k, _)| k.as_ref());
-    seed.deserialize(Nested { pairs, skip, rows: sep == b'[', path: &full[..skip - 1], depth, wraps: 0 })
+    seed.deserialize(Nested { pairs, skip, rows: sep == b'[', path: &full[..skip - 1], depth, wraps: Wraps::of(start) })
 }
 
-/// The depth one level under `depth`, or the error for a name nested past [`MAX_NESTING`]: called
+/// The depth one level under `depth`, or the error for a name nested past [`MAX_NESTING`] or past
+/// the bound on the stack a read that began at `start` has used ([`stack`]): called
 /// where a group or rows is read as one, so a key under a field that is not one (an `Option`'s
 /// `x.y`) is not counted.
 #[inline]
-fn deeper(depth: u8, path: &str) -> Result<u8, FormError> {
-    if depth < MAX_NESTING {
+fn deeper(depth: u8, start: stack::At, path: &str) -> Result<u8, FormError> {
+    if depth >= MAX_NESTING {
+        Err(too_deep(path))
+    } else if stack::fits(start, depth + 1) {
         Ok(depth + 1)
     } else {
-        Err(too_deep(path))
+        Err(too_large(path))
     }
+}
+
+#[cold]
+fn too_large(path: &str) -> FormError {
+    FormError::new(format!(
+        "{path}: a name nested more than {} levels deep is read with at most 1 MiB of stack",
+        stack::FREE_LEVELS
+    ))
 }
 
 #[cold]
@@ -563,20 +578,49 @@ fn too_deep(path: &str) -> FormError {
     FormError::new(format!("{path}: names nest at most {MAX_NESTING} deep"))
 }
 
+/// How many types a value has been read through, in a read that began at `start` ([`stack`]).
+#[derive(Clone, Copy)]
+struct Wraps {
+    types: u8,
+    start: stack::At,
+}
+
+impl Wraps {
+    /// None yet: a read begins here.
+    fn begin() -> Self {
+        Wraps::of(stack::here())
+    }
+
+    /// None yet, in a read that began at `start`.
+    fn of(start: stack::At) -> Self {
+        Wraps { types: 0, start }
+    }
+}
+
 /// One more type a value is read through (an `Option`, a newtype, a list's element) of the
-/// [`MAX_NESTING`] it may be, or the error past them. The caller names the key.
+/// [`MAX_NESTING`] it may be, or the error past them or past the bound on the stack ([`stack`]).
+/// The caller names the key.
 #[inline]
-fn inside(wraps: u8) -> Result<u8, FormError> {
-    if wraps < MAX_NESTING {
-        Ok(wraps + 1)
-    } else {
+fn inside(wraps: Wraps) -> Result<Wraps, FormError> {
+    let types = wraps.types + 1;
+    if types > MAX_NESTING {
         Err(too_wrapped())
+    } else if stack::fits(wraps.start, types) {
+        Ok(Wraps { types, ..wraps })
+    } else {
+        Err(wrapped_too_large())
     }
 }
 
 #[cold]
 fn too_wrapped() -> FormError {
     let message = format!("a value nests at most {MAX_NESTING} types deep");
+    FormError { says: Says::NO_VALUE, ..FormError::new(message) }
+}
+
+#[cold]
+fn wrapped_too_large() -> FormError {
+    let message = format!("a value nested more than {} types deep is read with at most 1 MiB of stack", stack::FREE_LEVELS);
     FormError { says: Says::NO_VALUE, ..FormError::new(message) }
 }
 
@@ -591,7 +635,7 @@ struct Nested<'a, 'b> {
     /// group or rows.
     depth: u8,
     /// How many newtypes it has been read through.
-    wraps: u8,
+    wraps: Wraps,
 }
 
 impl Nested<'_, '_> {
@@ -619,11 +663,11 @@ impl<'de> Deserializer<'de> for Nested<'_, '_> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, FormError> {
-        let depth = deeper(self.depth, self.path)?;
+        let depth = deeper(self.depth, self.wraps.start, self.path)?;
         let result = if self.rows {
-            visitor.visit_map(Rows { rest: self.pairs, skip: self.skip, values: &[], row: 0, depth })
+            visitor.visit_map(Rows { rest: self.pairs, skip: self.skip, values: &[], row: 0, depth, start: self.wraps.start })
         } else {
-            visitor.visit_map(Groups::new(self.pairs, self.skip, None, depth))
+            visitor.visit_map(Groups::new(self.pairs, self.skip, None, depth, self.wraps.start))
         };
         result.map_err(|e| self.at(e))
     }
@@ -637,8 +681,8 @@ impl<'de> Deserializer<'de> for Nested<'_, '_> {
         if self.rows {
             return Err(FormError::new(format!("{}: rows are a map from each row's key to its fields", self.path)));
         }
-        let depth = deeper(self.depth, self.path)?;
-        visitor.visit_map(Groups::new(self.pairs, self.skip, Some(fields), depth)).map_err(|e| self.at(e))
+        let depth = deeper(self.depth, self.wraps.start, self.path)?;
+        visitor.visit_map(Groups::new(self.pairs, self.skip, Some(fields), depth, self.wraps.start)).map_err(|e| self.at(e))
     }
 
     /// A group or rows is never optional (`#[derive(Fields)]` refuses it), so an `Option` field
@@ -671,6 +715,8 @@ struct Rows<'a, 'b> {
     row: usize,
     /// How many levels deep the rows are ([`MAX_NESTING`]), counted when they were read as rows.
     depth: u8,
+    /// Where the stack was in use to when the form's read began ([`stack`]).
+    start: stack::At,
 }
 
 impl<'de> MapAccess<'de> for Rows<'_, '_> {
@@ -697,7 +743,7 @@ impl<'de> MapAccess<'de> for Rows<'_, '_> {
         let key = decode_key(&local[..close])
             .ok_or_else(|| FormError::new(format!("{first}: the row's key is not written the way the form writes it")))?;
         let pair: Pair<'_> = (Cow::Borrowed(""), key);
-        seed.deserialize(RowKeyText(std::slice::from_ref(&pair), 0))
+        seed.deserialize(RowKeyText(std::slice::from_ref(&pair), Wraps::of(self.start)))
             .map(Some)
             // The row's or the map value's whole name: `lines[x]`, not the `.` after a row's.
             .map_err(|e| FormError::new(format!("{}: key: {e}", &first[..self.skip + close + 1])))
@@ -707,10 +753,19 @@ impl<'de> MapAccess<'de> for Rows<'_, '_> {
         let full = self.values.first().map_or("", |(k, _)| k.as_ref());
         if self.row == full.len() {
             // A map's value: the key's own values.
-            return seed.deserialize(Values(self.values, 0)).map_err(|e| FormError::new(format!("{full}: {e}")));
+            return seed
+                .deserialize(Values(self.values, Wraps::of(self.start)))
+                .map_err(|e| FormError::new(format!("{full}: {e}")));
         }
         let path = &full[..self.row - 1];
-        seed.deserialize(Nested { pairs: self.values, skip: self.row, rows: false, path, depth: self.depth, wraps: 0 })
+        seed.deserialize(Nested {
+            pairs: self.values,
+            skip: self.row,
+            rows: false,
+            path,
+            depth: self.depth,
+            wraps: Wraps::of(self.start),
+        })
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -721,7 +776,7 @@ impl<'de> MapAccess<'de> for Rows<'_, '_> {
 /// A row's key, read as its type (text, an integer, an enum's word). An integer is read only as
 /// it writes itself (not `07`, `+7` or `-0`), so one integer key cannot reach a row two ways. The
 /// number is the types it has been read through, as [`Values`]'.
-struct RowKeyText<'a, 'b>(&'b [Pair<'a>], u8);
+struct RowKeyText<'a, 'b>(&'b [Pair<'a>], Wraps);
 
 macro_rules! strict_integers {
     ($($method:ident => $visit:ident: $t:ty,)*) => {$(
@@ -820,7 +875,7 @@ macro_rules! parse {
 }
 
 /// [`in_path`]'s deserializer, with the types it has been read through, as [`Values`]'.
-struct PathText<'a, 'b>(&'b [Pair<'a>], u8);
+struct PathText<'a, 'b>(&'b [Pair<'a>], Wraps);
 
 impl<'de> Deserializer<'de> for PathText<'_, '_> {
     type Error = FormError;
@@ -932,7 +987,7 @@ fn decode_key(text: &str) -> Option<Cow<'_, str>> {
 
 /// The values of one key: a list for a sequence, else exactly one. The number is how many types
 /// they have been read through (an `Option`, a newtype, a list's element), [`MAX_NESTING`] at most.
-struct Values<'a, 'b>(&'b [Pair<'a>], u8);
+struct Values<'a, 'b>(&'b [Pair<'a>], Wraps);
 
 impl<'b> Values<'_, 'b> {
     fn one(&self) -> Result<&'b str, FormError> {
@@ -1080,7 +1135,7 @@ impl<'de> Deserializer<'de> for Values<'_, '_> {
 }
 
 /// A key's values, one element each, and the types the list has been read through ([`Values`]).
-struct List<'a, 'b>(std::slice::Iter<'b, Pair<'a>>, u8);
+struct List<'a, 'b>(std::slice::Iter<'b, Pair<'a>>, Wraps);
 
 impl<'de> SeqAccess<'de> for List<'_, '_> {
     type Error = FormError;
@@ -1717,6 +1772,69 @@ mod tests {
         in_path::<In32<u32>>("1").expect("32 newtypes");
         from_bytes::<One<Option<In31<u32>>>>(b"v=1").expect("an `Option` and 31 newtypes");
         from_bytes::<One<In32<BTreeMap<String, In32<u32>>>>>(b"v.x=1").expect("32 on each level");
+    }
+
+    /// More than eight levels of a name, or eight types around a value, are held by the stack they
+    /// use too: here 128 KiB for each, whatever their size.
+    #[test]
+    fn levels_are_held_by_the_stack_they_use() {
+        #[derive(Debug)]
+        struct Framed<T>(#[allow(dead_code)] T);
+        impl<'de, T: Deserialize<'de>> Deserialize<'de> for Framed<T> {
+            fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                #[inline(never)]
+                fn framed<T>(read: impl FnOnce() -> T) -> T {
+                    let mut frame = [0u8; 128 * 1024];
+                    std::hint::black_box(&mut frame);
+                    let value = read();
+                    std::hint::black_box(&frame);
+                    value
+                }
+                framed(|| T::deserialize(de).map(Framed))
+            }
+        }
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Rows {
+            #[serde(default)]
+            a: BTreeMap<u32, Framed<Rows>>,
+            b: Option<u32>,
+        }
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Listed(Vec<Framed<Listed>>);
+        type Four = In<Framed<In<Framed<In<Framed<In<Framed<u32>>>>>>>>;
+        type Eight = In<Framed<In<Framed<In<Framed<In<Framed<Four>>>>>>>>;
+        type Ten = In<Framed<In<Framed<Eight>>>>;
+        #[derive(Debug, Deserialize)]
+        #[allow(dead_code)]
+        struct Eleven(In<Framed<Ten>>);
+
+        let test = || {
+            let stack = |error: FormError, key: &str| {
+                let text = error.to_string();
+                assert!(
+                    text.contains("levels deep is read with at most 1 MiB")
+                        || text.contains("types deep is read with at most 1 MiB"),
+                    "{text}"
+                );
+                assert!(text.starts_with(key), "the key is named: {text}");
+            };
+            from_bytes::<Rows>(deep("a[0].", 4, "b=1").as_bytes()).expect("eight levels are read");
+            stack(from_bytes::<Rows>(deep("a[0].", 16, "b=1").as_bytes()).unwrap_err(), "a[0].a[0].");
+            one::<Four>("1").expect("a few types are read");
+            in_path::<Four>("1").expect("a few types are read");
+            for error in [one::<Eleven>("1").unwrap_err(), in_path::<Eleven>("1").unwrap_err(), one::<Listed>("1").unwrap_err()] {
+                stack(error, "");
+            }
+            let error = field::<Eleven>(&sorted_pairs("v=1"), "v", None).unwrap_err();
+            let said = error.parameter().map(|field| (field.name.as_str(), field.message.as_str()));
+            let message = "a value nested more than 8 types deep is read with at most 1 MiB of stack";
+            assert_eq!(said, Some(("v", message)), "and why, which holds no value sent");
+            stack(error, "v: ");
+            stack(from_bytes::<One<BTreeMap<u32, Eleven>>>(b"v%5B1%5D=1").unwrap_err(), "v[1]: ");
+        };
+        std::thread::Builder::new().stack_size(16 << 20).spawn(test).unwrap().join().unwrap();
     }
 
     /// Each level reads its keys once, so a body of deep names costs what its length does: 2 MiB

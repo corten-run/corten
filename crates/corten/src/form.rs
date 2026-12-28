@@ -375,8 +375,9 @@
 //!
 //! Rows go as deep as the types do, and the reader goes only as deep as the type it reads, however
 //! many brackets a client sends. A type whose rows reach its own type would let a client choose
-//! the depth, so it does not compile, even where only its values are read. Rows of the type itself
-//! are refused in so many words:
+//! the depth, so it does not compile, even where only its values are read. (A field whose type has
+//! a `Deserialize` of its own can still hold itself; the reader bounds how deep it reads one.) Rows
+//! of the type itself are refused in so many words:
 //!
 //! ```compile_fail
 //! # use std::collections::BTreeMap;

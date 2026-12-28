@@ -1,5 +1,4 @@
-- Form, query and route parameter names and values nest at most 32 levels, and a deeper one is refused
-  as input that does not fit; a JSON value is read through at most 128 types, and past 8 levels
-  into at most 96 KiB of them (34 levels of a type of 120 `Option<String>` fields), and a body past
-  either is a 400
-  ([the bounds, and the serde attributes outside them](https://github.com/corten-run/corten/blob/main/docs/design.md#limit-form-nesting)).
+- Form, query and route parameter names and values nest at most 32 levels, JSON values at most 128 types, and a read more than
+  8 levels deep is refused once it has used 1 MiB of stack: as input that does not fit, or a 400 for JSON. How deep a wide type
+  reads depends on the build: a debug test may get a 400. Types with serde's `tag`, `untagged` or `flatten` are outside it
+  ([the bounds and their limits](https://github.com/corten-run/corten/blob/main/docs/design.md#limit-form-nesting)).
