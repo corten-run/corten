@@ -80,7 +80,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,531 against Topcoat's 2,139, HTML over HTTP 3,900 against Topcoat's 1,527, JSON from memory 19,804 against ASP.NET's 5,856, JSON over HTTP 6,579 against ASP.NET's 2,739. The report marks other adapters' failed 256-user profiles.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,531 against Topcoat's 2,139, HTML over HTTP 3,900 against Topcoat's 1,527, JSON from memory 19,804 against ASP.NET's 5,856, JSON over HTTP 6,579 against ASP.NET's 2,739. Failed a load profile: Django.",
     },
     Group {
         workload: Workload::Hardening,
@@ -752,6 +752,13 @@ mod tests {
                 assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
             }
         }
+        let mut failed: Vec<&str> =
+            marketplace.lines().filter_map(|line| Some(named(line.strip_prefix("| Fail: ")?.split_once(" |")?.0))).collect();
+        failed.sort_unstable();
+        failed.dedup();
+        let failed = if failed.is_empty() { "none".to_string() } else { failed.join(", ") };
+        let written = format!("Failed a load profile: {failed}.");
+        assert!(said(Workload::LocalizedMarketplace).ends_with(&written), "{written}");
 
         let json = Workload::JsonApi.report();
         let cases = [("catalog-v1", "fixture"), ("marketplace-v2", "fixture"), ("catalog-v1", "api"), ("marketplace-v2", "api")];
