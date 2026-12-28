@@ -1407,7 +1407,14 @@ ask by it for their server's work and stop. A
 server given a router alone counts that work itself, tells it of its own stop and waits for
 it; a server given the app uses the app's, as `serve` does. A request a layer moved to
 another task has no number there and falls back to the app's work, which a router's server
-neither tells nor waits for.
+neither tells nor waits for. So does a request that outlives its server (its connection
+is polled once more after the serving future is dropped, in a `select!` say): a number is not given
+to a second server while one never given is left, so that request finds no server by its
+own and is not counted with, or stopped by, the next. There are 32,767 numbers, and the
+table of them grows by eight bytes for each server a process starts. A process that has
+started that many gives the lowest free number again, where such a request can then be
+counted with a later server; one that starts while 32,767 serve has no number, and its
+requests are as on another task.
 
 What it takes from the steps above. Of step 2, one half of the first of its two breaking
 notes: a Corten router given to a `Server` now switches, since it is served on `App`'s

@@ -8532,6 +8532,82 @@ mod composed {
         tokio::time::timeout(WAIT, serving_b).await.expect("b returns").unwrap().unwrap();
     }
 
+    /// A request that outlives its server is not the next server's. Here the serving future is
+    /// dropped, as in a `select!`, with a request under way, and the next server starts before
+    /// that request's connection is polled for the last time; the work the request finishes
+    /// in that poll is not counted with the next server, which does not wait for it at its
+    /// stop. (The work is told that its client left as the connection closes, so a stop after
+    /// that tells it nothing either way.)
+    ///
+    /// With a number given again this fails when it runs alone or on one thread; beside other
+    /// tests a place one of them freed can be given instead, which the two tests of the table
+    /// in `task` do not depend on.
+    #[tokio::test]
+    async fn a_request_that_outlives_its_server_is_not_counted_with_the_next() {
+        let (arrived, mut arrives) = mpsc::unbounded_channel();
+        let (ended, mut ends) = mpsc::unbounded_channel();
+        let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let router = {
+            let go = go.clone();
+            App::new(Routes::from(Table::new().route(
+                "/finish",
+                get(move |signal: Signal| {
+                    let (arrived, ended, go) = (arrived.clone(), ended.clone(), go.clone());
+                    async move {
+                        let _ = arrived.send(());
+                        // Ready at the first poll after `go`, with no wake of its own: the poll
+                        // a connection gets as its server is gone.
+                        std::future::poll_fn(|_| match go.load(std::sync::atomic::Ordering::SeqCst) {
+                            true => std::task::Poll::Ready(()),
+                            false => std::task::Poll::Pending,
+                        })
+                        .await;
+                        signal
+                            .finish(move |_| async move {
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                let _ = ended.send(());
+                            })
+                            .await;
+                        "finished"
+                    }
+                }),
+            )))
+            .router()
+        };
+        let serve = |router: crate::Router, listeners, stopped: oneshot::Receiver<()>| {
+            Box::pin(crate::Server::default().serve_on(listeners, router, async {
+                let _ = stopped.await;
+            }))
+        };
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let a = listeners[0].local_addr().unwrap();
+        let (_stop_a, stopped_a) = oneshot::channel();
+        let mut serving_a = serve(router.clone(), listeners, stopped_a);
+        let asked = tokio::spawn(finished(a));
+        tokio::select! {
+            _ = &mut serving_a => panic!("a returns"),
+            arrived = tokio::time::timeout(WAIT, arrives.recv()) => arrived.expect("the request arrives").unwrap(),
+        }
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let (stop_b, stopped_b) = oneshot::channel();
+        let mut serving_b = serve(router, listeners, stopped_b);
+        // No await between these, so the request's connection is polled after b began.
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(serving_a);
+        tokio::select! {
+            biased;
+            _ = &mut serving_b => panic!("b returns"),
+            () = std::future::ready(()) => {}
+        }
+        let _ = tokio::time::timeout(WAIT, asked).await.expect("the connection of a server that is gone closes");
+        stop_b.send(()).unwrap();
+        tokio::time::timeout(Duration::from_millis(700), serving_b)
+            .await
+            .expect("b does not wait for the work of a request it never accepted")
+            .unwrap();
+        assert!(ends.try_recv().is_err(), "the work goes on");
+        tokio::time::timeout(WAIT, ends.recv()).await.expect("the work ends").unwrap();
+    }
     /// A live stream ends at the stop of the server that accepted its connection, as it ends
     /// when the process drains: for an app with a stop of its caller's own, on its own server,
     /// and for its router alone on a server. The stream ends without its `end` event, so the

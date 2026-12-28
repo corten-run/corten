@@ -86,7 +86,7 @@ impl Serves {
     /// No server: a connection of a tower service's, a test's call, a request on another task.
     pub(crate) const NONE: Serves = Serves([0; 2]);
 
-    /// The servers one number can tell apart at a time; one that starts beyond them has no
+    /// The numbers there are: 32,767. A server that starts while that many serve has no
     /// number, and its requests are as on another task.
     const MOST: usize = (u16::MAX as usize - 1) / 2;
 
@@ -106,6 +106,17 @@ impl Serves {
 
 /// The work of each server serving now, at its number. Locked to write as a server starts and
 /// returns, and to read by what asks for its server; no request that asks for none comes here.
+///
+/// A number is not given twice while one never given is left. A connection can be polled
+/// after its server is gone, still carrying the number: once more when the serving future
+/// is dropped (in a `select!`, say), and on a per-core worker that was blocked until after
+/// the server stopped waiting for it. Given to the next server, the number would count the
+/// work such a request finishes with a server that never accepted it, which would wait for
+/// it, and end its live stream at that server's stop. So a server that has returned leaves
+/// its place empty, where such a request finds no server and counts with its app, and the
+/// table grows by a place for each server started (eight bytes). Only a process that has
+/// started 32,767 servers gives a place again, the lowest that is free: from then on a
+/// request that outlived its server can be counted with a later one.
 static SERVERS: std::sync::RwLock<Vec<Option<std::sync::Arc<Finishing>>>> = std::sync::RwLock::new(Vec::new());
 
 /// A server while it serves: its number is its own until this is dropped.
@@ -117,17 +128,20 @@ impl Serving {
     /// so the work its handlers finish is counted here and not with the app's.
     pub(crate) fn begin(work: &std::sync::Arc<Finishing>, alone: bool) -> Serving {
         let mut servers = SERVERS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let at = servers.iter().position(Option::is_none).unwrap_or(servers.len());
-        if at >= Serves::MOST {
-            return Serving(Serves::NONE);
-        }
-        if at == servers.len() {
-            servers.push(None);
-        }
-        servers[at] = Some(work.clone());
-        Serving(Serves::of(at, alone))
+        Serving(Self::place(&mut servers, work, Serves::MOST).map_or(Serves::NONE, |at| Serves::of(at, alone)))
     }
 
+    /// A place for `work` in `table`: one never given while fewer than `most` were, then the
+    /// lowest that is free, and none while `most` serve.
+    fn place(table: &mut Vec<Option<std::sync::Arc<Finishing>>>, work: &std::sync::Arc<Finishing>, most: usize) -> Option<usize> {
+        if table.len() < most {
+            table.push(Some(work.clone()));
+            return Some(table.len() - 1);
+        }
+        let at = table.iter().position(Option::is_none)?;
+        table[at] = Some(work.clone());
+        Some(at)
+    }
     pub(crate) fn number(&self) -> Serves {
         self.0
     }
@@ -297,5 +311,37 @@ mod tests {
         });
         assert!(text.contains("corten: task \"pricing worker\" returned before shutdown began"), "{text}");
         assert!(!text.contains("\"refresh\""), "{text}");
+    }
+
+    /// A server's number is not the next server's: a request that outlived its server finds
+    /// none by it, and is not counted with, or stopped by, a server that never accepted it.
+    #[test]
+    fn a_servers_number_is_not_given_to_the_server_after_it() {
+        let first = Serving::begin(&std::sync::Arc::default(), true);
+        let number = first.number();
+        assert!(serving(number).is_some());
+        drop(first);
+        let work = std::sync::Arc::<Finishing>::default();
+        let second = Serving::begin(&work, true);
+        assert_ne!(second.number(), number);
+        assert!(serving(number).is_none(), "the place of a server that returned stays empty");
+        assert!(std::sync::Arc::ptr_eq(&serving(second.number()).unwrap(), &work));
+    }
+
+    /// Once every number was given, the lowest free place is given again, and none while all
+    /// serve.
+    #[test]
+    fn a_place_is_given_again_only_once_every_number_was_given() {
+        let work = std::sync::Arc::<Finishing>::default();
+        let mut servers = Vec::new();
+        let place = |servers: &mut Vec<_>| Serving::place(servers, &work, 3);
+        assert_eq!([place(&mut servers), place(&mut servers)], [Some(0), Some(1)]);
+        servers[0] = None;
+        assert_eq!(place(&mut servers), Some(2), "a place never given, before the free one");
+        assert_eq!(place(&mut servers), Some(0), "every number was given: the free place");
+        assert_eq!(place(&mut servers), None, "all serve");
+        servers[1] = None;
+        servers[2] = None;
+        assert_eq!(place(&mut servers), Some(1), "the lowest that is free");
     }
 }

@@ -234,7 +234,8 @@ request, with no operation moved to a path that runs more often, needs none
 ([CONTRIBUTING](../../CONTRIBUTING.md#pull-requests), item 2). [The multiworker
 plan](multiworker/plan.json) uses the example's short, unstaged GET with 64 kept connections to one
 shared [`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). Its probe also serves
-an API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and takes
+an API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and a
+live stream of one fragment at `/live` (what a request does as it makes a stream), and takes
 `1` after the port to serve one worker on one server CPU. The example compares one commit to itself.
 Set the base, head and CPU assignments before declaring a change. Adapt the probe and request if
 these GETs miss the changed work. This GET is `ordinary` (no deliberate wait, pipelining or

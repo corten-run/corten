@@ -1,5 +1,5 @@
-// The example's short GET, and an API's planned JSON and text reads, on one app shared by the
-// per-core workers.
+// The example's short GET, an API's planned JSON and text reads, and a live stream of one
+// item, on one app shared by the per-core workers.
 use corten::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -29,6 +29,9 @@ mod url {
 
     #[route("/workers", get = crate::workers, unstaged)]
     pub struct Workers;
+
+    #[route("/live", get = crate::live)]
+    pub struct Live;
 }
 
 // Through the stages, each a read the API's plan answers: no middleware, the API's JSON
@@ -58,6 +61,15 @@ async fn json() -> Json<u32> {
 async fn text() -> String {
     served();
     "ok".to_owned()
+}
+
+// A live stream of one fragment, which then ends: what a request does as it makes a stream
+// (it asks for the server that accepted it), without holding the connection.
+async fn live(since: corten::LiveSince) -> corten::LiveResponse {
+    served();
+    let (sender, one) = tokio::sync::watch::channel(1u64);
+    drop(sender);
+    corten::live_watch(one, since, |n| *n, |_| r#"<p id="n">1</p>"#.to_owned())
 }
 
 async fn workers() -> String {
