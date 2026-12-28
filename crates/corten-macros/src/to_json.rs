@@ -111,8 +111,8 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         fields.extend(q("&& __A0", &[asks]));
     }
     let well = q(
-        "static MARK: ::core::sync::atomic::AtomicU8 = ::core::sync::atomic::AtomicU8::new(0);
-        ::corten::json::__private::well_formed(&MARK, ::core::any::type_name::<Self>(), || __A0)",
+        "static __CORTEN_MARK: ::core::sync::atomic::AtomicU8 = ::core::sync::atomic::AtomicU8::new(0);
+        ::corten::json::__private::well_formed(&__CORTEN_MARK, ::core::any::type_name::<Self>(), || __A0)",
         &[fields],
     );
     let mut out = q("#[automatically_derived] impl", &[]);
