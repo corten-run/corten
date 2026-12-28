@@ -4903,7 +4903,8 @@ it sends with no `Cache-Control` goes out with none, so that server must say `pr
 3. folds or normalizes letters beyond ASCII, or reads an overlong UTF-8 `/`;
 4. reads a Windows stream name (`admin::$..`) or short name (`/ADMIN~1/x`);
 5. decodes a path twice and then drops a `%` it cannot read: `/admin%25` goes on, as every percent sign
-   written correctly does, and that server sees `/admin`.
+   written correctly does, and that server sees `/admin`;
+6. writes on a `GET`: it gets other sites' `GET`s with the visitor's cookies, as on every route.
 
 **The paths it answers.** A relay with the word answers the paths of the area, the API or the app that
 its module declares, and leaves the others to a 404. So `/{*rest}` in the app's module may stand before
