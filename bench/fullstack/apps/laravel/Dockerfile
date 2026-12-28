@@ -1,5 +1,5 @@
 # Laravel Octane on FrankenPHP: the app boots once per worker and stays in memory.
-FROM dunglas/frankenphp:1.14.2-php8.6-trixie@sha256:34a37bfc4191e800c03000e038e0ecd13e24f54a89596ad0289e504fb2fd5d6c AS php-tools
+FROM dunglas/frankenphp:1.14.3-php8.6-trixie@sha256:277a8773f66749cf56f64d645ac9277797dd9c7c7cc728f4c66eee5bc860143e AS php-tools
 # This FrankenPHP base omits mbstring; the Laravel lock requires it.
 # uv: Reverb's event loop on libuv, which is not limited to 1,024 sockets as stream_select is.
 # The base has no PEAR, which uv's PECL build needs. install-php-extensions would download the
@@ -17,9 +17,9 @@ COPY --from=composer:2.11.4@sha256:872f2298b722b665f5f3e6d8589d77fdc37f509da946e
 FROM node:26.15.1-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS livewire-assets
 WORKDIR /livewire
 RUN git init -q \
-  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 95088069cfd8f648769c4b326395a38b893bf5b0 \
+  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git d51410aeccd61d16cf00ec584ca474ceb87195a9 \
   && git checkout --detach FETCH_HEAD \
-  && test "$(git rev-parse HEAD)" = 95088069cfd8f648769c4b326395a38b893bf5b0 \
+  && test "$(git rev-parse HEAD)" = d51410aeccd61d16cf00ec584ca474ceb87195a9 \
   && npm ci --ignore-scripts --no-audit --no-fund
 COPY livewire-retirement.patch alpine-focus-retirement.patch /tmp/
 RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a83c78dd \
@@ -27,9 +27,9 @@ RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a8
   && git apply /tmp/livewire-retirement.patch /tmp/alpine-focus-retirement.patch \
   && npm run build \
   && printf '%s  %s\n' \
-    7724a616d08bf1339f27f1fe9ce2517bbfa95cd9d0edcfb2b70e78bdb21d312a dist/livewire.min.js \
-    f67060d68ab31ea423f76f2e0da9558c44b7f3b85b488a73487b9b845b4c79a2 dist/livewire.min.js.map | sha256sum -c - \
-  && printf '%s\n' '{"/livewire.js":"7724a616"}' > dist/manifest.json
+    45b49afeee8b5ed9b645ee8f3fc2b49ebcaebbbdfd4ec8320d2f143d08bd3a42 dist/livewire.min.js \
+    58c9522d40a5d1ffbbbeab090f36e137f2ebd9b6bfee25bcdc6b246595ad1fa4 dist/livewire.min.js.map | sha256sum -c - \
+  && printf '%s\n' '{"/livewire.js":"45b49afe"}' > dist/manifest.json
 
 # The app image and the standalone build recipe use the same toolchain and pinned assets.
 FROM php-tools AS tools
@@ -39,7 +39,7 @@ FROM tools
 WORKDIR /app
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q \
-  && printf '%s  %s\n' 4c27d2845fa8819b3473eedb7334af4bf38ad114e02adbe5aad8bfe83042d0cd \
+  && printf '%s  %s\n' 4504984c46e4c108993d7ec8da3383c952c95b2258c1c8356d8b16804530a01f \
     vendor/livewire/livewire/dist/livewire.min.js | sha256sum -c - \
   && cp /opt/livewire-assets/livewire.min.js /opt/livewire-assets/livewire.min.js.map \
     /opt/livewire-assets/manifest.json vendor/livewire/livewire/dist/
