@@ -1143,52 +1143,7 @@ impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
 /// ```
 ///
 /// The word goes with `any = ..`, the route's only handler, and with no other word: the route keeps
-/// every stage but the check. `relay = ..` is not one, and says which two forms there are:
-///
-/// ```compile_fail
-/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};
-///
-/// #[corten::routes]
-/// mod url {
-///     #[route("/old", post = pass_on, unchecked_origin)]
-///     pub struct Old;
-/// }
-///
-/// async fn pass_on(_: RelayRequest) -> corten::Result<Relay> {
-///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
-/// }
-/// # fn main() { let _ = App::new(url::router()).router(); }
-/// ```
-///
-/// ```compile_fail
-/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};
-///
-/// #[corten::routes]
-/// mod url {
-///     #[route("/old", any = pass_on, unchecked_origin, without(compression))]
-///     pub struct Old;
-/// }
-///
-/// async fn pass_on(_: RelayRequest) -> corten::Result<Relay> {
-///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
-/// }
-/// # fn main() { let _ = App::new(url::router()).router(); }
-/// ```
-///
-/// ```compile_fail
-/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};
-///
-/// #[corten::routes]
-/// mod url {
-///     #[route("/old", relay = pass_on)]
-///     pub struct Old;
-/// }
-///
-/// async fn pass_on(_: RelayRequest) -> corten::Result<Relay> {
-///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
-/// }
-/// # fn main() { let _ = App::new(url::router()).router(); }
-/// ```
+/// every stage but the check.
 #[diagnostic::on_unimplemented(
     message = "a route that says `unchecked_origin` takes other sites' writes, so its handler cannot take `{Self}`",
     label = "`{Self}` is not one of the arguments such a handler takes",

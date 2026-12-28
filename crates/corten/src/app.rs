@@ -4953,7 +4953,7 @@ impl Scopes {
         }
         let Some(read) = crate::relay::read_again(path, false) else { return Some(scope) };
         let routes = self.as_read.as_ref().expect("the app has a relay with the word");
-        if routes.finds_as_the_router(&read) {
+        if matches!(read, std::borrow::Cow::Borrowed(_)) && routes.finds_as_the_router(path) {
             debug_assert!(self.looked_up(scope, pattern, path, &read, routes).is_none(), "{path}");
             return None;
         }
@@ -4966,24 +4966,23 @@ impl Scopes {
         scope: &'a Arc<Scope>,
         pattern: &str,
         path: &str,
-        read: &crate::relay::Reading<'_>,
+        read: &str,
         routes: &crate::router::AsRead,
     ) -> Option<&'a Arc<Scope>> {
         // An unknown URL under a prefix of Corten's own, an area's or an API's is no route's to find.
-        let by = if self.own_paths.under_prefix_in_any_case(&read.path) {
+        let by = if self.own_paths.under_prefix_in_any_case(read) {
             &self.own
         } else {
             self.prefixed
                 .iter()
-                .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, &read.path))
+                .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, read))
                 .map_or(&self.app, |(_, scope)| scope)
         };
         if !Arc::ptr_eq(by, scope) {
             return Some(by);
         }
         let is_its = routes.finds(pattern, read)
-            && (matches!(read.path, std::borrow::Cow::Borrowed(_))
-                || !path.contains("%2F") && !path.contains("%2f")
+            && (!path.contains("%2F") && !path.contains("%2f")
                 || crate::relay::read_again(path, true).is_some_and(|read| routes.finds(pattern, &read)));
         (!is_its).then_some(scope)
     }

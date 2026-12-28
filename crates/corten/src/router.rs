@@ -792,49 +792,31 @@ fn slot_of(method: &Method) -> Option<usize> {
 #[derive(Clone, Copy)]
 struct Known {
     slots: u16,
-    others: Others,
-}
-
-/// The methods an app takes beside those its routes name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Others {
-    None,
-    /// A list ([`crate::relay::PASSED_ON`]): some route says `unchecked_origin`.
-    PassedOn,
-    /// Every one: some route has a handler for any method.
-    Every,
+    every: bool,
 }
 
 impl Known {
-    fn of<'a>(routes: impl Iterator<Item = &'a Entry>, others: Others) -> Self {
-        let mut known = Known { slots: 1 << GET | 1 << HEAD | 1 << OPTIONS, others };
+    fn of<'a>(routes: impl Iterator<Item = &'a Entry>) -> Self {
+        let mut known = Known { slots: 1 << GET | 1 << HEAD | 1 << OPTIONS, every: false };
         for entry in routes {
             for (at, slot) in entry.slots.iter().enumerate() {
                 if slot.is_some() {
                     known.slots |= 1 << at;
                 }
             }
+            known.every |= matches!(entry.other, OtherMethods::Any(_));
         }
         known
     }
 
     fn has(self, method: &Method) -> bool {
-        self.others == Others::Every
-            || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
-            || self.others == Others::PassedOn && crate::relay::PASSED_ON.contains(&method.as_str())
+        self.every || slot_of(method).is_some_and(|at| self.slots & 1 << at != 0)
     }
 
     /// The methods as an `Allow` says them, for `OPTIONS *` ([`Dispatch::unrouted`]).
     fn allow(self) -> HeaderValue {
-        let mut names: Vec<&str> = NAMES
-            .iter()
-            .enumerate()
-            .filter(|&(at, _)| self.others == Others::Every || self.slots & 1 << at != 0)
-            .map(|(_, name)| *name)
-            .collect();
-        if self.others == Others::PassedOn {
-            names.extend(crate::relay::PASSED_ON.iter().filter(|name| !names.contains(name)).copied().collect::<Vec<_>>());
-        }
+        let names: Vec<&str> =
+            NAMES.iter().enumerate().filter(|&(at, _)| self.every || self.slots & 1 << at != 0).map(|(_, name)| *name).collect();
         HeaderValue::from_str(&names.join(",")).expect("method names are header text")
     }
 }
@@ -1085,8 +1067,6 @@ impl<S> Clone for Table<S> {
 /// The app's routes for a path as the server behind a relay may read it ([`Table::as_read`]), in lowercase.
 pub(crate) struct AsRead {
     found: matchit::Router<Found>,
-    /// The routes that do not say `unchecked_origin`, whose same-origin check is Corten's.
-    checked: Vec<String>,
     /// Whether every route and prefix is read as it is written: what the router finds for a path that
     /// is too is what these find.
     as_written: bool,
@@ -1102,37 +1082,34 @@ struct Found {
 }
 
 impl AsRead {
-    /// Whether `read`, a path that the router found a relay for, needs no more looking up to be the
-    /// relay's. One with a last `/` does: it may be a route's without it.
-    pub(crate) fn finds_as_the_router(&self, read: &crate::relay::Reading<'_>) -> bool {
-        self.as_written && read.is_as_written() && !read.path.ends_with('/')
+    /// Whether `path`, its own reading, which the router found a relay for, needs no more looking up to be
+    /// the relay's. One with a last `/` does: it may be a route's without it.
+    pub(crate) fn finds_as_the_router(&self, path: &str) -> bool {
+        self.as_written && !has_a_capital(path) && !path.ends_with('/')
     }
 
-    /// Whether `read` is a path of the relay at `pattern` and may be of no route that Corten checks. A
-    /// server may take a last `/` for none. And from the first segment that is there for some servers
-    /// alone, the path may be any that begins as it does before that: none of those is to be such a
-    /// route's, however wide that route is.
-    pub(crate) fn finds(&self, pattern: &str, read: &crate::relay::Reading<'_>) -> bool {
-        use crate::api::{can_match_under, under};
-        let path = match read.path.bytes().any(|byte| byte.is_ascii_uppercase()) {
-            true => std::borrow::Cow::Owned(read.path.to_ascii_lowercase()),
-            false => std::borrow::Cow::Borrowed(&*read.path),
+    /// Whether `read` ([`crate::relay::read_again`]) is a path of the relay at `pattern`, and of no route
+    /// that Corten checks without its last `/`, which a server may take for none.
+    pub(crate) fn finds(&self, pattern: &str, read: &str) -> bool {
+        let path = match has_a_capital(read) {
+            true => std::borrow::Cow::Owned(read.to_ascii_lowercase()),
+            false => std::borrow::Cow::Borrowed(read),
         };
         let found = |path| self.found.at(path).ok().map(|found| found.value);
         // The matcher has no text after a parameter, and what is left out of a segment may take it away.
         let has_its_text = |written: &String| {
-            written.split('/').zip(path.split('/')).all(|(want, name)| {
-                want.split_once('}').is_none_or(|(_, after)| name.len() > after.len() && name.ends_with(after))
-            })
+            written
+                .split('/')
+                .zip(path.split('/'))
+                .all(|(want, name)| want.split_once('}').is_none_or(|(_, after)| name.ends_with(after)))
         };
         let is_its = |found: &Found| *found.route == *pattern && found.written.as_ref().is_none_or(has_its_text);
-        if !found(&path).is_some_and(is_its) || path.strip_suffix('/').and_then(found).is_some_and(|found| !found.says) {
-            return false;
-        }
-        let Some(sure) = read.sure else { return true };
-        let sure = if sure == 0 { "/" } else { &path[..sure] };
-        !self.checked.iter().any(|route| under(sure, route) || can_match_under(route, sure))
+        found(&path).is_some_and(is_its) && path.strip_suffix('/').and_then(found).is_none_or(|found| found.says)
     }
+}
+
+fn has_a_capital(path: &str) -> bool {
+    path.bytes().any(|byte| byte.is_ascii_uppercase())
 }
 
 struct Placed<S> {
@@ -1242,11 +1219,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
     pub(crate) fn as_read<'a>(&'a self, prefixes: impl Iterator<Item = &'a str>) -> Option<AsRead> {
         let says = |placed: &Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
         let reading = |path: &str| {
-            let read = crate::relay::read_again(path, false).map(|read| read.path.to_ascii_lowercase());
+            let read = crate::relay::read_again(path, false).map(|read| read.to_ascii_lowercase());
             read.unwrap_or_else(|| panic!("corten: the app has a route that says unchecked_origin, and servers read the path of its route {path:?} in more ways than one; give it one without an empty segment, one of dots or parameters alone, a \\ or a %"))
         };
         self.routes.iter().any(says).then(|| {
-            let (mut found, mut checked) = (matchit::Router::new(), Vec::new());
+            let mut found = matchit::Router::new();
             for (at, placed) in self.routes.iter().enumerate() {
                 let read = reading(&placed.path);
                 let entry = Found { route: placed.path.clone(), says: says(placed), written: placed.written.map(reading) };
@@ -1261,14 +1238,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
                         placed.path
                     );
                 }
-                if !says(placed) {
-                    checked.push(read);
-                }
             }
             let routes = self.routes.iter().flat_map(|placed| [Some(&*placed.path), placed.written].into_iter().flatten());
             let mut texts = routes.chain(prefixes);
-            let as_written = texts.all(|text| crate::relay::read_again(text, false).is_some_and(|read| read.is_as_written()));
-            AsRead { found, checked, as_written }
+            let as_written = texts.all(|text| crate::relay::read_again(text, false).is_some_and(|read| matches!(read, std::borrow::Cow::Borrowed(_)) && !has_a_capital(text)));
+            AsRead { found, as_written }
         })
     }
 
@@ -1613,18 +1587,12 @@ impl Router {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
         let mut methods_planned = 0;
-        let mut others = Others::None;
         for Placed { path, methods, mut written, through } in table.routes {
             #[cfg(feature = "agent")]
             let sent = methods.sent;
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
             }
-            others = others.max(match methods.allow {
-                Allow::Any if methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN) => Others::PassedOn,
-                Allow::Any => Others::Every,
-                Allow::Methods(_) => Others::None,
-            });
             let mut other = match methods.allow {
                 Allow::Any => OtherMethods::Any(methods.fallback.expect("any has a fallback handler").route()),
                 Allow::Methods(names) => {
@@ -1678,7 +1646,7 @@ impl Router {
         }
         let not_found = not_found();
         let not_implemented: Route = Arc::new(Unimplemented);
-        let mut known = Known::of(routes.iter(), others);
+        let mut known = Known::of(routes.iter());
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }

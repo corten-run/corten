@@ -456,20 +456,6 @@ impl Endpoint for Unchecked {
     }
 }
 
-/// A path as the server behind a relay may read it ([`read_again`]).
-pub(crate) struct Reading<'a> {
-    pub(crate) path: Cow<'a, str>,
-    /// How much of `path` every server reads alike, up to a segment's end, where that is not all of it.
-    pub(crate) sure: Option<usize>,
-}
-
-impl Reading<'_> {
-    /// Whether every server reads the path as it is, whatever it takes for a letter's case.
-    pub(crate) fn is_as_written(&self) -> bool {
-        matches!(self.path, Cow::Borrowed(_)) && !self.path.bytes().any(|byte| byte.is_ascii_uppercase())
-    }
-}
-
 /// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, each
 /// segment without its `;` parameters and without the dots and spaces it ends in, which Windows leaves
 /// off a file's name. A server that decodes less, keeps a parameter or a last dot, or takes a decoded
@@ -482,12 +468,12 @@ impl Reading<'_> {
 /// it is spelled; a `\`, which is a `/` to some, encoded or not; an encoded slash after a `;` of the same
 /// segment; a control byte, where some cut the path; a `%` without two hex digits after it; and a segment
 /// that has an escape still once it is decoded ([`is_escaped`]).
-pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>> {
+pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Cow<'_, str>> {
     let names = path.strip_prefix('/').unwrap_or(path);
     let (names, slash) = names.strip_suffix('/').map_or((names, false), |names| (names, true));
     // Most paths have nothing to read in more ways than one, and are their own reading.
     if path == "/" || is_plain(names) {
-        return Some(Reading { path: Cow::Borrowed(path), sure: None });
+        return Some(Cow::Borrowed(path));
     }
     let mut read = String::with_capacity(path.len());
     for segment in names.split('/') {
@@ -511,7 +497,7 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
     if slash {
         read.push('/');
     }
-    Some(Reading { path: Cow::Owned(read), sure: None })
+    Some(Cow::Owned(read))
 }
 
 /// Whether every server reads `names`, a path without its first and last `/`, as they are: each has a last

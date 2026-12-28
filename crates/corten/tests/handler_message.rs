@@ -734,6 +734,12 @@ fn a_relay_that_leaves_the_check_to_no_server_says_why() {
             ["takes no value", "any = pass_on, unchecked_origin"],
         ),
         ("", "any = old, unchecked_origin, unchecked_origin", "request: RelayRequest", ["is named twice", "error"]),
+        (
+            "",
+            "any = old, unchecked_origin, without(compression)",
+            "request: RelayRequest",
+            ["keeps every other stage", "leave without(..) out"],
+        ),
         ("", "any = old, unchecked_origin, unstaged", "request: RelayRequest", ["keeps every other stage", "leave unstaged out"]),
         ("", "any = old, unchecked_origin, tool = \"old\"", "request: RelayRequest", [answers, "leave tool out"]),
         ("", "any = old, unchecked_origin, data = Old", "request: RelayRequest", [answers, "leave data out"]),

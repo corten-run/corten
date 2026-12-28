@@ -1097,9 +1097,7 @@ router's answer, such as a maintenance middleware's `503`, which can answer any 
 both, the filter hides only a `501` to a method no route serves, which only the router or a
 middleware answers; a list that falls behind a new route hides that route's `501`s, never its
 `500`s. An app with a route that takes every method (`any`, a relay) answers no such `501`, so
-it leaves nothing out. A relay that says `unchecked_origin` takes
-[a list of methods](app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it), not every
-one: where each `any` route does, that list is among the served methods.
+it leaves nothing out.
 
 A client that retries every 5xx by default retries these `501`s too, where it did not retry the
 `405` an older Corten answered: Polly's `HandleTransientHttpError` and the retry of .NET's

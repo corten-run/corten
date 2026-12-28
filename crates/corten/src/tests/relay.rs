@@ -1278,7 +1278,7 @@ fn a_plain_path_is_its_own_reading() {
         let paths = [format!("/a{c}b/"), format!("/{c}/b"), format!("/a/b{c}")];
         for (at, path) in paths.iter().enumerate() {
             let plain = c.is_ascii_graphic() && !matches!(c, '%' | '\\' | ';') && !(c == '.' && at > 0) && !(c == '/' && at == 1);
-            let read = crate::relay::read_again(path, false).map(|read| read.path);
+            let read = crate::relay::read_again(path, false);
             assert_eq!(matches!(read, Some(std::borrow::Cow::Borrowed(_))), plain, "{path:?}");
         }
     }
@@ -1287,7 +1287,7 @@ fn a_plain_path_is_its_own_reading() {
     for path in hard_paths(&["/", "/n/", "/a.b/"], 3).into_iter().chain(short_paths(5)) {
         let names = path[1..].strip_suffix('/').unwrap_or(&path[1..]);
         let plain = path == "/" || names.split('/').all(is_one);
-        let read = crate::relay::read_again(&path, false).map(|read| read.path);
+        let read = crate::relay::read_again(&path, false);
         assert_eq!(matches!(read, Some(std::borrow::Cow::Borrowed(_))), plain, "{path:?}");
     }
 }
@@ -2150,20 +2150,15 @@ async fn a_relay_with_the_word_serves_a_list_of_methods() {
             assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
         }
     }
-    // A relay without the word takes any method, so an app with one knows them all.
-    assert_eq!(asked(&left_app().router(), "PURGE", "/own", &[]).await.0, StatusCode::METHOD_NOT_ALLOWED);
-    // The app has the list's methods and no other: what the whole server takes, and what a route
-    // that has none of them answers.
+    // Such an app knows every method, as one with any other relay does: none is a 501.
     let router = alone().router();
     let (status, _, headers, _) = asked(&router, "OPTIONS", "*", &[]).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let mut allowed: Vec<&str> = headers["allow"].to_str().unwrap().split(',').map(str::trim).collect();
-    let mut want: Vec<&str> = served.split(',').collect();
-    allowed.sort_unstable();
-    want.sort_unstable();
-    assert_eq!(allowed, want);
-    for (method, want) in [("PROPFIND", 405), ("DELETE", 405), ("TRACE", 501), ("PURGE", 501)] {
-        assert_eq!(asked(&router, method, "/own", &[]).await.0.as_u16(), want, "{method}");
+    assert_eq!(
+        (status, &headers["allow"]),
+        (StatusCode::NO_CONTENT, &"GET,HEAD,POST,PUT,DELETE,PATCH,OPTIONS,TRACE,CONNECT".parse().unwrap())
+    );
+    for method in ["PROPFIND", "DELETE", "TRACE", "PURGE"] {
+        assert_eq!(asked(&router, method, "/own", &[]).await.0, StatusCode::METHOD_NOT_ALLOWED, "{method}");
     }
 }
 
