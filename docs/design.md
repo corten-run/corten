@@ -1048,8 +1048,8 @@ rules something out.
    300 KiB heads were answered 431 with memory at 1.3 MiB
    ([#856 App::max_request_head: a request's head may be 32 KiB unless set (#822)](https://github.com/corten-run/corten/pull/856)).
    Memory not given back after a flood is the allocator keeping freed pages, not something kept per
-   connection; [the app guide](guide/app.md) gives the figures for repeated floods and each
-   allocator
+   connection; [Performance](performance.md#memory-after-a-flood-of-heads) gives the figures for
+   repeated floods and each allocator
    ([#852 Memory a flood of unfinished request heads takes is not given back when the connections close, and each flood grows it further (217 to 464 MiB over eight)](https://github.com/corten-run/corten/issues/852)).
    `App::max_connections` stays unbounded unless set, as Kestrel's is: Corten cannot tell how much
    memory the process has to spare or how many connections its traffic needs, and a cap chosen for
@@ -1417,7 +1417,7 @@ rules something out.
    [`results/alloc-idle`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-idle)), with three more threads; capping them at one (`max_background_threads:1`)
    left one more thread and 79 to 113 ms, so the image leaves jemalloc's default. A flooded app's
    idle time, while the thread returns the flood's memory, was not measured
-   ([the app guide](guide/app.md),
+   ([Performance](performance.md#memory-after-a-flood-of-heads),
    [#852 Memory a flood of unfinished request heads takes is not given back when the connections close, and each flood grows it further (217 to 464 MiB over eight)](https://github.com/corten-run/corten/issues/852),
    [#1011 Design Choice 23's jemalloc default rests on one flood run each and CPU rounds on a shared desktop; brotli and glibc's own tunables were never measured](https://github.com/corten-run/corten/issues/1011)).
    jemalloc's thread cache stops at 32 KiB unless set, and a brotli response, which a client
@@ -13830,18 +13830,18 @@ rules something out.
     framing headers. Standalone refuses CONNECT. Every refusal closes without another request.
     The gate requires no unadmitted tunnel.
 
-    **Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
-    section 9.6). The ordinary rule remains for finite answers and unmarked streams, server-sent
-    events included. An open-ended body marked with `Body::ends_with_client` may be cut only
-    after EOF, while the producer is pending and all output is flushed. Corten marks the streams
-    of its own that wait for their client to leave: a started feed subscription (`FeedResponse`
-    or `Body::wrap_feed`), `live_watch`, whose client gives up the later values and the `end`
-    sent if the channel's sender is dropped, and `corten dev`'s reload stream. A `corten::live`
-    stream is not marked, since it may be finite (a part sent when it is ready); an app marks an
-    endless one with `LiveResponse::ends_with_client`, which keeps the response's extensions,
-    and any other body with `Body::ends_with_client`. A generic body replacement does not inherit
-    the mark. Declared-length, whole, empty and `HEAD` bodies are unaffected. A client that
-    closes the whole plain TCP connection on Linux
+    <a id="own-http1-half-close"></a>**Half-close and FIN.** A clean FIN alone does not cancel a
+    complete request (RFC 9112 section 9.6). The ordinary rule remains for finite answers and
+    unmarked streams, server-sent events included. An open-ended body marked with
+    `Body::ends_with_client` may be cut only after EOF, while the producer is pending and all output
+    is flushed. Corten marks the streams of its own that wait for their client to leave: a started
+    feed subscription (`FeedResponse` or `Body::wrap_feed`), `live_watch`, whose client gives up the
+    later values and the `end` sent if the channel's sender is dropped, and `corten dev`'s reload
+    stream. A `corten::live` stream is not marked, since it may be finite (a part sent when it is
+    ready); an app marks an endless one with `LiveResponse::ends_with_client`, which keeps the
+    response's extensions, and any other body with `Body::ends_with_client`. A generic body
+    replacement does not inherit the mark. Declared-length, whole, empty and `HEAD` bodies are
+    unaffected. A client that closes the whole plain TCP connection on Linux
     is distinguished from a half-close only before an answer begins, after the request body is no
     longer held, and when a handler is waiting behind known EOF. Corten flushes one `100 Continue`
     of its own, once a connection, then asks the socket for a reset after 1 ms and at doubling waits
@@ -17199,10 +17199,11 @@ rules something out.
     all is `Internal` for each call, whatever the arguments: the app's fault. Arguments that give
     a path another of the app's routes answers (`new` for `/items/{id}` beside `/items/new`), or
     none does, are `Invalid`, their message naming the path, since the caller can correct them.
-    A closure tool that fails with a `corten::Error` follows the same table, but its 401 is always
-    `Forbidden`, since a closure's failure is its tool's result, in a 200 with no challenge, and the
-    401 that tells a client where to get a token is the endpoint's `Identify`'s to give before any
-    tool runs ([Choice 93](#choice-tool-caller)).
+    A closure tool that fails with a `corten::Error` follows the same table, but a 3xx it was given
+    (`with_status`) is `Internal`, and its 401 and its 403 are always `Forbidden`, a 403 for a scope
+    too (a closure names a scope with `ToolError::InsufficientScope`), since such a failure is its
+    tool's result, in a 200 with no challenge, and the 401 that tells a client where to get a token
+    is the endpoint's `Identify`'s to give before any tool runs ([Choice 93](#choice-tool-caller)).
     The status and `Content-Type` are read before the
     body: a failure's body only when it is JSON, for its `detail`, up to 64 KiB (a document
     Corten writes is far smaller); a success that is not JSON is `Internal`, its body not read. A
