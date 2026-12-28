@@ -62,7 +62,7 @@ use crate::{
 
 /// Routes that answer only JSON, with their settings, under the prefix `P`: what
 /// [`crate::App::api`] gives its function to fill in.
-pub struct Api<P> {
+pub struct Api<P, M = ()> {
     pub(crate) routes: crate::router::Table,
     /// Its routes' paths as written, for [`crate::route::assert_no_clash`].
     pub(crate) written: Vec<&'static str>,
@@ -72,7 +72,7 @@ pub struct Api<P> {
     deadline: Option<Option<std::time::Duration>>,
     body_limit: Option<usize>,
     errors: Option<ErrorShape>,
-    middleware: Vec<std::sync::Arc<dyn crate::middleware::Erased>>,
+    middleware: M,
     /// Routes Corten serves outside the prefix with one of these (`route::Companion`).
     pub(crate) companions: Vec<(String, crate::router::MethodSet)>,
     /// Its routes that say `unstaged`, which the app serves outside its stages, with the API's
@@ -126,7 +126,7 @@ impl<P: Prefix> Api<P> {
             deadline: None,
             body_limit: None,
             errors: None,
-            middleware: Vec::new(),
+            middleware: (),
             companions: Vec::new(),
             unstaged: Default::default(),
             #[cfg(feature = "types")]
@@ -137,6 +137,41 @@ impl<P: Prefix> Api<P> {
             undescribed: Vec::new(),
             types: PhantomData,
         }
+    }
+
+}
+
+impl<P: Prefix, M: crate::Middleware> Api<P, M> {
+    /// This API with `join` of its middleware in its place.
+    fn with<N>(self, join: impl FnOnce(M) -> N) -> Api<P, N> {
+        Api {
+            routes: self.routes,
+            written: self.written,
+            with_text: self.with_text,
+            origins: self.origins,
+            deadline: self.deadline,
+            body_limit: self.body_limit,
+            errors: self.errors,
+            middleware: join(self.middleware),
+            companions: self.companions,
+            unstaged: self.unstaged,
+            #[cfg(feature = "types")]
+            openapi: self.openapi,
+            #[cfg(feature = "types")]
+            more_operations: self.more_operations,
+            #[cfg(feature = "types")]
+            undescribed: self.undescribed,
+            types: PhantomData,
+        }
+    }
+
+    /// It without its middleware, and that.
+    pub(crate) fn bare(self) -> (Api<P>, M) {
+        let mut middleware = None;
+        let bare = self.with(|given| {
+            middleware = Some(given);
+        });
+        (bare, middleware.expect("with calls it"))
     }
 
     /// Used by `#[corten::routes(api = .., openapi = ApiDoc)]`: serves the module's OpenAPI
@@ -382,9 +417,8 @@ impl<P: Prefix> Api<P> {
     /// what was given before. A request anywhere else never meets it, nor does a route of the
     /// API's that says `unstaged`. It refuses with a [`crate::Refused`], which is JSON here like
     /// every failure; see [`crate::middleware`].
-    pub fn middleware<M: crate::Middleware>(mut self, middleware: M) -> Self {
-        self.middleware.push(std::sync::Arc::new(middleware));
-        self
+    pub fn middleware<N: crate::Middleware>(self, middleware: N) -> Api<P, (M, N)> {
+        self.with(|given| (given, middleware))
     }
 
     /// How long these routes may take to start their answer, in place of the deadline of the API or
@@ -560,7 +594,7 @@ pub(crate) struct Mount {
 }
 
 impl Mount {
-    pub fn new<P>(prefix: String, api: &Api<P>) -> Self {
+    pub fn new<P>(prefix: String, api: &Api<P>, middleware: Vec<std::sync::Arc<dyn crate::middleware::Erased>>) -> Self {
         #[cfg(feature = "types")]
         match &api.openapi {
             Some(served) => served.complete(&api.more_operations, &api.undescribed),
@@ -576,7 +610,7 @@ impl Mount {
             deadline: api.deadline,
             body_limit: api.body_limit,
             errors: api.errors.clone(),
-            middleware: api.middleware.iter().cloned().collect(),
+            middleware: middleware.into(),
             written: api.written.clone(),
             exposed: false,
             own: api.companions.iter().map(|(path, _)| path.clone()).collect(),

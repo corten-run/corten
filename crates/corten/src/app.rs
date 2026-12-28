@@ -59,7 +59,7 @@ type ReadyFn = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send
 ///
 /// A library that ships an area is a function, `pub fn admin(area: Area<Admin>) -> Area<Admin>`,
 /// that the app passes to [`App::area`].
-pub struct Area<P> {
+pub struct Area<P, M = ()> {
     routes: Table,
     pages: Vec<(&'static str, bool)>,
     /// Its routes with text after a parameter, for [`crate::route::assert_no_clash_with`].
@@ -68,7 +68,7 @@ pub struct Area<P> {
     deadline: Option<Option<Duration>>,
     body_limit: Option<usize>,
     sources: crate::security::Sources,
-    middleware: Vec<Arc<dyn crate::middleware::Erased>>,
+    middleware: M,
     /// Corten's own routes served with its routes (an MCP endpoint's metadata), outside its
     /// prefix, so neither its stylesheet nor its middleware applies to them.
     companions: Vec<(String, crate::router::MethodSet)>,
@@ -77,7 +77,7 @@ pub struct Area<P> {
     types: PhantomData<fn() -> P>,
 }
 
-impl<P: Prefix> Area<P> {
+impl<P: Prefix, M: Middleware> Area<P, M> {
     /// A route of the area, at `R::PATH`: `.route::<AdminUser>(get(user).post(save))`, with
     /// `.with_state(state)` on the [`Methods`] when its handlers take `State`. `R`'s path is at
     /// or under the area's prefix, or the app does not build, so no route of the area is served
@@ -370,9 +370,20 @@ impl<P: Prefix> Area<P> {
     /// runs before an inner one's. A request anywhere else never meets it. It refuses with a
     /// [`crate::Refused`], answered as a [`crate::Caller`]'s refusal is; see
     /// [`crate::middleware`].
-    pub fn middleware<M: Middleware>(mut self, middleware: M) -> Self {
-        self.middleware.push(Arc::new(middleware));
-        self
+    pub fn middleware<N: Middleware>(self, middleware: N) -> Area<P, (M, N)> {
+        Area {
+            routes: self.routes,
+            pages: self.pages,
+            with_text: self.with_text,
+            components: self.components,
+            deadline: self.deadline,
+            body_limit: self.body_limit,
+            sources: self.sources,
+            middleware: (self.middleware, middleware),
+            companions: self.companions,
+            unstaged: self.unstaged,
+            types: PhantomData,
+        }
     }
 
     /// What the area's pages add to the app's [`Policy`] (its Content-Security-Policy, a looser
@@ -431,6 +442,51 @@ impl<P: Prefix> Area<P> {
         self.sources = add(std::mem::take(&mut self.sources));
         self
     }
+}
+
+/// What [`App::area`] and [`App::api`] take: a function that fills in a `T` and gives it back,
+/// with the middleware it was given in its type.
+#[doc(hidden)]
+pub trait Setup<T>: FnOnce(T) -> <Self as Setup<T>>::Made {
+    type Made;
+    /// Fills in `on` and takes its middleware out of its type.
+    fn fill(self, on: T) -> (T, Vec<Arc<dyn crate::middleware::Erased>>);
+}
+
+impl<P: Prefix, M: Middleware, F: FnOnce(Area<P>) -> Area<P, M>> Setup<Area<P>> for F {
+    type Made = Area<P, M>;
+
+    fn fill(self, on: Area<P>) -> (Area<P>, Vec<Arc<dyn crate::middleware::Erased>>) {
+        let area = self(on);
+        let bare = Area {
+            routes: area.routes,
+            pages: area.pages,
+            with_text: area.with_text,
+            components: area.components,
+            deadline: area.deadline,
+            body_limit: area.body_limit,
+            sources: area.sources,
+            middleware: (),
+            companions: area.companions,
+            unstaged: area.unstaged,
+            types: PhantomData,
+        };
+        (bare, joined(area.middleware))
+    }
+}
+
+impl<P: Prefix, M: Middleware, F: FnOnce(crate::Api<P>) -> crate::Api<P, M>> Setup<crate::Api<P>> for F {
+    type Made = crate::Api<P, M>;
+
+    fn fill(self, on: crate::Api<P>) -> (crate::Api<P>, Vec<Arc<dyn crate::middleware::Erased>>) {
+        let (api, middleware) = self(on).bare();
+        (api, joined(middleware))
+    }
+}
+
+/// An area's or API's middleware as one value, or none.
+fn joined<M: Middleware>(middleware: M) -> Vec<Arc<dyn crate::middleware::Erased>> {
+    if Plain::<M>::has_middleware(&()) { vec![Arc::new(middleware)] } else { Vec::new() }
 }
 
 /// An [`Area`] given to [`App::area`], without its type.
@@ -1324,7 +1380,7 @@ impl<M: Middleware> App<M> {
     /// let app = App::new(Routes::new()).area::<Item>(|items| items);
     /// # let _ = app.router();
     /// ```
-    pub fn area<P: Prefix>(mut self, build: impl FnOnce(Area<P>) -> Area<P>) -> Self {
+    pub fn area<P: Prefix>(mut self, build: impl Setup<Area<P>>) -> Self {
         const {
             assert!(
                 crate::api::plain_prefix(P::PREFIX, false),
@@ -1333,7 +1389,7 @@ impl<M: Middleware> App<M> {
         };
         let prefix = P::PREFIX;
         assert!(!self.areas.iter().any(|placed| placed.prefix == prefix), "corten: the area {prefix:?} is given twice");
-        let mut area = build(Area {
+        let (mut area, middleware) = build.fill(Area {
             routes: Table::new(),
             pages: Vec::new(),
             with_text: Vec::new(),
@@ -1341,7 +1397,7 @@ impl<M: Middleware> App<M> {
             deadline: None,
             body_limit: None,
             sources: crate::security::Sources::default(),
-            middleware: Vec::new(),
+            middleware: (),
             companions: Vec::new(),
             unstaged: Default::default(),
             types: PhantomData,
@@ -1361,7 +1417,7 @@ impl<M: Middleware> App<M> {
             deadline: area.deadline,
             body_limit: area.body_limit,
             sources: area.sources,
-            middleware: area.middleware,
+            middleware,
         });
         self
     }
@@ -1392,7 +1448,7 @@ impl<M: Middleware> App<M> {
     /// shell and no nonce; the deadline, the request signal,
     /// compression and the same-origin check on writes stay. See [`crate::api`]. `"/"` makes the
     /// whole app an API (Corten's own routes, like the health checks, keep their behavior).
-    pub fn api<P: Prefix>(mut self, build: impl FnOnce(Api<P>) -> Api<P>) -> Self {
+    pub fn api<P: Prefix>(mut self, build: impl Setup<Api<P>>) -> Self {
         const {
             assert!(
                 crate::api::plain_prefix(P::PREFIX, true),
@@ -1401,10 +1457,10 @@ impl<M: Middleware> App<M> {
         };
         let prefix = P::PREFIX;
         assert!(!self.apis.iter().any(|(mount, ..)| mount.prefix == prefix), "corten: the API {prefix:?} is given twice");
-        let mut api = build(Api::new());
+        let (mut api, middleware) = build.fill(Api::new());
         self.api_paths.extend(&api.written);
         self.unstaged.append(&mut api.unstaged);
-        let mount = Mount::new(prefix.to_string(), &api);
+        let mount = Mount::new(prefix.to_string(), &api, middleware);
         // Corten's own routes for it (an MCP endpoint's metadata), outside its prefix.
         for (path, methods) in std::mem::take(&mut api.companions) {
             self.routes = self.routes.route(&path, methods);
