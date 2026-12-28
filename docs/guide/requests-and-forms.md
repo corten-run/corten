@@ -1408,9 +1408,9 @@ A group of fields several forms share (an address) is a `Fields` struct of its o
 with `#[fields(group)]`. Its fields post under the field's name, `ship_to.street`, so a form can
 hold two of one type (where it ships from and to), each read into its own value as its own type (a
 number stays a number). A component draws the group once for every form that has one, given its
-names: `<AddressInputs f={f.ship_to} />`, where `f: AddressGroupFields` (the
-names of an `Address` put in a form as a group; in a row it is `AddressRowGroupFields<'k>`, and in
-a row of a row `AddressRowGroupFields<'k, Row<'k>>`, so a group drawn both at a form's top and in
+names: `<AddressInputs f={f.ship_to} />`, where `f: Names<Address, Group>` (`corten::form`'s
+`Names`: an `Address`'s names where it is a group; in a row it is `Names<Address, RowGroup<'k>>`, and in
+a row of a row `Names<Address, RowGroup<'k, Row<'k>>>`, so a group drawn both at a form's top and in
 its rows takes a component for each). A group whose
 fields a form can all leave out (checkboxes, `Option`s, file inputs) needs `#[serde(default)]` on the group's
 field as well, or it does not compile: a form that sends none of them would otherwise be refused.
@@ -1475,13 +1475,13 @@ named through every row it is in, `f.rules.at(&1).conditions.at(&0).kind`, poste
 `rules[1].conditions[0].kind`, read into rule 1's conditions, and an error on it marks that one
 input. Each key is written in its own brackets by the rules above, so no app builds or splits a
 key that joins two. A component that draws one inner row takes its names as
-`ConditionRowFields<'a, Row<'a>>` (`corten::form::Row`: the rule's row it is in), and one that
-draws a row of the form's own rows `RuleRowFields<'a>`:
+`Names<Condition, Row<'a, Row<'a>>>` (the inner `Row<'a>` is the rule's row it is in), and one that
+draws a row of the form's own rows `Names<Rule, Row<'a>>`:
 
 ```rust
 # use std::collections::BTreeMap;
 # use corten::prelude::*;
-use corten::form::Row;
+use corten::form::{Names, Row};
 
 #[derive(Fields)]
 struct Condition { kind: Option<String>, value: Option<String> }
@@ -1496,12 +1496,12 @@ struct Policy { #[fields(rows)] #[serde(default)] rules: BTreeMap<u32, Rule> }
 struct PolicyFormId;
 
 #[component]
-fn ConditionInputs<'a>(f: ConditionRowFields<'a, Row<'a>>, e: &'a Within<'a, PolicyFormId>) -> impl Render {
+fn ConditionInputs<'a>(f: Names<Condition, Row<'a, Row<'a>>>, e: &'a Within<'a, PolicyFormId>) -> impl Render {
     html! { <input {..e.control(f.kind)}> {e.message(f.kind)} }
 }
 
 #[component]
-fn RuleInputs<'a>(f: RuleRowFields<'a>, rule: &'a Rule, e: &'a Within<'a, PolicyFormId>) -> impl Render {
+fn RuleInputs<'a>(f: Names<Rule, Row<'a>>, rule: &'a Rule, e: &'a Within<'a, PolicyFormId>) -> impl Render {
     html! {
         <input {..e.control(f.offset)}>
         for key in rule.conditions.keys() {

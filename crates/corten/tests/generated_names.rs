@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use corten::{
-    form::{FieldName, Root, Row},
+    form::{FieldName, Group, Names, Root, Row, RowGroup},
     FromJson,
 };
 use serde::{Deserialize, Deserializer};
@@ -115,6 +115,69 @@ struct Borrowed<'k> {
 #[test]
 fn a_form_s_lifetime_is_the_app_s() {
     assert_eq!(serde_json::from_str::<Borrowed<'_>>(r#"{"word":"a"}"#).unwrap(), Borrowed { word: "a" });
+}
+
+/// Forms, a component and a type of the app's that have the names one form's derive could make up for
+/// another's: each compiles in one module, and each form's names are its own.
+mod beside {
+    use std::collections::BTreeMap;
+
+    #[derive(Debug, corten::Fields)]
+    pub struct Order {
+        #[fields(group)]
+        pub group: OrderGroup,
+        #[fields(rows)]
+        #[serde(default)]
+        pub rows: BTreeMap<u32, OrderRow>,
+        pub kind: OrderFields,
+    }
+
+    #[derive(Debug, corten::Fields)]
+    pub struct OrderGroup {
+        pub street: String,
+    }
+
+    #[derive(Debug, corten::Fields)]
+    pub struct OrderRow {
+        pub qty: u32,
+        #[fields(group)]
+        pub group: OrderGroup,
+    }
+
+    #[derive(Debug, corten::Fields)]
+    pub struct OrderRowGroup {
+        pub qty: u32,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    pub struct OrderFields(pub u8);
+
+    #[corten::component]
+    pub fn OrderRowFields() -> impl corten::Render {
+        corten::html! { <input name={OrderRow::FIELDS.qty}> }
+    }
+}
+
+#[test]
+fn a_form_s_names_are_beside_any_item() {
+    use beside::{Order, OrderGroup, OrderRow, OrderRowFields, OrderRowGroup};
+    use corten::Render as _;
+
+    let form: Names<Order> = Order::FIELDS;
+    let group: Names<OrderGroup, Group> = form.group;
+    let row: Names<OrderRow, Row<'_>> = form.rows.at(&7);
+    let row_group: Names<OrderGroup, RowGroup<'_>> = row.group;
+    let kind: FieldName<beside::OrderFields> = form.kind;
+    assert_eq!(kind.as_str(), "kind");
+    assert_eq!(group.street.to_string(), "group.street");
+    assert_eq!(row.qty.to_string(), "rows[7].qty");
+    assert_eq!(row_group.street.to_string(), "rows[7].group.street");
+    assert_eq!(OrderRowGroup::FIELDS.qty.as_str(), "qty");
+    assert_eq!(corten::html! { <OrderRowFields /> }.to_html(), r#"<input name="qty">"#);
+
+    let order: Order = corten::form::from_bytes(b"group.street=a&rows[7].qty=2&rows[7].group.street=b&kind=3").unwrap();
+    assert_eq!((order.group.street.as_str(), order.kind), ("a", beside::OrderFields(3)));
+    assert_eq!((order.rows[&7].qty, order.rows[&7].group.street.as_str()), (2, "b"));
 }
 
 corten::script::script!(mod names = "generated_names.js");
