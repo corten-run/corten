@@ -614,6 +614,18 @@
 //! }
 //! ```
 //!
+//! Nor does a class named as a variant Rust's prelude has (`.none`, `.some`, `.ok`, `.err`): its
+//! constant would be read as the class in the component's own `match`. `.is-none` is `IsNone`:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//!
+//! #[component(css)]
+//! fn StateLook(left: Option<u8>) -> impl Render {
+//!     html! { <p class={(None, left.is_none().then_some(Low))}></p> }
+//! }
+//! ```
+//!
 //! # Breakpoints
 //!
 //! An `@media` rule names a breakpoint of the token file ([`tokens!`],

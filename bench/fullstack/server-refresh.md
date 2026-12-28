@@ -5,6 +5,21 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## FastAPI 0.168.5 and small lock moves, 2026-12-28
+
+FastAPI moves from 0.168.4 to
+[0.168.5](https://github.com/fastapi/fastapi/releases/tag/0.168.5) (2026-12-25T15:27Z), which
+changes how a request finds its route. The project reports large gains for apps with hundreds of
+routes; the benchmark app has a few, and no gain is claimed here. Do not read a change in
+FastAPI's rows across this date as Corten's or the runner's.
+
+The Fullstack Phoenix lock takes mint 1.12.1 (2026-12-14T17:14Z) and nimble_options 1.2.0
+(2026-11-02T08:37Z). The Fullstack Proa and Topcoat locks and Live's Topcoat lock take siphasher
+1.0.6 (2026-12-24T09:05Z) and wasm-bindgen 0.2.131 with the crates released beside it
+(2026-12-24T21:22Z), and both Topcoat locks take inventory 0.3.29 (2026-12-24T21:20Z). React
+Router and TanStack Start take isbot 5.2.8 (2026-12-25T12:54Z). Each has cleared the 72-hour
+wait. These are inputs to future builds; saved results keep their measured inputs.
+
 ## Laravel on FrankenPHP 1.14.3, 2026-12-27
 
 Both Laravel recipes move from FrankenPHP 1.14.2 to the same digest-pinned
