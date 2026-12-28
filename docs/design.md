@@ -3858,9 +3858,10 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-27, `unchecked_origin`, by `tests::relay`, `tests::words` and the doctests of
-    `corten::stage` at `d131bf62bc`, its paths read by a model of 1,536 readers and its form of `..`
-    by the `url` crate 2.5.9, with no other server and no browser run;
+    Last checked: 2026-12-28, the paths of `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
+    model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
+    `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate
+    2.5.9, with no browser run;
     2026-12-25, `same_origin` and an API open to any origin, by `tests::words`,
     `tests::api` and the doctests of `corten::stage` at `6e14bcce6b`, with no browser run;
     2026-12-24, words on a write and beside a body reader, by `tests::words` and the
