@@ -1,0 +1,1 @@
+- `corten::feed::Limiter::new(0)`, which refuses every stream, no longer remembers each key it refused.

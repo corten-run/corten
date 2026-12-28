@@ -585,12 +585,12 @@ impl Limiter {
     /// A permit for one more stream, or `None` when `key` already has the maximum (answer 429).
     pub fn acquire(&self, key: &str) -> Option<Permit> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let count = open.entry(key.to_string()).or_insert(0);
-        if *count >= self.max {
+        let count = open.get(key).copied().unwrap_or(0);
+        if count >= self.max {
             tracing::debug!(target: "corten::feed", key, max = self.max, "live stream refused: limit reached");
             return None;
         }
-        *count += 1;
+        open.insert(key.to_string(), count + 1);
         Some(Permit { key: key.to_string(), open: self.open.clone() })
     }
 
@@ -1617,5 +1617,9 @@ mod tests {
         drop(first);
         assert_eq!(limiter.open("u1"), 0, "dropping the response body releases its permit");
         assert!(limiter.open.lock().unwrap().is_empty(), "a key with no stream open is not remembered");
+
+        let none = Limiter::new(0);
+        assert!(none.acquire("u1").is_none(), "a limit of 0 refuses every stream");
+        assert!(none.open.lock().unwrap().is_empty(), "a refused key with no stream open is not remembered");
     }
 }
