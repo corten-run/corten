@@ -3923,11 +3923,12 @@ let navigates = 0;
  * layout may stream for the last visitor ({@link changedCookie}) the page may be another's, so it is
  * opened anew instead: a navigation in the entry's place, which starts at the top or at the
  * address's `#id`, with the fields as sent. With an `#id` that would only scroll, so the entry has
- * another query until the page comes, or the user keeps this one.
+ * another query until the page comes, or the user keeps this one. Where the address is not the
+ * entry's ({@link behind}) only a reload loads the entry.
  * @param {Notice} [notice] @param {boolean} [anew] the page may be for someone else, whatever its layout holds
  */
 function reload(notice = null, anew = false) {
-  if (!saveReload(notice, location.pathname) && !anew) {
+  if ((!saveReload(notice, location.pathname) && !anew) || behind()) {
     leaving = { until: performance.now() + 30_000 };
     return location.reload();
   }
@@ -3958,9 +3959,15 @@ let unstored = 0;
 const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control") ?? "") && (() => left !== at);
 /**
  * Whether this document, shown again, has the server asked for its page: it holds an answer nothing
- * may keep, or its layout was drawn before a write that may have changed who is asking.
+ * may keep, its layout was drawn before a write that may have changed who is asking, or it shows
+ * another page than its history is at.
  */
-const asksAgain = () => !!unstored || drawnUnder !== markNow();
+const asksAgain = () => !!unstored || drawnUnder !== markNow() || behind();
+/**
+ * Whether the history is at another page than the document and its address: Firefox shows a document
+ * it kept with the last page drawn in it, whichever of that document's entries Back went to.
+ */
+const behind = () => FULL && pageKey(new URL(navigation?.currentEntry?.url ?? location.href)) !== pageKey(new URL(location.href));
 /**
  * Takes the page off the document, which loads again if it is shown again: still as
  * tall as it was, or the browser notes its scroll as the top, where the page loaded again would open.

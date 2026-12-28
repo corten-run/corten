@@ -441,6 +441,27 @@ async function cases(browser, chromium) {
     check("Back to a page a patch nothing may keep was drawn in opens where it was left, at the link they left by",
       kept(since) && since.some((one) => one.event === "new") && before.inView && back.inView && back.focus === "leave" && before.y > 2000 && Math.abs(back.y - before.y) < 200, `${JSON.stringify({ before, back })}; ${events(since)}`);
   });
+  // Two pages the runtime drew into one document, left for another: Firefox shows the document it
+  // kept with the second page, though its history is at the first.
+  for (const signsOut of [false, true]) {
+    const what = `Back by two pages at once${signsOut ? ", after a sign-out" : ""}`;
+    const [first, second] = ["/smoke/guest/in/who-still", "/smoke/guest/everyone"];
+    await tab(`not kept: ${what}`, first, async (tab) => {
+      await tab.page.fill("textarea", "the first draft");
+      await tab.follow(`main a[href="${second}"]`, second);
+      await tab.page.fill("textarea", "the second draft");
+      await tab.page.goto(`${base}/smoke/kept`);
+      if (signsOut) await signOut(tab.page);
+      const from = await tab.count();
+      await tab.page.evaluate(() => void setTimeout(() => window.history.go(-2)));
+      await tab.log.waitForFunction(([from, first]) => JSON.parse(localStorage.getItem("shown") ?? "[]").slice(from).some((/** @type {Shown} */ one) => one.path === first), /** @type {const} */ ([from, first]), { timeout: 8000 }).catch(() => {});
+      await tab.page.waitForTimeout(500);
+      const since = await tab.shown(from, "loaded");
+      const last = since.at(-1);
+      check(`${what} shows the first of them${signsOut ? ", with nothing typed there" : ", not what was typed in the second"}`,
+        last?.path === first && last.draft !== "the second draft" && (!signsOut || last.draft === ""), events(since));
+    });
+  }
   await tab("not kept: a page that asks before it is left", "/smoke/kept", async (tab) => {
     await tab.page.click("#to-statement");
     await tab.says();
