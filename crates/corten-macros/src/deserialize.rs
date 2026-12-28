@@ -18,7 +18,9 @@ use crate::{
 };
 
 /// Generated code as text, with `__A0`, `__A1`, .. where tokens that keep their own spans go (a
-/// field's type, a default's path), so an error in them points at the user's code.
+/// field's type, a default's path), so an error in them points at the user's code. The generic
+/// parameters and items around those have no hygiene, so an app's type or constant of the same name
+/// would be read as the macro's: they are named `__Corten..`.
 #[derive(Default)]
 struct Code {
     text: String,
@@ -372,10 +374,10 @@ fn where_clause(item: &Item, container: &Container, fields: &[Field], this: &Tok
             }
         }
         for param in params.iter().filter(|p| read.contains(&p.to_string())) {
-            predicates.push(q("__A0: _serde::Deserialize<'de>", &[TokenTree::Ident(param.clone()).into()]));
+            predicates.push(q("__A0: __corten_serde::Deserialize<'de>", &[TokenTree::Ident(param.clone()).into()]));
         }
         for ty in associated {
-            predicates.push(q("__A0: _serde::Deserialize<'de>", &[ty]));
+            predicates.push(q("__A0: __corten_serde::Deserialize<'de>", &[ty]));
         }
         for param in params.iter().filter(|p| default.contains(&p.to_string())) {
             predicates.push(q("__A0: ::core::default::Default", &[TokenTree::Ident(param.clone()).into()]));
@@ -454,24 +456,24 @@ fn generics(item: &Item, borrowed: &BTreeSet<String>, where_clause: TokenStream)
 fn wrap(item: &Item, g: &Generics, body: TokenStream) -> TokenStream {
     let mut code = Code::default();
     let deprecated = if allows_deprecated(&item.attrs) { "#[allow(deprecated)]" } else { "" };
-    code.push(&format!("#[doc(hidden)] #[allow(non_upper_case_globals, unused_attributes, unused_qualifications, clippy::all)] {deprecated} const _: () = {{ use ::corten::__private::serde as _serde; #[automatically_derived] impl <"));
+    code.push(&format!("#[doc(hidden)] #[allow(non_upper_case_globals, unused_attributes, unused_qualifications, clippy::all)] {deprecated} const _: () = {{ use ::corten::__private::serde as __corten_serde; #[automatically_derived] impl <"));
     code.hole(g.params.clone());
-    code.push("> _serde::Deserialize<'de> for");
+    code.push("> __corten_serde::Deserialize<'de> for");
     code.hole(TokenTree::Ident(item.name.clone()).into());
     code.hole(g.type_args.clone());
     code.hole(g.where_clause.clone());
     code.push(
-        "{ fn deserialize<__D: _serde::Deserializer<'de>>(__deserializer: __D) -> ::core::result::Result<Self, __D::Error> {",
+        "{ fn deserialize<__CortenDeserializer: __corten_serde::Deserializer<'de>>(__deserializer: __CortenDeserializer) -> ::core::result::Result<Self, __CortenDeserializer::Error> {",
     );
     code.hole(body);
     code.push("} } };");
     code.tokens()
 }
 
-/// `struct __Visitor<'de, ..> { .. }` and the head of its `Visitor` impl, up to and including
+/// `struct __CortenVisitor<'de, ..> { .. }` and the head of its `Visitor` impl, up to and including
 /// `expecting`; the caller adds the visit methods and closes the impl's brace.
 fn visitor_head(code: &mut Code, item: &Item, g: &Generics, expecting: &str) {
-    code.push("#[doc(hidden)] struct __Visitor <");
+    code.push("#[doc(hidden)] struct __CortenVisitor <");
     code.hole(g.params.clone());
     code.push(">");
     code.hole(g.where_clause.clone());
@@ -480,7 +482,7 @@ fn visitor_head(code: &mut Code, item: &Item, g: &Generics, expecting: &str) {
     code.hole(g.type_args.clone());
     code.push(">, lifetime: ::core::marker::PhantomData<&'de ()>, } #[automatically_derived] impl <");
     code.hole(g.params.clone());
-    code.push("> _serde::de::Visitor<'de> for __Visitor <");
+    code.push("> __corten_serde::de::Visitor<'de> for __CortenVisitor <");
     code.hole(g.visitor_args.clone());
     code.push(">");
     code.hole(g.where_clause.clone());
@@ -495,20 +497,20 @@ fn visitor_head(code: &mut Code, item: &Item, g: &Generics, expecting: &str) {
 
 /// The identifier enum serde reads a key or a variant's name into: `__field0`.. for each
 /// entry's names, and the value an unknown one is (`Ok(..)`) or its error. `list` names the
-/// `FIELDS` or `VARIANTS` constant.
+/// `__CORTEN_FIELDS` or `VARIANTS` constant.
 fn identifier(entries: &[BTreeSet<String>], extra: Option<&str>, unknown: Option<&str>, is_variant: bool) -> String {
     let what = if is_variant { "variant" } else { "field" };
-    let list = if is_variant { "VARIANTS" } else { "FIELDS" };
+    let list = if is_variant { "VARIANTS" } else { "__CORTEN_FIELDS" };
     let mut variants = String::new();
     let mut u64_arms = String::new();
     let mut str_arms = String::new();
     let mut bytes_arms = String::new();
     for (i, names) in entries.iter().enumerate() {
         variants += &format!("__field{i},");
-        u64_arms += &format!("{i}u64 => ::core::result::Result::Ok(__Field::__field{i}),");
+        u64_arms += &format!("{i}u64 => ::core::result::Result::Ok(__CortenField::__field{i}),");
         for name in names {
-            str_arms += &format!("{} => ::core::result::Result::Ok(__Field::__field{i}),", lit(name));
-            bytes_arms += &format!("{} => ::core::result::Result::Ok(__Field::__field{i}),", byte_lit(name));
+            str_arms += &format!("{} => ::core::result::Result::Ok(__CortenField::__field{i}),", lit(name));
+            bytes_arms += &format!("{} => ::core::result::Result::Ok(__CortenField::__field{i}),", byte_lit(name));
         }
     }
     if let Some(extra) = extra {
@@ -519,37 +521,37 @@ fn identifier(entries: &[BTreeSet<String>], extra: Option<&str>, unknown: Option
         Some(known) => (known.to_string(), known.to_string(), known.to_string()),
         None => (
             format!(
-                "::core::result::Result::Err(_serde::de::Error::invalid_value(_serde::de::Unexpected::Unsigned(__value), &{}))",
+                "::core::result::Result::Err(__corten_serde::de::Error::invalid_value(__corten_serde::de::Unexpected::Unsigned(__value), &{}))",
                 lit(&format!("{what} index 0 <= i < {}", entries.len()))
             ),
-            format!("::core::result::Result::Err(_serde::de::Error::unknown_{what}(__value, {list}))"),
+            format!("::core::result::Result::Err(__corten_serde::de::Error::unknown_{what}(__value, {list}))"),
             format!(
-                "{{ let __value = &::std::string::String::from_utf8_lossy(__value); ::core::result::Result::Err(_serde::de::Error::unknown_{what}(__value, {list})) }}"
+                "{{ let __value = &::std::string::String::from_utf8_lossy(__value); ::core::result::Result::Err(__corten_serde::de::Error::unknown_{what}(__value, {list})) }}"
             ),
         ),
     };
     format!(
-        "#[allow(non_camel_case_types)] #[doc(hidden)] enum __Field {{ {variants} }}
-        #[doc(hidden)] struct __FieldVisitor;
-        #[automatically_derived] impl<'de> _serde::de::Visitor<'de> for __FieldVisitor {{
-            type Value = __Field;
+        "#[allow(non_camel_case_types)] #[doc(hidden)] enum __CortenField {{ {variants} }}
+        #[doc(hidden)] struct __CortenFieldVisitor;
+        #[automatically_derived] impl<'de> __corten_serde::de::Visitor<'de> for __CortenFieldVisitor {{
+            type Value = __CortenField;
             fn expecting(&self, __formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{
                 __formatter.write_str({expecting})
             }}
-            fn visit_u64<__E: _serde::de::Error>(self, __value: ::core::primitive::u64) -> ::core::result::Result<__Field, __E> {{
+            fn visit_u64<__CortenError: __corten_serde::de::Error>(self, __value: ::core::primitive::u64) -> ::core::result::Result<__CortenField, __CortenError> {{
                 match __value {{ {u64_arms} _ => {u64_other} }}
             }}
-            fn visit_str<__E: _serde::de::Error>(self, __value: &::core::primitive::str) -> ::core::result::Result<__Field, __E> {{
+            fn visit_str<__CortenError: __corten_serde::de::Error>(self, __value: &::core::primitive::str) -> ::core::result::Result<__CortenField, __CortenError> {{
                 match __value {{ {str_arms} _ => {str_other} }}
             }}
-            fn visit_bytes<__E: _serde::de::Error>(self, __value: &[::core::primitive::u8]) -> ::core::result::Result<__Field, __E> {{
+            fn visit_bytes<__CortenError: __corten_serde::de::Error>(self, __value: &[::core::primitive::u8]) -> ::core::result::Result<__CortenField, __CortenError> {{
                 match __value {{ {bytes_arms} _ => {bytes_other} }}
             }}
         }}
-        #[automatically_derived] impl<'de> _serde::Deserialize<'de> for __Field {{
+        #[automatically_derived] impl<'de> __corten_serde::Deserialize<'de> for __CortenField {{
             #[inline]
-            fn deserialize<__D: _serde::Deserializer<'de>>(__deserializer: __D) -> ::core::result::Result<Self, __D::Error> {{
-                _serde::Deserializer::deserialize_identifier(__deserializer, __FieldVisitor)
+            fn deserialize<__CortenDeserializer: __corten_serde::Deserializer<'de>>(__deserializer: __CortenDeserializer) -> ::core::result::Result<Self, __CortenDeserializer::Error> {{
+                __corten_serde::Deserializer::deserialize_identifier(__deserializer, __CortenFieldVisitor)
             }}
         }}",
         expecting = lit(&format!("{what} identifier")),
@@ -751,7 +753,7 @@ fn named(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
     let (extra, unknown) = if container.deny_unknown_fields {
         (None, None)
     } else {
-        (Some("__ignore"), Some("::core::result::Result::Ok(__Field::__ignore)"))
+        (Some("__ignore"), Some("::core::result::Result::Ok(__CortenField::__ignore)"))
     };
     code.push(&identifier(&entries, extra, unknown, false));
     visitor_head(&mut code, item, &g, &expecting);
@@ -813,10 +815,10 @@ fn named(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
         (None, 1) => format!("{expecting} with 1 element"),
         (None, n) => format!("{expecting} with {n} elements"),
     };
-    code.push("#[inline] fn visit_seq<__A: _serde::de::SeqAccess<'de>>(self, mut __seq: __A) -> ::core::result::Result<Self::Value, __A::Error> {");
+    code.push("#[inline] fn visit_seq<__CortenAccess: __corten_serde::de::SeqAccess<'de>>(self, mut __seq: __CortenAccess) -> ::core::result::Result<Self::Value, __CortenAccess::Error> {");
     let_default(&mut code);
     for (index, f) in read.iter().enumerate() {
-        code.push(&format!("let __field{index} = match _serde::de::SeqAccess::next_element::<"));
+        code.push(&format!("let __field{index} = match __corten_serde::de::SeqAccess::next_element::<"));
         value_ty(&mut code, f);
         code.push(&format!(
             ">(&mut __seq)? {{ ::core::option::Option::Some(__value) => __value{}, ::core::option::Option::None =>",
@@ -824,7 +826,7 @@ fn named(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
         ));
         if !defaulted(&mut code, f) {
             code.push(&format!(
-                "return ::core::result::Result::Err(_serde::de::Error::invalid_length({index}usize, &{}))",
+                "return ::core::result::Result::Err(__corten_serde::de::Error::invalid_length({index}usize, &{}))",
                 lit(&seq_expecting)
             ));
         }
@@ -834,42 +836,42 @@ fn named(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
     code.push("}");
 
     // visit_map: by key, each at most once.
-    code.push("#[inline] fn visit_map<__A: _serde::de::MapAccess<'de>>(self, mut __map: __A) -> ::core::result::Result<Self::Value, __A::Error> {");
+    code.push("#[inline] fn visit_map<__CortenAccess: __corten_serde::de::MapAccess<'de>>(self, mut __map: __CortenAccess) -> ::core::result::Result<Self::Value, __CortenAccess::Error> {");
     for (index, f) in read.iter().enumerate() {
         code.push(&format!("let mut __field{index}: ::core::option::Option<"));
         code.hole(f.ty.clone());
         code.push("> = ::core::option::Option::None;");
     }
     code.push(
-        "while let ::core::option::Option::Some(__key) = _serde::de::MapAccess::next_key::<__Field>(&mut __map)? { match __key {",
+        "while let ::core::option::Option::Some(__key) = __corten_serde::de::MapAccess::next_key::<__CortenField>(&mut __map)? { match __key {",
     );
     for (index, f) in read.iter().enumerate() {
         code.push(&format!(
-            "__Field::__field{index} => {{ if ::core::option::Option::is_some(&__field{index}) {{ return ::core::result::Result::Err(<__A::Error as _serde::de::Error>::duplicate_field({})); }} __field{index} = ::core::option::Option::Some(_serde::de::MapAccess::next_value::<",
+            "__CortenField::__field{index} => {{ if ::core::option::Option::is_some(&__field{index}) {{ return ::core::result::Result::Err(<__CortenAccess::Error as __corten_serde::de::Error>::duplicate_field({})); }} __field{index} = ::core::option::Option::Some(__corten_serde::de::MapAccess::next_value::<",
             lit(&f.primary)
         ));
         value_ty(&mut code, f);
         code.push(&format!(">(&mut __map)?{}); }}", unwrap_borrow(f)));
     }
     if !container.deny_unknown_fields {
-        code.push("_ => { let _ = _serde::de::MapAccess::next_value::<_serde::de::IgnoredAny>(&mut __map)?; }");
+        code.push("_ => { let _ = __corten_serde::de::MapAccess::next_value::<__corten_serde::de::IgnoredAny>(&mut __map)?; }");
     }
     code.push("} }");
     let_default(&mut code);
     for (index, f) in read.iter().enumerate() {
         code.push(&format!("let __field{index} = match __field{index} {{ ::core::option::Option::Some(__value) => __value, ::core::option::Option::None =>"));
         if !defaulted(&mut code, f) {
-            code.push(&format!("::corten::form::__private::missing_field::<_, __A::Error>({})?", lit(&f.primary)));
+            code.push(&format!("::corten::form::__private::missing_field::<_, __CortenAccess::Error>({})?", lit(&f.primary)));
         }
         code.push("};");
     }
     build(&mut code, &defaulted);
     code.push("} }");
 
-    code.push(&names_const("FIELDS", &entries));
+    code.push(&names_const("__CORTEN_FIELDS", &entries));
     let deserialize_name = container.rename.clone().unwrap_or_else(|| type_name.to_string());
     code.push(&format!(
-        "_serde::Deserializer::deserialize_struct(__deserializer, {}, FIELDS, __Visitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
+        "__corten_serde::Deserializer::deserialize_struct(__deserializer, {}, __CORTEN_FIELDS, __CortenVisitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
         lit(&deserialize_name)
     ));
     wrap(item, &g, code.tokens())
@@ -901,22 +903,22 @@ fn unit_enum(item: &Item, container: &Container, variants: &[Variant]) -> TokenS
     let type_name = path.strip_prefix("r#").unwrap_or(&path).to_string();
     let expecting = container.expecting.clone().unwrap_or_else(|| format!("enum {path}"));
     let entries: Vec<BTreeSet<String>> = variants.iter().map(|v| v.names.clone()).collect();
-    let other = variants.iter().position(|v| v.other).map(|i| format!("::core::result::Result::Ok(__Field::__field{i})"));
+    let other = variants.iter().position(|v| v.other).map(|i| format!("::core::result::Result::Ok(__CortenField::__field{i})"));
 
     let mut code = Code::default();
     code.push(&identifier(&entries, None, other.as_deref(), true));
     visitor_head(&mut code, item, &g, &expecting);
     code.push(
-        "fn visit_enum<__A: _serde::de::EnumAccess<'de>>(self, __data: __A) -> ::core::result::Result<Self::Value, __A::Error> {",
+        "fn visit_enum<__CortenAccess: __corten_serde::de::EnumAccess<'de>>(self, __data: __CortenAccess) -> ::core::result::Result<Self::Value, __CortenAccess::Error> {",
     );
     if variants.is_empty() {
         // No variant is read (none, or all skipped): reading one is an error, as serde_derive's.
-        code.push("::core::result::Result::map(_serde::de::EnumAccess::variant::<__Field>(__data), |(__impossible, _)| match __impossible {}) }");
+        code.push("::core::result::Result::map(__corten_serde::de::EnumAccess::variant::<__CortenField>(__data), |(__impossible, _)| match __impossible {}) }");
     } else {
-        code.push("match _serde::de::EnumAccess::variant::<__Field>(__data)? {");
+        code.push("match __corten_serde::de::EnumAccess::variant::<__CortenField>(__data)? {");
         for (i, v) in variants.iter().enumerate() {
             code.push(&format!(
-                "(__Field::__field{i}, __variant) => {{ _serde::de::VariantAccess::unit_variant(__variant)?; ::core::result::Result::Ok({path}::{}) }}",
+                "(__CortenField::__field{i}, __variant) => {{ __corten_serde::de::VariantAccess::unit_variant(__variant)?; ::core::result::Result::Ok({path}::{}) }}",
                 v.ident
             ));
         }
@@ -926,7 +928,7 @@ fn unit_enum(item: &Item, container: &Container, variants: &[Variant]) -> TokenS
     code.push(&names_const("VARIANTS", &entries));
     let deserialize_name = container.rename.clone().unwrap_or(type_name);
     code.push(&format!(
-        "_serde::Deserializer::deserialize_enum(__deserializer, {}, VARIANTS, __Visitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
+        "__corten_serde::Deserializer::deserialize_enum(__deserializer, {}, VARIANTS, __CortenVisitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
         lit(&deserialize_name)
     ));
     wrap(item, &g, code.tokens())
@@ -1143,7 +1145,7 @@ fn names_of(item: &Item, container: &Container) -> (String, String) {
     (container.rename.clone().unwrap_or(type_name), path)
 }
 
-const VISITOR: &str = "__Visitor { marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }";
+const VISITOR: &str = "__CortenVisitor { marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }";
 
 /// `struct Unit;`: read from a unit, `null` in JSON.
 fn unit(item: &Item, container: &Container) -> TokenStream {
@@ -1155,9 +1157,9 @@ fn unit(item: &Item, container: &Container) -> TokenStream {
     let mut code = Code::default();
     visitor_head(&mut code, item, &g, &expecting);
     code.push(&format!(
-        "#[inline] fn visit_unit<__E: _serde::de::Error>(self) -> ::core::result::Result<Self::Value, __E> {{ ::core::result::Result::Ok({path}) }} }}"
+        "#[inline] fn visit_unit<__CortenError: __corten_serde::de::Error>(self) -> ::core::result::Result<Self::Value, __CortenError> {{ ::core::result::Result::Ok({path}) }} }}"
     ));
-    code.push(&format!("_serde::Deserializer::deserialize_unit_struct(__deserializer, {}, {VISITOR})", lit(&name)));
+    code.push(&format!("__corten_serde::Deserializer::deserialize_unit_struct(__deserializer, {}, {VISITOR})", lit(&name)));
     wrap(item, &g, code.tokens())
 }
 
@@ -1181,15 +1183,17 @@ fn tuple(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
     visitor_head(&mut code, item, &g, &expecting);
     let vars: Vec<String> = (0..fields.len()).map(|i| format!("__field{i}")).collect();
     if let [only] = fields {
-        code.push("#[inline] fn visit_newtype_struct<__E: _serde::Deserializer<'de>>(self, __e: __E) -> ::core::result::Result<Self::Value, __E::Error> { let __field0:");
+        code.push("#[inline] fn visit_newtype_struct<__CortenDeserializer: __corten_serde::Deserializer<'de>>(self, __e: __CortenDeserializer) -> ::core::result::Result<Self::Value, __CortenDeserializer::Error> { let __field0:");
         code.hole(only.ty.clone());
         code.push("= <");
         code.hole(only.ty.clone());
-        code.push(&format!(" as _serde::Deserialize>::deserialize(__e)?; ::core::result::Result::Ok({path}(__field0)) }}"));
+        code.push(&format!(
+            " as __corten_serde::Deserialize>::deserialize(__e)?; ::core::result::Result::Ok({path}(__field0)) }}"
+        ));
     }
     let seq = if read == 0 { "_" } else { "mut __seq" };
     code.push(&format!(
-        "#[inline] fn visit_seq<__A: _serde::de::SeqAccess<'de>>(self, {seq}: __A) -> ::core::result::Result<Self::Value, __A::Error> {{"
+        "#[inline] fn visit_seq<__CortenAccess: __corten_serde::de::SeqAccess<'de>>(self, {seq}: __CortenAccess) -> ::core::result::Result<Self::Value, __CortenAccess::Error> {{"
     ));
     match &container.default {
         Some(DefaultValue::Trait) => code.push("let __default: Self::Value = ::core::default::Default::default();"),
@@ -1201,7 +1205,7 @@ fn tuple(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
         None => {}
     }
     for (index, (var, f)) in vars.iter().zip(fields).enumerate() {
-        code.push(&format!("let {var} = match _serde::de::SeqAccess::next_element::<"));
+        code.push(&format!("let {var} = match __corten_serde::de::SeqAccess::next_element::<"));
         code.hole(f.ty.clone());
         code.push(">(&mut __seq)? { ::core::option::Option::Some(__value) => __value, ::core::option::Option::None =>");
         if container.default.is_some() {
@@ -1209,7 +1213,7 @@ fn tuple(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
             code.push(&format!("__default.{}", f.member));
         } else {
             code.push(&format!(
-                "return ::core::result::Result::Err(_serde::de::Error::invalid_length({index}usize, &{}))",
+                "return ::core::result::Result::Err(__corten_serde::de::Error::invalid_length({index}usize, &{}))",
                 lit(&seq_expecting)
             ));
         }
@@ -1217,10 +1221,13 @@ fn tuple(item: &Item, container: &Container, fields: &[Field]) -> TokenStream {
     }
     code.push(&format!("::core::result::Result::Ok({path}({})) }} }}", vars.join(", ")));
     if fields.len() == 1 {
-        code.push(&format!("_serde::Deserializer::deserialize_newtype_struct(__deserializer, {}, {VISITOR})", lit(&name)));
+        code.push(&format!(
+            "__corten_serde::Deserializer::deserialize_newtype_struct(__deserializer, {}, {VISITOR})",
+            lit(&name)
+        ));
     } else {
         code.push(&format!(
-            "_serde::Deserializer::deserialize_tuple_struct(__deserializer, {}, {read}usize, {VISITOR})",
+            "__corten_serde::Deserializer::deserialize_tuple_struct(__deserializer, {}, {read}usize, {VISITOR})",
             lit(&name)
         ));
     }
@@ -1254,7 +1261,7 @@ fn transparent(item: &Item, container: &Container, fields: &[Field]) -> Result<T
     let mut code = Code::default();
     code.push("::core::result::Result::map(<");
     code.hole(one.ty.clone());
-    code.push(&format!(" as _serde::Deserialize>::deserialize(__deserializer), |__transparent| {path} {{"));
+    code.push(&format!(" as __corten_serde::Deserialize>::deserialize(__deserializer), |__transparent| {path} {{"));
     for f in fields {
         code.push(&format!("{}:", f.member));
         if std::ptr::eq(f, one) {

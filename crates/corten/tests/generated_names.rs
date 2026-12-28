@@ -1,0 +1,128 @@
+//! The code the macros write names its own generic parameters and items beside an app's: a type, a
+//! constant or a lifetime of the app's is the app's, whatever it is called.
+
+#![cfg(feature = "json")]
+#![allow(non_camel_case_types)]
+
+use std::collections::BTreeMap;
+
+use corten::{
+    form::{FieldName, Root, Row},
+    FromJson,
+};
+use serde::{Deserialize, Deserializer};
+
+/// Types with names `Deserialize` impls give their own. Each is read by an impl written here: serde's
+/// derive has some of these names too.
+macro_rules! kinds {
+    ($($name:ident)*) => {$(
+        #[derive(Debug, PartialEq)]
+        pub struct $name(u8);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                u8::deserialize(deserializer).map($name)
+            }
+        }
+    )*};
+}
+kinds! { __A __D __E __At __Field __FieldVisitor __Visitor }
+
+const FIELDS: usize = 2;
+
+mod _serde {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    pub struct Kind(pub u8);
+}
+
+#[derive(Debug, PartialEq, corten::Fields)]
+struct Form {
+    a: __A,
+    d: __D,
+    field: __Field,
+    field_visitor: __FieldVisitor,
+    visitor: __Visitor,
+    list: [u8; FIELDS],
+    path: _serde::Kind,
+}
+
+#[test]
+fn a_form_field_is_of_the_app_s_type() {
+    let form = Form {
+        a: __A(1),
+        d: __D(2),
+        field: __Field(3),
+        field_visitor: __FieldVisitor(4),
+        visitor: __Visitor(5),
+        list: [6, 7],
+        path: _serde::Kind(8),
+    };
+    let object = r#"{"a":1,"d":2,"field":3,"field_visitor":4,"visitor":5,"list":[6,7],"path":8}"#;
+    assert_eq!(serde_json::from_str::<Form>(object).unwrap(), form);
+    assert_eq!(serde_json::from_str::<Form>("[1,2,3,4,5,[6,7],8]").unwrap(), form);
+}
+
+#[derive(Debug, PartialEq, FromJson)]
+struct Only(__E);
+
+#[derive(Debug, PartialEq, FromJson)]
+struct Pair(__A, __D);
+
+#[test]
+fn a_tuple_s_field_is_of_the_app_s_type() {
+    assert_eq!(serde_json::from_str::<Only>("1").unwrap(), Only(__E(1)));
+    assert_eq!(serde_json::from_str::<Pair>("[1,2]").unwrap(), Pair(__A(1), __D(2)));
+}
+
+mod word {
+    #[derive(Clone, Copy, Debug, PartialEq, corten::UrlValue)]
+    pub enum __A {
+        Open,
+    }
+}
+
+#[test]
+fn an_enum_is_the_app_s() {
+    assert_eq!(serde_json::from_str::<word::__A>(r#""Open""#).unwrap(), word::__A::Open);
+}
+
+#[derive(Debug, PartialEq, corten::Fields)]
+struct Line {
+    kind: __At,
+}
+
+#[derive(Debug, corten::Fields)]
+struct Order {
+    #[fields(rows)]
+    #[serde(default)]
+    lines: BTreeMap<u32, Line>,
+}
+
+#[test]
+fn a_row_s_field_name_is_of_the_app_s_type() {
+    let key = 3;
+    let name: FieldName<__At, Row<'_, Root>> = Order::FIELDS.lines.at(&key).kind;
+    assert_eq!(name.to_string(), "lines[3].kind");
+    let order: Order = corten::form::from_bytes(b"lines[3].kind=4").unwrap();
+    assert_eq!(order.lines[&3], Line { kind: __At(4) });
+}
+
+#[derive(Debug, PartialEq, corten::Fields)]
+struct Borrowed<'k> {
+    word: &'k str,
+}
+
+#[test]
+fn a_form_s_lifetime_is_the_app_s() {
+    assert_eq!(serde_json::from_str::<Borrowed<'_>>(r#"{"word":"a"}"#).unwrap(), Borrowed { word: "a" });
+}
+
+corten::script::script!(mod names = "generated_names.js");
+
+type Input = corten::script::Ref<corten::script::el::HTMLInputElement>;
+
+#[test]
+fn a_script_s_group_is_named_as_the_script_names_it() {
+    let sides = |group: names::A0<Input, Input>| (group.left, group.right);
+    let _: fn(names::A0<Input, Input>) -> (Input, Input) = sides;
+}

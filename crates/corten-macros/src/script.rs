@@ -343,7 +343,8 @@ fn param_path(param: &Param) -> TokenStream {
     }
 }
 
-/// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
+/// A group: `pub struct Selection<__CortenA0: Arg<..>, ..> { pub rows: __CortenA0, .. }` (the script
+/// names the struct, and could name it `A0`), a marker type its
 /// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
 fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
@@ -353,7 +354,7 @@ fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let mut fields = TokenStream::new();
     let mut writes = TokenStream::new();
     for (i, (field, param)) in g.fields.iter().enumerate() {
-        let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
+        let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("__CortenA{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
         bounded.extend(q("__A0: __A1,", &[ty.clone(), argument_bound(param, site)]));
