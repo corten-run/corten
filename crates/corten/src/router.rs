@@ -1087,6 +1087,9 @@ pub(crate) struct AsRead {
     found: matchit::Router<Found>,
     /// The routes that do not say `unchecked_origin`, whose same-origin check is Corten's.
     checked: Vec<String>,
+    /// Whether every route and prefix is read as it is written: what the router finds for a path that
+    /// is too is what these find.
+    as_written: bool,
 }
 
 /// A route of [`AsRead`]'s.
@@ -1099,6 +1102,12 @@ struct Found {
 }
 
 impl AsRead {
+    /// Whether `read`, a path that the router found a relay for, needs no more looking up to be the
+    /// relay's. One with a last `/` does: it may be a route's without it.
+    pub(crate) fn finds_as_the_router(&self, read: &crate::relay::Reading<'_>) -> bool {
+        self.as_written && read.is_as_written() && !read.path.ends_with('/')
+    }
+
     /// Whether `read` is a path of the relay at `pattern` and may be of no route that Corten checks. A
     /// server may take a last `/` for none. And from the first segment that is there for some servers
     /// alone, the path may be any that begins as it does before that: none of those is to be such a
@@ -1229,8 +1238,8 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 
     /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`.
     /// Each of them is there, or the app does not start: one left out would be a route whose paths a
-    /// relay passes on.
-    pub(crate) fn as_read(&self) -> Option<AsRead> {
+    /// relay passes on. `prefixes` are those of the areas, the APIs and Corten's own.
+    pub(crate) fn as_read<'a>(&'a self, prefixes: impl Iterator<Item = &'a str>) -> Option<AsRead> {
         let says = |placed: &Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
         let reading = |path: &str| {
             let read = crate::relay::read_again(path, false).map(|read| read.path.to_ascii_lowercase());
@@ -1256,7 +1265,10 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
                     checked.push(read);
                 }
             }
-            AsRead { found, checked }
+            let routes = self.routes.iter().flat_map(|placed| [Some(&*placed.path), placed.written].into_iter().flatten());
+            let mut texts = routes.chain(prefixes);
+            let as_written = texts.all(|text| crate::relay::read_again(text, false).is_some_and(|read| read.is_as_written()));
+            AsRead { found, checked, as_written }
         })
     }
 

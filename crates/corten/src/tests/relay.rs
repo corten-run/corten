@@ -1266,6 +1266,102 @@ fn a_plain_path_is_its_own_reading() {
             assert_eq!(matches!(read, Some(std::borrow::Cow::Borrowed(_))), plain, "{path:?}");
         }
     }
+    // And, name by name, for the paths the models read.
+    let is_one = |name: &str| !name.is_empty() && !name.ends_with('.') && !name.contains(['%', '\\', ';', ' ']);
+    for path in hard_paths(&["/", "/n/", "/a.b/"], 3).into_iter().chain(short_paths(5)) {
+        let names = path[1..].strip_suffix('/').unwrap_or(&path[1..]);
+        let plain = path == "/" || names.split('/').all(is_one);
+        let read = crate::relay::read_again(&path, false).map(|read| read.path);
+        assert_eq!(matches!(read, Some(std::borrow::Cow::Borrowed(_))), plain, "{path:?}");
+    }
+}
+
+/// Every path of up to `longest` pieces that are mostly plain, some with a capital, a dot or a last `/`.
+fn short_paths(longest: usize) -> std::collections::BTreeSet<String> {
+    let mut paths = std::collections::BTreeSet::from(["/".to_owned()]);
+    let mut last = vec!["/".to_owned()];
+    for _ in 0..longest {
+        last = last.iter().flat_map(|path| ["/", "a", "n", "N", ".", "/n"].map(|piece| format!("{path}{piece}"))).collect();
+        paths.extend(last.iter().cloned());
+    }
+    paths
+}
+
+/// One route or prefix beside the relay that is not read as it is written.
+macro_rules! beside_one {
+    ($name:ident, $path:tt) => {
+        #[crate::routes]
+        mod $name {
+            #[route("/{*rest}", any = leave, unchecked_origin)]
+            pub struct Rest<'a> {
+                pub rest: &'a str,
+            }
+
+            #[route($path, get = own)]
+            pub struct One;
+        }
+    };
+}
+beside_one!(one_plain, "/n/a");
+beside_one!(one_capital, "/N/a");
+beside_one!(one_dot, "/n./a");
+beside_one!(one_parameter, "/n;v/a");
+
+macro_rules! area_of_one {
+    ($name:ident, $path:tt) => {
+        #[crate::routes(area = Area)]
+        mod $name {
+            #[route($path)]
+            pub struct Area;
+        }
+    };
+}
+area_of_one!(area_capital, "/N");
+area_of_one!(area_dot, "/n.");
+
+/// A relay after a parameter, and a route after one that is read as the relay's in lowercase.
+#[crate::routes]
+mod one_after {
+    #[route("/{tenant}/n/{*rest}", any = leave, unchecked_origin)]
+    pub struct Tenant<'a> {
+        pub tenant: &'a str,
+        pub rest: &'a str,
+    }
+
+    #[route("/{tenant}/n/A", get = own_at)]
+    pub struct OneAfter<'a> {
+        pub tenant: &'a str,
+    }
+}
+
+/// A path that is its own reading is not looked up again where every route and prefix is its own too. One
+/// that is not, a route's or an area's, has every path looked up; and so has a last `/`. What is
+/// looked up and what is not agree for each path here, which the relay asserts itself in a debug build.
+#[tokio::test]
+async fn a_path_that_is_not_looked_up_again_is_answered_as_if_it_were() {
+    let app = |routes| App::new(routes).dev(false).policy(Policy::new().any_host());
+    let apps = [
+        ("plain", app(one_plain::router()), "/n/a/", "/n/n"),
+        ("capital", app(one_capital::router()), "/n/a", "/n/n"),
+        ("dot", app(one_dot::router()), "/n/a", "/n/n"),
+        ("parameter", app(one_parameter::router()), "/n/a", "/n/n"),
+        ("area with a capital", app(left_only::router()).area(area_capital::area), "/n/a", "/a/n"),
+        ("area with a dot", app(left_only::router()).area(area_dot::area), "/n/a", "/a/n"),
+        ("after a parameter", app(one_after::router()), "/a/n/a", "/a/n/n"),
+        ("many", beside_app(), "/an/", "/n/n/a"),
+        ("areas", left_app(), "/own/", "/a/n"),
+    ];
+    for (name, app, another_s, its) in apps {
+        let router = app.router();
+        let (status, by, _, _) = asked(&router, "PUT", another_s, &[]).await;
+        assert_eq!((status, by), (StatusCode::NOT_FOUND, None), "{name}: {another_s}");
+        let (status, by, _, _) = asked(&router, "PUT", its, &[]).await;
+        assert_eq!((status, by.is_some()), (StatusCode::OK, true), "{name}: {its}");
+        for path in hard_paths(&["/"], 2).into_iter().chain(short_paths(4)) {
+            let (status, _, _, _) = asked(&router, "PUT", &path, &[]).await;
+            assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}: {path}");
+        }
+    }
 }
 
 /// A prefix whose own name ends in a dot holds its paths, and those a server on Windows takes for them.

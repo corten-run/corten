@@ -2510,7 +2510,7 @@ impl<M: Middleware> App<M> {
         if let Some(unstaged) = unstaged {
             table = table.merge(unstaged);
         }
-        scopes.as_read = table.as_read();
+        scopes.as_read = table.as_read(scopes.prefixes());
         let scopes = Arc::new(scopes);
         shared.scopes = Some(scopes.clone());
         // An app with no route eligible to keep a page has none for a write to drop, so its writes
@@ -4900,6 +4900,12 @@ impl Scopes {
         self.prefixed_at(path)
     }
 
+    /// Corten's own, and each area's and API's.
+    fn prefixes(&self) -> impl Iterator<Item = &str> {
+        let own = self.own_paths.prefixes.iter().map(String::as_str);
+        own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()))
+    }
+
     fn prefixed_at(&self, path: &str) -> &Arc<Scope> {
         self.prefixed.iter().find(|(prefix, _)| crate::api::under(prefix, path)).map_or(&self.app, |(_, scope)| scope)
     }
@@ -4913,9 +4919,7 @@ impl Scopes {
         if !pattern.contains('{') {
             return Some(self.at(pattern));
         }
-        let own = self.own_paths.prefixes.iter().map(String::as_str);
-        let mut prefixes = own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()));
-        if prefixes.any(|prefix| crate::api::can_match_under(pattern, prefix)) {
+        if self.prefixes().any(|prefix| crate::api::can_match_under(pattern, prefix)) {
             return None;
         }
         // Corten's exact paths are compared as written, so no request a parameter matches is one.
@@ -4948,6 +4952,23 @@ impl Scopes {
             return Some(sent);
         }
         let Some(read) = crate::relay::read_again(path, false) else { return Some(scope) };
+        let routes = self.as_read.as_ref().expect("the app has a relay with the word");
+        if routes.finds_as_the_router(&read) {
+            debug_assert!(self.looked_up(scope, pattern, path, &read, routes).is_none(), "{path}");
+            return None;
+        }
+        self.looked_up(scope, pattern, path, &read, routes)
+    }
+
+    /// [`Scopes::instead_of`] for `path`, in `scope` as sent, whose reading is `read`.
+    fn looked_up<'a>(
+        &'a self,
+        scope: &'a Arc<Scope>,
+        pattern: &str,
+        path: &str,
+        read: &crate::relay::Reading<'_>,
+        routes: &crate::router::AsRead,
+    ) -> Option<&'a Arc<Scope>> {
         // An unknown URL under a prefix of Corten's own, an area's or an API's is no route's to find.
         let by = if self.own_paths.under_prefix_in_any_case(&read.path) {
             &self.own
@@ -4960,9 +4981,9 @@ impl Scopes {
         if !Arc::ptr_eq(by, scope) {
             return Some(by);
         }
-        let routes = self.as_read.as_ref().expect("the app has a relay with the word");
-        let is_its = routes.finds(pattern, &read)
-            && (!path.contains("%2F") && !path.contains("%2f")
+        let is_its = routes.finds(pattern, read)
+            && (matches!(read.path, std::borrow::Cow::Borrowed(_))
+                || !path.contains("%2F") && !path.contains("%2f")
                 || crate::relay::read_again(path, true).is_some_and(|read| routes.finds(pattern, &read)));
         (!is_its).then_some(scope)
     }

@@ -351,20 +351,28 @@ pub(crate) const PASSED_ON: [&str; 16] = [
 /// any of the app's code sees it and given back to its handler alone ([`Unchecked`]). It is in the
 /// request's extensions, where only its type finds it, and no app can name that.
 #[derive(Clone)]
-pub(crate) struct Held([(HeaderName, Vec<HeaderValue>); 2]);
+pub(crate) struct Held([Option<Lines>; 2]);
+
+/// A header's lines, the first apart: a request has one of each, which takes no allocation.
+type Lines = (HeaderValue, Vec<HeaderValue>);
 
 impl Held {
+    const NAMES: [HeaderName; 2] = [header::COOKIE, header::AUTHORIZATION];
+
     /// Takes it off `req`, with what a server could take for another path or method than those the
     /// route's stage has seen, and leaves it in the request's extensions.
     pub(crate) fn take(req: &mut Request) {
         let headers = req.headers_mut();
-        let held = [header::COOKIE, header::AUTHORIZATION].map(|name| match headers.entry(name.clone()) {
-            header::Entry::Occupied(lines) => (name, lines.remove_entry_mult().1.collect()),
-            header::Entry::Vacant(_) => (name, Vec::new()),
+        let held = Self::NAMES.map(|name| match headers.entry(name) {
+            header::Entry::Occupied(lines) => {
+                let mut lines = lines.remove_entry_mult().1;
+                lines.next().map(|first| (first, lines.collect()))
+            }
+            header::Entry::Vacant(_) => None,
         });
-        headers.remove(header::PROXY_AUTHORIZATION);
-        let another: Vec<HeaderName> = headers.keys().filter(|name| asks_for_another(name.as_str())).cloned().collect();
-        for name in another {
+        let goes = |name: &&HeaderName| **name == header::PROXY_AUTHORIZATION || asks_for_another(name.as_str());
+        let going: Vec<HeaderName> = headers.keys().filter(goes).cloned().collect();
+        for name in going {
             headers.remove(name);
         }
         req.extensions_mut().insert(Held(held));
@@ -372,11 +380,11 @@ impl Held {
 
     /// Puts it back where the app has written no line of that name: one that is there is the app's.
     fn give_back(self, headers: &mut HeaderMap) {
-        for (name, lines) in self.0 {
-            if !headers.contains_key(&name) {
-                for line in lines {
-                    headers.append(name.clone(), line);
-                }
+        for (name, lines) in Self::NAMES.into_iter().zip(self.0) {
+            let Some((first, more)) = lines else { continue };
+            if let header::Entry::Vacant(none) = headers.entry(name) {
+                let mut lines = none.insert_entry(first);
+                more.into_iter().for_each(|line| lines.append(line));
             }
         }
     }
@@ -385,11 +393,12 @@ impl Held {
 /// Whether the header `name` asks for another path or method than the request line's, in either
 /// spelling.
 fn asks_for_another(name: &str) -> bool {
-    ANOTHER.iter().any(|of| is(name, of))
+    name.starts_with('x') && ANOTHER.iter().any(|of| is(name, of))
 }
 
 /// The headers that name another path or method than the request line's to a server that reads them:
-/// a rewriting proxy's, and those of forms and clients that cannot send every method.
+/// a rewriting proxy's, and those of forms and clients that cannot send every method. Each begins with
+/// an `x`, which [`asks_for_another`] looks for first.
 const ANOTHER: [&str; 7] = [
     "x-original-url",
     "x-original-uri",
@@ -399,6 +408,13 @@ const ANOTHER: [&str; 7] = [
     "x-http-method",
     "x-method-override",
 ];
+const _: () = {
+    let mut at = 0;
+    while at < ANOTHER.len() {
+        assert!(ANOTHER[at].as_bytes()[0] == b'x');
+        at += 1;
+    }
+};
 
 /// The handler of a route that says `unchecked_origin`, behind the stages and the middleware: what
 /// was [`Held`] is on the request again as it reaches the handler, and a method not [`PASSED_ON`] is
@@ -433,6 +449,13 @@ pub(crate) struct Reading<'a> {
     pub(crate) sure: Option<usize>,
 }
 
+impl Reading<'_> {
+    /// Whether every server reads the path as it is, whatever it takes for a letter's case.
+    pub(crate) fn is_as_written(&self) -> bool {
+        matches!(self.path, Cow::Borrowed(_)) && !self.path.bytes().any(|byte| byte.is_ascii_uppercase())
+    }
+}
+
 /// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, a decoded
 /// `\` a `/` as well, each segment without its `;` parameters and without the dots and spaces it ends
 /// in, which Windows leaves off a file's name, and no empty or `.` segment but the one after a last
@@ -451,7 +474,7 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
     let names = path.strip_prefix('/').unwrap_or(path);
     let (names, slash) = names.strip_suffix('/').map_or((names, false), |names| (names, true));
     // Most paths have nothing to read in more ways than one, and are their own reading.
-    if path == "/" || names.split('/').all(is_plain) {
+    if path == "/" || is_plain(names) {
         return Some(Reading { path: Cow::Borrowed(path), sure: None });
     }
     let mut read = String::with_capacity(path.len());
@@ -493,11 +516,18 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
     Some(Reading { path: Cow::Owned(read), sure })
 }
 
-/// Whether every server reads `segment` as it is: a name, its last character no dot, with nothing in it
-/// that [`read_again`] looks for.
-fn is_plain(segment: &str) -> bool {
-    !matches!(segment.as_bytes().last(), None | Some(b'.'))
-        && segment.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'%' | b'\\' | b';'))
+/// Whether every server reads `names`, a path without its first and last `/`, as they are: each has a last
+/// character that is no dot, and nothing in it that [`read_again`] looks for.
+fn is_plain(names: &str) -> bool {
+    let mut before = b'/';
+    let is_one = |byte: u8| match byte {
+        b'/' => !matches!(std::mem::replace(&mut before, byte), b'/' | b'.'),
+        _ => {
+            before = byte;
+            byte.is_ascii_graphic() && !matches!(byte, b'%' | b'\\' | b';')
+        }
+    };
+    names.bytes().all(is_one) && !matches!(before, b'/' | b'.')
 }
 
 /// Whether `prefix`, an area's or an API's, holds the path whose reading is `read`
