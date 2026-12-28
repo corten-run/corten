@@ -5178,12 +5178,15 @@ every way the old server may read it finds this relay again. Beside `/{*rest}` w
 own `/account` and a webhook's `post = relay` keep every spelling of their paths: `/Account`,
 `//account`, `/account;x`, `/account/` and `/%61ccount` are a 404. Know three things of it:
 
-1. An old server's own `/Account` beside the app's `/account` cannot be reached. Two routes that differ in
-   case alone, one of them the relay, are refused when the app starts.
+1. An old server's own `/Account` beside the app's `/account` cannot be reached. An app with such a relay
+   has no two routes with paths in common once case is left out: `/a/{x}` beside `/A/{*y}`, neither of
+   them the relay, is refused when the app starts, with the names of both.
 2. An empty segment, a `.`, one of `;` parameters alone and an encoded `\` are there for some servers and
    not for others. A path with one goes on only where no other route that Corten checks begins as the path
-   does before it: beside `/docs/{page}`, `/docs//x` and `//x` are a 404, and `/shop//x` goes on. An
-   encoded `/` is read both ways, so `/@scope%2Fname` goes on.
+   does before it: beside `/docs/{page}`, `/docs//x` and `//x` are a 404, and `/shop//x` goes on. An app
+   with a fallback route that Corten checks (`/{*rest}` without the word) has one that begins as every
+   path does, so there each such path is a 404 (`/auth//x`). An encoded `/` is read both ways, so
+   `/@scope%2Fname` goes on.
 3. A route holds its own paths and no more: `/old` and `/old/` are not `/old/{*rest}`'s, and are the wide
    relay's until they have routes too.
 
@@ -5195,7 +5198,8 @@ sees it:
 3. a control byte, encoded or not;
 4. an encoded `/` or `\` after a `;` in the same segment (`/a;path=b%2Fc`);
 5. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`
-   before two hex digits (`/100%2520off`). A `%25` before anything else goes on (`/100%25`).
+   before two hex digits (`/100%2520off`). A `%25` before anything else goes on (`/100%25`);
+6. a `%` as sent without two hex digits after it (`/100%`, `/%zz`), which some servers drop.
 
 A path passed on goes on as it was sent. One that is not UTF-8 once decoded (`/caf%E9`) is a 400, as
 for every relay that takes `Params`. `{*rest}` matches one byte or more, so a server at `/legacy` takes

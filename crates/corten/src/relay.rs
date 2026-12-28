@@ -444,8 +444,8 @@ pub(crate) struct Reading<'a> {
 /// `None` for a path that servers, or the HTTP client on the way to them, read in ways that differ in
 /// more than that, which is refused and not worked out: a segment of dots and spaces alone but `.`, a
 /// `..` first of all, however it is spelled; a `\` as sent; an encoded slash or `\` after a `;` of the
-/// same segment; a control byte, where some cut the path; and a segment that has an escape still once
-/// it is decoded ([`is_escaped`]).
+/// same segment; a control byte, where some cut the path; a `%` without two hex digits after it; and a
+/// segment that has an escape still once it is decoded ([`is_escaped`]).
 pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>> {
     const SLASHES: [char; 2] = ['/', '\\'];
     let names = path.strip_prefix('/').unwrap_or(path);
@@ -510,7 +510,7 @@ pub(crate) fn holds_the_reading(prefix: &str, read: &str) -> bool {
 }
 
 /// `segment` percent-decoded once, a `char` for each byte, so that a byte that is not ASCII is a letter
-/// of no prefix. `None` where it has a control byte.
+/// of no prefix. `None` where it has a control byte or an escape that is not whole.
 fn decoded(segment: &str) -> Option<String> {
     let mut bytes = segment.as_bytes().iter();
     let mut text = String::with_capacity(segment.len());
@@ -521,6 +521,7 @@ fn decoded(segment: &str) -> Option<String> {
                 bytes.nth(1);
                 (high * 16 + low) as u8
             }
+            (b'%', ..) => return None,
             _ => byte,
         };
         if byte.is_ascii_control() {

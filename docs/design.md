@@ -2980,8 +2980,8 @@ rules something out.
        decoded `\` a `/`, `;` parameters, empty and `.` segments and the dots and spaces a name ends
        in left out, without ASCII case. A spelling that servers read in more ways than that is a
        404: a `..` or another name of dots and spaces alone but `.`, a `\` as sent, a control byte,
-       an encoded slash after a `;`, and an escape left after one decoding. The path goes on as
-       sent.
+       an encoded slash after a `;`, a `%` without two hex digits after it, and an escape left
+       after one decoding. The path goes on as sent.
 
        Nor does it answer for another route of the app's, whatever that one's methods: **a path is
        the relay's only if every reading of it finds the relay.** An app with the word has its
@@ -2990,9 +2990,12 @@ rules something out.
        without its last `/` it finds no route that Corten checks. What is there for some servers
        alone, an empty or `.` segment, one of parameters alone or an encoded `\`, would take a
        lookup for each mix of what is kept, so such a path goes on only where no route that Corten
-       checks can match what begins as the path does before it, but for routes wider than the
-       relay's own text. Two routes that are one there, one of them the relay, are refused at
-       startup.
+       checks, however wide, can match what begins as the path does before it. A wide one counts
+       though the router picks the relay first: a parameter takes one byte or more, so for a server
+       that cuts `/hooks/;v/x/y` to `/hooks//x/y` the path is no longer `/hooks/{id}/{*rest}`'s, and
+       is `/{*rest}`'s. Where a relay writes text after a parameter, its reading has the text too.
+       No route is missing from the second matcher: one whose text servers read in more ways, and two
+       with paths in common there, whether or not one is the relay, are refused at startup by name.
     4. The headers that name another path or method to a server that reads them are taken off
        (`X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
        `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `_` read as `-`), and

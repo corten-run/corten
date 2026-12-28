@@ -1084,18 +1084,25 @@ impl<S> Clone for Table<S> {
 
 /// The app's routes for a path as the server behind a relay may read it ([`Table::as_read`]), in lowercase.
 pub(crate) struct AsRead {
-    /// Each route's path, and whether it says `unchecked_origin`.
-    found: matchit::Router<(Arc<str>, bool)>,
-    /// The routes that do not say it, whose same-origin check is Corten's.
+    found: matchit::Router<Found>,
+    /// The routes that do not say `unchecked_origin`, whose same-origin check is Corten's.
     checked: Vec<String>,
+}
+
+/// A route of [`AsRead`]'s.
+struct Found {
+    route: Arc<str>,
+    /// Whether it says `unchecked_origin`.
+    says: bool,
+    /// Its path with the text it writes after a parameter, where it does, read as `found`'s paths are.
+    written: Option<String>,
 }
 
 impl AsRead {
     /// Whether `read` is a path of the relay at `pattern` and may be of no route that Corten checks. A
     /// server may take a last `/` for none. And from the first segment that is there for some servers
     /// alone, the path may be any that begins as it does before that: none of those is to be such a
-    /// route's. One that is wider than the relay's own text is not asked: the router picks the relay
-    /// before it.
+    /// route's, however wide that route is.
     pub(crate) fn finds(&self, pattern: &str, read: &crate::relay::Reading<'_>) -> bool {
         use crate::api::{can_match_under, under};
         let path = match read.path.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -1103,16 +1110,19 @@ impl AsRead {
             false => std::borrow::Cow::Borrowed(&*read.path),
         };
         let found = |path| self.found.at(path).ok().map(|found| found.value);
-        if found(&path).is_none_or(|(route, _)| **route != *pattern)
-            || path.strip_suffix('/').and_then(found).is_some_and(|(_, says)| !says)
-        {
+        // The matcher has no text after a parameter, and what is left out of a segment may take it away.
+        let has_its_text = |written: &String| {
+            written.split('/').zip(path.split('/')).all(|(want, name)| {
+                want.split_once('}').is_none_or(|(_, after)| name.len() > after.len() && name.ends_with(after))
+            })
+        };
+        let is_its = |found: &Found| *found.route == *pattern && found.written.as_ref().is_none_or(has_its_text);
+        if !found(&path).is_some_and(is_its) || path.strip_suffix('/').and_then(found).is_some_and(|found| !found.says) {
             return false;
         }
         let Some(sure) = read.sure else { return true };
-        let or_root = |path: &str| if path.is_empty() { "/".to_owned() } else { path.to_owned() };
-        let (sure, text) = (or_root(&path[..sure]), pattern.split("/{").next().unwrap_or_default());
-        let text = crate::relay::read_again(text, false).map_or("/".to_owned(), |text| or_root(&text.path.to_ascii_lowercase()));
-        !self.checked.iter().any(|route| under(&text, route) && (under(&sure, route) || can_match_under(route, &sure)))
+        let sure = if sure == 0 { "/" } else { &path[..sure] };
+        !self.checked.iter().any(|route| under(sure, route) || can_match_under(route, sure))
     }
 }
 
@@ -1217,21 +1227,28 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
             .map(|placed| (&*placed.path, placed.methods.words))
     }
 
-    /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`. Two
-    /// that are one there, such as `/a` and `/A`, are no matter to a relay beside them, but neither is to
-    /// be the relay.
+    /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`.
+    /// Each of them is there, or the app does not start: one left out would be a route whose paths a
+    /// relay passes on.
     pub(crate) fn as_read(&self) -> Option<AsRead> {
         let says = |placed: &Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
+        let reading = |path: &str| {
+            let read = crate::relay::read_again(path, false).map(|read| read.path.to_ascii_lowercase());
+            read.unwrap_or_else(|| panic!("corten: the app has a route that says unchecked_origin, and servers read the path of its route {path:?} in more ways than one; give it one without a segment of dots alone, a \\ or a %"))
+        };
         self.routes.iter().any(says).then(|| {
             let (mut found, mut checked) = (matchit::Router::new(), Vec::new());
-            for placed in &self.routes {
-                let Some(read) = crate::relay::read_again(&placed.path, false) else { continue };
-                let read = read.path.to_ascii_lowercase();
-                if found.insert(&*read, (placed.path.clone(), says(placed))).is_err() {
-                    let (other, other_says) = found.at(&read).expect("the route it is one with").value;
-                    assert!(
-                        !says(placed) && !other_says,
-                        "corten: the routes {:?} and {other:?} are one path to a server that takes no account of case or of what a segment ends in, and one of them says unchecked_origin, so a request to it could be read as the other's; give one of them another path",
+            for (at, placed) in self.routes.iter().enumerate() {
+                let read = reading(&placed.path);
+                let entry = Found { route: placed.path.clone(), says: says(placed), written: placed.written.map(reading) };
+                if let Err(error) = found.insert(&*read, entry) {
+                    let is_one_with = |other: &&Placed<S>| {
+                        let mut alone = matchit::Router::new();
+                        alone.insert(reading(&other.path), ()).is_ok() && alone.insert(&*read, ()).is_err()
+                    };
+                    let other = self.routes[..at].iter().find(is_one_with).map_or("none", |other| &*other.path);
+                    panic!(
+                        "corten: the app has a route that says unchecked_origin, and its routes {:?} and {other:?} have paths in common for a server that takes no account of case or of what a segment ends in, so a request to one could be read as the other's; give one of them another path ({error})",
                         placed.path
                     );
                 }

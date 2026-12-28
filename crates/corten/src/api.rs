@@ -731,10 +731,10 @@ pub(crate) fn can_match_under(route: &str, prefix: &str) -> bool {
         Some(held) if !held.is_empty() => (held, true),
         _ => (prefix, false),
     };
-    let wanted: Vec<&str> = prefix.split('/').filter(|segment| !segment.is_empty()).collect();
-    let segments: Vec<&str> = route.split('/').skip(1).collect();
-    for (i, want) in wanted.iter().enumerate() {
-        let Some(segment) = segments.get(i) else { return false };
+    // Neither is read further than the other goes with it: a relay asks this of a visitor's path for each route.
+    let mut segments = route.split('/').skip(1);
+    for want in prefix.split('/').filter(|segment| !segment.is_empty()) {
+        let Some(segment) = segments.next() else { return false };
         if let Some(at) = segment.find("{*") {
             return want.starts_with(&segment[..at]);
         }
@@ -750,7 +750,7 @@ pub(crate) fn can_match_under(route: &str, prefix: &str) -> bool {
         }
     }
     // Every segment of the prefix can match: the route's paths are at it, or under it with one more.
-    segments.len() > wanted.len() || !more
+    segments.next().is_some() || !more
 }
 
 /// True when `path` is `prefix` or below it (`/api` holds `/api` and `/api/items`, not `/apis`).
