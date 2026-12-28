@@ -966,6 +966,9 @@ mod narrow {
         pub rest: &'a str,
     }
 
+    #[route("/", any = leave_one, unchecked_origin)]
+    pub struct Root;
+
     #[route("/Auth/{*rest}", any = leave, unchecked_origin)]
     pub struct Auth<'a> {
         pub rest: &'a str,
@@ -1003,8 +1006,8 @@ async fn a_relay_with_the_word_leaves_the_paths_of_every_other_route() {
         ("/@scope%5Cname", None),
         ("/x/a%5Cb", Some("Rest")),
         ("/x/a\\b", None),
-        ("/a%2Fx/y/n", Some("InA")),
-        ("/a%2Fx;v%2Fy/n", None),
+        ("/b%2Fx/y", Some("Rest")),
+        ("/b%2Fx;v%2Fy", None),
         ("/A/x", None),
         ("/a/x/", None),
         ("/A/x%20y", None),
@@ -1070,6 +1073,7 @@ async fn a_relay_after_a_parameter_leaves_the_paths_of_every_other_route() {
 async fn a_narrow_relay_is_not_held_by_a_wide_one() {
     let router = App::new(narrow::router()).dev(false).policy(Policy::new().any_host()).router();
     for (path, want) in [
+        ("/", Some("One")),
         ("/Auth/x", Some("Auth")),
         ("/Auth//x", None),
         ("/Auth/x//y", Some("Auth")),

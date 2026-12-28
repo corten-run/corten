@@ -451,7 +451,7 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
     let names = path.strip_prefix('/').unwrap_or(path);
     let (names, slash) = names.strip_suffix('/').map_or((names, false), |names| (names, true));
     // Most paths have nothing to read in more ways than one, and are their own reading.
-    if names.split('/').all(is_plain) {
+    if path == "/" || names.split('/').all(is_plain) {
         return Some(Reading { path: Cow::Borrowed(path), sure: None });
     }
     let mut read = String::with_capacity(path.len());
