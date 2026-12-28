@@ -977,9 +977,10 @@ pub(crate) fn commands_path() -> &'static str {
 /// ends without that, and the browser reconnects (to another instance, or this one restarted):
 /// at the process's drain, or at the stop of the server that accepted its connection where
 /// that is another (a [`Server`] given the app or its router with a `stop` of the caller's).
-/// A stream made in a request that a tower layer of the app's moved to another task is known
-/// to no server: it ends at the process's drain alone, and at a server's own stop holds that
-/// server to the request's deadline.
+/// A stream made on another task than the connection's (in a request a tower layer of the
+/// app's moved there, or in the handler's own `tokio::spawn`) is known to no server: it ends
+/// at the process's drain alone, and at a server's own stop holds that server to the
+/// request's deadline.
 /// A stream that never ends by itself is marked with [`LiveResponse::ends_with_client`], or it
 /// can stay open about 30 seconds after its client closes.
 ///

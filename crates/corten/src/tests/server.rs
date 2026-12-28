@@ -8674,23 +8674,77 @@ mod composed {
     /// waits for a change that does not come.
     #[cfg(feature = "feed")]
     fn following() -> App {
-        #[derive(Clone, serde::Serialize)]
-        struct Row;
+        let feed = Followed::feed();
+        App::new(Routes::from(Table::new().route("/live", get(move || std::future::ready(Followed::open(&feed))))))
+    }
 
-        impl corten_feed::Row for Row {
-            fn id(&self) -> &str {
-                "test"
-            }
+    #[cfg(feature = "feed")]
+    #[derive(Clone, serde::Serialize)]
+    struct Followed;
+
+    #[cfg(feature = "feed")]
+    impl corten_feed::Row for Followed {
+        fn id(&self) -> &str {
+            "test"
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    impl Followed {
+        /// A feed nothing is written to. Its streams stay open while it is held.
+        fn feed() -> corten_feed::Feed<Followed> {
+            corten_feed::Feed::follow("test", 0, std::iter::empty::<Followed>())
         }
 
-        let feed = corten_feed::Feed::follow("test", 0, std::iter::empty::<Row>());
-        App::new(Routes::from(Table::new().route(
-            "/live",
-            get(move || {
-                let feed = feed.clone();
-                async move { feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))) }
-            }),
-        )))
+        fn open(feed: &corten_feed::Feed<Followed>) -> corten_feed::FeedResponse<Followed> {
+            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))))
+        }
+    }
+
+    /// The stream's wait for its server's stop is what ends it when the connection is not what
+    /// polls it: an app that forwards its feed through a channel, say. Here the handler polls
+    /// the stream first, with a waker that wakes nothing, and a task of its own polls it from
+    /// then on, so the wait has to be made and has to follow the stream to the second waker.
+    /// The connection's own poll at the stop looks at a channel and learns nothing from it.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_polled_by_another_task_ends_at_its_servers_stop() {
+        type Failed = Box<dyn std::error::Error + Send + Sync>;
+        let app = || {
+            let feed = Followed::feed();
+            App::new(Routes::from(Table::new().route(
+                "/live",
+                get(move || {
+                    let opened = Followed::open(&feed);
+                    async move {
+                        let mut body = crate::body::Body::wrap_feed(opened.into_body(), std::convert::identity);
+                        let mut nobody = std::task::Context::from_waker(std::task::Waker::noop());
+                        let mut first = Vec::new();
+                        while let std::task::Poll::Ready(Some(Ok(frame))) =
+                            http_body::Body::poll_frame(std::pin::Pin::new(&mut body), &mut nobody)
+                        {
+                            first.push(Ok::<_, Failed>(frame.into_data().unwrap()));
+                        }
+                        let (frames, mut forwarded) = mpsc::unbounded_channel();
+                        tokio::spawn(async move {
+                            while let Some(frame) =
+                                std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)).await
+                            {
+                                let _ = frames.send(frame.map(|frame| frame.into_data().unwrap()).map_err(Failed::from));
+                            }
+                        });
+                        let rest = futures_util::stream::poll_fn(move |cx| forwarded.poll_recv(cx));
+                        let mut res = crate::http::Response::new(crate::body::Body::from_stream(futures_util::StreamExt::chain(
+                            futures_util::stream::iter(first),
+                            rest,
+                        )));
+                        res.headers_mut().insert("content-type", crate::http::HeaderValue::from_static("text/event-stream"));
+                        res
+                    }
+                }),
+            )))
+        };
+        a_stream_ends_at_the_stop(false, app, "retry").await;
     }
 
     /// A feed's open stream ends at the stop of the server that accepted its connection, as a

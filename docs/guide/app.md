@@ -1830,15 +1830,16 @@ connection settings are the server's.
 A router is `Clone`, and each server it is given to keeps to its own: the work a handler
 finishes (`Signal::finish`) is told of the stop of the server that accepted its request, and
 that server waits for it, within its grace. Another server of the same router goes on untold,
-and the router can be served again after a stop. The same holds for a kept page being made
-again.
+and the router can be served again after a stop. A kept page being made again apart from its
+request is that server's too: the run ends at its stop.
 
-Three things are outside that, because a request is known by the connection's task that polls
+Four things are outside that, because a request is known by the connection's task that polls
 its handler:
 
-1. A request a layer of the app's moved to another task (a tower layer that spawns the call).
-   Under a router's server, what it finishes there is not told of a stop or waited for.
-   Under any server, an app's too, a live stream or a feed's open stream it makes there does
+1. Anything done on another task than the connection's: by a tower layer of the app's that
+   spawns the call, or by the handler's own `tokio::spawn`.
+   Under a router's server, what is finished there is not told of a stop or waited for.
+   Under any server, an app's too, a live stream or a feed's open stream made there does
    not end at the server's stop: it ends when the process drains or its client leaves, and
    until then holds the server to the request's deadline.
 2. `Signal::finish` called from the stream of a response's body (after the handler has
@@ -1847,6 +1848,10 @@ its handler:
 3. `Signal::finish` called inside other finish work or inside an `Ahead` read, under a
    router's server: both run on a task other than the connection's, so that work is not told
    or waited for either.
+4. `Signal::finish` called by a handler while its kept page is being made again, under a
+   router's server: that work is told of the stop, through the run's signal, but the server
+   does not wait for it, so the process ending can cut it off. It was not waited for before
+   this either.
 
 This is the way to a second listener of another kind, since a server takes listeners of one
 type: the public port is given the app and a Unix socket beside it the router, so the tasks

@@ -176,7 +176,8 @@ serves its router another way (its own hyper loop around `App::router`, the rout
 service) runs the work to its end, but it is not told of shutdown or waited for; neither is
 work a request starts on another task than its connection's under a router's server, nor work
 begun there from the stream of a response's body, which is polled after the handler has
-returned. The work takes what it uses by value (it is `Send +
+returned. Work begun while a kept page is made again is told of that server's stop but not
+waited for by it. The work takes what it uses by value (it is `Send +
 'static`). Keep only what must finish in it: the rest of the handler is still dropped when the
 connection finds that its client left (a read or write error, or the quiet bound after a clean FIN, above), which is what stops it.
 

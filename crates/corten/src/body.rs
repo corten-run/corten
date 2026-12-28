@@ -574,7 +574,8 @@ impl Body {
     ///
     /// An open subscription made in a request also ends at the stop of the server that accepted
     /// the request's connection, as it ends when the process drains: the stream ends there
-    /// without a last event, so its client connects again elsewhere.
+    /// without a last event, so its client connects again elsewhere, and what `wrap` made is
+    /// dropped there without seeing the feed end, so a last frame it would add is not sent.
     ///
     /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
     /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
