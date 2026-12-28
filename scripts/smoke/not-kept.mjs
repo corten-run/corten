@@ -456,7 +456,8 @@ async function cases(browser, chromium) {
       const from = await tab.count();
       await tab.page.evaluate(() => void setTimeout(() => window.history.go(-2)));
       await tab.log.waitForFunction(([from, first]) => JSON.parse(localStorage.getItem("shown") ?? "[]").slice(from).some((/** @type {Shown} */ one) => one.event === "new" && one.path === first && one.title === "In"), /** @type {const} */ ([from, first]), { timeout: 8000 }).catch(() => {});
-      // It is there, whole: `new` is its load. What follows is time for a second load, which must not come.
+      // It is there, whole: `new` is its load. A second load would show without having come, however slow
+      // the server: the runtime takes the page off the document, its heading too, before it asks again.
       await tab.page.waitForTimeout(500);
       const since = await tab.shown(from, "loaded");
       const last = since.at(-1);
