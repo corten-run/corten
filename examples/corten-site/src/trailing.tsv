@@ -1,0 +1,5 @@
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start	First 200 from container start ms	170	Topcoat 155, Leptos 158
+Localized Marketplace	Locale-neutral JSON / Memory source · Identity offer / Cold start	Successful request ms	12.97	Leptos 12.03, Gin 12.08, Drogon 11.22
+Localized Marketplace	Locale-neutral JSON / HTTP source · Identity offer / Cold start	Successful request ms	15.96	Topcoat 13.14
+JSON API	catalog-v1 / fixture	p95 ms	1.66	axum + Maud 1.47
+JSON API	marketplace-v2 / api	Peak MiB	14.04	ntex 12.73
