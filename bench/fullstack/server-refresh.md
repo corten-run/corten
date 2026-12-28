@@ -5,6 +5,20 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Rails twitter_cldr 6.15.2, 2026-12-29
+
+Fullstack Rails moves twitter_cldr, which writes its numbers, currencies and plurals, from 6.15.0 to
+[6.15.2](https://rubygems.org/gems/twitter_cldr/versions/6.15.2) (2026-12-26T21:53Z). The packages
+differ in calendar data and in a fallback when a number format is missing; by reading, the app's
+calls reach neither. The project now lives at
+[ruby-i18n/twitter-cldr-rb](https://github.com/ruby-i18n/twitter-cldr-rb).
+
+Live Rails drops the gem. Nothing in that app called it, but `Bundler.require` loaded it at startup,
+so future builds install and load less.
+
+6.15.2 has cleared the 72-hour wait. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
 ## Proa 0.4.5 and Rust comparison locks, 2026-12-28
 
 The Catalog Proa adapter moves from 0.4.3 to [0.4.5](https://crates.io/crates/proa/0.4.5)
