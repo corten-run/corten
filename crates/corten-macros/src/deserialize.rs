@@ -497,10 +497,10 @@ fn visitor_head(code: &mut Code, item: &Item, g: &Generics, expecting: &str) {
 
 /// The identifier enum serde reads a key or a variant's name into: `__field0`.. for each
 /// entry's names, and the value an unknown one is (`Ok(..)`) or its error. `list` names the
-/// `__CORTEN_FIELDS` or `VARIANTS` constant.
+/// `__CORTEN_FIELDS` or `__CORTEN_VARIANTS` constant.
 fn identifier(entries: &[BTreeSet<String>], extra: Option<&str>, unknown: Option<&str>, is_variant: bool) -> String {
     let what = if is_variant { "variant" } else { "field" };
-    let list = if is_variant { "VARIANTS" } else { "__CORTEN_FIELDS" };
+    let list = if is_variant { "__CORTEN_VARIANTS" } else { "__CORTEN_FIELDS" };
     let mut variants = String::new();
     let mut u64_arms = String::new();
     let mut str_arms = String::new();
@@ -925,10 +925,10 @@ fn unit_enum(item: &Item, container: &Container, variants: &[Variant]) -> TokenS
         code.push("} }");
     }
     code.push("}");
-    code.push(&names_const("VARIANTS", &entries));
+    code.push(&names_const("__CORTEN_VARIANTS", &entries));
     let deserialize_name = container.rename.clone().unwrap_or(type_name);
     code.push(&format!(
-        "__corten_serde::Deserializer::deserialize_enum(__deserializer, {}, VARIANTS, __CortenVisitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
+        "__corten_serde::Deserializer::deserialize_enum(__deserializer, {}, __CORTEN_VARIANTS, __CortenVisitor {{ marker: ::core::marker::PhantomData, lifetime: ::core::marker::PhantomData }})",
         lit(&deserialize_name)
     ));
     wrap(item, &g, code.tokens())

@@ -1,14 +1,16 @@
-//! The code the macros write names its own generic parameters and items beside an app's: a type, a
-//! constant or a lifetime of the app's is the app's, whatever it is called.
+//! The code the macros write names its own generic parameters and items beside an app's. Each type,
+//! module, constant and lifetime here has a name the macros once used, and is the app's.
 
 #![cfg(feature = "json")]
 #![allow(non_camel_case_types)]
+// `Word` has a bound that holds for every type.
+#![allow(trivial_bounds)]
 
 use std::collections::BTreeMap;
 
 use corten::{
     form::{FieldName, Group, Names, Root, Row, RowGroup},
-    FromJson,
+    FromJson, ToJson,
 };
 use serde::{Deserialize, Deserializer};
 
@@ -72,6 +74,58 @@ struct Pair(__A, __D);
 fn a_tuple_s_field_is_of_the_app_s_type() {
     assert_eq!(serde_json::from_str::<Only>("1").unwrap(), Only(__E(1)));
     assert_eq!(serde_json::from_str::<Pair>("[1,2]").unwrap(), Pair(__A(1), __D(2)));
+}
+
+const MARK: usize = 2;
+
+/// The JSON Schema code has a name for a module of its own (feature `types`).
+mod __s {
+    #[derive(Debug, PartialEq, corten::FromJson, corten::ToJson)]
+    pub struct Kind(pub u8);
+}
+
+#[derive(ToJson)]
+struct Written {
+    list: [u8; MARK],
+    path: __s::Kind,
+}
+
+#[test]
+fn a_written_field_is_of_the_app_s_type() {
+    let written = Written { list: [1, 2], path: __s::Kind(3) };
+    assert_eq!(corten::json::to_vec(&written), br#"{"list":[1,2],"path":3}"#);
+}
+
+#[derive(Debug, PartialEq, FromJson)]
+struct Read {
+    path: __s::Kind,
+}
+
+#[derive(Debug, PartialEq, corten::Fields)]
+struct Sent {
+    path: __s::Kind,
+}
+
+#[test]
+fn a_described_field_is_of_the_app_s_type() {
+    assert_eq!(serde_json::from_str::<Read>(r#"{"path":1}"#).unwrap(), Read { path: __s::Kind(1) });
+    assert_eq!(corten::form::from_bytes::<Sent>(b"path=2").unwrap(), Sent { path: __s::Kind(2) });
+}
+
+const VARIANTS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, corten::UrlValue)]
+enum Word
+where
+    [u8; VARIANTS]: Sized,
+{
+    Open,
+    Shut,
+}
+
+#[test]
+fn an_enum_s_bound_names_the_app_s_constant() {
+    assert_eq!(serde_json::from_str::<[Word; 2]>(r#"["Open","Shut"]"#).unwrap(), [Word::Open, Word::Shut]);
 }
 
 mod word {

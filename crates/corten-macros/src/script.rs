@@ -343,9 +343,9 @@ fn param_path(param: &Param) -> TokenStream {
     }
 }
 
-/// A group: `pub struct Selection<__CortenA0: Arg<..>, ..> { pub rows: __CortenA0, .. }` (the script
-/// names the struct, and could name it `A0`), a marker type its
-/// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
+/// A group: `pub struct Selection<__CortenA0: Arg<..>, ..> { pub rows: __CortenA0, .. }`, a marker
+/// type its handlers' parameters name, and how it is written: `{rows:*row,all:@all}`. The script
+/// names the struct, and could name it `A0`, so the type parameters have reserved names.
 fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
     let marker = param_path(&Param::Group(g.name.clone()));

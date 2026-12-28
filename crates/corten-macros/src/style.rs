@@ -1684,6 +1684,18 @@ pub fn class_ident(class: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The constant a component has for one of its classes. It is in scope in the whole component, so
+/// one named as a variant Rust's prelude has would be read in the place of `None` in a `match`.
+pub fn class_const(class: &str) -> Result<String, String> {
+    let ident = class_ident(class)?;
+    if ["None", "Some", "Ok", "Err"].contains(&ident.as_str()) {
+        return Err(format!(
+            ".{class} is {ident} in Rust, and would hide Rust's own {ident} in the component; rename it, to .is-{class} for one"
+        ));
+    }
+    Ok(ident)
+}
+
 /// The constant for a custom property: `bar-width` is `BAR_WIDTH`.
 pub fn var_ident(name: &str) -> Result<String, String> {
     let words: Vec<String> = name.split(['-', '_']).filter(|w| !w.is_empty()).map(str::to_ascii_uppercase).collect();
@@ -1764,7 +1776,7 @@ impl Css {
         let sheet = scope(&text, &prefix).map_err(|e| (span, format!("{file}, {e}")))?;
         let mut idents: Vec<String> = Vec::with_capacity(sheet.classes.len());
         for class in &sheet.classes {
-            let ident = class_ident(class).map_err(|e| (span, format!("{file}: {e}")))?;
+            let ident = class_const(class).map_err(|e| (span, format!("{file}: {e}")))?;
             if let Some(i) = idents.iter().position(|other| *other == ident) {
                 return err(span, format!("{file}: .{} and .{class} are both {ident} in Rust; rename one", sheet.classes[i]));
             }
@@ -3444,5 +3456,10 @@ mod tests {
         assert_eq!(class_ident("img").unwrap(), "Img");
         assert_eq!(class_ident("is_on").unwrap(), "IsOn");
         assert!(class_ident("self").is_err());
+        assert_eq!(class_const("is-none").unwrap(), "IsNone");
+        assert_eq!(class_const("box").unwrap(), "Box");
+        for class in ["none", "some", "ok", "err", "_none"] {
+            assert!(class_const(class).unwrap_err().contains("hide Rust's own"), "{class}");
+        }
     }
 }
