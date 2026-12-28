@@ -161,7 +161,7 @@ unbounded search across runtimes, compilers or framework internals.
 These use public [Node HTTP options](https://nodejs.org/api/http.html),
 [Kestrel limits](https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/options),
 [Uvicorn settings](https://uvicorn.dev/settings/),
-[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.12.0/gin.go)
+[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.13.0/gin.go)
 and [Drogon configuration](https://github.com/drogonframework/drogon/blob/v1.9.14/lib/inc/drogon/HttpAppFramework.h).
 Different stacks still retain different mandatory stages and transport behavior;
 settings not safely supported as disabled stay unchanged. In particular, Uvicorn's
