@@ -178,6 +178,8 @@ fn a_form_s_names_are_beside_any_item() {
     let order: Order = corten::form::from_bytes(b"group.street=a&rows[7].qty=2&rows[7].group.street=b&kind=3").unwrap();
     assert_eq!((order.group.street.as_str(), order.kind), ("a", beside::OrderFields(3)));
     assert_eq!((order.rows[&7].qty, order.rows[&7].group.street.as_str()), (2, "b"));
+    let row_group: OrderRowGroup = corten::form::from_bytes(b"qty=4").unwrap();
+    assert_eq!(row_group.qty, 4);
 }
 
 corten::script::script!(mod names = "generated_names.js");
