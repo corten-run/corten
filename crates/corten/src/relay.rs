@@ -347,7 +347,7 @@ pub(crate) const PASSED_ON: [&str; 16] = [
     "REPORT",
 ];
 
-/// What a request to a route that says `unchecked_origin` says of who is asking, taken off it before
+/// What a write to a route that says `unchecked_origin` says of who is asking, taken off it before
 /// any of the app's code sees it and given back to its handler alone ([`Unchecked`]). It is in the
 /// request's extensions, where only its type finds it, and no app can name that.
 #[derive(Clone)]
@@ -359,10 +359,22 @@ type Lines = (HeaderValue, Vec<HeaderValue>);
 impl Held {
     const NAMES: [HeaderName; 2] = [header::COOKIE, header::AUTHORIZATION];
 
-    /// Takes it off `req`, with what a server could take for another path or method than those the
-    /// route's stage has seen, and leaves it in the request's extensions.
+    /// Takes off `req` what a server could take for another path or method than those the route's stage
+    /// has seen; and off a write, whichever site it came from, who is asking, which it leaves in the
+    /// request's extensions. A read's stays: Corten checks the site of none
+    /// ([`crate::security::Origin::checks`]), so the app's code finds the visitor on it as on any route's.
     pub(crate) fn take(req: &mut Request) {
+        let write = crate::security::Origin::checks(req.method());
         let headers = req.headers_mut();
+        let goes = |name: &&HeaderName| is(name.as_str(), "proxy-authorization") || asks_for_another(name.as_str());
+        let going: Vec<HeaderName> = headers.keys().filter(goes).cloned().collect();
+        for name in going {
+            headers.remove(name);
+        }
+        if !write {
+            req.extensions_mut().insert(Read);
+            return;
+        }
         let held = Self::NAMES.map(|name| match headers.entry(name) {
             header::Entry::Occupied(lines) => {
                 let mut lines = lines.remove_entry_mult().1;
@@ -370,11 +382,6 @@ impl Held {
             }
             header::Entry::Vacant(_) => None,
         });
-        let goes = |name: &&HeaderName| is(name.as_str(), "proxy-authorization") || asks_for_another(name.as_str());
-        let going: Vec<HeaderName> = headers.keys().filter(goes).cloned().collect();
-        for name in going {
-            headers.remove(name);
-        }
         req.extensions_mut().insert(Held(held));
     }
 
@@ -389,6 +396,11 @@ impl Held {
         }
     }
 }
+
+/// Says of a request that it was a read when its route had it, so nothing of it is [`Held`]: one with
+/// neither lost the extensions it had.
+#[derive(Clone)]
+struct Read;
 
 /// Whether the header `name` asks for another path or method than the request line's, in either
 /// spelling.
@@ -432,12 +444,14 @@ impl Endpoint for Unchecked {
             refused.headers_mut().insert(header::ALLOW, HeaderValue::from_str(&PASSED_ON.join(",")).expect("method names"));
             return Box::pin(std::future::ready(refused));
         }
-        let Some(held) = req.extensions_mut().remove::<Held>() else {
+        // By what was held and not by the method, which a middleware may have changed since.
+        if let Some(held) = req.extensions_mut().remove::<Held>() {
+            held.give_back(req.headers_mut());
+        } else if req.extensions().get::<Read>().is_none() {
             tracing::error!("corten: a request to a route that says unchecked_origin reached its handler without what its stage put in the request's extensions: a middleware that makes a new request gives it the old one's extensions");
             let refused = crate::cache::unshared(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             return Box::pin(std::future::ready(refused));
-        };
-        held.give_back(req.headers_mut());
+        }
         self.0.call_with_accept(req, data)
     }
 }
@@ -456,21 +470,19 @@ impl Reading<'_> {
     }
 }
 
-/// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, a decoded
-/// `\` a `/` as well, each segment without its `;` parameters and without the dots and spaces it ends
-/// in, which Windows leaves off a file's name, and no empty or `.` segment but the one after a last
-/// `/`. A server that decodes less, keeps a parameter, an empty segment or a last dot, or takes a
-/// decoded slash for text finds no app's prefix in it that is not in this reading too. A route with a
-/// parameter it may find: with a slash as text, `slash_is_text` gives the other reading; and what comes
-/// before the first segment that is there for some servers alone is [`Reading::sure`].
+/// `path` as the server behind a relay may read it, but for its letters' case: percent-decoded once, each
+/// segment without its `;` parameters and without the dots and spaces it ends in, which Windows leaves
+/// off a file's name. A server that decodes less, keeps a parameter or a last dot, or takes a decoded
+/// slash for text finds no app's prefix in it that is not in this reading too. A route with a parameter it
+/// may find: with a slash as text, `slash_is_text` gives the other reading.
 ///
 /// `None` for a path that servers, or the HTTP client on the way to them, read in ways that differ in
-/// more than that, which is refused and not worked out: a segment of dots and spaces alone but `.`, a
-/// `..` first of all, however it is spelled; a `\` as sent; an encoded slash or `\` after a `;` of the
-/// same segment; a control byte, where some cut the path; a `%` without two hex digits after it; and a
-/// segment that has an escape still once it is decoded ([`is_escaped`]).
+/// more than that, which is refused and not worked out: a segment that some leave out, which is an empty
+/// one, a `.` or one of parameters alone; any other of dots and spaces alone, a `..` first of all, however
+/// it is spelled; a `\`, which is a `/` to some, encoded or not; an encoded slash after a `;` of the same
+/// segment; a control byte, where some cut the path; a `%` without two hex digits after it; and a segment
+/// that has an escape still once it is decoded ([`is_escaped`]).
 pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>> {
-    const SLASHES: [char; 2] = ['/', '\\'];
     let names = path.strip_prefix('/').unwrap_or(path);
     let (names, slash) = names.strip_suffix('/').map_or((names, false), |names| (names, true));
     // Most paths have nothing to read in more ways than one, and are their own reading.
@@ -478,30 +490,16 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
         return Some(Reading { path: Cow::Borrowed(path), sure: None });
     }
     let mut read = String::with_capacity(path.len());
-    let (mut sure, mut open) = (None, slash);
     for segment in names.split('/') {
-        if segment.contains('\\') {
-            return None;
-        }
         let segment = decoded(segment)?;
-        if is_escaped(&segment) {
+        if segment.contains('\\') || is_escaped(&segment) {
             return None;
         }
-        if segment.split_once(';').is_some_and(|(_, parameters)| parameters.contains(SLASHES)) {
+        if segment.split_once(';').is_some_and(|(_, parameters)| parameters.contains('/')) {
             return None;
         }
-        // Few servers take it for a `/`, and one that does may keep a decoded `/` as text.
-        if segment.contains('\\') {
-            sure.get_or_insert(read.len());
-        }
-        for name in segment.split(|c| c == '\\' || c == '/' && !slash_is_text) {
-            let name = name.split_once(';').map_or(name, |(name, _)| name);
-            open = matches!(name, "" | ".");
-            if open {
-                sure.get_or_insert(read.len());
-                continue;
-            }
-            let name = name.trim_end_matches(['.', ' ']);
+        for name in segment.split(|c| c == '/' && !slash_is_text) {
+            let name = name.split_once(';').map_or(name, |(name, _)| name).trim_end_matches(['.', ' ']);
             if name.is_empty() {
                 return None;
             }
@@ -510,10 +508,10 @@ pub(crate) fn read_again(path: &str, slash_is_text: bool) -> Option<Reading<'_>>
             read.extend(name.chars().map(|c| if c == '/' { '\\' } else { c }));
         }
     }
-    if open || slash {
+    if slash {
         read.push('/');
     }
-    Some(Reading { path: Cow::Owned(read), sure })
+    Some(Reading { path: Cow::Owned(read), sure: None })
 }
 
 /// Whether every server reads `names`, a path without its first and last `/`, as they are: each has a last

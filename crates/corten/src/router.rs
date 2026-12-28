@@ -1243,7 +1243,7 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
         let says = |placed: &Placed<S>| placed.methods.words.has(crate::stage::Words::UNCHECKED_ORIGIN);
         let reading = |path: &str| {
             let read = crate::relay::read_again(path, false).map(|read| read.path.to_ascii_lowercase());
-            read.unwrap_or_else(|| panic!("corten: the app has a route that says unchecked_origin, and servers read the path of its route {path:?} in more ways than one; give it one without a segment of dots alone, a \\ or a %"))
+            read.unwrap_or_else(|| panic!("corten: the app has a route that says unchecked_origin, and servers read the path of its route {path:?} in more ways than one; give it one without an empty segment, one of dots or parameters alone, a \\ or a %"))
         };
         self.routes.iter().any(says).then(|| {
             let (mut found, mut checked) = (matchit::Router::new(), Vec::new());

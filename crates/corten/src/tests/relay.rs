@@ -726,6 +726,21 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         "/100%252/%u00",
         // The relay's path without the text it ends in, for a server that cuts parameters.
         "/files/a;.zip",
+        "/files/.zip",
+        "/Files/.zip",
+        "/files/%2F.zip",
+        "/files/%5C.zip",
+        // A segment that some servers leave out and others keep.
+        "/a//b/",
+        "/x//",
+        "/a/./b",
+        "/a/%2E/b",
+        "/a/;v/b",
+        "/a/%3Bv",
+        "/a/b%5Cc",
+        "/a%2F",
+        "/a%2F%2Fb",
+        "/img/https://cdn.example/a.png",
         "/files/a%3B.zip",
         // A last dot or space, which Windows leaves off, and names of nothing else.
         "/n./x",
@@ -792,14 +807,13 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/corten", "Elsewhere"),
         ("/a/n", "Elsewhere"),
         ("/a/n/x", "Elsewhere"),
-        ("/a//b/", "Elsewhere"),
         ("/a;v=1/b;w=2,3", "Elsewhere"),
         ("/a%2Fb", "Elsewhere"),
         ("/caf%C3%A9/%E2%98%83", "Elsewhere"),
         ("/100%25", "Elsewhere"),
         ("/100%252/x", "Elsewhere"),
         ("/100%25;/%25us", "Elsewhere"),
-        ("/a/./b..c/.d", "Elsewhere"),
+        ("/a/b..c/.d", "Elsewhere"),
         ("/a./b%20/.c.", "Elsewhere"),
         ("/%20n/x", "Elsewhere"),
         ("/a%20n./x", "Elsewhere"),
@@ -812,7 +826,6 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         ("/checked", "Elsewhere"),
         ("/checked-in/form", "Elsewhere"),
         ("/a/checked/form", "Elsewhere"),
-        ("/a//Checked/form", "Elsewhere"),
     ];
     for (path, want) in relayed {
         for path in [path.to_owned(), format!("{path}?at=/../n/x%00")] {
@@ -870,7 +883,9 @@ async fn a_path_left_to_another_scope_meets_what_that_scope_has() {
     for (path, want) in [
         ("/n/x", &["app", "area"][..]),
         ("/x", &["app"]),
-        ("//n/x", &["app", "area"]),
+        ("/%6E/x", &["app", "area"]),
+        // Refused before it is read as the area's: nothing answers there but the relay's own scope's 404.
+        ("//n/x", &["app"]),
         ("/n/../x", &["app", "area"]),
         ("/checked/x", &["app"]),
         ("//checked/x", &["app"]),
@@ -1092,7 +1107,7 @@ async fn a_relay_with_the_word_leaves_the_paths_of_every_other_route() {
         ("//an/x", None),
         ("/@scope%2Fname", Some("Rest")),
         ("/@scope%5Cname", None),
-        ("/x/a%5Cb", Some("Rest")),
+        ("/x/a%5Cb", None),
         ("/x/a\\b", None),
         ("/b%2Fx/y", Some("Rest")),
         ("/b%2Fx;v%2Fy", None),
@@ -1119,11 +1134,12 @@ async fn a_relay_with_the_word_leaves_the_paths_of_every_other_route() {
         ("/form/x;y.zip", None),
         ("/Form.;v/x/y", Some("Rest")),
         ("/x%2Fy", Some("Rest")),
-        ("/x//y/./z;v", Some("Rest")),
+        ("/x//y", None),
+        ("/x/y/z;v", Some("Rest")),
         ("/up", Some("One")),
         ("/up/", Some("One")),
         ("/up/x/", Some("UpRest")),
-        ("/up//x", Some("UpRest")),
+        ("/up//x", None),
         ("/Up/x", None),
     ] {
         let (status, by, _, _) = asked(&router, "PUT", path, ANOTHER).await;
@@ -1691,8 +1707,7 @@ enum Named {
     Unfinished,
     /// A `%25` before two digits among them, which a server that decodes once reads as text.
     EscapedStill,
-    /// An empty segment, a `.`, one of parameters alone or an encoded `\`, where what is before it begins
-    /// a path of a route that Corten checks.
+    /// An empty segment, a `.`, one of parameters alone or an encoded `\`.
     ForSome,
 }
 
@@ -1781,6 +1796,7 @@ async fn no_server_reads_a_path_passed_on_as_another_s(
         let (status, by, _, _) = asked(&router, method, path, &[]).await;
         if by.is_some() {
             passed += 1;
+            assert_eq!(named(path), None, "{path} is passed on");
             for reader in readers {
                 let read = reader.reads(path);
                 let segments: Vec<&str> = read.iter().map(String::as_str).collect();
@@ -1909,6 +1925,64 @@ async fn nothing_but_the_handler_of_a_relay_with_the_word_finds_who_is_asking() 
     assert_eq!(finds.0.lock().unwrap().split_off(0), ["middleware of /checked/{*rest}: authorization cookie"]);
 }
 
+/// A read is the visitor's to the app's code, as on every route, since Corten checks the site of none;
+/// what names another path or method is off it all the same.
+#[tokio::test]
+async fn the_app_finds_who_is_asking_on_a_read() {
+    let finds = Finds::default();
+    let router = left_app().middleware(finds.clone()).router();
+    let mut headers = ANOTHER.to_vec();
+    headers.extend([
+        ("cookie", "session=1"),
+        ("cookie", "b=2"),
+        ("authorization", "Bearer visitor"),
+        ("proxy_authorization", "Basic x"),
+        ("x-http-method-override", "DELETE"),
+    ]);
+    for method in ["GET", "HEAD", "OPTIONS"] {
+        let (status, by, _, body) = asked(&router, method, "/x", &headers).await;
+        assert_eq!((status, by.as_deref()), (StatusCode::OK, Some("Elsewhere")), "{method}");
+        let found = finds.0.lock().unwrap().split_off(0);
+        assert_eq!(found, ["middleware of /{*rest}: authorization cookie origin sec-fetch-site"], "{method}");
+        let passed = ["cookie: session=1; b=2\n", "authorization: Bearer visitor\n"].map(|line| body.contains(line));
+        assert_eq!(passed, [method != "HEAD"; 2], "{method}: {body}");
+    }
+}
+
+/// What is held is decided by the method the relay had the request with, and given back whatever a
+/// middleware has made of the method since. A write it makes a read is still the visitor's to the server
+/// behind, and no one's to the app; a read it makes a write goes on with the visitor, as it does on a relay
+/// without the word, whose check has let the read by.
+#[tokio::test]
+async fn a_middleware_that_changes_the_method_loses_no_visitor() {
+    let mut headers = vec![("cookie", "session=1"), ("authorization", "Bearer visitor")];
+    for (sent, turned, finds_visitor) in
+        [("POST", Method::GET, false), ("GET", Method::POST, true), ("DELETE", Method::PATCH, false)]
+    {
+        let finds = Finds::default();
+        let router = left_app().middleware((Meddles::Turns(turned.clone()), finds.clone())).router();
+        // The relay without the word refuses another site's write before the middleware, and no read.
+        for (from, checked) in [(&[][..], 200), (ANOTHER, if finds_visitor { 200 } else { 403 })] {
+            headers.truncate(2);
+            headers.extend(from);
+            for (path, name, want) in [("/x", "Elsewhere", 200), ("/checked/x", "Checked", checked)] {
+                let at = format!("{sent} as {turned} {path} {from:?}");
+                let (status, by, _, body) = asked(&router, sent, path, &headers).await;
+                assert_eq!((status.as_u16(), by.as_deref()), (want, (want == 200).then_some(name)), "{at}");
+                let found = finds.0.lock().unwrap().split_off(0);
+                if want == 200 {
+                    assert!(body.starts_with(&format!("{name} {turned} {path}\n")), "{at}: {body}");
+                    assert!(
+                        body.contains("cookie: session=1\n") && body.contains("authorization: Bearer visitor\n"),
+                        "{at}: {body}"
+                    );
+                    assert_eq!(found[0].contains("authorization cookie"), finds_visitor || name == "Checked", "{at}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
 #[crate::routes]
 mod fails {
     #[route("/{*rest}", any = fail, unchecked_origin)]
@@ -1921,15 +1995,19 @@ mod fails {
     }
 }
 
-/// An error page drawn for a relay's failure finds no one either.
+/// An error page drawn for a failed write to a relay with the word finds no one either; for a read, the
+/// visitor, as on any route.
 #[tokio::test]
 async fn the_error_page_of_a_relay_with_the_word_finds_no_one() {
     let router = App::new(fails::router()).dev(false).policy(Policy::new().any_host()).error_page(test_error_page, ()).router();
     let headers = [("cookie", "viewer=Ada"), ("accept", "text/html")];
     let (status, _, _, body) = asked(&router, "GET", "/checked/x", &headers).await;
     assert_eq!((status, body.contains("Signed in as Ada")), (StatusCode::BAD_GATEWAY, true), "{body}");
-    let (status, _, _, body) = asked(&router, "GET", "/x", &headers).await;
-    assert_eq!((status, body.contains("Signed in")), (StatusCode::BAD_GATEWAY, false), "{body}");
+    for (method, finds) in [("POST", false), ("PROPFIND", false), ("GET", true)] {
+        let (status, _, _, body) = asked(&router, method, "/x", &headers).await;
+        assert_eq!((status, body.contains("Signed in as Ada")), (StatusCode::BAD_GATEWAY, finds), "{method}: {body}");
+        assert_eq!(body.contains("Signed in"), finds, "{method}: {body}");
+    }
 }
 
 async fn fail<R: crate::route::FromUrl>(_: crate::Params<R>, request: RelayRequest) -> crate::Result<Relay> {
@@ -1943,6 +2021,8 @@ enum Meddles {
     Writes(&'static str, &'static str),
     Forgets,
     Shares,
+    /// Gives the handler the request with another method.
+    Turns(Method),
 }
 
 impl crate::Middleware for Meddles {
@@ -1953,6 +2033,7 @@ impl crate::Middleware for Meddles {
                 answer.headers_mut().insert("cache-control", HeaderValue::from_static("public, max-age=60"));
                 return answer;
             }
+            Meddles::Turns(method) => *req.method_mut() = method.clone(),
             Meddles::Writes(name, value) => {
                 req.headers_mut().insert(*name, HeaderValue::from_static(value));
             }

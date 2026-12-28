@@ -2273,7 +2273,7 @@ impl<'a> Origin<'a> {
         (host, more)
     }
 
-    fn checks(method: &Method) -> bool {
+    pub(crate) fn checks(method: &Method) -> bool {
         !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
     }
 
