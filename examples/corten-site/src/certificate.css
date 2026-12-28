@@ -180,7 +180,7 @@
   line-height: 1.5;
 }
 
-/* Where Corten trails in the latest runs: two paragraphs, the second the last of the part. */
+/* Where Corten trails in the latest runs: a paragraph, the last of the part when no cell does. */
 .trails .lede {
   font-size: 0.9375rem;
 }
