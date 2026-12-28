@@ -593,7 +593,10 @@ impl Body {
         // Its server's stop is asked for here, once, where the handler makes the stream, as a
         // live stream's is (`crate::live`).
         match crate::task::Finishing::stop_here() {
-            Some(stop) => Body::piece(Boxing { body: AtStop { body, stop, told: None, waker: None }, _kind: EndsWithClient }),
+            Some(stop) => {
+                let told = told(stop.clone());
+                Body::piece(Boxing { body: AtStop { body, stop, told, waker: None }, _kind: EndsWithClient })
+            }
             None => Body::piece(Boxing { body, _kind: EndsWithClient }),
         }
     }
@@ -952,20 +955,30 @@ pin_project_lite::pin_project! {
     /// own never is.
     ///
     /// Each poll reads the stop's state (one load, of what is written once, at the stop). The
-    /// wait for it is made at the first poll and polled again only for a different task, as the
+    /// wait for it is held in place (`told`, the future [`told`] gives, so no allocation is
+    /// its own), polled first at the first poll and again only for a different task, as the
     /// feed does with the drain's: polling it takes a lock that every stream of the server
-    /// shares, and no patch should pay for that.
-    struct AtStop<B> {
+    /// shares, and no patch should pay for that. The wait is needed where a task other than
+    /// the connection's polls the stream; the stream cannot tell which task polls it, as a
+    /// body is polled without its request's peer, so it is registered for each.
+    struct AtStop<B, W> {
         #[pin]
         body: B,
         stop: crate::Signal,
-        told: Option<Pin<Box<dyn std::future::Future<Output = crate::Abort> + Send>>>,
+        #[pin]
+        told: W,
         waker: Option<std::task::Waker>,
     }
 }
 
+/// The wait of a stream for its server's stop ([`AtStop`]).
 #[cfg(feature = "feed")]
-impl<B: http_body::Body<Data = Bytes>> http_body::Body for AtStop<B> {
+async fn told(stop: crate::Signal) -> crate::Abort {
+    stop.aborted().await
+}
+
+#[cfg(feature = "feed")]
+impl<B: http_body::Body<Data = Bytes>, W: std::future::Future> http_body::Body for AtStop<B, W> {
     type Data = Bytes;
     type Error = B::Error;
 
@@ -975,13 +988,8 @@ impl<B: http_body::Body<Data = Bytes>> http_body::Body for AtStop<B> {
             return Poll::Ready(None);
         }
         if !this.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
-            let stop = &*this.stop;
-            let told = this.told.get_or_insert_with(|| {
-                let stop = stop.clone();
-                Box::pin(async move { stop.aborted().await })
-            });
             // A stop between the look above and here is heard by the wait, which looks again.
-            if told.as_mut().poll(cx).is_ready() {
+            if std::future::Future::poll(this.told, cx).is_ready() {
                 return Poll::Ready(None);
             }
             *this.waker = Some(cx.waker().clone());

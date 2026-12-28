@@ -8701,6 +8701,81 @@ mod composed {
         }
     }
 
+    /// A server whose stop is the process's drain gives a request no stop to ask for, since a
+    /// stream hears the drain by itself, and so the stream pays for no wait; a server with a
+    /// stop of its own gives one. `serve` and `serve_on` say which an app is, as this does.
+    #[tokio::test]
+    async fn only_a_server_with_a_stop_of_its_own_gives_a_stream_one() {
+        for drains in [true, false] {
+            let (asked, mut answers) = mpsc::unbounded_channel();
+            let app = App::new(Routes::from(Table::new().route(
+                "/",
+                get(move || {
+                    let _ = asked.send(crate::task::Finishing::stop_here().is_some());
+                    std::future::ready("ok")
+                }),
+            )));
+            let app = app.test_drains(drains);
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            let addr = listeners[0].local_addr().unwrap();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let serving = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+                let _ = stopped.await;
+            }));
+            assert!(raw_get(addr, "/", "").await.contains("ok"));
+            assert_eq!(answers.recv().await, Some(!drains), "drains: {drains}");
+            stop.send(()).unwrap();
+            tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+        }
+    }
+
+    /// An app served as `serve_on` serves it beside a server with a stop of its own, in one
+    /// process: the second server's stop ends its own stream and leaves the app's open, and
+    /// the app's stream is the drain's to end, not its server's stop, which in `serve_on` comes
+    /// only after the drain.
+    #[tokio::test]
+    async fn an_app_under_serve_and_a_server_with_its_own_stop_each_keep_to_their_own() {
+        let app = || {
+            App::new(Routes::from(Table::new().route(
+                "/live",
+                get(|| async {
+                    crate::live(futures_util::StreamExt::chain(
+                        futures_util::stream::iter([String::from(r#"<p id="n">first</p>"#)]),
+                        futures_util::stream::pending(),
+                    ))
+                }),
+            )))
+        };
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let a = listeners[0].local_addr().unwrap();
+        let (stop_a, stopped_a) = oneshot::channel::<()>();
+        let serving_a = tokio::spawn(crate::app::run(listeners, crate::app::plain, app().test_drains(true), async {
+            let _ = stopped_a.await;
+        }));
+        let (b, stop_b, serving_b) = router_on(app().router(), crate::Server::default()).await;
+        let mut streams = Vec::new();
+        for addr in [a, b] {
+            let mut stream = send(addr, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+            let mut got = Vec::new();
+            while !String::from_utf8_lossy(&got).contains("first") {
+                assert!(stream.read_buf(&mut got).await.unwrap() > 0);
+            }
+            streams.push((stream, got));
+        }
+        let (mut on_b, mut got_b) = streams.pop().unwrap();
+        let (mut on_a, mut got_a) = streams.pop().unwrap();
+        stop_b.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), on_b.read_to_end(&mut got_b)).await;
+        ended.expect("the second server's stream ends at its stop").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), serving_b).await.expect("the second server returns").unwrap().unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), on_a.read_buf(&mut got_a)).await;
+        assert!(more.is_err(), "the app's stream goes on: {more:?}");
+        stop_a.send(()).unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), on_a.read_buf(&mut got_a)).await;
+        assert!(more.is_err(), "the app's stream is the drain's to end: {more:?}");
+        serving_a.abort();
+    }
+
     /// The stream's wait for its server's stop is what ends it when the connection is not what
     /// polls it: an app that forwards its feed through a channel, say. Here the handler polls
     /// the stream first, with a waker that wakes nothing, and a task of its own polls it from

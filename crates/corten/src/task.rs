@@ -84,7 +84,8 @@ pub(crate) struct Counted(std::sync::Arc<Finishing>);
 pub(crate) struct Serves([u8; 2]);
 
 impl Serves {
-    /// No server: a connection of a tower service's, a test's call, a request on another task.
+    /// No server: a connection of a tower service's or of a server whose stop is the process's
+    /// drain, a test's call, a request on another task.
     pub(crate) const NONE: Serves = Serves([0; 2]);
 
     /// The numbers there are: 32,767. A server that starts while that many serve has no
@@ -143,6 +144,14 @@ impl Serving {
         table[at] = Some(work.clone());
         Some(at)
     }
+
+    /// A server that takes no number: its stop is the process's drain, which what would ask
+    /// for its stop hears already (`crate::app::Started`, `drains`). Its requests ask as those
+    /// of no server do, without the table.
+    pub(crate) fn unnumbered() -> Serving {
+        Serving(Serves::NONE)
+    }
+
     pub(crate) fn number(&self) -> Serves {
         self.0
     }

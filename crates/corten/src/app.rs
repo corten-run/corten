@@ -513,6 +513,10 @@ pub struct App<M = ()> {
     /// Which connection settings the app was given by name ([`Set`]), for a [`Server`] of other
     /// settings to refuse it by ([`App::under`]). Written by the setters, read once as it starts.
     set: u8,
+    /// It is served until the process is asked to stop ([`serve`], [`serve_on`] and the
+    /// wrapped two), so its server's stop is the process's drain and nothing else
+    /// ([`Started::drains`]).
+    drains: bool,
     layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     access_log: bool,
     /// The values only the layout shows ([`App::layout_read`]).
@@ -1042,6 +1046,12 @@ pub(crate) struct Started {
     /// now or again later: the work its handlers finish is this server's own, told of this
     /// server's stop and no other ([`Finishing::of`]).
     alone: bool,
+    /// Its stop is [`crate::shutdown_signal`], which resolves only once the process drains:
+    /// every live stream and feed stream has been told to end by then, and hears the drain by
+    /// itself. So this server takes no number, and a stream made under it asks for no stop and
+    /// waits for none: it pays what it paid before a server had a stop of its own. The work its
+    /// handlers finish is the app's with or without a number.
+    drains: bool,
 }
 
 impl Started {
@@ -1064,7 +1074,7 @@ impl Started {
             None => Drain { grace, most: grace, each: false },
         };
         let connections = Connections { drain, tunnels: false, ..server };
-        Started { router, connections, tasks: Vec::new(), finishing: Arc::default(), grace, alone: true }
+        Started { router, connections, tasks: Vec::new(), finishing: Arc::default(), grace, alone: true, drains: false }
     }
 }
 
@@ -1164,7 +1174,7 @@ impl<M: Middleware> App<M> {
     /// The app ready to serve on the connection `serve` uses ([`Started`]). Its router is built
     /// here, so a startup panic (a misplaced area) starts no task.
     fn start(mut self) -> Started {
-        let (tasks, grace) = (std::mem::take(&mut self.tasks), self.grace);
+        let (tasks, grace, drains) = (std::mem::take(&mut self.tasks), self.grace, self.drains);
         let connections = Connections { drain: self.drain(), ..self.connections };
         let finishing = self.finishing.clone();
         #[cfg(not(test))]
@@ -1173,7 +1183,7 @@ impl<M: Middleware> App<M> {
         #[cfg(test)]
         let direct = !connections.reference && !connections.eager_policy;
         let router = self.build_router(direct);
-        Started { router, connections, tasks, finishing, grace, alone: false }
+        Started { router, connections, tasks, finishing, grace, alone: false, drains }
     }
 }
 
@@ -1428,6 +1438,7 @@ impl App {
             finishing: Arc::default(),
             connections: Connections::default(),
             set: 0,
+            drains: false,
             layers: Vec::new(),
             access_log: false,
             layout_reads: Vec::new(),
@@ -1475,6 +1486,7 @@ impl App {
             finishing: self.finishing,
             connections: self.connections,
             set: self.set,
+            drains: self.drains,
             layers: self.layers,
             access_log: self.access_log,
             layout_reads: self.layout_reads,
@@ -2328,6 +2340,14 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    /// Served as [`serve_on`] serves it, to a stop that is the process's drain, where a test
+    /// gives `run` a stop of its own.
+    #[cfg(test)]
+    pub(crate) fn test_drains(mut self, drains: bool) -> Self {
+        self.drains = drains;
+        self
+    }
+
     /// On Corten's own HTTP/1 connection, finish writing and successfully flush each final
     /// answer to the transport before beginning the next pipelined request. Off by default,
     /// so small answers can share one write. This does not change the read-ahead limits.
@@ -2916,6 +2936,7 @@ impl<M: Middleware> From<App<M>> for Router {
 /// the app's own (a Unix socket, a socket a supervisor hands over) with the same shutdown, see
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
 pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
+    let app = App { drains: true, ..app };
     let listeners = listeners(3000).await?;
     let shown = match std::env::var("HOST").ok().as_deref() {
         None | Some("0.0.0.0" | "::") => "localhost".to_string(),
@@ -3004,7 +3025,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_on: no listeners to serve on"));
     }
-    run(listeners, plain, app, crate::shutdown_signal()).await
+    run(listeners, plain, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_on`] with a step of the app's own on each connection before HTTP, such as a TLS
@@ -3038,7 +3059,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped: no listeners to serve on"));
     }
-    run_wrapped(listeners, wrap, app, crate::shutdown_signal()).await
+    run_wrapped(listeners, wrap, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_wrapped`]'s serving, until `stop`: the app's step adapted to a connection's step.
@@ -3090,7 +3111,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped_with: no listeners to serve on"));
     }
-    run_wrapped_with(listeners, wrap, app, crate::shutdown_signal()).await
+    run_wrapped_with(listeners, wrap, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_wrapped_with`]'s serving, until `stop`: the app's step adapted to a connection's step.
@@ -3206,10 +3227,11 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     D: ConnectionData,
     R: FnOnce(&[L], usize),
 {
-    let Started { router, connections, tasks, finishing, grace, alone } = started;
+    let Started { router, connections, tasks, finishing, grace, alone, drains } = started;
     // Its connections carry its number from here until it returns, so what asks for the
-    // server of a request finds this one's work and stop.
-    let serving = Serving::begin(&finishing, alone);
+    // server of a request finds this one's work and stop. A server whose stop is the
+    // process's drain has none to give ([`Started::drains`]).
+    let serving = if drains { Serving::unnumbered() } else { Serving::begin(&finishing, alone) };
     let connections = Connections { server: serving.number(), ..connections };
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();

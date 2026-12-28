@@ -87,19 +87,32 @@ fn check_allocator() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// `probe <port> [workers]`: the server CPUs it expects, and so its per-core workers, two unless
-/// given (one for a plan read on one server CPU).
+/// `probe <port> [workers] [router]`: the server CPUs it expects, and so its per-core workers,
+/// two unless given (one for a plan read on one server CPU). With `router`, the app's router is
+/// served alone on a `Server`, which has a stop of its own, where the app is served by
+/// `serve_on`, whose stop is the process's drain: a stream made under such a server asks for
+/// its server as it is made, and under `serve_on` none does.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let port: u16 = args.next().ok_or("usage: probe <port> [workers]")?.parse()?;
+    let port: u16 = args.next().ok_or("usage: probe <port> [workers] [router]")?.parse()?;
     let workers: usize = args.next().map_or(Ok(2), |n| n.parse())?;
+    let router = match args.next().as_deref() {
+        None => false,
+        Some("router") => true,
+        Some(other) => return Err(format!("usage: probe <port> [workers] [router], not {other}").into()),
+    };
     check_allocator()?;
     if !(1..=2).contains(&workers) || std::thread::available_parallelism()?.get() != workers {
         return Err(format!("multiworker unavailable: expected {workers} server CPUs").into());
     }
     let app = App::new(url::router()).dev(false).api(api::api).per_core();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    corten::serve_on(vec![listener], app).await?;
+    if router {
+        let server = corten::Server::default().per_core();
+        server.serve_on(vec![listener], app.router(), corten::shutdown_signal()).await?;
+    } else {
+        corten::serve_on(vec![listener], app).await?;
+    }
     Ok(())
 }

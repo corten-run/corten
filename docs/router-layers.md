@@ -1406,7 +1406,10 @@ padding: after the peer in the service and the request's future, and after the f
 what a server gives each connection, so the connection's task is no larger), and they
 ask by it for their server's work and stop: the streams once, as they are made. A
 server given a router alone counts that work itself, tells it of its own stop and waits for
-it; a server given the app uses the app's, as `serve` does. A request a layer moved to
+it; a server given the app uses the app's, as `serve` does. `serve`, `serve_on` and the
+wrapped two take no number: their stop is the process's drain, which a stream hears by
+itself, so a stream under them looks at the two bytes, finds no server, and pays for no
+lookup and no wait of its own. A request a layer moved to
 another task has no number there and falls back to the app's work, which a router's server
 neither tells nor waits for. So does a request that outlives its server (its connection
 is polled once more after the serving future is dropped, in a `select!` say): a number is not given
