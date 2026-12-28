@@ -38,7 +38,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{hash_map::Entry, BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
     future::{poll_fn, Future},
     marker::PhantomData,
@@ -585,12 +585,14 @@ impl Limiter {
     /// A permit for one more stream, or `None` when `key` already has the maximum (answer 429).
     pub fn acquire(&self, key: &str) -> Option<Permit> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let count = open.get(key).copied().unwrap_or(0);
+        let place = open.entry(key.to_string());
+        // A key with no stream open has no entry, and one refused gets none.
+        let count = if let Entry::Occupied(streams) = &place { *streams.get() } else { 0 };
         if count >= self.max {
             tracing::debug!(target: "corten::feed", key, max = self.max, "live stream refused: limit reached");
             return None;
         }
-        open.insert(key.to_string(), count + 1);
+        place.insert_entry(count + 1);
         Some(Permit { key: key.to_string(), open: self.open.clone() })
     }
 
