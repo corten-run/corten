@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -53,7 +54,17 @@ func TestCatalogLeanLoggingAndRecovery(t *testing.T) {
 }
 
 func TestCatalogLeanServerHasNoTimers(t *testing.T) {
-	s := leanHTTPServer(":0", gin.New())
+	r := gin.New()
+	if s := profileServer("", ":0", r); s != nil {
+		t.Fatal("the default profile must start with Gin's Run")
+	}
+	if s := profileServer("matched", ":0", r); s == nil || s.ReadHeaderTimeout != 30*time.Second {
+		t.Fatal("the matched profile must keep its own server")
+	}
+	s := profileServer("catalog-lean", ":0", r)
+	if s == nil {
+		t.Fatal("the lean profile must build its own server, or Gin's Run adds a header timer")
+	}
 	if s.Handler == nil || s.ReadHeaderTimeout != 0 || s.ReadTimeout != 0 || s.WriteTimeout != 0 || s.IdleTimeout != 0 {
 		t.Fatalf("lean server: handler=%v timers=%v %v %v %v", s.Handler != nil, s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout, s.IdleTimeout)
 	}

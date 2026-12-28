@@ -8,7 +8,8 @@ native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 ## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-29
 
 Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
-(2026-12-26T05:08Z), with the modules it asks for. By reading, two of its changes reach the app:
+(2026-12-26T05:08Z), with the modules it asks for. By reading, two of its changes affect the app's
+ordinary requests:
 
 - `Run` now sets a 10-second limit on reading a request's headers, and Go sets a read deadline for it
   on each request. The default profile takes it. The matched profile builds its own server and keeps
