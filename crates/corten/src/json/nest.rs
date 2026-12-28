@@ -3,8 +3,10 @@
 //! and how many arrays, objects and enums, whose reads past [`stack::FREE_LEVELS`] are refused by
 //! the stack they have used ([`stack`]). serde_json bounds how deep arrays and objects nest (127
 //! levels), but not the types a value is read through, which take no byte of their own, nor what a
-//! level takes. Corten's reader counts the same ([`Inside`]), and hands its count on where it
-//! leaves a value to serde_json.
+//! level takes. Corten's reader never counts fewer types: it takes each array or object for one,
+//! in place of an `Option` or newtype directly around it, and hands its count on where it leaves a
+//! value to serde_json ([`Inside`]). Where that count is too high it gives up, and serde_json reads
+//! the whole text again with the exact one.
 //!
 //! It counts what the readers hand to a type. A `Deserialize` that reads through a deserializer
 //! it makes itself is outside the readers, and so outside the bound: serde's derive for an
@@ -24,7 +26,8 @@ use crate::stack;
 /// How many types one JSON value may be read through inside one another (an `Option` holding a
 /// value, a newtype), counted across the whole value: serde_json's own nesting limit, so a
 /// tree of newtypes or optional fields that reads one level per array or object reads as deep
-/// as serde_json reads it. Corten's reader counts the same types (and a transparent one).
+/// as serde_json reads it. Corten's reader stops at the same number, of types and levels together
+/// (a transparent type is one to it too).
 pub(crate) const MAX_TYPES: u8 = 128;
 
 /// The refusal past [`MAX_TYPES`], which serde_json follows with the line and column.
@@ -33,58 +36,85 @@ const TOO_DEEP: &str = "a value nests at most 128 types deep";
 /// The refusal past the bound on the stack a read uses ([`stack`]).
 const TOO_LARGE: &str = "a value nested more than 8 levels deep is read with at most 1 MiB of stack";
 
-/// What the value being read is inside, counted the same way by Corten's reader and serde_json's,
-/// and handed down by value: nothing is put back when a value ends. One number, since it is handed
-/// on with every key and value: where the stack was in use to when the read began
-/// ([`stack::At`]) in its high 32 bits, the types ([`MAX_TYPES`]) in eight under them, and lowest
-/// the arrays, objects and enums being read ([`stack::FREE_LEVELS`]), of which serde_json's own
-/// bound on nesting allows 127, after at most 100 of Corten's reader.
+/// What the value being read is inside, handed down by value: nothing is put back when a value ends.
+/// One number, since it is handed on with every key and value: where the stack was in use to when the
+/// read began ([`stack::At`]) in its high 32 bits, the types ([`MAX_TYPES`]) in the 16 under them, and
+/// in the lowest 16 the arrays, objects and enums being read ([`stack::FREE_LEVELS`]), counted from
+/// [`NONE`], of which serde_json's own bound on nesting allows 127, after at most 100 of Corten's
+/// reader.
 #[derive(Clone, Copy)]
 pub(crate) struct Inside(u64);
 
-const ONE_TYPE: u64 = 1 << 8;
+const ONE_LEVEL: u64 = 1;
+const ONE_TYPE: u64 = 1 << 16;
 const START: u64 = 1 << 32;
+
+/// The levels begin where the first one past [`stack::FREE_LEVELS`] passes 127, as the last of
+/// [`MAX_TYPES`] does: one test of the bits from there up, in both counts, tells whether to look closer.
+const NONE: u64 = 127 - stack::FREE_LEVELS as u64;
+const PAST: u64 = 0xff80;
 
 impl Inside {
     /// Inside nothing yet: a read begins here.
     pub(crate) fn begin() -> Self {
-        Inside(stack::here().0 as u64 * START)
+        Inside::of(stack::here(), 0, 0)
     }
 
-    /// One type further in, or `None` past [`MAX_TYPES`].
+    /// In `types` types and `levels` levels of a read that began at `start`.
     #[inline(always)]
-    pub(crate) fn one_type(self) -> Option<Self> {
-        (((self.0 / ONE_TYPE) as u8) < MAX_TYPES).then_some(Inside(self.0.wrapping_add(ONE_TYPE)))
-    }
-
-    /// Out of the type [`Inside::one_type`] went into, for Corten's reader, which keeps one count.
-    #[inline(always)]
-    pub(crate) fn leave_type(&mut self) {
-        self.0 -= ONE_TYPE;
-    }
-
-    /// `levels` further in, for a value Corten's reader leaves to serde_json: it counts its own.
-    #[inline(always)]
-    pub(crate) fn at_level(self, levels: u32) -> Self {
-        Inside(self.0 + levels as u64)
+    pub(crate) fn of(start: stack::At, types: u32, levels: u32) -> Self {
+        Inside(start.0 as u64 * START + NONE + types as u64 * ONE_TYPE + levels as u64)
     }
 
     /// Where the read began.
     #[inline(always)]
-    pub(crate) fn start(self) -> stack::At {
+    fn start(self) -> stack::At {
         stack::At((self.0 / START) as u32)
     }
 
-    /// One array, object or enum further in, or `None` past the bound on the stack.
+    /// Inside what holds the value too, when that is an `Option` or a newtype (`HELD`), or `None`
+    /// past [`MAX_TYPES`].
     #[inline(always)]
-    fn one_level(self) -> Option<Self> {
-        Inside(self.0.wrapping_add(1)).checked()
+    fn one_type<const HELD: bool>(self) -> Option<Self> {
+        if !HELD {
+            return Some(self);
+        }
+        let inside = Inside(self.0 + ONE_TYPE);
+        (inside.types() <= MAX_TYPES as u32).then_some(inside)
     }
 
-    /// The same, or `None` past the bound on the stack.
+    #[inline(always)]
+    fn types(self) -> u32 {
+        self.0 as u32 >> 16
+    }
+
+    /// The same, and one array, object or enum further in, or `None` past a bound.
+    #[inline(always)]
+    fn one_level<const HELD: bool>(self) -> Option<Self> {
+        let inside = Inside(self.0 + ONE_LEVEL + if HELD { ONE_TYPE } else { 0 });
+        // Of the types, the bit of 128 is set by the last one that may be: `further` tells.
+        (inside.0 & (PAST * ONE_LEVEL | PAST * ONE_TYPE) == 0 || inside.further()).then_some(inside)
+    }
+
+    /// Whether a value past a free count may be read: within [`MAX_TYPES`] and, past
+    /// [`stack::FREE_LEVELS`], the bound on the stack. Never inlined, so that the look is from below
+    /// the whole frame of the level that asks.
+    #[cold]
+    #[inline(never)]
+    fn further(self) -> bool {
+        self.types() <= MAX_TYPES as u32 && (self.0 & PAST == 0 || stack::looks(self.start()))
+    }
+
+    /// The refusal of a value [`Inside::one_level`] refused.
+    #[cold]
+    fn refusal<E: de::Error, const HELD: bool>(self) -> E {
+        refuse(if self.one_type::<HELD>().is_none() { TOO_DEEP } else { TOO_LARGE })
+    }
+
+    /// The same value, or `None` past the bound on the stack.
     #[inline(always)]
     fn checked(self) -> Option<Self> {
-        (self.0 as u8 <= stack::FREE_LEVELS || stack::within(self.start())).then_some(self)
+        (self.0 & PAST == 0 || self.further()).then_some(self)
     }
 }
 
@@ -126,8 +156,11 @@ pub(crate) fn from_value<T: de::DeserializeOwned>(value: serde_json::Value) -> s
 
 /// A deserializer whose `Option`s and newtypes are counted against [`MAX_TYPES`] and whose
 /// arrays, objects and enums against the bound on the stack, and every value inside it (an element,
-/// a key, a member, a variant's content) the same way.
-pub(crate) struct Bounded<D> {
+/// a key, a member, a variant's content) the same way. `HELD` is whether an `Option` or a newtype
+/// holds the value: that one is counted where the value is an `Option`, a newtype, an array, an object
+/// or an enum itself; one that holds a number or text, which ends there, needs only the look at
+/// whether it may be read.
+pub(crate) struct Bounded<D, const HELD: bool = false> {
     inner: D,
     inside: Inside,
 }
@@ -138,26 +171,33 @@ impl<D> Bounded<D> {
     }
 }
 
-/// A visitor whose `visit_some` and `visit_newtype_struct` read one type further in.
+/// A visitor that reads what a value holds inside it.
 struct Counted<V> {
     visitor: V,
     inside: Inside,
 }
 
-impl<V> Counted<V> {
-    /// One type further in, or the refusal past [`MAX_TYPES`].
-    #[inline(always)]
-    fn one_type<E: de::Error>(&self) -> Result<Inside, E> {
-        self.inside.one_type().ok_or_else(|| refuse(TOO_DEEP))
-    }
-}
-
-/// Each of `names` handed to the inner deserializer with its visitor counted.
+/// Each of `names`, a value that holds no other, handed to the inner deserializer as it is, or the
+/// refusal when the `Option` or newtype that holds it is one more than [`MAX_TYPES`].
 macro_rules! forward {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
-        #[inline]
+        #[inline(always)]
         fn $name<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
-            self.inner.$name($($arg,)* Counted { visitor, inside: self.inside })
+            if HELD && self.inside.types() >= MAX_TYPES as u32 {
+                return Err(refuse(TOO_DEEP));
+            }
+            self.inner.$name($($arg,)* visitor)
+        }
+    )*};
+}
+
+/// Each of `names`, an `Option` or a newtype, with its visitor counted.
+macro_rules! forward_type {
+    ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
+        #[inline(always)]
+        fn $name<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
+            let inside = self.inside.one_type::<HELD>().ok_or_else(|| refuse(TOO_DEEP))?;
+            self.inner.$name($($arg,)* Counted { visitor, inside })
         }
     )*};
 }
@@ -168,15 +208,15 @@ macro_rules! forward {
 /// (measured).
 macro_rules! forward_value {
     ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
-        #[inline]
+        #[inline(always)]
         fn $name<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
-            let inside = self.inside.one_level().ok_or_else(|| refuse(TOO_LARGE))?;
+            let inside = self.inside.one_level::<HELD>().ok_or_else(|| self.inside.refusal::<D::Error, HELD>())?;
             self.inner.$name($($arg,)* Counted { visitor, inside })
         }
     )*};
 }
 
-impl<'de, D: Deserializer<'de>> Deserializer<'de> for Bounded<D> {
+impl<'de, D: Deserializer<'de>, const HELD: bool> Deserializer<'de> for Bounded<D, HELD> {
     type Error = D::Error;
 
     forward! {
@@ -196,12 +236,15 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Bounded<D> {
         deserialize_char();
         deserialize_str();
         deserialize_string();
-        deserialize_option();
         deserialize_unit();
         deserialize_unit_struct(name: &'static str);
-        deserialize_newtype_struct(name: &'static str);
         deserialize_identifier();
         deserialize_ignored_any();
+    }
+
+    forward_type! {
+        deserialize_option();
+        deserialize_newtype_struct(name: &'static str);
     }
 
     forward_value! {
@@ -224,7 +267,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Bounded<D> {
 /// Each of `names` handed to the inner visitor as it is.
 macro_rules! visit {
     ($($name:ident($ty:ty);)*) => {$(
-        #[inline]
+        #[inline(always)]
         fn $name<E: de::Error>(self, v: $ty) -> Result<V::Value, E> {
             self.visitor.$name(v)
         }
@@ -261,50 +304,57 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for Counted<V> {
         visit_byte_buf(Vec<u8>);
     }
 
+    #[inline(always)]
     fn visit_none<E: de::Error>(self) -> Result<V::Value, E> {
         self.visitor.visit_none()
     }
 
+    #[inline(always)]
     fn visit_unit<E: de::Error>(self) -> Result<V::Value, E> {
         self.visitor.visit_unit()
     }
 
+    #[inline(always)]
     fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<V::Value, D::Error> {
-        let inside = self.one_type()?;
-        self.visitor.visit_some(Bounded { inner: de, inside })
+        self.visitor.visit_some(Bounded::<_, true> { inner: de, inside: self.inside })
     }
 
+    #[inline(always)]
     fn visit_newtype_struct<D: Deserializer<'de>>(self, de: D) -> Result<V::Value, D::Error> {
-        let inside = self.one_type()?;
-        self.visitor.visit_newtype_struct(Bounded { inner: de, inside })
+        self.visitor.visit_newtype_struct(Bounded::<_, true> { inner: de, inside: self.inside })
     }
 
+    #[inline(always)]
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
-        self.visitor.visit_seq(Bounded { inner: seq, inside: self.inside })
+        self.visitor.visit_seq(Bounded::new(seq, self.inside))
     }
 
+    #[inline(always)]
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
-        self.visitor.visit_map(Bounded { inner: map, inside: self.inside })
+        self.visitor.visit_map(Bounded::new(map, self.inside))
     }
 
+    #[inline(always)]
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<V::Value, A::Error> {
-        self.visitor.visit_enum(Bounded { inner: data, inside: self.inside })
+        self.visitor.visit_enum(Bounded::new(data, self.inside))
     }
 }
 
 impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Bounded<S> {
     type Value = S::Value;
 
+    #[inline(always)]
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<S::Value, D::Error> {
-        self.inner.deserialize(Bounded { inner: de, inside: self.inside })
+        self.inner.deserialize(Bounded::new(de, self.inside))
     }
 }
 
 impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Bounded<A> {
     type Error = A::Error;
 
+    #[inline(always)]
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, A::Error> {
-        self.inner.next_element_seed(Bounded { inner: seed, inside: self.inside })
+        self.inner.next_element_seed(Bounded::new(seed, self.inside))
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -315,12 +365,14 @@ impl<'de, A: SeqAccess<'de>> SeqAccess<'de> for Bounded<A> {
 impl<'de, A: MapAccess<'de>> MapAccess<'de> for Bounded<A> {
     type Error = A::Error;
 
+    #[inline(always)]
     fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, A::Error> {
-        self.inner.next_key_seed(Bounded { inner: seed, inside: self.inside })
+        self.inner.next_key_seed(Bounded::new(seed, self.inside))
     }
 
+    #[inline(always)]
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, A::Error> {
-        self.inner.next_value_seed(Bounded { inner: seed, inside: self.inside })
+        self.inner.next_value_seed(Bounded::new(seed, self.inside))
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -332,29 +384,34 @@ impl<'de, A: EnumAccess<'de>> EnumAccess<'de> for Bounded<A> {
     type Error = A::Error;
     type Variant = Bounded<A::Variant>;
 
+    #[inline(always)]
     fn variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<(T::Value, Self::Variant), A::Error> {
         let inside = self.inside;
-        let (value, variant) = self.inner.variant_seed(Bounded { inner: seed, inside })?;
-        Ok((value, Bounded { inner: variant, inside }))
+        let (value, variant) = self.inner.variant_seed(Bounded::new(seed, inside))?;
+        Ok((value, Bounded::new(variant, inside)))
     }
 }
 
 impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Bounded<A> {
     type Error = A::Error;
 
+    #[inline(always)]
     fn unit_variant(self) -> Result<(), A::Error> {
         self.inner.unit_variant()
     }
 
+    #[inline(always)]
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, A::Error> {
-        self.inner.newtype_variant_seed(Bounded { inner: seed, inside: self.inside })
+        self.inner.newtype_variant_seed(Bounded::new(seed, self.inside))
     }
 
+    #[inline(always)]
     fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, A::Error> {
         let inside = self.inside.checked().ok_or_else(|| refuse(TOO_LARGE))?;
         self.inner.tuple_variant(len, Counted { visitor, inside })
     }
 
+    #[inline(always)]
     fn struct_variant<V: Visitor<'de>>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value, A::Error> {
         let inside = self.inside.checked().ok_or_else(|| refuse(TOO_LARGE))?;
         self.inner.struct_variant(fields, Counted { visitor, inside })
@@ -376,7 +433,7 @@ mod tests {
 
     /// Inside `types` types.
     fn in_types(types: u8) -> Inside {
-        Inside(Inside::begin().0 + types as u64 * ONE_TYPE)
+        Inside::of(stack::here(), types as u32, 0)
     }
 
     #[derive(Deserialize, Debug)]
@@ -449,12 +506,18 @@ mod tests {
         static BEGAN: Cell<stack::At> = const { Cell::new(stack::At(0)) };
     }
 
+    /// What the stack is in use to, noted. Never inlined, so that it is below its caller's whole frame.
+    #[inline(never)]
+    fn note() {
+        USED.set(USED.get().max(BEGAN.get().0.abs_diff(stack::here().0)));
+    }
+
     /// `read` with `N` bytes of the stack in use around it, and what is used there noted.
     #[inline(never)]
     fn framed<const N: usize, T>(read: impl FnOnce() -> T) -> T {
         let mut frame = [0u8; N];
         std::hint::black_box(&mut frame);
-        USED.set(USED.get().max(BEGAN.get().0.abs_diff(stack::here().0)));
+        note();
         let value = read();
         std::hint::black_box(&frame);
         value
@@ -625,8 +688,8 @@ mod tests {
     fn a_variants_fields_are_held_by_the_stack_the_enum_used() {
         fn held<const FIELDS: bool>(text: &str) {
             let free = stack::FREE_LEVELS as u32;
-            assert!(from_str::<Late<FIELDS>>(text, start().at_level(free - 1)).is_ok(), "{text} at a free level");
-            let error = from_str::<Late<FIELDS>>(text, start().at_level(free)).expect_err(text);
+            assert!(from_str::<Late<FIELDS>>(text, Inside::of(stack::here(), 0, free - 1)).is_ok(), "{text} at a free level");
+            let error = from_str::<Late<FIELDS>>(text, Inside::of(stack::here(), 0, free)).expect_err(text);
             assert!(error.to_string().starts_with(TOO_LARGE), "{text}: {error}");
         }
         with_stack(|| {

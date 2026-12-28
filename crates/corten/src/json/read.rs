@@ -50,6 +50,14 @@ use crate::stack;
     note = "derive FromJson on it; a std map whose key is not String (BTreeMap<u32, _>) goes in a #[serde(transparent)] newtype that derives FromJson; a #[derive(Fields)] or #[derive(UrlValue)] type is one already (a generic one where its Deserialize applies) (deriving FromJson beside them is E0119); a type whose Deserialize is written by hand, or by serde for an attribute FromJson refuses, takes `impl corten::FromJson for T {{}}`; a type whose Deserialize borrows from the input cannot be one"
 )]
 pub trait FromJson: DeserializeOwned {
+    /// Whether reading a value of it goes into no other type before an array or object is opened: a
+    /// number, text, a list, a struct with named fields. An `Option` or a newtype holding one needs
+    /// no count of its own ([`Reader::held`]). False says nothing, so it is always right; true for a
+    /// type that can go into itself with no array or object between would leave that uncounted.
+    /// Not a public API.
+    #[doc(hidden)]
+    const __OPENS: bool = false;
+
     /// Reads the value at the reader's position. Not a public API.
     #[doc(hidden)]
     #[inline]
@@ -239,13 +247,16 @@ pub struct Reader<'a> {
     b: &'a [u8],
     i: usize,
     depth: u32,
-    /// What the value at `i` is read inside ([`super::nest`]).
-    inside: Inside,
+    /// The `Option`s and newtypes the value at `i` is inside, but for one directly around each array
+    /// or object, which `depth` stands for.
+    types: u32,
+    /// Where the stack was in use to when the read began ([`stack`]).
+    start: stack::At,
 }
 
 impl<'a> Reader<'a> {
     fn new(s: &'a str) -> Self {
-        Reader { s, b: s.as_bytes(), i: 0, depth: 0, inside: Inside::begin() }
+        Reader { s, b: s.as_bytes(), i: 0, depth: 0, types: 0, start: stack::here() }
     }
 
     #[inline(always)]
@@ -276,7 +287,7 @@ impl<'a> Reader<'a> {
     /// What the value at the reader's position is inside, for serde_json to go on from.
     #[inline(always)]
     fn inside(&self) -> Inside {
-        self.inside.at_level(self.depth)
+        Inside::of(self.start, self.types + self.depth, self.depth)
     }
 
     /// One array or object further in, giving up past the reader's bound on them and, more than
@@ -285,7 +296,7 @@ impl<'a> Reader<'a> {
     fn open(&mut self, open: u8, close: u8) -> R<bool> {
         self.eat(open)?;
         self.depth += 1;
-        if self.depth > MAX_DEPTH || !stack::fits(self.inside.start(), self.depth as u8) {
+        if self.depth > MAX_DEPTH {
             return Err(Fallback);
         }
         self.ws();
@@ -295,6 +306,25 @@ impl<'a> Reader<'a> {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Before an array or object is read: giving up, for one more than [`stack::FREE_LEVELS`] deep, past
+    /// the bounds on types and on the stack the read has used. Apart from `open`, and first in a
+    /// type's read, since a call in the middle of one costs every key and item (measured).
+    #[inline(always)]
+    pub fn level(&self) -> R<()> {
+        if self.depth >= stack::FREE_LEVELS as u32 && !self.further() {
+            return Err(Fallback);
+        }
+        Ok(())
+    }
+
+    /// Whether an array or object more than [`stack::FREE_LEVELS`] deep may be read. Never inlined, so
+    /// that the look is from below the whole frame of the level that asks.
+    #[cold]
+    #[inline(never)]
+    fn further(&self) -> bool {
+        self.types + self.depth + 1 < nest::MAX_TYPES as u32 && stack::looks(self.start)
     }
 
     #[inline(always)]
@@ -338,18 +368,35 @@ impl<'a> Reader<'a> {
         self.next(b']')
     }
 
-    /// One type further in (an `Option` holding a value, a newtype), giving up past the bound on
-    /// types ([`super::nest`]); [`Reader::leave`] after the value. serde_json counts the same ones.
+    /// A `T` read one type further in (an `Option` holding a value, a newtype), giving up past the
+    /// bound on types ([`super::nest`]). One around a type that ends or opens an array or object
+    /// ([`FromJson::__OPENS`]) is not counted: each level stands for one, and one is left for a number
+    /// or text, so this never reads past the bound; serde_json's reader, which counts each, decides
+    /// where this one gives up.
     #[inline(always)]
-    pub fn enter(&mut self) -> R<()> {
-        self.inside = self.inside.one_type().ok_or(Fallback)?;
+    pub fn held<T: FromJson>(&mut self) -> R<T> {
+        if T::__OPENS {
+            return T::__read(self);
+        }
+        self.enter()?;
+        let value = T::__read(self)?;
+        self.leave();
+        Ok(value)
+    }
+
+    #[inline(always)]
+    fn enter(&mut self) -> R<()> {
+        self.types += 1;
+        // The levels up to the eighth are opened without a look at the types.
+        if self.types + self.depth.max(stack::FREE_LEVELS as u32) >= nest::MAX_TYPES as u32 {
+            return Err(Fallback);
+        }
         Ok(())
     }
 
-    /// Out of the type [`Reader::enter`] went into.
     #[inline(always)]
-    pub fn leave(&mut self) {
-        self.inside.leave_type();
+    fn leave(&mut self) {
+        self.types -= 1;
     }
 
     /// A key and its colon, as written. An escaped key gives up (serde_json decodes it first).
@@ -619,6 +666,8 @@ impl<'a> Reader<'a> {
 }
 
 impl FromJson for String {
+    const __OPENS: bool = true;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         r.string()
@@ -626,6 +675,8 @@ impl FromJson for String {
 }
 
 impl FromJson for crate::i18n::Day {
+    const __OPENS: bool = true;
+
     /// `"2026-09-02"`; anything else falls back to serde_json for its error.
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
@@ -634,6 +685,8 @@ impl FromJson for crate::i18n::Day {
 }
 
 impl FromJson for bool {
+    const __OPENS: bool = true;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         r.ws();
@@ -646,6 +699,8 @@ impl FromJson for bool {
 }
 
 impl FromJson for char {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         let s = r.string()?;
         let mut chars = s.chars();
@@ -657,6 +712,8 @@ impl FromJson for char {
 }
 
 impl FromJson for () {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         if r.null() {
             Ok(())
@@ -669,6 +726,8 @@ impl FromJson for () {
 macro_rules! integers {
     ($($t:ty),*) => {$(
         impl FromJson for $t {
+            const __OPENS: bool = true;
+
             #[inline]
             fn __read(r: &mut Reader<'_>) -> R<Self> {
                 r.integer()
@@ -679,6 +738,8 @@ macro_rules! integers {
 integers!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 impl FromJson for f64 {
+    const __OPENS: bool = true;
+
     /// A plain integer becomes the float serde_json makes of it (`n as f64`); any other number is
     /// parsed by serde_json, whose float parsing rounds its own way.
     fn __read(r: &mut Reader<'_>) -> R<Self> {
@@ -692,6 +753,8 @@ impl FromJson for f64 {
 }
 
 impl FromJson for f32 {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         r.ws();
         let text = r.number()?;
@@ -705,15 +768,14 @@ impl<T: FromJson> FromJson for Option<T> {
         if r.null() {
             Ok(None)
         } else {
-            r.enter()?;
-            let value = T::__read(r)?;
-            r.leave();
-            Ok(Some(value))
+            r.held::<T>().map(Some)
         }
     }
 }
 
 impl<T: FromJson> FromJson for Box<T> {
+    const __OPENS: bool = T::__OPENS;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         T::__read(r).map(Box::new)
@@ -722,6 +784,8 @@ impl<T: FromJson> FromJson for Box<T> {
 
 /// Text, read as a `String` is and moved into place.
 impl FromJson for Box<str> {
+    const __OPENS: bool = true;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         String::__read(r).map(Box::from)
@@ -730,6 +794,8 @@ impl FromJson for Box<str> {
 
 /// A path, read as a `PathBuf` is and moved into place.
 impl FromJson for Box<std::path::Path> {
+    const __OPENS: bool = true;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         std::path::PathBuf::__read(r).map(std::path::PathBuf::into_boxed_path)
@@ -738,6 +804,8 @@ impl FromJson for Box<std::path::Path> {
 
 /// A list, read as a `Vec` is and moved into place.
 impl<T: FromJson> FromJson for Box<[T]> {
+    const __OPENS: bool = true;
+
     #[inline]
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         Vec::<T>::__read(r).map(Box::from)
@@ -782,7 +850,10 @@ where
 }
 
 impl<T: FromJson> FromJson for Vec<T> {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
+        r.level()?;
         let mut out = Vec::new();
         if r.array()? {
             loop {
@@ -798,6 +869,7 @@ impl<T: FromJson> FromJson for Vec<T> {
 
 /// An object's members into a map; a key written twice keeps its last value, as serde's maps do.
 fn map<V: FromJson>(r: &mut Reader<'_>, mut insert: impl FnMut(String, V)) -> R<()> {
+    r.level()?;
     if r.object()? {
         loop {
             let key = r.string()?;
@@ -812,6 +884,8 @@ fn map<V: FromJson>(r: &mut Reader<'_>, mut insert: impl FnMut(String, V)) -> R<
 }
 
 impl<V: FromJson> FromJson for BTreeMap<String, V> {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         let mut out = BTreeMap::new();
         map(r, |k, v| {
@@ -822,6 +896,8 @@ impl<V: FromJson> FromJson for BTreeMap<String, V> {
 }
 
 impl<V: FromJson, S: BuildHasher + Default> FromJson for HashMap<String, V, S> {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         let mut out = HashMap::with_hasher(S::default());
         map(r, |k, v| {
@@ -833,6 +909,8 @@ impl<V: FromJson, S: BuildHasher + Default> FromJson for HashMap<String, V, S> {
 
 /// An object read whole, as `Value`'s object: a map whose values are any JSON.
 impl FromJson for serde_json::Map<String, Value> {
+    const __OPENS: bool = true;
+
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         let mut out = serde_json::Map::new();
         map(r, |k, v| {
@@ -845,7 +923,9 @@ impl FromJson for serde_json::Map<String, Value> {
 macro_rules! by_serde {
     ($($t:ty),*) => {$(
         /// Read by serde_json, as its `Deserialize` reads it.
-        impl FromJson for $t {}
+        impl FromJson for $t {
+            const __OPENS: bool = true;
+        }
     )*};
 }
 by_serde!(
@@ -907,6 +987,8 @@ tuples!((A), (A, B), (A, B, C), (A, B, C, D), (A, B, C, D, E), (A, B, C, D, E, F
 impl FromJson for Box<serde_json::value::RawValue> {}
 
 impl FromJson for Value {
+    const __OPENS: bool = true;
+
     /// Scalars are made here; an array or an object (rarer in a field typed `Value`) by serde_json.
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         r.ws();
@@ -1074,6 +1156,8 @@ pub mod __private {
     pub trait ViaFromJson {
         type Out;
         fn __read(&self, r: &mut Reader<'_>) -> R<Self::Out>;
+        /// The same one type further in: a newtype's or a transparent struct's.
+        fn __held(&self, r: &mut Reader<'_>) -> R<Self::Out>;
     }
 
     impl<T: FromJson> ViaFromJson for Read<T> {
@@ -1082,11 +1166,16 @@ pub mod __private {
         fn __read(&self, r: &mut Reader<'_>) -> R<T> {
             T::__read(r)
         }
+        #[inline(always)]
+        fn __held(&self, r: &mut Reader<'_>) -> R<T> {
+            r.held::<T>()
+        }
     }
 
     pub trait ViaDeserialize {
         type Out;
         fn __read(&self, r: &mut Reader<'_>) -> R<Self::Out>;
+        fn __held(&self, r: &mut Reader<'_>) -> R<Self::Out>;
     }
 
     /// The field's text, validated and at most 100 deep, read alone by serde_json inside the types
@@ -1096,6 +1185,12 @@ pub mod __private {
         type Out = T;
         fn __read(&self, r: &mut Reader<'_>) -> R<T> {
             super::nest::from_str(r.span()?, r.inside()).map_err(|_| Fallback)
+        }
+        fn __held(&self, r: &mut Reader<'_>) -> R<T> {
+            r.enter()?;
+            let value = self.__read(r)?;
+            r.leave();
+            Ok(value)
         }
     }
 }
@@ -1557,6 +1652,23 @@ mod tests {
         assert_eq!(read.d.len(), 2);
     }
 
+    /// The number or text an `Option` holds is not counted by Corten's reader, which stops one short of
+    /// the bound for it, at any level.
+    #[test]
+    fn a_number_an_option_holds_is_within_the_bound() {
+        for depth in [0, 8, 9, 60, 100] {
+            let read = |types: u32| {
+                let mut r = super::Reader::new("1");
+                (r.depth, r.types) = (depth, types);
+                Option::<Option<u32>>::__read(&mut r).is_ok()
+            };
+            // The outer `Option` is counted, the inner one is the one left for the number.
+            let most = super::nest::MAX_TYPES as u32 - depth.max(crate::stack::FREE_LEVELS as u32) - 2;
+            assert!(read(most), "{depth}");
+            assert!(!read(most + 1), "{depth}");
+        }
+    }
+
     /// The types a value is inside are counted across the readers: a field serde_json reads alone,
     /// by an empty `FromJson` or by `Deserialize` only, starts from the types Corten's reader is in.
     #[test]
@@ -1573,14 +1685,16 @@ mod tests {
             only: Option<Only>,
             next: Option<Vec<Outer>>,
         }
-        // Ten `next`s and the field's own `Option` are 11 types, and each array is two more.
+        // Ten `next`s and the field's own `Option` are 11 types, and each array is two more. Corten's
+        // reader takes each of its 21 levels for a type, so it gives up sooner, and serde_json reads it.
         let at = |field: &str, arrays: usize| {
             let inner = format!(r#"{{"{field}":{}{}}}"#, "[".repeat(arrays), "]".repeat(arrays));
             r#"{"next":["#.repeat(10) + &inner + &"]}".repeat(10)
         };
         for field in ["empty", "only"] {
-            assert!(fast::<Outer>(&at(field, 58)).is_some(), "{field}: 127 types read by the reader");
-            assert!(fast::<Outer>(&at(field, 59)).is_none(), "{field}: 129 types");
+            assert!(fast::<Outer>(&at(field, 53)).is_some(), "{field}: read by the reader");
+            assert!(fast::<Outer>(&at(field, 54)).is_none(), "{field}: more than it counts to");
+            assert!(from_str::<Outer>(&at(field, 58)).is_ok(), "{field}: 127 types");
             assert!(refused(from_str::<Outer>(&at(field, 59))), "{field}");
         }
     }
@@ -1610,12 +1724,15 @@ mod tests {
             e: Vec<Option<Id>>,
         }
         let nested = |n: usize| "[".repeat(n) + &"]".repeat(n);
-        assert!(same::<Tree>(&nested(64)), "the reader reads it itself");
+        assert!(same::<Tree>(&nested(63)), "the reader reads it itself");
+        assert!(!same::<Tree>(&nested(64)), "serde_json reads it");
+        assert!(from_str::<Tree>(&nested(64)).is_ok(), "128 types");
         assert!(refused(from_str::<Tree>(&nested(65))));
         assert!(refused(from_slice::<Tree>(nested(65).as_bytes())));
         // serde_json reads a transparent type through nothing of its own; the reader counts it,
         // and past its count serde_json reads the value as before.
-        assert!(same::<Clear>(&nested(64)));
+        assert!(same::<Clear>(&nested(63)));
+        assert!(!same::<Clear>(&nested(64)), "serde_json reads it");
         assert!(!same::<Clear>(&nested(65)), "serde_json reads it");
         let chain = |n: usize| "{\"next\":".repeat(n) + "null" + &"}".repeat(n);
         same::<Chain>(&chain(127));
