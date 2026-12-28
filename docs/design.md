@@ -13830,7 +13830,7 @@ rules something out.
     framing headers. Standalone refuses CONNECT. Every refusal closes without another request.
     The gate requires no unadmitted tunnel.
 
-    **Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
+    <a id="own-http1-half-close"></a>**Half-close and FIN.** A clean FIN alone does not cancel a complete request (RFC 9112
     section 9.6). The ordinary rule remains for finite answers and unmarked streams, server-sent
     events included. An open-ended body marked with `Body::ends_with_client` may be cut only
     after EOF, while the producer is pending and all output is flushed. Corten marks the streams
