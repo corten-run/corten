@@ -304,9 +304,18 @@ impl<S: Source> Hub<S> {
                 );
                 false
             }
+            // Unless its number says the rows have it already, its write is in Postgres and not in
+            // this feed, and a feed whose every patch is refused never sees a gap.
+            Err(_) if patch_seq(json).is_some_and(|seq| seq <= feed.seq()) => true,
             Err(e) => {
-                tracing::warn!(target: "corten::feed", instance = %self.options.instance, feed = %key, error = %e, "patch dropped");
-                true
+                tracing::warn!(
+                    target: "corten::feed",
+                    instance = %self.options.instance,
+                    feed = %key,
+                    error = %e,
+                    "patch cannot be read: reloading the feed"
+                );
+                false
             }
         }
     }
@@ -526,6 +535,15 @@ impl<S: Source> Hub<S> {
     }
 }
 
+/// The number of a patch whose changes cannot be read, when that much can.
+fn patch_seq(json: &str) -> Option<u64> {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    serde_json::from_str(json).ok().map(|patch: Numbered| patch.seq)
+}
+
 /// Whether two handles are one feed. A feed's generation is a string it owns, so while both
 /// handles live, the same address means the same feed (a generation is never empty).
 fn same<T: corten::feed::Row>(a: &Feed<T>, b: &Feed<T>) -> bool {
@@ -706,8 +724,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gap_and_a_dropped_patch_are_warnings_the_apps_subscriber_sees_with_the_feed() {
-        // Never connected: applying a patch reads nothing from Postgres.
+    async fn a_gap_and_an_unreadable_patch_reload_with_a_warning_the_apps_subscriber_sees() {
+        // Never connected: applying a patch reads nothing from Postgres, and the reload has not run yet.
         let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
         let hub = Hub::new(pool, NoRows, Arc::new(Options { instance: "a1".into(), ..Options::default() }));
         let feed = Feed::follow("g1", 10, vec![Item { id: "i".into(), n: 0 }]);
@@ -720,15 +738,14 @@ mod tests {
         let broken = Message { generation: "g1".into(), update: Update::Patch(String::new()) };
         hub.slots().insert("k1".into(), Slot::Ready(feed.clone()));
         let seen = Capture::default();
-        let gap = tracing::subscriber::with_default(seen.clone(), || {
-            let gap = hub.apply(&feed, "k1", &skips);
-            hub.on_message("k1", broken);
-            gap
-        });
+        let capture = seen.install();
+        let gap = hub.apply(&feed, "k1", &skips);
+        hub.on_message("k1", broken);
+        drop(capture);
         assert!(!gap, "a gap reloads the feed");
         assert!(
-            matches!(hub.slots().get("k1"), Some(Slot::Ready(current)) if super::same(current, &feed)),
-            "an invalid patch is dropped and the same feed goes on"
+            matches!(hub.slots().get("k1"), Some(Slot::Loading { current: Some(current), .. }) if super::same(current, &feed)),
+            "a patch that cannot be read reloads the feed, which is served meanwhile"
         );
         let seen = seen.0.lock().unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");
@@ -737,7 +754,20 @@ mod tests {
             assert!(seen[0].contains(field), "{field} in {}", seen[0]);
         }
         assert!(seen[1].starts_with("WARN corten::feed"), "{}", seen[1]);
-        assert!(seen[1].contains("feed=k1") && seen[1].contains("patch dropped"), "{}", seen[1]);
+        assert!(seen[1].contains("feed=k1") && seen[1].contains("patch cannot be read"), "{}", seen[1]);
+    }
+
+    /// As one is that came while the feed was loading, and that the loaded rows include.
+    #[tokio::test]
+    async fn an_unreadable_patch_only_reloads_if_the_feed_does_not_have_its_update() {
+        let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        let hub = Hub::new(pool, NoRows, Arc::new(Options::default()));
+        let feed = Feed::<Item>::follow("g1", 10, []);
+        let unreadable = |seq| {
+            let json = format!(r#"{{"seq":{seq},"changes":[{{"op":"upsert","id":"i","value":{{"id":"i"}}}}]}}"#);
+            hub.apply(&feed, "k1", &Message { generation: "g1".into(), update: Update::Patch(json) })
+        };
+        assert_eq!([9, 10, 11, 12].map(unreadable), [true, true, false, false]);
     }
 
     #[tokio::test]

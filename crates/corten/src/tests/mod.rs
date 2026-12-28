@@ -690,6 +690,7 @@ mod mcp_apps;
 mod openapi;
 mod pages;
 mod patches;
+mod relay;
 mod security;
 mod server;
 mod shared_copies;

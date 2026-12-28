@@ -1193,6 +1193,19 @@ answer is 404. Matching is case-sensitive
 and keeps trailing slashes distinct. Corten pins the matchit version it tests, so a fresh app
 gets these same rules ([design Choice 48](../design.md#choice-matchit)).
 
+So `/legacy/{*rest}` answers neither `/legacy` nor `/legacy/`. A whole prefix takes three routes:
+
+```rust,ignore
+#[route("/legacy", get = legacy_home)]
+pub struct Legacy;
+
+#[route("/legacy/", get = legacy_home)]
+pub struct LegacySlash;
+
+#[route("/legacy/{*rest}", get = legacy)]
+pub struct LegacyPage<'a> { pub rest: &'a str }
+```
+
 A parameter may be followed by plain text in its segment, as a file's extension is:
 `#[route("/sitemap/{kind}/{page}.xml")] pub struct SitemapPage<'a> { pub kind: &'a str, pub page: u32 }`
 links to `/sitemap/items/3.xml`, and `Params` reads `page` as `3`. A segment that does not end in

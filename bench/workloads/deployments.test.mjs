@@ -9,7 +9,7 @@ test("deployment digests order object keys and reject non-JSON values", () => {
 });
 
 test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring", () => {
-  const base = "dunglas/frankenphp:1.14.2-php8.6-trixie@sha256:34a37bfc4191e800c03000e038e0ecd13e24f54a89596ad0289e504fb2fd5d6c";
+  const base = "dunglas/frankenphp:1.14.3-php8.6-trixie@sha256:277a8773f66749cf56f64d645ac9277797dd9c7c7cc728f4c66eee5bc860143e";
   const pear = [];
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
@@ -31,6 +31,15 @@ test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring
     pear.push([url, sha]);
   }
   assert.deepEqual(pear[1], pear[0], "both recipes pin the same PEAR installer");
+});
+
+test("the Fullstack Laravel recipe rebuilds the Livewire release its lock installs", () => {
+  const app = new URL("../fullstack/apps/laravel/", import.meta.url);
+  const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+  const lock = JSON.parse(readFileSync(new URL("composer.lock", app), "utf8"));
+  const { reference } = lock.packages.find(({ name }) => name === "livewire/livewire").source;
+  assert.ok(recipe.includes(`https://github.com/livewire/livewire.git ${reference} `), "fetched commit");
+  assert.ok(recipe.includes(`test "$(git rev-parse HEAD)" = ${reference} `), "checked commit");
 });
 
 test("Live Rails uses the reviewed Ruby image", () => {

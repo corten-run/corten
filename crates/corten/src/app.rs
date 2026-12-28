@@ -1924,7 +1924,7 @@ impl<M: Middleware> App<M> {
 
     /// On Linux, serves a connection on the single-threaded Tokio runtime that accepted it.
     /// There is one worker per available CPU (not pinned), shared by serves in the process.
-    /// For servers with 16 or more CPUs whose handlers never block a thread; the
+    /// For servers with 16 or more CPUs whose handlers never block a thread, or with one CPU; the
     /// [guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core)
     /// says what it gains and costs. Without this setting, and off Linux, connections run on the
     /// runtime that called [`serve`].
@@ -4137,7 +4137,9 @@ where
     // wait for each connection, as the loop made, registered with the channel and left it again
     // each time, and a poll of it at each accept wake took the channel's lock. It ends when
     // shutdown begins or the server is gone, and is not polled after it has ended: the loop stops
-    // there.
+    // there. The channel stores the stop, then wakes its waits one after another, every open
+    // connection's among them, so each poll first reads whether one is stored, without the lock: a
+    // worker woken before its turn by a freed permit or a new connection accepts nothing more.
     let mut hearing = Hearing(None);
     let mut shutdown = stop.clone();
     let mut stopping = std::pin::pin!(async move {
@@ -4145,7 +4147,10 @@ where
     });
     macro_rules! stopped {
         () => {
-            std::future::poll_fn(|cx| hearing.poll(cx, stopping.as_mut()))
+            std::future::poll_fn(|cx| match stop.has_changed() {
+                Ok(false) => hearing.poll(cx, stopping.as_mut()),
+                _ => std::task::Poll::Ready(()),
+            })
         };
     }
     // Only a worker needs a future around both selects to observe every wait. Expand
@@ -4213,7 +4218,7 @@ where
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(step.wrap.clone(), io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(step.wrap.clone(), io, connection, held.http, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop, bound, alive }, tunnels: held.tunnels };
@@ -4363,6 +4368,7 @@ impl OwnConnection {
         // the task's body took eight bytes of its own.
         let ending = std::sync::atomic::AtomicBool::new(false);
         async move {
+            use crate::signal::ServerStop;
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
@@ -4392,7 +4398,14 @@ impl OwnConnection {
             ));
             // Awaited once, as the step is, so the two share the task's room (`until_done`).
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
-                offer.start(io, read);
+                // The work is given this server's stop, which the task heard of on `ends.stop`.
+                // A connection taken at shutdown hears of it only at the grace; its work at once.
+                // The connection says whether it had heard the stop (`Offered::stopping`); where
+                // it had not, the task's receiver has not seen it, which is what the signal
+                // reads. The receiver is moved, not emptied through an `Option`, and the task
+                // keeps no flag for this: `docs/router-layers.md`, step 1's record, has why.
+                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                offer.start(io, read, stop);
             }
         }
     }

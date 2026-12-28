@@ -194,23 +194,10 @@ impl ClientIp {
     /// The address, and whether it was looked up now (to be kept for the next read): once per
     /// request, since a second read must not mark the caller again.
     fn look(extensions: &Extensions, headers: &HeaderMap) -> Result<(Option<Self>, bool), Error> {
-        let missing = || Error::corten("corten::ClientIp: missing the deadline stage's trusted proxies");
-        let signal = extensions.get::<Signal>().ok_or_else(missing)?;
-        let proxies = &signal.shared().ok_or_else(missing)?.proxies;
-        if let Some(Found(found)) = extensions.get::<Found>() {
-            return Ok((*found, false));
+        let (signal, found, fresh) = Self::search(extensions, headers)?;
+        if !fresh {
+            return Ok((found, false));
         }
-        // An address the request was given first (a test's, or a server's of the app's own),
-        // then the connection's.
-        let peer = match extensions.get::<PeerAddr>() {
-            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get(),
-        };
-        let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
-            // A value that is not text ends the walk where it is, like an entry that is not an address.
-            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
-        });
-        let found = client(peer, forwarded, proxies).map(ClientIp);
         // The answer is for this address: private, and keyed by it like a caller.
         if let Some(ClientIp(ip)) = found {
             match extensions.get::<crate::layout::Asking>() {
@@ -225,6 +212,35 @@ impl ClientIp {
             }
         }
         Ok((found, true))
+    }
+
+    /// The address without the mark that makes the answer private to it, for a request passed on
+    /// to another server, whose own `Cache-Control` speaks for its answer
+    /// ([`crate::RelayRequest`]).
+    pub(crate) fn unmarked(extensions: &Extensions, headers: &HeaderMap) -> Result<Option<Self>, Error> {
+        Self::search(extensions, headers).map(|(_, found, _)| found)
+    }
+
+    /// The request's signal, the address, and whether it was looked up now and not kept from an
+    /// earlier read.
+    fn search<'a>(extensions: &'a Extensions, headers: &HeaderMap) -> Result<(&'a Signal, Option<Self>, bool), Error> {
+        let missing = || Error::corten("corten::ClientIp: missing the deadline stage's trusted proxies");
+        let signal = extensions.get::<Signal>().ok_or_else(missing)?;
+        let proxies = &signal.shared().ok_or_else(missing)?.proxies;
+        if let Some(Found(found)) = extensions.get::<Found>() {
+            return Ok((signal, *found, false));
+        }
+        // An address the request was given first (a test's, or a server's of the app's own),
+        // then the connection's.
+        let peer = match extensions.get::<PeerAddr>() {
+            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
+            None => PEER.get(),
+        };
+        let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
+            // A value that is not text ends the walk where it is, like an entry that is not an address.
+            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
+        });
+        Ok((signal, client(peer, forwarded, proxies).map(ClientIp), true))
     }
 }
 

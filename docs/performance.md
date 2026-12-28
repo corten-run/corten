@@ -54,6 +54,75 @@ support through a named library, and behavior not implemented or not evaluated i
 a benchmark omission is not evidence a framework lacks a feature. Do not combine these into
 a single performance score.
 
+## From one CPU to eight
+
+What does a server gain from more CPUs? This compares Corten 0.7.1 with nine other servers on 1, 2,
+4 and 8 CPUs of one host, over loopback, with 512 open connections that each send the next request
+when the last is answered. The servers are the entries their projects or contributors keep in
+[HttpArena](https://github.com/http-arena/HttpArena/tree/3ac680ccf916007f59b6ac64cdb870aef9d76641),
+as they were at that commit. Corten's is its entry at 0.7.1 without the profile-guided build, served
+both on the default runtime and with [`per_core()`](guide/app.md#one-event-loop-per-core); like the
+published entry it sends no security headers.
+
+Requests a second for a JSON answer of 8 KB, 50 records built and written for each request:
+
+| Server | 1 CPU | 2 CPUs | 4 CPUs | 8 CPUs | 8 against 1 | p99 ms, 1 / 8 CPUs | CPU µs a request, 1 / 8 CPUs | Widest range |
+|---|---|---|---|---|---|---|---|---|
+| Corten, `per_core()` | 54,883 | 112,112 | 223,642 | 359,219 | 6.5 | 10.1 / 2.0 | 18.5 / 22.5 | 9% |
+| Corten | 52,698 | 104,774 | 200,837 | 322,753 | 6.1 | 70.0 / 3.9 | 19.2 / 25.1 | 4% |
+| Proa | 47,179 | 95,654 | 189,290 | 316,954 | 6.7 | 12.0 / 2.5 | 21.5 / 25.5 | 5% |
+| ntex | 32,444 | 64,681 | 131,718 | 236,334 | 7.3 | 17.0 / 3.2 | 31.3 / 34.2 | 6% |
+| Axum | 27,651 | 54,209 | 108,119 | 187,593 | 6.8 | 68.3 / 6.9 | 36.7 / 43.2 | 6% |
+| ASP.NET Core \* | 12,551 | 27,179 | 53,938 | 101,403 | 8.1 | 68.6 / 8.9 | 81.0 / 76.6 | 7% |
+| Express | 9,546 | 18,805 | 40,154 | 71,618 | 7.5 | 38.9 / 18.7 | 106.9 / 113.0 | 18% |
+| Gin | 12,144 | 20,918 | 39,602 | 69,481 | 5.7 | 76.4 / 69.4 | 83.9 / 102.2 | 19% |
+| Spring Boot \* | 3,463 | 9,176 | 38,632 | 64,726 | 18.7 | 1,607 / 22.3 | 384.7 / 134.3 | 7% |
+| Drogon | 3,025 | 6,121 | 12,280 | 23,824 | 7.9 | 431 / 47.5 | 337.5 / 340.6 | 2% |
+| FastAPI | 2,262 | 4,763 | 9,592 | 19,003 | 8.4 | 2,279 / 29.8 | 451.1 / 426.5 | 6% |
+
+Requests a second for a two-byte answer, the sum of two query parameters:
+
+| Server | 1 CPU | 2 CPUs | 4 CPUs | 8 CPUs | 8 against 1 | p99 ms, 1 / 8 CPUs | CPU µs a request, 1 / 8 CPUs | Widest range |
+|---|---|---|---|---|---|---|---|---|
+| ntex | 131,612 | 260,749 | 471,587 | 686,090 | 5.2 | 4.3 / 1.0 | 7.7 / 11.8 | 16% |
+| Corten, `per_core()` | 100,825 | 209,340 | 399,902 | 616,530 | 6.1 | 5.7 / 1.2 | 10.0 / 13.1 | 6% |
+| Proa | 95,206 | 204,224 | 391,518 | 606,735 | 6.4 | 6.0 / 1.2 | 10.6 / 13.3 | 11% |
+| Corten | 90,896 | 177,854 | 317,783 | 557,935 | 6.1 | 70.1 / 2.1 | 11.1 / 14.5 | 18% |
+| Drogon | 80,834 | 158,613 | 288,271 | 492,853 | 6.1 | 141 / 18.2 | 12.5 / 16.4 | 17% |
+| Axum | 67,954 | 131,865 | 248,479 | 405,881 | 6.0 | 72.0 / 3.0 | 14.9 / 19.9 | 16% |
+| ASP.NET Core \* | 43,885 | 88,853 | 179,590 | 331,116 | 7.5 | 18.4 / 3.0 | 23.1 / 23.9 | 7% |
+| Gin | 37,159 | 62,774 | 136,291 | 239,288 | 6.4 | 24.3 / 13.5 | 27.3 / 30.0 | 23% |
+| Express | 20,153 | 34,473 | 76,404 | 127,631 | 6.3 | 26.5 / 18.2 | 50.4 / 62.6 | 28% |
+| Spring Boot \* | 5,819 | 18,281 | 77,805 | 113,000 | 19.4 | 3,073 / 9.4 | 206.7 / 60.4 | 7% |
+| FastAPI | 6,977 | 15,013 | 31,672 | 60,683 | 8.7 | 89.1 / 9.7 | 145.9 / 133.5 | 16% |
+
+1. On the JSON answer Corten with `per_core()` serves the most at every size. The default runtime
+   comes next; on 8 CPUs its rounds and Proa's overlap. On the two-byte answer ntex serves the most
+   at every size, 31% more than Corten with `per_core()` on 1 CPU and 11% more on 8.
+2. From 1 to 8 CPUs Corten serves 6.1 to 6.5 times as much. Up to 4 CPUs it keeps pace with the
+   CPUs with `per_core()` (4.1 and 4.0 times). The step from 4 to 8 costs every server CPU time: a JSON
+   answer took Corten with `per_core()` 18.5 µs on 1 CPU, 18.1 on 4 and 22.5 on 8. From 4 to 8 that
+   is 24% more; Proa, Axum and ntex took 19, 15 and 11% more, and Drogon and FastAPI, which answer
+   the fewest, 3 and 1%. What it goes to was not looked into.
+3. On one CPU the default runtime's p99 is 70 ms against 6 to 10 ms with `per_core()`, and Axum's,
+   on the same kind of runtime, is alike. The guide says
+   [what to do on one CPU](guide/app.md#one-event-loop-per-core).
+4. Spring Boot failed 13 of its 5.3 million requests, all on the two-byte answer on 4 and 8 CPUs,
+   where it used 6 of the 8. No other request failed.
+
+Each number is the median of three rounds that took the servers and sizes in a different order,
+after 4 to 10 seconds of warmup, over 8 seconds. The two marked \* compile while they run and were
+still speeding up, so they were measured again with 20 to 60 seconds of warmup, in two rounds, and
+the table has those. The widest range is the distance between a server's fastest and slowest round,
+against the median, at the size where it was largest: differences smaller than that say nothing.
+
+This is one host (a 48-CPU cloud VM, Xeon Platinum 8280, Linux 7.0), one connection count and two
+answers with no database, upstream, TLS or compression. Loopback leaves out the network, and a
+client that waits for each answer measures a server that is always busy, not a latency at the rate
+an app sees. The entries differ in what they do beyond the answer. FastAPI's entry runs at least four
+processes, so on 1 and 2 CPUs they share them. The client had 32 CPUs and used at most 10.2. The
+[scripts, every round and the image ids](https://github.com/corten-run/corten/tree/evidence/cpu-scaling-1447/cpu-scaling-1447) are kept.
+
 ## Nightly scope
 
 This section describes the historical nightly rounds. New runs use

@@ -6,7 +6,7 @@
 
 use std::{
     future::{poll_fn, Future},
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -34,6 +34,41 @@ use super::*;
 /// Each feed event as "LEVEL target field=value ..", in the order they came.
 #[derive(Clone, Default)]
 pub(super) struct Capture(pub(super) Arc<Mutex<Vec<String>>>);
+
+impl Capture {
+    /// Takes this thread's feed events until the guard is dropped.
+    ///
+    /// Two silent subscribers stay registered for as long as the process runs. While only one is,
+    /// `tracing` decides whether an event is wanted from the subscriber of the thread that reaches
+    /// it first, so a test without a capture, reaching it at that moment, turned it off for the test
+    /// that had one. They ask for no level, so no event is decided while they are installed.
+    pub(super) fn install(&self) -> tracing::subscriber::DefaultGuard {
+        static SILENT: LazyLock<[tracing::Dispatch; 2]> =
+            LazyLock::new(|| std::array::from_fn(|_| tracing::Dispatch::new(Silent)));
+        LazyLock::force(&SILENT);
+        tracing::subscriber::set_default(self.clone())
+    }
+}
+
+/// A subscriber that asks for no level.
+struct Silent;
+
+impl tracing::Subscriber for Silent {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::OFF)
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
 
 impl tracing::Subscriber for Capture {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
@@ -376,7 +411,7 @@ async fn a_stream_size_refusal_reloads_ready_and_loading_followers_without_a_lat
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     const STREAM_LIMIT: i32 = 512;
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let schema = key("size_limit_");
     let pool = schema_pool(&db, &schema).await;
     migrate(&pool).await.unwrap();
@@ -543,7 +578,7 @@ async fn advertise_payload(
 async fn a_cached_payload_refusal_reloads_followers_without_reconnecting() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let schema = key("cached_limit_");
     let pool = schema_pool(&db, &schema).await;
     migrate(&pool).await.unwrap();
@@ -782,7 +817,7 @@ async fn a_refused_reload_marker_leaves_the_patch_pending_for_retry() {
 async fn a_duplicate_marker_ack_retires_an_original_patch_without_claiming_a_marker_was_stored() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let schema = key("duplicate_marker_");
     let pool = schema_pool(&db, &schema).await;
     migrate(&pool).await.unwrap();
@@ -841,7 +876,7 @@ async fn a_duplicate_marker_ack_retires_an_original_patch_without_claiming_a_mar
 async fn an_unacknowledged_marker_does_not_block_other_retirements() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let schema = key("marker_ack_timeout_");
     let pool = schema_pool(&db, &schema).await;
     migrate(&pool).await.unwrap();
@@ -943,7 +978,7 @@ async fn assert_a_marker_refusal_does_not_block_other_batches(cached: bool) {
     const LIMIT: i32 = 512;
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let schema = key("marker_too_large_");
     let pool = schema_pool(&db, &schema).await;
     migrate(&pool).await.unwrap();
@@ -1086,7 +1121,7 @@ async fn disconnect_and_recover(db: &str, nats: &str) {
     let observer = async_nats::connect(nats).await.unwrap();
     let js = jetstream::new(observer.clone());
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let hub = hub::Hub::new(pool.clone(), Items, options.clone());
     hub::start(hub.clone(), js.clone()).await.unwrap();
     let follower = hub.feed("feed").await.unwrap().unwrap();
@@ -1924,7 +1959,7 @@ async fn a_term_whose_lock_is_left_on_another_session_is_given_up() {
 async fn a_relay_that_cannot_lock_its_term_leads_under_a_new_one() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let stream = key("relock_");
     let a = Deployment::new(&db, "relock_db_").await;
     new_feed(&a.pool, "feed").await;
@@ -2483,7 +2518,7 @@ const FOREIGN: &str = "WARN corten::feed message=another database's patches are 
 async fn another_app_s_writes_on_the_same_stream_leave_this_app_s_feed_alone() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let stream = key("shared_");
     let (a, b) = (Deployment::new(&db, "apart_a_").await, Deployment::new(&db, "apart_b_").await);
     new_feed(&a.pool, "prices").await;
@@ -2530,7 +2565,7 @@ async fn a_copied_database_on_the_same_stream_keeps_to_its_own_rows() {
     // Postgres server, where nothing has the copied holder's pid.
     for (running, elsewhere) in [(false, false), (true, false), (true, true)] {
         let logs = Capture::default();
-        let _capture = tracing::subscriber::set_default(logs.clone());
+        let _capture = logs.install();
         let stream = key("copied_");
         let (a, b) = (Deployment::new(&db, "copy_a_").await, Deployment::new(&db, "copy_b_").await);
         new_feed(&a.pool, "orders").await;
@@ -2725,7 +2760,7 @@ async fn a_new_relay_s_patches_need_no_reload() {
 async fn a_patch_that_outlives_its_relay_reaches_its_feed() {
     let Some((db, nats)) = urls() else { return eprintln!("skipped: set CORTEN_TEST_DATABASE_URL and CORTEN_TEST_NATS_URL") };
     let logs = Capture::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let _capture = logs.install();
     let stream = key("late_");
     let a = Deployment::new(&db, "late_db_").await;
     new_feed(&a.pool, "feed").await;

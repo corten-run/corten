@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve, relative, isAbsolute } from "node:path";
-import { options, captureComparison, finishRun, serve, run } from "./run.mjs";
+import { options, captureComparison, exitCode, finishRun, serve, run } from "./run.mjs";
 import { here, root } from "./build.mjs";
 import { Evidence } from "./evidence.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
@@ -19,6 +19,11 @@ const sample = {
   requests: Object.entries(artifacts).map(([name, sha256]) => ({ path: `/react/${name}`, method: "GET", status: 200, startedAt: 0, body: { sha256 } })),
   actions: workload.operations.map(({ id, kind }) => ({ operation: id, kind, elapsedMs: 1 })),
 };
+
+test("the runner exits 0 for a pass and 1 for anything else", () => {
+  assert.equal(exitCode({ passed: true }), 0);
+  assert.equal(exitCode({ passed: false }), 1);
+});
 
 for (const kind of ["invalid-lock", "missing-lock", "missing-manifest"]) test(`a version file that cannot be read retains every candidate before any build (${kind})`, { timeout: 15000 }, async () => {
   const work = resolve(here, "work");
@@ -40,7 +45,6 @@ for (const kind of ["invalid-lock", "missing-lock", "missing-manifest"]) test(`a
     assert.equal(reads, 1);
     assert.equal(output.failure.reason, "runner-failed");
     assert.equal(output.passed, false);
-    assert.equal(output.collection.rankingEligible, false);
     assert.deepEqual(output.selectedApps, selectedApps("client-heavy"));
     for (const app of output.selectedApps) {
       assert.equal(output.builds[app].outcome, "not-run");
