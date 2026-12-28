@@ -3965,7 +3965,8 @@ const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control"
 const asksAgain = () => !!unstored || drawnUnder !== markNow() || behind();
 /**
  * Whether the history is at another page than the document and its address: Firefox shows a document
- * it kept with the last page drawn in it, whichever of that document's entries Back went to.
+ * it kept with the last page drawn in it, whichever of that document's entries Back went to. Compared
+ * as they are written: the two are one entry's address unless the browser is at another entry.
  */
 const behind = () => FULL && pageKey(new URL(navigation?.currentEntry?.url ?? location.href)) !== pageKey(new URL(location.href));
 /**

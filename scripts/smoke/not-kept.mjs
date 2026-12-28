@@ -5,9 +5,9 @@ import { base, check, driverStep, skip, withContext, withCleanup, openPage } fro
 const SAID = "1,234.56";
 /**
  * One thing a document of the tab showed: which document, what happened (`new` or `kept`, a
- * `pageshow` of either kind; `visible`; `now`, a change), whether it says the statement anywhere, what
- * is typed in its field, the id of what has focus, and why Chromium had not kept a new one.
- * @typedef {{ doc: string, event: string, path: string, says: boolean, draft: string, focus: string, why?: string }} Shown
+ * `pageshow` of either kind; `visible`; `now`, a change), its heading, whether it says the statement
+ * anywhere, what is typed in its field, the id of what has focus, and why Chromium had not kept a new one.
+ * @typedef {{ doc: string, event: string, path: string, title: string, says: boolean, draft: string, focus: string, why?: string }} Shown
  */
 
 /**
@@ -304,16 +304,17 @@ async function cases(browser, chromium) {
       const doc = Math.random().toString(36).slice(2);
       let last = "";
       const note = (/** @type {string} */ event) => {
+        const title = document.querySelector("main h1")?.textContent ?? "";
         const says = document.documentElement?.outerHTML.includes(SAID) ?? false;
         const draft = document.querySelector("textarea")?.value ?? "";
         const focus = document.activeElement?.id ?? "";
-        const now = `${location.pathname} ${says} ${draft} ${focus}`;
+        const now = `${location.pathname} ${title} ${says} ${draft} ${focus}`;
         if (event === "now" && now === last) return;
         last = now;
         const all = JSON.parse(localStorage.getItem("shown") ?? "[]");
         // Why Chromium loaded a document it could have kept.
         const why = event === "new" ? /** @type {any} */ (performance.getEntriesByType("navigation")[0])?.notRestoredReasons?.reasons?.map((/** @type {any} */ one) => one.reason).join() : "";
-        localStorage.setItem("shown", JSON.stringify([...all, { doc, event, path: location.pathname, says, draft, focus, why }]));
+        localStorage.setItem("shown", JSON.stringify([...all, { doc, event, path: location.pathname, title, says, draft, focus, why }]));
       };
       document.addEventListener("visibilitychange", () => document.hidden || note("visible"));
       addEventListener("pageshow", ({ persisted }) => {
@@ -361,7 +362,7 @@ async function cases(browser, chromium) {
       },
     };
   };
-  const events = (/** @type {Shown[]} */ all) => all.map((one) => `${one.event} ${one.path}${one.says ? " says it" : ""}${one.draft && ` "${one.draft}"`}${one.focus && ` at ${one.focus}`}${one.why ? ` (${one.why})` : ""}`).join(", ");
+  const events = (/** @type {Shown[]} */ all) => all.map((one) => `${one.event} ${one.path} (${one.title || "no heading"})${one.says ? " says it" : ""}${one.draft && ` "${one.draft}"`}${one.focus && ` at ${one.focus}`}${one.why ? ` (${one.why})` : ""}`).join(", ");
   /** Whether the document came back from the browser's cache at all. @param {Shown[]} all */
   const kept = (all) => all.some((one) => one.event === "kept");
 
@@ -454,13 +455,14 @@ async function cases(browser, chromium) {
       if (signsOut) await signOut(tab.page);
       const from = await tab.count();
       await tab.page.evaluate(() => void setTimeout(() => window.history.go(-2)));
-      await tab.log.waitForFunction(([from, first]) => JSON.parse(localStorage.getItem("shown") ?? "[]").slice(from).some((/** @type {Shown} */ one) => one.path === first), /** @type {const} */ ([from, first]), { timeout: 8000 }).catch(() => {});
+      await tab.log.waitForFunction(([from, first]) => JSON.parse(localStorage.getItem("shown") ?? "[]").slice(from).some((/** @type {Shown} */ one) => one.event === "new" && one.path === first && one.title === "In"), /** @type {const} */ ([from, first]), { timeout: 8000 }).catch(() => {});
+      // It is there, whole: `new` is its load. What follows is time for a second load, which must not come.
       await tab.page.waitForTimeout(500);
       const since = await tab.shown(from, "loaded");
       const last = since.at(-1);
       // Loaded once: a document that found itself behind its history again would load without end.
       check(`${what} shows the first of them${signsOut ? ", with nothing typed there" : ", not what was typed in the second"}`,
-        last?.path === first && ["", ...(signsOut ? [] : ["the first draft"])].includes(last.draft) && since.filter((one) => one.event === "new").length === 1, events(since));
+        last?.path === first && last.title === "In" && ["", ...(signsOut ? [] : ["the first draft"])].includes(last.draft) && since.filter((one) => one.event === "new").length === 1, events(since));
     });
   }
   await tab("not kept: a page that asks before it is left", "/smoke/kept", async (tab) => {
