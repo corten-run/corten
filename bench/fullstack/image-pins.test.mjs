@@ -22,6 +22,13 @@ const rustDockerfiles = [
   "bench/live/apps/topcoat/Dockerfile",
 ];
 
+/** Comparison apps, which take a release the day it is out (CONTRIBUTING.md, Comparison apps). */
+const comparisonDockerfiles = [
+  ...rustDockerfiles.filter((file) => !file.includes("/corten/")),
+  "bench/fullstack/apps/ntex/Dockerfile",
+  "bench/fullstack/apps/proa/Dockerfile",
+];
+
 /** Docker's logical instruction lines, without comments or continuation whitespace. */
 const instructionsOf = (/** @type {string} */ text) => text.replace(/\r/g, "").split("\n")
   .filter((line) => !/^\s*#/.test(line)).join("\n").replace(/\\\n/g, " ").replace(/[ \t]+/g, " ")
@@ -40,7 +47,9 @@ for (const file of rustDockerfiles) {
     assert.doesNotMatch(targets[0].id, /^[a-z][a-z0-9_-]*-target$/, "the id cannot collide with a generated app's <name>-target");
     assert.equal(targets[0].sharing, "locked", "builds of the same app take turns");
   });
+}
 
+for (const file of new Set([...rustDockerfiles, ...comparisonDockerfiles])) {
   test(`${file}: cargo shares its whole home, including the package-cache lock`, () => {
     let home;
     let runs = 0;
@@ -53,7 +62,9 @@ for (const file of rustDockerfiles) {
       assert.ok(!mounts.some((mount) => /\/usr\/local\/(?:cargo|rustup)(?:\/|$)/.test(mount.target)), "do not cache only the registry or hide the installed tools/toolchain");
       const cargo = mounts.filter((mount) => mount.type === "cache" && mount.target === "/var/cache/cargo");
       assert.equal(cargo.length, 1, "mount the whole cargo home");
-      assert.equal(cargo[0].id ?? cargo[0].target, "/var/cache/cargo", "one downloaded-crate cache across apps");
+      // What a comparison app's build leaves in this home never reaches one of Corten's builds.
+      assert.equal(cargo[0].id ?? cargo[0].target, comparisonDockerfiles.includes(file) ? "bench-comparison.cargo" : "/var/cache/cargo",
+        "one downloaded-crate cache for comparison apps, and another for Corten's");
       assert.equal(cargo[0].sharing ?? "shared", "shared", "Cargo's own package-cache lock coordinates downloads");
       assert.equal(/\bCARGO_HOME=(\S+) cargo\b/.exec(line)?.[1] ?? home, "/var/cache/cargo", "cargo uses the mounted home");
       if (/\bcargo install\b/.test(line)) assert.match(line, / --root \/usr\/local\/cargo(?: |$)/, "installed CLI binaries stay in the tools image, outside the cache mount");

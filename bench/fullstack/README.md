@@ -440,7 +440,9 @@ existing distinct ids. Each target cache stores its own compiled dependencies; o
 caches remain on the builder until the operator prunes them.
 
 Downloaded crates share `/var/cache/cargo`, mounted as the whole `CARGO_HOME`, including Cargo's
-`.package-cache` lock, not just `registry/`. Rustup stays at the toolchain image's location.
+`.package-cache` lock, not just `registry/`. The comparison apps share one such cache
+(`bench-comparison.cargo`) and Corten's builds another, so what a comparison app's build leaves there
+reaches [no build of Corten's](../../CONTRIBUTING.md#comparison-apps). Rustup stays at the toolchain image's location.
 CLI installs use `--root /usr/local/cargo`, keeping their pinned binaries in the tools image and
 on its `PATH`, outside the mount. Do not put credentials, global configuration or executables
 in the shared home; use secret mounts or registry-token environment variables for credentials.

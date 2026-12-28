@@ -51,6 +51,6 @@ vulnerabilities in dependencies that Corten does not make reachable. Report thos
 When an advisory for a dependency affects code Corten makes reachable, a patch release raises
 Corten's minimum requirement past the vulnerable versions where a compatible fixed release exists. A
 dependency release that fixes a published advisory can enter the repository without the three-day
-wait it applies to other new dependency releases, under the conditions in [Security
+wait that applies to Corten's other dependency releases, under the conditions in [Security
 fixes](CONTRIBUTING.md#security-fixes). A dependency release that was itself compromised follows
 [Compromised releases](CONTRIBUTING.md#compromised-releases).

@@ -85,31 +85,35 @@ Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and 
 Actions are checked by hand. Unpinned OS packages installed at build time and the `stable` toolchain
 installs are not covered. The wait gives a compromised or broken release time to be noticed and
 pulled; it does not show that an older version is safe. A security fix under the conditions below is
-the standing exception. An upstream fix with no advisory, for data loss or a broken installation,
-waits too unless the maintainer authorized to make the merge decision approves skipping the wait in
-its pull request. It then meets items 3, 4 and 6 below, with the upstream release notes in place of
-the advisory, and its title and description say it skips the wait without an advisory.
+the other standing exception. Outside comparison apps, an upstream fix with no advisory, for data
+loss or a broken installation, waits too unless the maintainer authorized to make the merge decision
+approves skipping the wait in its pull request. It then meets items 3, 4 and 6 below, with the
+upstream release notes in place of the advisory, and its title and description say it skips the wait
+without an advisory.
 
 <a id="comparison-apps"></a>**Comparison apps.** A benchmark app of another framework takes a
 release as soon as it is out: its packages, its runtime and its base images. No user is served by
-these apps and no Corten release contains them, and an old competitor makes an unfair comparison.
-What the wait would still guard is the machine that builds them, so all of these must hold:
+these apps, no Corten release contains them, and an old competitor makes an unfair comparison. The
+machine that builds them still needs guarding, so all of these must hold:
 
-1. The app's packages are resolved, installed, built and run only in containers, locally, in hosted
-   CI and on the benchmark machine. Those containers get no credentials, no Docker socket and no
-   writable mount of the checkout. Updating the lock is part of this where the package manager
-   can run a package's code while it resolves; `cargo update` runs none.
-2. Versions stay exact in the lock or manifest, and images stay pinned by digest. The pull request
-   gives each new version's publish time and names every new dependency and install script, and the
-   reviewer reads the whole lockfile diff.
-3. The app's parity checks pass on the new versions.
+1. The app's packages are installed, built and run only in containers: in hosted CI, on the
+   benchmark machine and locally, where an app's guide may show commands without one. Those
+   containers get no credentials, no Docker socket, no writable mount of the checkout and no build
+   cache shared with anything but comparison apps. Update the lock in one too and copy it out,
+   except with `cargo update`, which runs no package code. The app's pages also run in the checks'
+   Chromium, which may be on the machine itself or have the Docker socket; that is accepted.
+2. Versions are pinned in the lock or manifest, and images by digest. The pull request gives each new
+   version's publish time and names every new dependency and install script, from the resolved
+   package list where the app has no lock. The reviewer reads the whole change.
+3. The app's parity checks pass on the new versions. Run them locally where hosted CI does not.
 
 For Cargo, set `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for the one `cargo update` command in
 the app's directory. The wait still covers the workspace, Corten's own benchmark apps, the benchmark
-runner and its tools, GitHub Actions, and a version or image that one of those shares with a
-comparison app. It also covers what does not meet item 1 today: Client Heavy's packages in
-`bench/browser`, which are installed on the machine itself, and the Next.js, Express and Fullstack
-ASP.NET apps, which hosted test steps install on the runner or build in a writable mount.
+runner and its tools, GitHub Actions, and a version or image pin that must move together with one of
+those. It also covers what does not meet item 1 in hosted CI today: Client Heavy's packages in
+`bench/browser`, which are installed on the machine itself; the Next.js and Express apps, which test
+steps install and run on the runner; and both Fullstack ASP.NET apps, which test steps build in a
+writable mount.
 
 <a id="security-fixes"></a>**Security fixes.** A version that fixes a published vulnerability
 skips the wait when all of these hold:
@@ -153,14 +157,14 @@ staying in an app's lock when it updates Corten. If the fixed version needs a ne
 [Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
 in a new major line, say so in Corten's security advisory and track the move. Benchmark apps,
 examples and tools take the fix by the same rule and need no release; a
-[comparison app](#comparison-apps) that may skip the wait anyway needs only that rule.
+[comparison app](#comparison-apps) that meets its own conditions follows those instead.
 
 <a id="compromised-releases"></a>**Compromised releases.** When a version in any of the
 repository's locks, pins or images is reported malicious, or pulled because its publisher was
 compromised:
 
 1. Go back to the newest release published before the compromise began, or remove the dependency,
-   in one pull request that merges as soon as its review and checks pass. That release is past the
+   in one pull request that merges as soon as its review and checks pass. That release needs no
    wait.
 2. Find every CI run and image build that installed it since it entered a lock, and tell the
    maintainers which secrets those environments could read, so they can rotate them. Ask
