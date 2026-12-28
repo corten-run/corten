@@ -13,10 +13,12 @@ changes how a request finds its route. The project reports large gains for apps 
 routes; the benchmark app has a few, and no gain is claimed here. Do not read a change in
 FastAPI's rows across this date as Corten's or the runner's.
 
-The Fullstack Phoenix lock takes mint 1.12.1 and nimble_options 1.2.0. The Fullstack Proa and
-Topcoat locks and Live's Topcoat lock take siphasher 1.0.6 and wasm-bindgen 0.2.131 with the
-crates released beside it. React Router and TanStack Start take isbot 5.2.8. Each has cleared
-the 72-hour wait. These are inputs to future builds; saved results keep their measured inputs.
+The Fullstack Phoenix lock takes mint 1.12.1 (2026-12-14T17:14Z) and nimble_options 1.2.0
+(2026-11-02T08:37Z). The Fullstack Proa and Topcoat locks and Live's Topcoat lock take siphasher
+1.0.6 (2026-12-24T09:05Z) and wasm-bindgen 0.2.131 with the crates released beside it
+(2026-12-24T21:22Z), and both Topcoat locks take inventory 0.3.29 (2026-12-24T21:20Z). React
+Router and TanStack Start take isbot 5.2.8 (2026-12-25T12:54Z). Each has cleared the 72-hour
+wait. These are inputs to future builds; saved results keep their measured inputs.
 
 ## Laravel on FrankenPHP 1.14.3, 2026-12-27
 
