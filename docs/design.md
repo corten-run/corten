@@ -2964,51 +2964,45 @@ rules something out.
     writes it does not want is the first guarantee here that no compiler, startup or test of the app
     holds. So the word is long, is said on the route alone, and gives up nothing else: every stage but
     the check and the API's allowed origins runs. What Corten holds is that the app finds no cookie
-    or `Authorization` on such a request, and that it goes nowhere the route was not declared for:
+    or `Authorization` on such a write, and that it goes nowhere the route was not declared for:
 
     1. The handler takes `RelayRequest`, which only a handler that answers a `Relay` can, and beside
        it `Params`, `State`, `Method`, `Uri`, `Version` and `Signal` (`stage::UncheckedOrigin`,
        sealed: no extractor of an app's own is one). Its module names no caller.
-    2. `Cookie` and `Authorization` are off the request while the app's middleware, what it provides,
+    2. `Cookie` and `Authorization` are off a write while the app's middleware, what it provides,
        layout reads and the error page run, in an extension of a type no app can name, and the handler
-       alone gets them back. A middleware's line of either name replaces the visitor's. Where a
-       middleware made a new request and lost them, the answer is a 500 with a log line, never an
-       anonymous request passed on.
+       alone gets them back. A read keeps them, as on every route: the check they stand in for is made
+       of writes alone. A write is one by the method the route had the request with, whatever a
+       middleware has made of it since. A middleware's line of either name replaces the visitor's.
+       Where a middleware made a new request and lost them, the answer is a 500 with a log line, never
+       an anonymous request passed on.
     3. It answers the paths of the area, the API or the app its module declares and no others. An area's
        middleware is what guards the area, and an app-level relay would go around it. So the path is
-       compared with every prefix as sent and as the server behind may read it: decoded once, a
-       decoded `\` a `/`, `;` parameters, empty and `.` segments and the dots and spaces a name ends
-       in left out, without ASCII case. A spelling that servers read in more ways than that is a
-       404: a `..` or another name of dots and spaces alone but `.`, a `\` as sent, a control byte,
-       an encoded slash after a `;`, a `%` without two hex digits after it, and an escape left
-       after one decoding. The path goes on as sent.
+       compared with every prefix as sent and as the server behind may read it: decoded once, `;`
+       parameters and the dots and spaces a name ends in left out, without ASCII case. A spelling that
+       servers read in more ways than that is a 404, wherever it leads. The path goes on as sent.
 
        Nor does it answer for another route of the app's, whatever that one's methods: **a path is
        the relay's only if every reading of it finds the relay.** An app with the word has its
        routes in a second matcher, made at startup, their text read as a path's is and in lowercase.
        A path with an encoded slash is looked up with it as a slash and as text, any other once, and
-       without its last `/` it finds no route that Corten checks. What is there for some servers
-       alone, an empty or `.` segment, one of parameters alone or an encoded `\`, would take a
-       lookup for each mix of what is kept, so such a path goes on only where no route that Corten
-       checks, however wide, can match what begins as the path does before it. A wide one counts
-       though the router picks the relay first: a parameter takes one byte or more, so for a server
-       that cuts `/hooks/;v/x/y` to `/hooks//x/y` the path is no longer `/hooks/{id}/{*rest}`'s, and
-       is `/{*rest}`'s. Where a relay writes text after a parameter, its reading has the text too.
-       No route is missing from the second matcher: one whose text servers read in more ways, and two
-       with paths in common there, whether or not one is the relay, are refused at startup by name.
-    4. The headers that name another path or method to a server that reads them are taken off
-       (`X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
-       `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `_` read as `-`), and
+       without its last `/` it finds no route that Corten checks. Where a relay writes text after a
+       parameter, its reading has the text too. No route is missing from the second matcher: one
+       whose text servers read in more ways, and two with paths in common there, whether or not one
+       is the relay, are refused at startup by name.
+
+       What some servers leave out and others keep, an empty or `.` segment or one of parameters
+       alone, is a 404 always: it would take a lookup for each mix of what is kept. This costs a path
+       that carries a whole URL (`/img/https://..`), and can be loosened later without breaking an app.
+    4. The headers that name another path or method to a server that reads them are taken off, and
        `Connection` cannot name `Origin` or a `Sec-Fetch-*` away. It serves HTTP's own methods but
        `TRACE` and `CONNECT`, and WebDAV's.
 
-    Not covered, and said in the guide: a server that takes its route from something else than the
-    path (`/index.php/admin/x`, `?r=admin/x`), rewrite rules of its own, case folding or normalizing
-    beyond ASCII and overlong UTF-8, a second decoding that drops a `%` it cannot read
-    (`/admin%25`, which goes on since a percent sign is written so), Windows stream names
-    (`admin::$..`) and short names (`/ADMIN~1/x`), a method a form's body names (`_method`), and an
-    identity found by another way than the two headers (what a proxy adds, the connection's address or
-    certificate, a tower layer's work, a network the visitor is on).
+    [The guide](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it) lists the
+    spellings, the headers and what is not covered: ways of a server's own to find a route or a method
+    that are not in the path as Corten reads it, and an identity found by another way than the two
+    headers (what a proxy adds, the connection's address or certificate, a tower layer's work, a
+    network the visitor is on).
     `Methods::__unchecked_origin`, hidden, checks no handler, as `__without` checks none: a call written
     by hand gives any handler such writes with the credentials.
 
@@ -3024,11 +3018,9 @@ rules something out.
     server whose sites are known in advance, and no app has asked for; working out a path with `..`
     in place of refusing it, for which no fixed number of readings is enough; answering under an
     area's prefix with the area's settings, which goes around its module; refusing to start where
-    the pattern reaches another prefix, which would leave no `/{*rest}` before an old server;
-    refusing to start with an `any` route without the word beside it, since two servers behind one
-    app are a real use; and a list of the `any` routes without the word, which leaves a webhook's
-    `post = relay`, a handler that passes a request on by hand and the app's own routes to be gone
-    around.
+    the pattern reaches another prefix, which would leave no `/{*rest}` before an old server; holding
+    the credentials of reads too, which hides nothing that a read of any other route does not show;
+    and comparing a path with some of the app's routes and not all.
 
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox

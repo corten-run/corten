@@ -560,9 +560,10 @@ const historicalCases = {
   // address makes the answer the visitor's own.
   "relay-client": { configuration: "relay", request: get("/old"), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "127.0.0.1" },
   // A relay of every path under a prefix, with the visitor's cookie, which says `unchecked_origin`
-  // where the commit has it: the path read as another server may, and the cookie, its body here,
-  // held from the app's code until the handler has it.
+  // where the commit has it: the path is read as another server may. Its body is the cookie, which is
+  // held from the app's code until the handler has it where the request is a write.
   "relay-unchecked": { configuration: "relay", request: get("/left/account/orders", ["Cookie: session=1"]), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "session=1" },
+  "relay-unchecked-post": { configuration: "relay", request: post("/left/account/orders", "text/plain", "20", false, ["Cookie: session=1"]), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "session=1" },
   // Corten's connection with no `App` around it (`Server::serve_on`), where the commit's Corten
   // has `Server`: a tower service of the probe's own, which reads nothing of the request and
   // answers `ok`, so the count is the connection's; and the `get` request to the `api`

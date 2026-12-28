@@ -5960,9 +5960,9 @@ impl<S: Steps> crate::router::Stages for FromAnySite<S> {
 /// makes the same-origin check, so the request goes on to the handler as it was sent, whichever site
 /// sent it. It answers the paths that find it and no other route or scope, as sent and as that server
 /// may read them, so what stands before the app's other routes is never gone around by way of it; any
-/// other path is an unknown URL there, with the ordinary stages. What the request says
-/// of who is asking is out of the app's sight until the handler has it ([`crate::relay::Held`]), as on
-/// [`FromAnySite`]'s routes. An endpoint, not stages the router runs ([`crate::router::Staged`]).
+/// other path is an unknown URL there, with the ordinary stages. What a write says of who is asking is
+/// out of the app's sight until the handler has it ([`crate::relay::Held`]), as on [`FromAnySite`]'s
+/// routes. An endpoint, not stages the router runs ([`crate::router::Staged`]).
 struct Relays<S: Steps> {
     layer: Arc<Layer<S>>,
     scope: Arc<Scope>,

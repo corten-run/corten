@@ -176,20 +176,22 @@ use crate::{
 /// **Leaving that check to the server behind.** A route that says `unchecked_origin` beside its
 /// `any = ..` passes every request on, whichever site sent it, with the visitor's cookies and
 /// credentials, and leaves a preflight to that server too: **it must refuse other sites' writes
-/// itself**, by the `Origin` and `Sec-Fetch-Site` lines, which are in `headers` as sent. Then:
+/// itself**, by the `Origin` and `Sec-Fetch-Site` lines, which are in `headers` as sent. The app may not
+/// start with the word: two of its routes with paths in common once case is left out are refused, by
+/// name. Then:
 ///
-/// 1. Nothing of the app's but the handler finds who is asking: `Cookie` and `Authorization` are off the
-///    request while its middleware and error page run. One a middleware writes replaces the visitor's.
-/// 2. The route answers only paths of the area, the API or the app its module declares. A path in
-///    another's, as sent or as another server may read it, is a 404 there. So is one that servers
-///    read differently: with a `..` or another segment of dots and spaces alone but `.`, a `\`, a
-///    control byte, an encoded slash after a `;`, or an escape left once it is decoded (`%2561`,
-///    `%u0061`).
-/// 3. What asks for another path or method than the request line's is not in `headers`:
-///    `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
-///    `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`. A method a body names
-///    (`_method` in a form) is in the body still.
+/// 1. Nothing of the app's but the handler finds who is asking on a write: `Cookie` and `Authorization`
+///    are off it while its middleware and error page run. One a middleware writes replaces the visitor's.
+/// 2. The route answers only paths of the area, the API or the app its module declares, and none of
+///    another route's, as sent or as another server may read it. Any other is a 404, and so is one that
+///    servers read in different ways.
+/// 3. The headers that ask for another path or method than the request line's (`X-Original-URL`,
+///    `X-HTTP-Method-Override` and their like) are not in `headers`. A method a body names (`_method` in
+///    a form) is in the body still.
 /// 4. It serves HTTP's own methods but `TRACE` and `CONNECT`, and WebDAV's; any other is a 405.
+///
+/// [The guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)
+/// lists the paths, the headers and what Corten cannot see.
 #[non_exhaustive]
 pub struct RelayRequest {
     /// The method, as sent.

@@ -201,14 +201,15 @@ What it does, and why each part is there:
 2. The handler takes `RelayRequest`, and beside it only what the table's `Relay` column says. The list
    is closed (`stage::UncheckedOrigin` is sealed): an app's extractor would read who is asking, and
    an answer of the app's own made from it is the forgery the check stops.
-3. `Cookie` and `Authorization` are off the request before the middleware runs, held in its extensions
+3. `Cookie` and `Authorization` are off a write before the middleware runs, held in its extensions
    under a type no app can name, and given back to the handler alone. A line of either name that is
-   there by then is the app's and stays. Without what was held the answer is a `500`, logged.
+   there by then is the app's and stays. Without what was held the answer is a `500`, logged. A read
+   keeps the two, as on every route, and is marked as one.
 4. It answers its own scope's paths and no others, since an area's middleware is what guards the area,
    and no path that a reading finds another route of the app's for (`router::AsRead`).
    Every request is checked, whatever the pattern, on the path as sent and as the server behind may read
    it, and a path that servers read in more ways than one reading holds is a `404`
-   ([Choice 28](design.md#choice-fixed-stages) has the list). `Scopes::instead_of` decides it, in front
+   ([the guide](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it) has the list). `Scopes::instead_of` decides it, in front
    of the stages, so a path left to a `404` is an unknown URL: the ordinary stages, no matched route,
    and another site's write there refused.
 5. The headers that name another path or method than the request line's are taken off, and it serves
@@ -1936,6 +1937,9 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     4.4.2), read; SAML's POST binding not read, and no browser or provider run.
 13. 2026-12-27, `unchecked_origin`, at `d131bf62bc`: what a relay passes on and what it leaves to a `404`, by
     `tests::relay`; the readers held to the `Relay` column by `tests::words`; the path the `url`
-    crate 2.5.9 makes of the model's paths, compared with the model's; no other server run, so that
-    Tomcat cuts parameters before it decodes and that Windows leaves off last dots and spaces are
-    as remembered, not checked.
+    crate 2.5.9 makes of the model's paths, compared with the model's; no other server run.
+    Read: Tomcat's
+    [`CoyoteAdapter`](https://github.com/apache/tomcat/blob/11.0.x/java/org/apache/catalina/connector/CoyoteAdapter.java),
+    which cuts path parameters, then decodes, then resolves dot segments; and Microsoft's
+    [File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#trim-characters),
+    by which a segment loses one last dot and a path all the dots and spaces it ends in.

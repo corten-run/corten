@@ -5133,38 +5133,57 @@ preflight goes to that server too, also in an API that allows other origins.
 pub struct Auth<'a> { pub rest: &'a str }
 ```
 
-The handler is the one [above](#relays). Give the word to the narrowest path that needs it, and know
-this first, the most important at the top:
+The handler is the one [above](#relays). Give the word to the narrowest path that needs it, and only
+where both of these hold:
 
-1. **The server behind the route must refuse other sites' writes itself**, by `Origin` and
-   `Sec-Fetch-Site`, on every method that writes, and answer its own preflights. One that relied on
+1. **The server behind the route refuses other sites' writes itself**, by `Origin` and
+   `Sec-Fetch-Site`, on every method that writes, and answers its own preflights. One that relied on
    Corten's check, or on its cookie being `SameSite`, can be written to by every site from the day the
    word is added, and no test of the app fails. Both lines go on as the visitor's browser sent them; a
    handler that takes them out switches that server's check off.
-2. The word is only for a server that has such a check. For any other, leave it out: `any = relay`
-   passes everything else on, and Corten refuses the rest. A webhook needs no word either: a
-   provider's server sends no `Origin`, and `post = relay` takes it.
-3. Corten hides `Cookie` and `Authorization` from the app's own code, and nothing else that says who is
-   asking. A header that a proxy in front adds, a client certificate, the address, a key in a header
-   of the app's own (`X-Api-Key`, which a script on another site can send once the server behind
-   says yes to its preflight) and what an `App::layer` found are still there while a middleware runs,
-   on another site's write too. It must not act on them for such a route.
-4. A `Cookie` or `Authorization` line that a middleware writes replaces the visitor's, and so goes out
+2. It has to take such writes. For any other server leave the word out: `any = relay` passes everything
+   else on, and Corten refuses the rest. A webhook needs no word either: a provider's server sends no
+   `Origin`, and `post = relay` takes it.
+
+**Adding the word can stop the app from starting.** An app with such a relay has no two routes with
+paths in common once case is left out: with `/a/{x}` beside `/A/{*y}`, neither of them the relay,
+`App::router` panics, and the message names both. It names one route where servers read its own text in
+more ways than one, such as `/a/.../b`. Give one of the two, or that one, another path.
+
+**What the app's own code sees.** `Cookie` and `Authorization` are off a write, whichever site sent it,
+until the handler has it. A `GET`, `HEAD` or `OPTIONS` keeps them, as on every route. So:
+
+1. A middleware that turns away whoever is not signed in turns every write to the relay away. One that
+   counts or logs by user finds no user on a write, and the error page for a server that is down is
+   drawn as for a visitor who is not signed in.
+2. Nothing else that says who is asking is hidden. A header that a proxy in front adds, a client
+   certificate, the address, a key in a header of the app's own (`X-Api-Key`, which a script on another
+   site can send once the server behind says yes to its preflight) and what an `App::layer` found are
+   there while a middleware runs, on another site's write too. It must not act on them for such a route.
+3. A `Cookie` or `Authorization` line that a middleware writes replaces the visitor's, and so goes out
    with a write from any site.
-5. Which paths the relay answers (below) says which program answers. It is no guard in front of the
-   old server, which keeps its own for its own `/admin`. Corten cannot see that a server takes its
-   route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), rewrites it by rules
-   of its own, folds or normalizes letters beyond ASCII, reads an overlong UTF-8 `/`, reads a Windows
-   stream name (`admin::$..`) or short name (`/ADMIN~1/x`), or takes the method from a form's `_method`.
-   Nor does it see that a server decodes a path twice and then drops a `%` it cannot read: `/admin%25`
-   goes on, as every percent sign written correctly does, and that server sees `/admin`.
-6. A middleware that turns away whoever is not signed in turns every request to the relay away. One
-   that counts or logs by user finds no user.
-7. The error page for a server that is down is drawn as for a visitor who is not signed in.
-8. The old server shares the app's origin: it is sent the app's session cookie, and can set any cookie
-   for the host. Take the app's own out of `headers`, and out of a `Set-Cookie`, where it should not.
-   Under `Policy::without_default_cache_control`, an answer it sends with no `Cache-Control` goes out
-   with none, so that server must say `private` itself.
+4. The two travel in the request's extensions, so a middleware that makes a new `Request` must move
+   those over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
+5. The method the request came to the route with decides. A middleware that makes a `GET` of a write
+   finds no visitor, and the server behind does. One that makes a write of a `GET` sends another site's
+   request on as a write with the visitor's cookies, on a relay without the word too, since Corten's
+   check has let the `GET` by.
+
+**It is no guard in front of the old server.** Which paths the relay answers (below) says which program
+answers. The old server keeps its own guard for its own `/admin`. It also shares the app's origin: it is
+sent the app's session cookie, and can set any cookie for the host. Take the app's own out of `headers`,
+and out of a `Set-Cookie`, where it should not. Under `Policy::without_default_cache_control`, an answer
+it sends with no `Cache-Control` goes out with none, so that server must say `private` itself.
+
+**What Corten cannot see** is a server that
+
+1. takes its route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), or the method
+   from a form's `_method`;
+2. rewrites the path by rules of its own;
+3. folds or normalizes letters beyond ASCII, or reads an overlong UTF-8 `/`;
+4. reads a Windows stream name (`admin::$..`) or short name (`/ADMIN~1/x`);
+5. decodes a path twice and then drops a `%` it cannot read: `/admin%25` goes on, as every percent sign
+   written correctly does, and that server sees `/admin`.
 
 **The paths it answers.** A relay with the word answers the paths of the area, the API or the app that
 its module declares, and leaves the others to a 404. So `/{*rest}` in the app's module may stand before
@@ -5178,31 +5197,24 @@ of its own beside the app's `/admin` cannot be reached at it. `/corten/` is alwa
 **Nor does it go around another route of the app's**, of whatever methods. A path is the relay's only if
 every way the old server may read it finds this relay again. Beside `/{*rest}` with the word, the app's
 own `/account` and a webhook's `post = relay` keep every spelling of their paths: `/Account`,
-`//account`, `/account;x`, `/account/` and `/%61ccount` are a 404. Know three things of it:
-
-1. An old server's own `/Account` beside the app's `/account` cannot be reached. An app with such a relay
-   has no two routes with paths in common once case is left out: with `/a/{x}` beside `/A/{*y}`, neither
-   of them the relay, `App::router` panics, so the app does not start, and the message names both. It
-   names one route where servers read its own text in more ways than one, such as `/a/.../b`.
-2. An empty segment, a `.`, one of `;` parameters alone and an encoded `\` are there for some servers and
-   not for others. A path with one goes on only where no other route that Corten checks begins as the path
-   does before it: beside `/docs/{page}`, `/docs//x` and `//x` are a 404, and `/shop//x` goes on. An app
-   with a fallback route that Corten checks (`/{*rest}` without the word) has one that begins as every
-   path does, so there each such path is a 404 (`/auth//x`). An encoded `/` is read both ways, so
-   `/@scope%2Fname` goes on.
-3. A route holds its own paths and no more: `/old` and `/old/` are not `/old/{*rest}`'s, and are the wide
-   relay's until they have routes too.
+`/account;x`, `/account/` and `/%61ccount` are a 404, so an old server's own `/Account` cannot be
+reached. An encoded `/` is read both as a slash and as text, and `/@scope%2Fname` goes on. A route holds
+its own paths and no more: `/old` and `/old/` are not `/old/{*rest}`'s, and are the wide relay's until
+they have routes too.
 
 A path that servers read in different ways is a 404 too, wherever it leads, and the old server never
 sees it:
 
-1. a `..` segment, however it is spelled, and any other name of dots and spaces alone but `.`;
-2. a `\` sent as it is;
-3. a control byte, encoded or not;
-4. an encoded `/` or `\` after a `;` in the same segment (`/a;path=b%2Fc`);
-5. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`
+1. an empty segment, a `.` and one of `;` parameters alone, which some servers leave out: a path that
+   carries a whole URL (`/img/https://cdn.example/a.png`) or a key with `//` needs a relay without the
+   word. A last `/` is none;
+2. a `..` segment, however it is spelled, and any other name of dots and spaces alone;
+3. a `\`, encoded or not;
+4. a control byte, encoded or not;
+5. an encoded `/` after a `;` in the same segment (`/a;path=b%2Fc`);
+6. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`
    before two hex digits (`/100%2520off`). A `%25` before anything else goes on (`/100%25`);
-6. a `%` as sent without two hex digits after it (`/100%`, `/%zz`), which some servers drop.
+7. a `%` as sent without two hex digits after it (`/100%`, `/%zz`), which some servers drop.
 
 A path passed on goes on as it was sent. One that is not UTF-8 once decoded (`/caf%E9`) is a 400, as
 for every relay that takes `Params`. `{*rest}` matches one byte or more, so a server at `/legacy` takes
@@ -5215,17 +5227,14 @@ three routes: `/legacy`, `/legacy/` and `/legacy/{*rest}`.
    names both forms.
 2. The handler takes `RelayRequest` last, before it any of `Params`, `State`, `Method`, `Uri`,
    `Version` and `Signal`, and nothing else. It answers a `Relay` or a `Result` of one.
-3. At run time, `Cookie` and `Authorization` are off the request until the handler has it. They
-   travel in the request's extensions, so a middleware that makes a new `Request` must move those
-   over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
-4. Seven more headers are taken out, with `_` for `-` too, which name another path or method than the
+3. At run time, seven more headers are taken out, with `_` for `-` too, which name another path or method than the
    one Corten checked: `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
    `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`. `Proxy-Authorization`, which no
    relay passes on, is taken out in both spellings here.
-5. It passes on `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`, `PROPFIND`,
+4. It passes on `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`, `PROPFIND`,
    `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK` and `REPORT`. Any other method, `TRACE` and
    `CONNECT` too, is a 405.
-6. It passes no WebSocket on. That path keeps `any = ..` with [`Option<Upgrade>`](#websockets-and-relays)
+5. It passes no WebSocket on. That path keeps `any = ..` with [`Option<Upgrade>`](#websockets-and-relays)
    and Corten's check.
 
 The host check, the deadline, the body limit, the middleware, the security headers and the cache rule
