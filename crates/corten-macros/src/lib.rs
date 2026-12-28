@@ -403,14 +403,14 @@ fn fields(input: TokenStream) -> Result<String, String> {
     let fields_type = format!("{name}Fields");
     // One struct of names per place the struct can be: the form's top, a group, a row, a group in
     // a row. Each field's name is a `FieldName` of that place, so a form's own field is a name alone.
-    // A row's names are generic over where its rows are (`__At`: the form, or the row holding them),
+    // A row's names are generic over where its rows are (`__CortenAt`: the form, or the row holding them),
     // so rows in a row are named through every row they are in.
-    let in_row = "<'k, __At: ::corten::form::Place = ::corten::form::Root>";
+    let in_row = "<'__corten_k, __CortenAt: ::corten::form::Place = ::corten::form::Root>";
     let places: [(&str, &str, &str, &str); 4] = [
         ("", "", "::corten::form::Root", "FIELDS"),
         ("Group", "", "::corten::form::Group", "group"),
-        ("Row", in_row, "::corten::form::Row<'k, __At>", "row"),
-        ("RowGroup", in_row, "::corten::form::RowGroup<'k, __At>", "row_group"),
+        ("Row", in_row, "::corten::form::Row<'__corten_k, __CortenAt>", "row"),
+        ("RowGroup", in_row, "::corten::form::RowGroup<'__corten_k, __CortenAt>", "row_group"),
     ];
     let mut out = String::new();
     let mut shape = String::from("let shape = 0u8;");
@@ -444,7 +444,7 @@ fn fields(input: TokenStream) -> Result<String, String> {
             "" => "",
             "Group" => " as a group of another form (`#[fields(group)]`), what a component that draws the group takes",
             "Row" => {
-                " in a row of another form (`#[fields(rows)]`), whose rows are at `__At` (the form, or a row that holds them)"
+                " in a row of another form (`#[fields(rows)]`), whose rows are at `__CortenAt` (the form, or a row that holds them)"
             }
             _ => " as a group in a row of another form, what a component that draws the group in a row takes",
         };
@@ -455,7 +455,7 @@ fn fields(input: TokenStream) -> Result<String, String> {
             let field_ty = match (kind, suffix) {
                 (Shape::Plain(value), _) => format!("::corten::form::FieldName<{value}, {place}>"),
                 (Shape::Group(g), "") => format!("<{g} as ::corten::form::Fields>::InGroup"),
-                (Shape::Group(g), "Row") => format!("<{g} as ::corten::form::Fields>::InRowGroup<'k, __At>"),
+                (Shape::Group(g), "Row") => format!("<{g} as ::corten::form::Fields>::InRowGroup<'__corten_k, __CortenAt>"),
                 // A group in a group or in a row's group: its names exist, but taking them is refused.
                 (Shape::Group(_), _) => "::corten::form::Refused".to_string(),
                 (Shape::Rows(k, r), "") => format!("::corten::form::Rows<{k}, {r}>"),
@@ -467,7 +467,7 @@ fn fields(input: TokenStream) -> Result<String, String> {
             out += &format!("    pub {ident}: {field_ty},\n");
         }
         if !lifetime.is_empty() {
-            out += "    #[doc(hidden)]\n    pub __k: ::core::marker::PhantomData<(&'k (), __At)>,\n";
+            out += "    #[doc(hidden)]\n    pub __k: ::core::marker::PhantomData<(&'__corten_k (), __CortenAt)>,\n";
         }
         out += "}\n";
     }
@@ -506,18 +506,18 @@ fn fields(input: TokenStream) -> Result<String, String> {
         {name}GroupFields {{ {group_fields} }}
     }}
     #[doc(hidden)]
-    pub const fn __in_row_group<__At: ::corten::form::Place>(at: ::corten::form::RowGroup<'_, __At>) -> {name}RowGroupFields<'_, __At> {{
+    pub const fn __in_row_group<__CortenAt: ::corten::form::Place>(at: ::corten::form::RowGroup<'_, __CortenAt>) -> {name}RowGroupFields<'_, __CortenAt> {{
         {name}RowGroupFields {{ {row_group_fields} __k: ::core::marker::PhantomData }}
     }}
 }}
 impl {impl_generics} ::corten::form::Fields for {name} {type_generics} {where_clause} {{
     type Names = {fields_type};
     type InGroup = {name}GroupFields;
-    type InRow<'k, __At: ::corten::form::Place> = {name}RowFields<'k, __At>;
-    type InRowGroup<'k, __At: ::corten::form::Place> = {name}RowGroupFields<'k, __At>;
+    type InRow<'__corten_k, __CortenAt: ::corten::form::Place> = {name}RowFields<'__corten_k, __CortenAt>;
+    type InRowGroup<'__corten_k, __CortenAt: ::corten::form::Place> = {name}RowGroupFields<'__corten_k, __CortenAt>;
     const SHAPE: u8 = {{ {shape} shape }};
     const LEAVE_OUT: bool = {leave_out};
-    fn in_row<'k, __At: ::corten::form::Place>(at: ::corten::form::Row<'k, __At>) -> {name}RowFields<'k, __At> {{
+    fn in_row<'__corten_k, __CortenAt: ::corten::form::Place>(at: ::corten::form::Row<'__corten_k, __CortenAt>) -> {name}RowFields<'__corten_k, __CortenAt> {{
         let _ = <Self as ::corten::form::Fields>::SHAPE;
         {name}RowFields {{ {row_fields} __k: ::core::marker::PhantomData }}
     }}
