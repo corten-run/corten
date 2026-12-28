@@ -726,6 +726,9 @@ async fn a_relay_that_says_unchecked_origin_answers_its_own_scope_s_paths_alone(
         "/100%252/%u00",
         // The relay's path without the text it ends in, for a server that cuts parameters.
         "/files/a;.zip",
+        // And without the name before that text.
+        "/files/.zip;x.zip",
+        "/files/%2Ezip;a.zip",
         "/files/.zip",
         "/Files/.zip",
         "/files/%2F.zip",
@@ -1198,6 +1201,13 @@ async fn a_wide_route_that_corten_checks_holds_a_narrow_relay_s_paths_too() {
         ("/pair/%5Cb/c", None),
         ("/pair/%2Fb/c", None),
     ] {
+        let (status, by, _, _) = asked(&router, "PUT", path, &[]).await;
+        let want = (if want.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND }, want.map(str::to_owned));
+        assert_eq!((status, by), want, "{path}");
+    }
+    // A name that is the text after the parameter alone, once its own parameters are cut.
+    let router = App::new(wider::router()).dev(false).policy(Policy::new().any_host()).router();
+    for (path, want) in [("/an/x.a", Some("Named")), ("/an/x;y.a", None), ("/an/.a;x.a", None), ("/an/%2Ea;..a", None)] {
         let (status, by, _, _) = asked(&router, "PUT", path, &[]).await;
         let want = (if want.is_some() { StatusCode::OK } else { StatusCode::NOT_FOUND }, want.map(str::to_owned));
         assert_eq!((status, by), want, "{path}");
@@ -1747,11 +1757,17 @@ fn hard_paths(starts: &[&str], longest: usize) -> std::collections::BTreeSet<Str
     let starts: Vec<String> = starts.iter().map(|&start| start.to_owned()).collect();
     let mut paths: std::collections::BTreeSet<String> = starts.iter().cloned().collect();
     for (pieces, longest) in [(&PIECES[..], longest), (&PIECES[..8], longest + 1)] {
-        let mut last = starts.clone();
-        for _ in 0..longest {
-            last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
-            paths.extend(last.iter().cloned());
-        }
+        paths.extend(paths_of(&starts, pieces, longest));
+    }
+    paths
+}
+
+/// Every path of one of `starts` and one to `longest` of `pieces`.
+fn paths_of(starts: &[String], pieces: &[&str], longest: usize) -> Vec<String> {
+    let (mut paths, mut last) = (Vec::new(), starts.to_vec());
+    for _ in 0..longest {
+        last = last.iter().flat_map(|path| pieces.iter().map(move |piece| format!("{path}{piece}"))).collect();
+        paths.extend(last.iter().cloned());
     }
     paths
 }
@@ -1852,6 +1868,8 @@ async fn no_server_reads_a_path_passed_on_as_a_wider_route_s() {
     let router = App::new(wider::router()).dev(false).policy(Policy::new().any_host()).router();
     let mut paths = hard_paths(&["/n/", "/a/", "/an/"], 3);
     paths.extend(hard_paths(&["/n/a/", "/n/a/a", "/a/a/a", "/a/n/n"], 2));
+    // Four pieces around the text after a parameter: a name that is that text alone once it is read.
+    paths.extend(paths_of(&["/an/".to_owned()], &[";", ".a", ".", "%2E", "a"], 4));
     no_server_reads_a_path_passed_on_as_another_s(router, paths, wider_at).await;
 }
 

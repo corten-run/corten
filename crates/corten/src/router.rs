@@ -1097,11 +1097,12 @@ impl AsRead {
         };
         let found = |path| self.found.at(path).ok().map(|found| found.value);
         // The matcher has no text after a parameter, and what is left out of a segment may take it away.
+        // Or the name before it: `/files/.zip;x.zip` is `/files/{name}.zip`'s as sent, and `/files/.zip`
+        // for a server that cuts parameters, so the text has to follow something here too.
         let has_its_text = |written: &String| {
-            written
-                .split('/')
-                .zip(path.split('/'))
-                .all(|(want, name)| want.split_once('}').is_none_or(|(_, after)| name.ends_with(after)))
+            written.split('/').zip(path.split('/')).all(|(want, name)| {
+                want.split_once('}').is_none_or(|(_, after)| name.len() > after.len() && name.ends_with(after))
+            })
         };
         let is_its = |found: &Found| *found.route == *pattern && found.written.as_ref().is_none_or(has_its_text);
         found(&path).is_some_and(is_its) && path.strip_suffix('/').and_then(found).is_none_or(|found| found.says)
