@@ -55,9 +55,11 @@ pub(crate) fn left_out(
         )
     };
     Some(match (own, container) {
-        (Some(DefaultValue::Trait), _) => own_value(q("(&&__s::Defaulted::<__A0>::new()).__value()", std::slice::from_ref(ty))),
+        (Some(DefaultValue::Trait), _) => {
+            own_value(q("(&&__corten_schema::Defaulted::<__A0>::new()).__value()", std::slice::from_ref(ty)))
+        }
         (Some(DefaultValue::Path(path)), _) => own_value(q("::core::option::Option::Some(__A0())", std::slice::from_ref(path))),
-        (None, Some(DefaultValue::Trait)) => container_value(q("(&&__s::Defaulted::<Self>::new()).__value()", &[])),
+        (None, Some(DefaultValue::Trait)) => container_value(q("(&&__corten_schema::Defaulted::<Self>::new()).__value()", &[])),
         (None, Some(DefaultValue::Path(path))) => {
             container_value(q("::core::option::Option::Some(__A0())", std::slice::from_ref(path)))
         }
@@ -137,14 +139,14 @@ fn schema_of(side: Side, ty: &TokenStream) -> TokenStream {
         Side::Write => "__write",
         Side::Read => "__read",
     };
-    q(&format!("(&&__s::Probe::<__A0>::new()).{method}(__g)"), std::slice::from_ref(ty))
+    q(&format!("(&&__corten_schema::Probe::<__A0>::new()).{method}(__g)"), std::slice::from_ref(ty))
 }
 
 fn described(schema: TokenStream, doc: &str) -> TokenStream {
     if doc.trim().is_empty() {
         return schema;
     }
-    q("__s::described(__A0, __A1)", &[schema, literal(doc)])
+    q("__corten_schema::described(__A0, __A1)", &[schema, literal(doc)])
 }
 
 /// An object of `fields`: each one's schema (with its default and description), the
@@ -159,7 +161,7 @@ fn object(side: Side, fields: &[SchemaField], deny_unknown: bool) -> TokenStream
                 Side::Read => "__read_inline",
             };
             flattens.extend(q(
-                &format!("__o = __s::flatten(__o, (&&__s::Probe::<__A0>::new()).{method}(__g));"),
+                &format!("__o = __corten_schema::flatten(__o, (&&__corten_schema::Probe::<__A0>::new()).{method}(__g));"),
                 std::slice::from_ref(&field.ty),
             ));
             continue;
@@ -170,13 +172,13 @@ fn object(side: Side, fields: &[SchemaField], deny_unknown: bool) -> TokenStream
                 Some(skip_if) => q(
                     "{
                         __A0
-                        __d.and_then(|__d| if __A1(__d) { ::core::option::Option::None } else { (&&__s::Maybe(__d)).__json() })
+                        __d.and_then(|__d| if __A1(__d) { ::core::option::Option::None } else { (&&__corten_schema::Maybe(__d)).__json() })
                     }",
                     &[default.clone(), skip_if.clone()],
                 ),
-                None => q("{ __A0 __d.and_then(|__d| (&&__s::Maybe(__d)).__json()) }", std::slice::from_ref(default)),
+                None => q("{ __A0 __d.and_then(|__d| (&&__corten_schema::Maybe(__d)).__json()) }", std::slice::from_ref(default)),
             };
-            schema = q("__s::with_default(__A0, __A1)", &[schema, value]);
+            schema = q("__corten_schema::with_default(__A0, __A1)", &[schema, value]);
         }
         let schema = described(schema, &field.doc);
         let key = literal(&field.key);
@@ -193,7 +195,7 @@ fn object(side: Side, fields: &[SchemaField], deny_unknown: bool) -> TokenStream
                 if field.default.is_some() {
                     q("false", &[])
                 } else {
-                    q("!(&&__s::Probe::<__A0>::new()).__optional()", std::slice::from_ref(&field.ty))
+                    q("!(&&__corten_schema::Probe::<__A0>::new()).__optional()", std::slice::from_ref(&field.ty))
                 }
             }
         };
@@ -202,10 +204,10 @@ fn object(side: Side, fields: &[SchemaField], deny_unknown: bool) -> TokenStream
     let deny = if deny_unknown { q("true", &[]) } else { q("false", &[]) };
     q(
         "{
-            let mut __p: ::std::vec::Vec<(&str, __s::JsonValue)> = ::std::vec::Vec::new();
+            let mut __p: ::std::vec::Vec<(&str, __corten_schema::JsonValue)> = ::std::vec::Vec::new();
             let mut __r: ::std::vec::Vec<&str> = ::std::vec::Vec::new();
             __A0
-            let mut __o = __s::object(__p, __r, __A1);
+            let mut __o = __corten_schema::object(__p, __r, __A1);
             __A2
             __o
         }",
@@ -223,7 +225,7 @@ fn list(items: Vec<TokenStream>) -> TokenStream {
 }
 
 fn tuple(side: Side, types: &[TokenStream]) -> TokenStream {
-    q("__s::tuple(__A0)", &[list(types.iter().map(|t| schema_of(side, t)).collect())])
+    q("__corten_schema::tuple(__A0)", &[list(types.iter().map(|t| schema_of(side, t)).collect())])
 }
 
 fn enumeration(side: Side, tagging: &Tagging, variants: &[SchemaVariant]) -> TokenStream {
@@ -234,7 +236,7 @@ fn enumeration(side: Side, tagging: &Tagging, variants: &[SchemaVariant]) -> Tok
             // an option of its own.
             let names: Vec<&SchemaVariant> =
                 variants.iter().filter(|v| matches!(v.shape, VShape::Unit) && v.doc.trim().is_empty()).collect();
-            let names_schema = q("__s::names(__A0)", &[list(names.iter().map(|v| literal(&v.name)).collect())]);
+            let names_schema = q("__corten_schema::names(__A0)", &[list(names.iter().map(|v| literal(&v.name)).collect())]);
             if names.len() == variants.len() {
                 return names_schema;
             }
@@ -245,61 +247,61 @@ fn enumeration(side: Side, tagging: &Tagging, variants: &[SchemaVariant]) -> Tok
                 let name = literal(&variant.name);
                 let schema = match &variant.shape {
                     VShape::Unit if variant.doc.trim().is_empty() => continue,
-                    VShape::Unit => q("__s::constant(__A0)", &[name]),
-                    VShape::Newtype(ty) => q("__s::keyed(__A0, __A1)", &[name, schema_of(side, ty)]),
-                    VShape::Tuple(types) => q("__s::keyed(__A0, __A1)", &[name, tuple(side, types)]),
-                    VShape::Struct(fields) => q("__s::keyed(__A0, __A1)", &[name, object(side, fields, false)]),
+                    VShape::Unit => q("__corten_schema::constant(__A0)", &[name]),
+                    VShape::Newtype(ty) => q("__corten_schema::keyed(__A0, __A1)", &[name, schema_of(side, ty)]),
+                    VShape::Tuple(types) => q("__corten_schema::keyed(__A0, __A1)", &[name, tuple(side, types)]),
+                    VShape::Struct(fields) => q("__corten_schema::keyed(__A0, __A1)", &[name, object(side, fields, false)]),
                 };
                 options.push(described(schema, &variant.doc));
             }
-            q("__s::one_of(__A0)", &[list(options)])
+            q("__corten_schema::one_of(__A0)", &[list(options)])
         }
         Tagging::Internal(tag) => {
             for variant in variants {
                 let inner = match &variant.shape {
-                    VShape::Unit => q("__s::json!({ \"type\": \"object\" })", &[]),
+                    VShape::Unit => q("__corten_schema::json!({ \"type\": \"object\" })", &[]),
                     VShape::Newtype(ty) => schema_of(side, ty),
                     VShape::Tuple(types) => tuple(side, types),
                     VShape::Struct(fields) => object(side, fields, false),
                 };
-                let schema = q("__s::tagged(__A0, __A1, __A2)", &[literal(tag), literal(&variant.name), inner]);
+                let schema = q("__corten_schema::tagged(__A0, __A1, __A2)", &[literal(tag), literal(&variant.name), inner]);
                 options.push(described(schema, &variant.doc));
             }
-            q("__s::one_of(__A0)", &[list(options)])
+            q("__corten_schema::one_of(__A0)", &[list(options)])
         }
         Tagging::Adjacent(tag, content) => {
             for variant in variants {
                 let inner = match &variant.shape {
-                    VShape::Unit => q("__s::json!({ \"type\": \"object\" })", &[]),
+                    VShape::Unit => q("__corten_schema::json!({ \"type\": \"object\" })", &[]),
                     VShape::Newtype(ty) => q(
-                        "__s::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
+                        "__corten_schema::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
                         &[literal(content), schema_of(side, ty)],
                     ),
                     VShape::Tuple(types) => q(
-                        "__s::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
+                        "__corten_schema::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
                         &[literal(content), tuple(side, types)],
                     ),
                     VShape::Struct(fields) => q(
-                        "__s::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
+                        "__corten_schema::object(::std::vec![(__A0, __A1)], ::std::vec![__A0], false)",
                         &[literal(content), object(side, fields, false)],
                     ),
                 };
-                let schema = q("__s::tagged(__A0, __A1, __A2)", &[literal(tag), literal(&variant.name), inner]);
+                let schema = q("__corten_schema::tagged(__A0, __A1, __A2)", &[literal(tag), literal(&variant.name), inner]);
                 options.push(described(schema, &variant.doc));
             }
-            q("__s::one_of(__A0)", &[list(options)])
+            q("__corten_schema::one_of(__A0)", &[list(options)])
         }
         Tagging::Untagged => {
             for variant in variants {
                 let schema = match &variant.shape {
-                    VShape::Unit => q("__s::json!({ \"type\": \"null\" })", &[]),
+                    VShape::Unit => q("__corten_schema::json!({ \"type\": \"null\" })", &[]),
                     VShape::Newtype(ty) => schema_of(side, ty),
                     VShape::Tuple(types) => tuple(side, types),
                     VShape::Struct(fields) => object(side, fields, false),
                 };
                 options.push(described(schema, &variant.doc));
             }
-            q("__s::any_of(__A0)", &[list(options)])
+            q("__corten_schema::any_of(__A0)", &[list(options)])
         }
     }
 }
@@ -318,7 +320,7 @@ pub(crate) fn expand(
         Body::Object { fields, deny_unknown } => object(side, fields, *deny_unknown),
         Body::Tuple(types) => tuple(side, types),
         Body::Value(ty) => schema_of(side, ty),
-        Body::Unit => q("__s::json!({ \"type\": \"null\" })", &[]),
+        Body::Unit => q("__corten_schema::json!({ \"type\": \"null\" })", &[]),
         Body::Enum { tagging, variants } => enumeration(side, tagging, variants),
     };
     let inline = described(inline, doc);
@@ -356,7 +358,7 @@ pub(crate) fn expand(
             }
             #[allow(unused_mut, unused_variables, clippy::all)]
             fn __inline(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
-                use ::corten::json::schema::__private as __s;
+                use ::corten::json::schema::__private as __corten_schema;
                 #[allow(unused_imports)]
                 use ::corten::json::schema::__private::{
                     HasDefault as _, MaybeNot as _, MaybeSerialize as _, MaybeToJson as _, Missing as _, NoDefault as _, Read as _,
