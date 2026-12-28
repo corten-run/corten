@@ -99,6 +99,16 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         false
     }
 
+    /// The stages with this handler's own future in theirs, not in a box of its own.
+    fn staged(self: Arc<Self>, _: &crate::app::Around) -> Option<Arc<dyn Stages>> {
+        None
+    }
+
+    /// The same for an unstaged route's lane.
+    fn laned(self: Arc<Self>, _: &Arc<crate::route::Lane<false>>) -> Option<Arc<dyn Stages>> {
+        None
+    }
+
     /// Under `corten dev`, this route with each [`Keeping`] in it the copy that says what a
     /// release build does with its answer ([`Telling`]); `None` for one with none.
     fn telling(&self) -> Option<Route> {
@@ -131,6 +141,18 @@ where
         }
         let answer = (self.0)(req);
         Box::pin(async move { answer.await.into_response() })
+    }
+}
+
+/// A handler whose future is not boxed.
+pub(crate) trait Concrete: Send + Sync + 'static {
+    fn concrete(&self, req: Request) -> impl Future<Output = Response> + Send + 'static;
+}
+
+impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Concrete for Handled<H, T, S> {
+    #[inline]
+    fn concrete(&self, req: Request) -> impl Future<Output = Response> + Send + 'static {
+        self.handler.clone().call(req, self.state.clone())
     }
 }
 
@@ -170,6 +192,14 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
 
     fn discards_bare_request(&self) -> bool {
         H::DISCARDS_BARE_REQUEST
+    }
+
+    fn staged(self: Arc<Self>, around: &crate::app::Around) -> Option<Arc<dyn Stages>> {
+        Some(around.direct(self))
+    }
+
+    fn laned(self: Arc<Self>, lane: &Arc<crate::route::Lane<false>>) -> Option<Arc<dyn Stages>> {
+        Some(crate::route::direct(lane.clone(), self))
     }
 }
 
@@ -1187,6 +1217,11 @@ pub(crate) trait Stages: Send + Sync + 'static {
         self.run(req, route)
     }
 
+    /// An unstaged route's lane with `route`'s own future in it.
+    fn direct(self: Arc<Self>, _: &Route) -> Option<Arc<dyn Stages>> {
+        None
+    }
+
     /// The writer of `route`'s plan and the coding it answers with, where the stages have a plan
     /// that admits `req` (`crate::app`'s planned reads and writes), or the route to run `req`
     /// with through [`Stages::run_offered`] (a declined plan's ordinary handler) and the offer
@@ -1285,6 +1320,8 @@ struct Entry {
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
+    /// The stages of a method's own, around its handler's own future, where it has one.
+    direct: [Option<Arc<dyn Stages>>; 9],
     /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
     /// stages for first ([`Stages::planned`]).
     plans: bool,
@@ -1419,6 +1456,19 @@ impl Entry {
         }
     }
 
+    /// [`Entry::pick`], with the stages of the method's own.
+    #[inline]
+    fn pick_direct<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> (&'a Route, Option<&'a Arc<dyn Stages>>) {
+        let at = match *method {
+            Method::HEAD if self.slots[HEAD].is_none() => Some(GET),
+            _ => slot_of(method),
+        };
+        match at.and_then(|at| Some((self.slots[at].as_ref()?, self.direct[at].as_ref()))) {
+            Some(own) => own,
+            None => (self.other.pick(method, dispatch), None),
+        }
+    }
+
     /// Its own path and planned reads, bound to the worker's copies of their plans (`plans`),
     /// the rest shared ([`Router::for_worker`]).
     fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Entry {
@@ -1430,6 +1480,7 @@ impl Entry {
             other: self.other.clone(),
             written: self.written,
             stages: self.stages.clone(),
+            direct: self.direct.clone(),
             plans: self.plans,
             #[cfg(feature = "agent")]
             sent: self.sent,
@@ -1458,7 +1509,7 @@ impl Router {
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
         policies: crate::security::WirePolicies,
-        at: impl Fn(&str, crate::stage::Words) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
+        at: impl Fn(&str, crate::stage::Words) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>, Option<crate::app::Around>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1476,11 +1527,14 @@ impl Router {
                     OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
                 }
             };
-            let (around, plan) = match through {
-                Through::App => {
-                    at(&path, methods.words).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan))
+            let mut lane = None;
+            let (around, plan, bare) = match through {
+                Through::App => at(&path, methods.words)
+                    .map_or_else(|| (stages.clone(), None, None), |(stages, plan, bare)| (Some(stages), plan, bare)),
+                Through::Lane(own) => {
+                    lane = Some(own.clone());
+                    (Some(own), None, None)
                 }
-                Through::Lane(lane) => (Some(lane), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so
@@ -1495,6 +1549,15 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
+            // Before the plans, whose slots keep the ordinary handler behind them.
+            let direct = slots.each_ref().map(|slot| {
+                let route = slot.as_ref()?;
+                match (&bare, &lane) {
+                    (Some(bare), _) => route.clone().staged(bare),
+                    (None, Some(lane)) => lane.clone().direct(route),
+                    (None, None) => None,
+                }
+            });
             let (stages, planned) = match (around, plan) {
                 (Some(around), Some(plan)) => match bind_reads(&mut slots, &plan) {
                     0 => (Some(around), 0),
@@ -1509,6 +1572,7 @@ impl Router {
                 other,
                 written,
                 stages,
+                direct,
                 plans: planned != 0,
                 #[cfg(feature = "agent")]
                 sent,
@@ -1808,18 +1872,19 @@ impl Dispatch {
                 // A segment without the text the route writes after its parameter is not the
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
-                    Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
-                    _ => entry.pick(req.method(), self),
+                    Some(written) if !crate::route::routes_path(written, path) => (&self.not_found, None),
+                    _ => entry.pick_direct(req.method(), self),
                 };
+                let (route, direct) = route;
                 #[cfg(feature = "agent")]
                 let sent = entry.sent;
                 #[cfg(not(feature = "agent"))]
                 let sent = ();
-                Some((route, entry.stages.as_ref(), matched, entry.plans, sent))
+                Some((route, entry.stages.as_ref(), matched, entry.plans, sent, direct))
             }
             Err(_) => None,
         };
-        let Some((route, stages, matched, plans, sent)) = routed else {
+        let Some((route, stages, matched, plans, sent, direct)) = routed else {
             self.fill(&mut req);
             return self.unrouted(req, fix);
         };
@@ -1849,7 +1914,7 @@ impl Dispatch {
         #[cfg(not(feature = "agent"))]
         let () = sent;
         req.extensions_mut().insert(matched);
-        let answering = match (stages, declined) {
+        let answering = match (direct.or(stages), declined) {
             (Some(stages), Some((route, offered))) => stages.clone().run_offered(req, route, offered),
             (Some(stages), None) => stages.clone().run(req, route),
             (None, _) => route.call(req),

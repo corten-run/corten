@@ -5911,16 +5911,16 @@ fn staged<S: Steps>(
                 let routes = routes();
                 panic!("corten: the route {:?} says without(deadline), and its requests go through middleware ({}), which runs under the deadline; keep the deadline, or say unstaged to go without the middleware too", routes, steps.join(", "));
             }
-            let (stages, plan) = stack::Stack::of(&base, &layer, scope, &mut policies, words).staged();
-            (scope, words, stages, plan)
+            let (stages, plan, around) = stack::Stack::of(&base, &layer, scope, &mut policies, words).staged();
+            (scope, words, stages, plan, around)
         })
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path:
     // the app's, whose stack it shares.
     let connect = connect.map(|route| {
-        let (_, _, stages, _) = each
+        let (_, _, stages, _, _) = each
             .iter()
-            .find(|(scope, words, _, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty())
+            .find(|(scope, words, _, _, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty())
             .expect("the app's scope has its stack");
         (route, stages.clone() as Arc<dyn crate::router::Stages>)
     });
@@ -5928,12 +5928,12 @@ fn staged<S: Steps>(
     let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
     Router::new(table, connect, Some(by_path), policies, |path, words| {
         let scope = scopes.of_route(path)?;
-        let (_, _, stages, plan) = each
+        let (_, _, stages, plan, around) = each
             .iter()
-            .find(|(each, named, _, _)| Arc::ptr_eq(each, scope) && *named == words)
+            .find(|(each, named, _, _, _)| Arc::ptr_eq(each, scope) && *named == words)
             .expect("every scope has its stages");
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
-        Some((stages.clone(), plan.cloned()))
+        Some((stages.clone(), plan.cloned(), around.clone()))
     })
 }
 
@@ -5982,6 +5982,69 @@ pub(crate) trait Steps: Send + Sync + 'static {
         ends: &'a crate::middleware::Ends<'a>,
         scope: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a;
+
+    /// Whether a route of the app may have stages of its own around its handler's future.
+    fn direct() -> bool {
+        false
+    }
+}
+
+/// One route's handler in the stages' own future, in an app with no middleware.
+struct Direct<E>(Arc<E>);
+
+impl<E: crate::router::Concrete> Steps for Direct<E> {
+    type Scope<'a> = ();
+
+    #[inline]
+    fn scope<'a>(&'a self, _: &'a Scope) {}
+
+    fn has_middleware(_: &()) -> bool {
+        false
+    }
+
+    fn names(_: &()) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    #[inline]
+    fn run<'a>(
+        &'a self,
+        req: Request,
+        ends: &'a crate::middleware::Ends<'a>,
+        (): (),
+    ) -> impl Future<Output = Response> + Send + 'a {
+        crate::middleware::handle_with(ends, req, |_, req| self.0.concrete(req))
+    }
+}
+
+/// What the stages of one scope are made of, but for their steps.
+#[derive(Clone)]
+pub(crate) struct Around {
+    shared: Arc<Shared>,
+    bounds: bool,
+    policy: Arc<Applied>,
+    scopes: Arc<Scopes>,
+    scope: Arc<Scope>,
+    wire: Option<crate::security::Deferral>,
+    without: crate::stage::Words,
+}
+
+impl Around {
+    pub(crate) fn direct<E: crate::router::Concrete>(&self, handled: Arc<E>) -> Arc<dyn crate::router::Stages> {
+        let layer = Arc::new(Layer {
+            shared: self.shared.clone(),
+            bounds: self.bounds,
+            policy: Applied::clone(&self.policy),
+            scopes: self.scopes.clone(),
+            steps: Direct(handled),
+        });
+        Arc::new(At::<Direct<E>, false> {
+            layer,
+            scope: Some(self.scope.clone()),
+            wire: self.wire.clone(),
+            without: self.without,
+        })
+    }
 }
 
 /// The app's middleware alone: no area or API has any.
@@ -6003,6 +6066,10 @@ impl<M: Middleware> Steps for Plain<M> {
         } else {
             Vec::new()
         }
+    }
+
+    fn direct() -> bool {
+        !Self::has_middleware(&())
     }
 
     #[inline]

@@ -5025,6 +5025,38 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
         }
         Box::pin(laned(self, route.call(req), ()))
     }
+
+    fn direct(self: std::sync::Arc<Self>, route: &crate::router::Route) -> Option<std::sync::Arc<dyn crate::router::Stages>> {
+        let lane = (self as std::sync::Arc<dyn std::any::Any + Send + Sync>).downcast::<Lane<false>>().ok()?;
+        route.clone().laned(&lane)
+    }
+}
+
+/// A lane with one handler's own future in it: any other endpoint's answer takes the boxed one.
+struct Direct<E> {
+    lane: std::sync::Arc<Lane<false>>,
+    handled: std::sync::Arc<E>,
+}
+
+pub(crate) fn direct<E: crate::router::Concrete>(
+    lane: std::sync::Arc<Lane<false>>,
+    handled: std::sync::Arc<E>,
+) -> std::sync::Arc<dyn crate::router::Stages> {
+    std::sync::Arc::new(Direct { lane, handled })
+}
+
+impl<E: crate::router::Concrete> crate::router::Stages for Direct<E> {
+    #[inline]
+    fn run(self: std::sync::Arc<Self>, req: crate::http::Request, _: &crate::router::Route) -> crate::router::Answering {
+        if let Some(mut res) = self.lane.hosts.asked(&req).refusal() {
+            res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
+            return Box::pin(std::future::ready(unstaged_headers::<false>(res, true)));
+        }
+        if *req.method() == http::Method::HEAD {
+            return Box::pin(laned(self.lane.clone(), self.handled.concrete(req), OfHead));
+        }
+        Box::pin(laned(self.lane.clone(), self.handled.concrete(req), ()))
+    }
 }
 
 /// How [`laned`] gives an answer the lane's lines: inserted by [`unstaged_headers`] (`()`), or as

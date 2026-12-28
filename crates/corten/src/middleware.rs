@@ -289,7 +289,17 @@ impl Next for Handle<'_> {
 /// own `404` is (`crate::cache::Unshared`). The answer is read for a form's new submit key as it
 /// comes back ([`Keyed`]), before any middleware sees it.
 #[inline]
-fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Response> + Send + 'a {
+fn handle<'a>(ends: &'a Ends<'a>, req: Request) -> impl Future<Output = Response> + Send + 'a {
+    handle_with(ends, req, |route, req| route.call_with_accept(req, ends.accepted_data))
+}
+
+/// [`handle`], with the route's future made by `call`: its boxed one, or its handler's own.
+#[inline]
+pub(crate) fn handle_with<'a, F: Future<Output = Response> + Send + 'a>(
+    ends: &'a Ends<'a>,
+    mut req: Request,
+    call: impl FnOnce(&'a crate::router::Route, Request) -> F,
+) -> impl Future<Output = Response> + Send + 'a {
     // A whole document in an app with layout reads: the route's page is filled before the app's
     // middleware sees it. Looked for only in such an app, the one the stages start reads in
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
@@ -309,7 +319,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
         None => Some(rebuilt(&mut req)),
     };
     let answer = match &ends.route {
-        Some(route) => Either::Left(route.call_with_accept(req, ends.accepted_data)),
+        Some(route) => Either::Left(call(route, req)),
         // Made as it is polled, so the future holds no response while it waits: with one held
         // beside the stages' signal in `Keyed`, the stages' poll called `memcpy` four times a
         // request where main calls it once (callgrind).

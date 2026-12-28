@@ -1213,6 +1213,7 @@ impl From<&HeaderMap> for Lines {
 }
 
 /// A policy in use: its CSP split around the nonce, and the headers that do not change.
+#[derive(Clone)]
 pub(crate) struct Applied {
     policy: Policy,
     /// The app's pages' CSP.
