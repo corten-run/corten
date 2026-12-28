@@ -1410,6 +1410,11 @@ component that takes such a ref as a prop names its type
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
 | a parameter used any other way (`"Label: "{label}`, inside a loop, in a computed class list or in `style`), or a `Ref` | nothing: a script could not write it alone |
 
+A parameter shown in several of these places is one property, which writes all of them and reads the
+first in the markup (an element's attributes in the order they are written, then what is inside it).
+So the property of `<input type="checkbox" value={flag} checked={flag}>` reads the word in `value`,
+which ticking the box does not change; write `checked={flag}` first to read what the user ticks.
+
 In the example above, `fill` writes `selected` like any other hole, so each row's data has to say
 whether it is selected (`{ id, label, selected: false }`). A property that is screen state rather
 than the row's data (which row is selected, which is open) can live on the row's element instead:
