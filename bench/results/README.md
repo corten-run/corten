@@ -49,9 +49,10 @@ The site's certificate (`examples/corten-site`) shows each group's run and Corte
 its tests hold them to this index and the reports. After a republish, run
 `cargo test -p corten-site` and update what fails in
 `examples/corten-site/src/cert.rs`: the group's run in `GROUPS` (its commit and date, in one place
-for groups that share a run) or a number in its result. Then run it again: it rewrites the table in
-the repository's `README.md` and the list of cells where another app does better than Corten
-(`examples/corten-site/src/trailing.tsv`). Commit both with the reports.
+for groups that share a run) or a number in its result. The tests also write two files from these,
+the table in the repository's `README.md` and the list of cells where another app does better than
+Corten (`examples/corten-site/src/trailing.tsv`). A run that rewrites one fails, so run it until it
+passes, and commit both with the reports.
 
 <!-- Group index -->
 

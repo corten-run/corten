@@ -80,7 +80,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 10,369 against Topcoat's 2,248, HTML over HTTP 4,241 against Topcoat's 1,733, JSON from memory 21,361 against Leptos's 4,152, JSON over HTTP 7,467 against Leptos's 2,680. The report marks other adapters' failed 256-user profiles.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 10,369 against Topcoat's 2,248, HTML over HTTP 4,241 against Topcoat's 1,733, JSON from memory 21,361 against ASP.NET's 6,672, JSON over HTTP 7,467 against ASP.NET's 3,106. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -247,7 +247,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     if TRAILING.is_empty() {
                         "In no case of the latest reports did another app do better than Corten. "
                     } else {
-                        "Each case of the latest reports where another app did better than Corten. Where a report gives its passes' range, the app's whole range is the better one. "
+                        "Each case of the latest reports where another app did better than Corten, leaving out an app that failed the case. Where a report gives its passes' range, the app's whole range is the better one. "
                     }
                     <a href={links::results()}>"Read every report."</a>
                 </p>
@@ -466,7 +466,7 @@ mod tests {
     }
 
     /// Whether more of a report's column is better, or nothing where it compares no app: the load or
-    /// the host sets it, or another column says it.
+    /// the host sets it, another column says it, or it lists which passes and not how many.
     fn more_is_better(column: &str) -> Option<bool> {
         match column {
             "req/s"
@@ -497,7 +497,6 @@ mod tests {
             | "KiB per connection"
             | "Failed"
             | "Failed %"
-            | "Failed passes"
             | "Failed publishes"
             | "Failed requests (all loads)"
             | "Failed requests median [min, max]"
@@ -506,7 +505,6 @@ mod tests {
             | "Dropped"
             | "Missed"
             | "Missed per client"
-            | "Missing/incomplete passes"
             | "Other"
             | "Repeated"
             | "Unsupported" => Some(false),
@@ -514,8 +512,10 @@ mod tests {
             | "Attempted req/s median [min, max]"
             | "Busiest load thread %"
             | "CPU %"
+            | "Failed passes"
             | "Fixture ops/s"
             | "HTTP-upstream ops/s"
+            | "Missing/incomplete passes"
             | "Passed / failed / requested passes"
             | "Requests min/median/max"
             | "Upstream CPU %"
@@ -524,11 +524,19 @@ mod tests {
         }
     }
 
-    /// Every cell of a report where an app did better than Corten: the case, the column, Corten's
-    /// median and each app ahead with its own. An app is ahead when its whole range is, so one whose
-    /// range meets Corten's is not. Requests come at a set rate in a fixed phase, so there only a
-    /// whole request a second counts.
-    fn behind_corten(report: &str) -> Vec<(String, String, f64, Vec<(String, f64)>)> {
+    /// A cell where another app did better than Corten: Corten's median, and each app ahead with its
+    /// own.
+    struct Behind {
+        case: String,
+        column: String,
+        ours: f64,
+        ahead: Vec<(String, f64)>,
+    }
+
+    /// Every such cell of a report. An app is ahead when its whole range is, so one whose range meets
+    /// Corten's is not, and one that failed the case is not; Corten's own row counts, failed or not.
+    /// Requests come at a set rate in a fixed phase, so there only a whole request a second counts.
+    fn behind_corten(report: &str) -> Vec<Behind> {
         let mut behind = Vec::new();
         for (heading, heads, rows) in tables(report) {
             if !["Adapter", "App", "Framework"].contains(&heads[0].as_str()) {
@@ -537,7 +545,7 @@ mod tests {
             // A table with a row for each app and case names the case in the columns after the app.
             let named = |head: &&String| ["Case", "Payload / source", "Phase", "Profile"].contains(&head.as_str());
             let of = 1 + heads[1..].iter().take_while(named).count();
-            for ours in rows.iter().filter(|row| row[0] == "corten") {
+            for ours in rows.iter().filter(|row| ["corten", "Fail: corten"].contains(&row[0].as_str())) {
                 let mut case = vec![heading.as_str()];
                 case.extend(ours[1..of].iter().map(String::as_str));
                 let case = case.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" / ");
@@ -558,7 +566,7 @@ mod tests {
                         .map(|(row, [_, theirs, _])| (row[0].clone(), theirs))
                         .collect();
                     if !ahead.is_empty() {
-                        behind.push((case.clone(), head.clone(), median, ahead));
+                        behind.push(Behind { case: case.clone(), column: head.clone(), ours: median, ahead });
                     }
                 }
             }
@@ -636,7 +644,7 @@ mod tests {
     fn where_corten_trails_is_the_reports() {
         let mut text = String::new();
         for group in &GROUPS {
-            for (case, column, ours, ahead) in behind_corten(group.workload.report()) {
+            for Behind { case, column, ours, ahead } in behind_corten(group.workload.report()) {
                 let ahead: Vec<String> = ahead.iter().map(|(app, theirs)| format!("{} {}", named(app), short(*theirs))).collect();
                 text += &format!("{}\t{case}\t{column}\t{}\t{}\n", group.name, short(ours), ahead.join(", "));
             }
@@ -649,7 +657,7 @@ mod tests {
     fn an_app_is_ahead_when_its_whole_range_is() {
         let ahead = |report: &str| -> Vec<(String, String, Vec<String>)> {
             let apps = |apps: Vec<(String, f64)>| apps.into_iter().map(|(app, _)| app).collect();
-            behind_corten(report).into_iter().map(|(case, column, _, ahead)| (case, column, apps(ahead))).collect()
+            behind_corten(report).into_iter().map(|cell| (cell.case, cell.column, apps(cell.ahead))).collect()
         };
         let cell = |case: &str, column: &str, app: &str| (case.to_string(), column.to_string(), vec![app.to_string()]);
         let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-1.9] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 11.5 [10.5-12] | 3.0 | 70 |";
@@ -662,6 +670,11 @@ mod tests {
         assert_eq!(ahead(passes), [cell("", "Memory MiB", "leptos")]);
         let cases = "| App | Case | Phase | Successful req/s min/median/max |\n|---|---|---|---|\n| corten | v1 | sat64 | 9/10/11 |\n| corten | v2 | sat64 | 9/10/11 |\n| gin | v1 | sat64 | 11/12/13 |\n| gin | v2 | sat64 | 12/13/14 |";
         assert_eq!(ahead(cases), [cell("v2 / sat64", "Successful req/s min/median/max", "gin")]);
+        let fixed = "| App | Case | Phase | Successful req/s min/median/max |\n|---|---|---|---|\n| corten | v1 | fixed | 150.00/150.00/150.00 |\n| gin | v1 | fixed | 150.01/150.01/150.02 |";
+        assert!(ahead(fixed).is_empty());
+        assert_eq!(ahead(&fixed.replace("fixed", "sat64")).len(), 1);
+        let failed = "| Framework | p95 ms | Failed % |\n|---|---|---|\n| Fail: corten | 2.0 [1-3] | 3.57 [2.60-4.31] |\n| gin | 2.5 [2-3] | 0.00 [0.00-0.00] |";
+        assert_eq!(ahead(failed), [cell("", "Failed %", "gin")]);
         assert_eq!(reading("45,595 [44,871, 45,739] (3/3)"), Some([44871.0, 45595.0, 45739.0]));
         assert_eq!((reading("24/24"), reading("passed"), reading("12 unverified")), (None, None, None));
         assert_eq!([2401.4, 170.0, 12.97, 9.2, 0.0].map(short), ["2,401", "170", "12.97", "9.2", "0"]);
@@ -726,6 +739,16 @@ mod tests {
         assert_eq!(apps.iter().filter(|row| row[3] == "Pass").count(), 7);
         let far_side = "Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP";
         assert!(flat(include_str!("after.rs")).contains(far_side), "after.rs does not say {far_side}");
+
+        let marketplace = Workload::LocalizedMarketplace.report();
+        for (work, kind) in [("Rotating pages (en-US/fr-FR/de-DE)", "HTML"), ("Locale-neutral JSON", "JSON")] {
+            for (source, from) in [("Memory", "from memory"), ("HTTP", "over HTTP")] {
+                let heading = format!("{work} / {source} source · Browser offer / 64-user closed loop");
+                let (next, ours, theirs) = top_two(&ranked(marketplace, &heading, "req/s", true), 0);
+                let written = format!("{kind} {from} {ours} against {}'s {theirs}", named(&next));
+                assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
+            }
+        }
 
         let json = Workload::JsonApi.report();
         let cases = [
