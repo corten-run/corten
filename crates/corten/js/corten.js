@@ -3962,8 +3962,8 @@ const unstoredBy = (res, at) => /no-store/i.test(res.headers.get("cache-control"
  */
 const asksAgain = () => !!unstored || drawnUnder !== markNow();
 /**
- * Takes the page off the document, which loads again if it is shown again: as tall as it was, or the
- * browser notes it at its top, and the page that reload brings starts there.
+ * Takes the page off the document, which loads again if it is shown again: still as
+ * tall as it was, or the browser notes its scroll as the top, where the page loaded again would open.
  */
 function empty() {
   document.body.style.minHeight = `${document.documentElement.scrollHeight}px`;
