@@ -568,6 +568,23 @@ const historicalCases = {
   "server-router-get": { configuration: "server-router", request: get("/baseline11?a=1&b=2"), body: "3" },
 };
 
+// typed-chains experiment: probe/src/chains.rs, on Corten's own connection.
+for (const shape of ["0", "unit", "s1", "s2", "s3", "s5", "t2", "t3", "t5", "p3", "p5", "stamp", "stamp-t", "nested", "beside"]) {
+  const own = /** @type {const} */ (true);
+  const area = shape === "nested" ? "/shop/desk" : shape === "beside" ? "/text" : "/shop";
+  const api = shape === "nested" ? "/api/inner/sum?a=1&b=2" : shape === "beside" ? "/text" : "/api/sum?a=1&b=2";
+  historicalCases[`chain-area-${shape}`] = { configuration: /** @type {any} */ (`chain-area-${shape}`), own, request: get(area), body: "ok" };
+  historicalCases[`chain-api-${shape}`] = { configuration: /** @type {any} */ (`chain-api-${shape}`), own, request: get(api), body: shape === "beside" ? "ok" : "3" };
+}
+for (const shape of ["s1", "t2", "t3", "t5", "stamp"]) {
+  const own = /** @type {const} */ (true);
+  historicalCases[`chain-app-${shape}`] = { configuration: /** @type {any} */ (`chain-app-${shape}`), own, request: get("/shop"), body: "ok" };
+  historicalCases[`chain-app-${shape}-api`] = { configuration: /** @type {any} */ (`chain-app-${shape}`), own, request: get("/api/sum?a=1&b=2"), body: "3" };
+}
+for (const shape of ["0", "s1"]) {
+  const own = /** @type {const} */ (true);
+  historicalCases[`chain-read-${shape}`] = { configuration: /** @type {any} */ (`chain-api-${shape}`), own, request: get("/api/read/7"), type: "application/json", body: "7" };
+}
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
 const nativeCases = Object.fromEntries(Object.entries(historicalCases).map(([name, scenario]) => [
   name, scenario.own ? scenario : historicalCases[`${name}-own`] ?? { ...scenario, own: /** @type {const} */ (true) },

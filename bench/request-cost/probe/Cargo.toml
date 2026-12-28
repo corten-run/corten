@@ -12,6 +12,11 @@ description = "The requests bench/request-cost counts: an API's short answers an
 name = "probe"
 path = "src/main.rs"
 
+# typed-chains experiment.
+[[bin]]
+name = "chains"
+path = "src/chains.rs"
+
 # Not part of the Corten workspace.
 [workspace]
 
