@@ -5,6 +5,31 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Proa 0.4.5 and Rust comparison locks, 2026-12-28
+
+The Catalog Proa adapter moves from 0.4.3 to [0.4.5](https://crates.io/crates/proa/0.4.5)
+(2026-12-25T08:12Z). An earlier lock refresh had moved some of its framework crates to 0.4.4 beside
+the 0.4.3 pins; those are now 0.4.5, with `proa_ir` 0.3.0, `proa_dsl` 0.2.3, `proa_assets`
+0.1.2, `proa_html_policy` 0.1.1 and RSJS 0.4.0. Proa's
+[changelog](https://github.com/Proa-Labs/proa/blob/main/CHANGELOG.md) calls the release
+source-breaking for code that matches two of its enums; the adapter matches neither and its source
+is unchanged. By reading, Proa's Axum layer now adds `Vary: X-Proa-Client` to an HTML page that
+does not name it, so the adapter's pages gain that header and the check behind it. Do not read a
+change in Proa's rows across this date as Corten's or the runner's.
+
+The other moves are in the locks alone:
+
+- ntex takes ntex-io 4.11.0, ntex-net 4.15.3 and ntex-dispatcher 4.6.1 (2026-12-25T11:36Z), and
+  cc 1.16.0 (2026-12-25T11:43Z). ntex itself stays at 4.13.4, the newest.
+- axum + Maud, ntex and both Leptos apps take wasm-bindgen 0.2.131 with the crates released beside
+  it (2026-12-24T21:22Z). Only Leptos ships WebAssembly built with it.
+- Both Leptos apps take inventory 0.3.29 (2026-12-24T21:20Z).
+- axum + Maud, Fullstack Leptos and both Topcoat apps take async-compression 0.4.55 and
+  compression-codecs 0.4.50 (2026-12-25T04:36Z).
+
+Each has cleared the 72-hour wait. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
 ## FastAPI 0.168.5 and small lock moves, 2026-12-28
 
 FastAPI moves from 0.168.4 to
@@ -860,14 +885,14 @@ not a performance improvement.
 
 ## Catalog Proa 0.4.3
 
-The standalone Proa Catalog adapter pins both [`proa`](https://crates.io/crates/proa/0.4.3)
+Superseded by 0.4.5 on 2026-12-28 (above). This refresh pinned both [`proa`](https://crates.io/crates/proa/0.4.3)
 and [`proa_framework_axum`](https://crates.io/crates/proa_framework_axum/0.4.3)
 at 0.4.3, up from 0.4.1. Their required lock changes include the Proa and
 RSJS companion crates. The adapter, feature flags, image recipe, and Catalog
 workload are unchanged.
 
-The default hosted Catalog matrix does not include Proa. Check its production
-image with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
+Hosted Catalog parity checks Proa's production image when its files change. Check
+it by hand with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
 before measuring it.
 
 These dependencies are inputs to future builds. Saved results and reservations
