@@ -5,6 +5,31 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-29
+
+Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
+(2026-12-26T05:08Z), with the modules it asks for. Its `Run` methods now set a 10-second limit on
+reading a request's headers. The app's default profile starts with `Run`, so it gains that limit and
+the read deadline Go sets for it on each request; the matched profile builds its own server and keeps
+its 30-second limits. Do not read a change in Gin's rows across this date as Corten's or the runner's.
+
+Both Laravel apps take:
+
+- Carbon [3.17.0](https://github.com/CarbonPHP/carbon/releases/tag/3.17.0) (2026-12-26T11:58Z), which
+  fixes three advisories. By reading, neither app's own code calls the affected functions.
+- Guzzle's promises 3.2.1 and psr7 3.8.0 (2026-12-25T19:48Z), and the test packages PHPUnit 12.5.51,
+  php-code-coverage 12.5.11 and global-state 8.0.5.
+
+CommonMark stays on 2.11.4. 2.12.0 (2026-12-28T10:47Z) fixes a
+[denial of service in its Embed extension](https://github.com/thephpleague/commonmark/security/advisories/GHSA-5gh6-chcf-gvwv),
+which neither app uses, and is inside the 72-hour wait, as are newer Guzzle, `nette/utils`,
+email-validator and portable-ascii releases.
+
+ASP.NET's test parser moves AngleSharp from 1.11.3 to 1.11.4 (2026-12-25T15:09Z).
+
+Each has cleared the 72-hour wait. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
 ## Proa 0.4.5 and Rust comparison locks, 2026-12-28
 
 The Catalog Proa adapter moves from 0.4.3 to [0.4.5](https://crates.io/crates/proa/0.4.5)
