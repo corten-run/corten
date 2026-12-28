@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -72,6 +72,24 @@ for (const file of new Set([...rustDockerfiles, ...comparisonDockerfiles])) {
     assert.ok(runs > 0, "the build's cargo commands were checked");
   });
 }
+
+// A comparison app takes a release the day it is out (CONTRIBUTING.md, Comparison apps), and what a
+// build leaves in a cache reaches every build that mounts it. A mount without an id has its target's.
+test("no comparison app shares a build cache with a Corten build", () => {
+  const corten = new Set(), comparison = new Map();
+  const files = ["bench", "examples"].flatMap((folder) => readdirSync(join(repo, folder), { recursive: true, encoding: "utf8" })
+    .map((file) => `${folder}/${file.replaceAll("\\", "/")}`))
+    .filter((file) => /\/(?:[\w-]+\.)?Dockerfile(?:\.\w+)?$/.test(file) && !/\/(?:node_modules|target)\/|\.dockerignore$/.test(file));
+  for (const file of [...files, "crates/corten-cli/template/Dockerfile"]) {
+    for (const mount of instructionsOf(readFileSync(join(repo, file), "utf8")).flatMap(mountsOf).filter((mount) => mount.type === "cache")) {
+      const id = mount.id ?? mount.target;
+      if (/^bench\/(?:fullstack|live)\/apps\/(?!corten\/)/.test(file)) comparison.set(id, file);
+      else corten.add(id);
+    }
+  }
+  assert.ok(corten.size > 0 && comparison.size > 0, "both kinds of image were found");
+  for (const [id, file] of comparison) assert.ok(!corten.has(id), `${file} shares ${id} with a Corten build`);
+});
 
 test("unrelated Rust app images never share a target cache id", () => {
   const ids = new Map();

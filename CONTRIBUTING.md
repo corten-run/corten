@@ -79,17 +79,17 @@ with a warning.
 
 <a id="waiting-period"></a>**Waiting period.** A refresh in any ecosystem takes only versions
 published at least three days earlier, and, for ecosystems checked by hand, its pull request gives
-each new version's publish time. [Comparison apps](#comparison-apps) are the exception for ordinary
-refreshes. Cargo enforces this through `.cargo/config.toml`. npm, PyPI, NuGet,
-Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
+each new version's publish time. [Comparison apps](#comparison-apps) that meet their conditions are
+the exception for ordinary refreshes. Cargo enforces this through `.cargo/config.toml`. npm, PyPI,
+NuGet, Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
 Actions are checked by hand. Unpinned OS packages installed at build time and the `stable` toolchain
 installs are not covered. The wait gives a compromised or broken release time to be noticed and
 pulled; it does not show that an older version is safe. A security fix under the conditions below is
-the other standing exception. Outside comparison apps, an upstream fix with no advisory, for data
-loss or a broken installation, waits too unless the maintainer authorized to make the merge decision
-approves skipping the wait in its pull request. It then meets items 3, 4 and 6 below, with the
-upstream release notes in place of the advisory, and its title and description say it skips the wait
-without an advisory.
+the other standing exception. Elsewhere, an upstream fix with no advisory, for data loss or a broken
+installation, waits too unless the maintainer authorized to make the merge decision approves
+skipping the wait in its pull request. It then meets items 3, 4 and 6 below, with the upstream
+release notes in place of the advisory, and its title and description say it skips the wait without
+an advisory.
 
 <a id="comparison-apps"></a>**Comparison apps.** A benchmark app of another framework takes a
 release as soon as it is out: its packages, its runtime and its base images. No user is served by
@@ -170,8 +170,8 @@ compromised:
    maintainers which secrets those environments could read, so they can rotate them. Ask
    contributors and agents who built in that window to report it; the repository cannot find
    local builds itself.
-3. Delete what was built from it: built images, and every CI cache saved while it was in a lock,
-   not only entries that name it.
+3. Delete what was built from it: built images, the cache mounts of the builders that built them, and
+   every CI cache saved while it was in a lock, not only entries that name it.
 4. If a published Corten release shipped it (a release binary, or the `Cargo.lock` packaged with
    `corten-cli`), publish a [security advisory](SECURITY.md) and a patch release built without it,
    delete the affected binaries from their GitHub release and say so in its notes, and yank the
