@@ -13,15 +13,18 @@ Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/re
 2026-12-27T19:59Z, still Debian 13). The interpreter runs every line of both apps. Both locks were
 resolved again on that image with the Bundler it carries, 4.1.4, so Live no longer installs its own.
 
-Besides Ruby, these gems reach a request, by reading each release's notes: erb 6.1.0, whose
-`html_escape` now uses SIMD, and nio4r 2.8.1, which fixes crashes and a leak in Puma's selector.
-twitter_cldr's normalizer, camertron-eprun, moves from 2.0.0 to 3.0.0 (Fullstack). The locks also
-take action_text-trix 2.1.21, connection_pool 3.0.3, crass 1.0.10
-([an advisory](https://github.com/rgrove/crass/security/advisories/GHSA-r354-rvfx-wqvc) for CSS
-sanitizers), date 3.7.1, globalid 1.5.0, io-console 0.9.6, net-imap 0.7.0, prism 2.3.0, uri 1.1.4,
-zeitwerk 2.8.4 and the debugger's and test packages (debug 1.13.3, drb 2.3.2, irb 1.19.0, minitest
-6.1.0, rbs 4.4.1, rdoc 8.2.0, reline 0.8.0). Bundler also lists nokogiri's source gem and
-mini_portile2; both images install the precompiled nokogiri 1.20.0, as before.
+Besides Ruby, these gems reach a request: erb 6.1.0, whose `html_escape` now uses SIMD; nio4r 2.8.1,
+which fixes crashes and a leak in the selector that Puma and Live's Action Cable use; and uri 1.1.4,
+whose parsing expressions changed and which Rack and the upstream call use. The locks also take
+action_text-trix 2.1.21, connection_pool 3.0.3, crass 1.0.10 (two advisories for CSS sanitizers,
+[GHSA-cpc4-vxpc-8mf7](https://github.com/rgrove/crass/security/advisories/GHSA-cpc4-vxpc-8mf7) and
+[GHSA-r354-rvfx-wqvc](https://github.com/rgrove/crass/security/advisories/GHSA-r354-rvfx-wqvc)), date
+3.7.1, globalid 1.5.0, io-console 0.9.6, net-imap 0.7.0, prism 2.3.0, zeitwerk 2.8.4 and the
+debugger's and test packages (debug 1.13.3, drb 2.3.2, irb 1.19.0, minitest 6.1.0, rbs 4.4.1, rdoc
+8.2.0, reline 0.8.0). twitter_cldr's normalizer, camertron-eprun, moves from 2.0.0 to 3.0.0
+(Fullstack); the app's calls never load it. Live's image now compiles prism, which was a precompiled
+gem. Bundler also lists nokogiri's source gem and mini_portile2; both images install the precompiled
+nokogiri 1.20.0, as before.
 
 Do not read a change in Rails' rows across this date as Corten's or the runner's.
 
