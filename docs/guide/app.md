@@ -2365,10 +2365,10 @@ let app = App::new(Routes::new())
 Like an area's deadline and policy, its middleware covers every request at its prefix or under
 it: its routes, its nested areas' and APIs' (the outer area's middleware runs first), an app
 route declared at a path under it, and an unknown URL there. Given again, a middleware runs after what was given before. Each one a request meets costs
-one boxed future on top of what it does (about 450 instructions for one that only passes the
-request on), except the first of an area or API in an app with no middleware of its own, which
-needs no box (about 200). Several given together, `.middleware((A, B))`, count as one. In an app
-where no area or API has any, a request goes through the app's middleware
+one boxed future on top of what it does. In an app with no middleware of its own, the first one
+a route's request meets needs no box: the outermost area's or API's first. Several given
+together, `.middleware((A, B))`, count as one. In an app where no area or API has any, a request
+goes through the app's middleware
 alone, with no boxed step. card-market limits writes this way. A request finds its area's or API's
 middleware, with its deadline, body limit and policy, on the route it matched, resolved once when
 the app starts. Only an unknown URL and a route that can match a path under another prefix (an

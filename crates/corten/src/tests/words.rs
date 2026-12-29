@@ -364,6 +364,43 @@ fn a_route_without_other_words_under_middleware_starts() {
 
 // Guarantee 9: the limits an unstaged route has.
 
+/// An API whose first middleware runs in its stages' own future (`Steps::around`).
+#[crate::routes(api = SteppedApi)]
+mod stepped_api {
+    #[route("/api")]
+    pub struct SteppedApi;
+
+    #[route("/api/long", get = words_long)]
+    pub struct Long;
+
+    #[route("/api/uncoded", get = words_long, without(compression))]
+    pub struct Uncoded;
+
+    #[route("/api/slow", get = words_slow)]
+    pub struct Slow;
+
+    #[route("/api/boom", get = words_boom)]
+    pub struct Boom;
+}
+
+/// Those stages keep the API's deadline, the panic catch and the words its routes name.
+#[tokio::test]
+async fn an_api_s_middleware_leaves_its_deadline_its_panics_and_its_words() {
+    let router = App::new(Routes::new())
+        .api(|api| stepped_api::api(api.middleware(WordsStep)).deadline(std::time::Duration::from_millis(50)))
+        .router();
+    let (status, _, _) = words_call(&router, "GET", "/api/slow", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "past the API's deadline");
+    let (status, _, body) = words_call(&router, "GET", "/api/boom", &[]).await;
+    assert_eq!((status, body.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, r#"{"title":"Internal Server Error","status":500}"#));
+    let offer = [("accept-encoding", "gzip, br")];
+    let (status, headers, body) = words_call(&router, "GET", "/api/uncoded", &offer).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 2048));
+    assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+    let (_, headers, _) = words_call(&router, "GET", "/api/long", &offer).await;
+    assert_eq!(headers.contains_key("content-encoding"), cfg!(feature = "compress-rust"), "{headers:?}");
+}
+
 #[test]
 #[should_panic(expected = "says without(allowed_origins) in an API that allows no other origin")]
 fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {

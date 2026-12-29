@@ -5480,7 +5480,8 @@ struct At<S, const PLANNED: bool> {
     wire: Option<crate::security::Deferral>,
     /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
     /// and for one whose request finds its scope by its path. One future reads them for every
-    /// stack, each where its stage is: a future of its own for stacks that name words was one
+    /// stack of the same steps ([`Steps`]: the app's, or a scope's first middleware, [`First`]),
+    /// each where its stage is: a future of its own for stacks that name words was one
     /// more copy of the whole future for every app type, which took the release build of Corten's
     /// own tests past what a hosted runner holds. The byte takes the value from 64 bytes to 72 in
     /// a release build: in the scope's padding instead, it cost each staged request more to read

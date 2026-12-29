@@ -4015,7 +4015,10 @@ async fn shutdown_holds_a_connection_to_its_own_requests_deadline() {
             .send_timeout(None)
             .shutdown_grace(Duration::from_millis(100))
             .deadline(Duration::from_millis(600))
-            .area::<Admin>(|admin| admin.route::<AdminSlow>(crate::Methods::reads(job)).deadline(Duration::from_secs(3600)));
+            // With middleware, so the area's route runs the stages made for it (`Steps::around`).
+            .area::<Admin>(|admin| {
+                admin.route::<AdminSlow>(crate::Methods::reads(job)).deadline(Duration::from_secs(3600)).middleware(Step("admin", false))
+            });
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
