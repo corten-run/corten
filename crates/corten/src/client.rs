@@ -249,13 +249,15 @@ impl Found {
     }
 
     fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        // Not parsed for each request, as a name given as text is.
+        static FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
         // An address the request was given first (a test's, or a server's of the app's own),
         // then the connection's.
         let peer = match extensions.get::<PeerAddr>() {
             Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
             None => PEER.get(),
         };
-        let lines = (!proxies.is_empty()).then(|| headers.get_all("x-forwarded-for"));
+        let lines = (!proxies.is_empty()).then(|| headers.get_all(&FORWARDED_FOR));
         let forwarded = lines.iter().flat_map(|lines| lines.iter().rev()).flat_map(|value| {
             // A value that is not text ends the walk where it is, like an entry that is not an address.
             value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()

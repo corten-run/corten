@@ -353,8 +353,8 @@ async fn the_client_address_is_not_in_the_page_key() {
     }
 }
 
-/// An error page that reads `ClientIp` has the key of a page that did not (#3810). Over a
-/// connection, which is where the error page has the peer too.
+/// An error page that reads `ClientIp` has the key of a page that did not (#3810), over a
+/// connection.
 #[tokio::test]
 async fn an_error_page_that_reads_the_client_address_has_the_page_key() {
     async fn ip_error_page(_: Failure, req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
