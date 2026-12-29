@@ -225,6 +225,7 @@ impl ClientIp {
         if let Some(Found(found)) = extensions.get::<Found>() {
             return Ok((signal, *found, false));
         }
+        Ok((signal, Found::walk(extensions, headers, proxies).0, true))
     }
 }
 
