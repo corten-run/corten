@@ -116,6 +116,14 @@ fn impls(item: &Item, reading: &Reading, by_serde: bool) -> Result<TokenStream, 
         &crate::schema::doc(&item.attrs),
         &schema,
     );
+    // A struct with named fields, a tuple and a unit type end or open an object or array at once; a
+    // newtype may hold itself, and asking its field's type would then ask itself.
+    let opens = !by_serde
+        && !container.transparent
+        && match &reading.shape {
+            Shape::Tuple(fields) => fields.len() != 1,
+            _ => true,
+        };
     let mut out = q("#[automatically_derived] impl", &[]);
     out.extend(item.impl_generics.clone());
     out.extend(q("::corten::json::FromJson for", &[]));
@@ -127,7 +135,8 @@ fn impls(item: &Item, reading: &Reading, by_serde: bool) -> Result<TokenStream, 
         if by_serde {
             TokenStream::new()
         } else {
-            q(
+            let mut read = if opens { q("const __OPENS: bool = true;", &[]) } else { TokenStream::new() };
+            read.extend(q(
                 "#[allow(unused_mut, unused_variables, unused_imports, clippy::all)]
             fn __read(__r: &mut ::corten::json::__read::Reader<'_>)
                 -> ::core::result::Result<Self, ::corten::json::__read::Fallback> {
@@ -135,7 +144,8 @@ fn impls(item: &Item, reading: &Reading, by_serde: bool) -> Result<TokenStream, 
                 __A0
             }",
                 &[body],
-            )
+            ));
+            read
         },
     ))]);
     out.extend(schema);
@@ -162,7 +172,7 @@ fn read(field: &Field) -> TokenStream {
 /// Reads the field's value one type further in: a newtype's or a transparent struct's, which
 /// takes no byte of its own, so the reader bounds how many it reads a value through.
 fn read_inside(field: &Field) -> TokenStream {
-    q("{ __r.enter()?; let __v = __A0; __r.leave(); __v }", &[read(field)])
+    q("(&::corten::json::__read::Read::<__A0>::new()).__held(__r)?", &[ty(field)])
 }
 
 /// What a field the object leaves out (or a skipped one) is: its own default, the container's,
@@ -248,7 +258,8 @@ fn object(container: &Container, fields: &[Field]) -> TokenStream {
     };
     arms.extend(unknown);
     q(
-        "__A0
+        "__r.level()?;
+        __A0
         if __r.object()? {
             loop {
                 match __r.key()? { __A1 }
@@ -308,7 +319,8 @@ fn object_over_default(container: &Container, fields: &[Field]) -> TokenStream {
         _ => q("::core::default::Default::default()", &[]),
     };
     q(
-        "let mut __out: Self = __A0;
+        "__r.level()?;
+        let mut __out: Self = __A0;
         __A1
         if __r.object()? {
             loop {
@@ -346,7 +358,8 @@ fn tuple(fields: &[Field], span: Span) -> Result<TokenStream, Error> {
         build.extend(q("__A0: __A1,", &[field.member.clone().into(), var(index)]));
     }
     Ok(q(
-        "if !__r.array()? {
+        "__r.level()?;
+        if !__r.array()? {
             return ::core::result::Result::Err(::corten::json::__read::Fallback);
         }
         __A0

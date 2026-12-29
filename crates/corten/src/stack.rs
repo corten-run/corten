@@ -21,9 +21,9 @@ pub(crate) const FREE_LEVELS: u8 = 8;
 #[derive(Clone, Copy)]
 pub(crate) struct At(pub(crate) u32);
 
-/// Where the stack is in use to. Never inlined, so its frame is below every frame then in use
-/// and not one the compiler made the caller's; `black_box` keeps the local a slot in memory.
-#[inline(never)]
+/// Where the stack is in use to, to within the caller's frame. `black_box` keeps the local a slot in
+/// memory.
+#[inline(always)]
 pub(crate) fn here() -> At {
     let slot = 0u8;
     At((std::hint::black_box(&raw const slot).addr() >> 10) as u32)
@@ -35,12 +35,18 @@ pub(crate) fn fits(start: At, depth: u8) -> bool {
     depth <= FREE_LEVELS || within(start)
 }
 
-/// Whether a read that began at `start` has used at most [`MAX_STACK`]. Never inlined, as [`here`]
-/// is not, so what it measures includes the whole frame of the level that asks; cold, since few
-/// values are more than [`FREE_LEVELS`] deep.
+/// Whether a read that began at `start` has used at most [`MAX_STACK`]. Never inlined, so what it
+/// measures includes the whole frame of the level that asks; cold, since few values are more than
+/// [`FREE_LEVELS`] deep.
 #[cold]
 #[inline(never)]
-pub(crate) fn within(start: At) -> bool {
+fn within(start: At) -> bool {
+    looks(start)
+}
+
+/// The same from the caller's own frame: for a caller that is never inlined itself.
+#[inline(always)]
+pub(crate) fn looks(start: At) -> bool {
     // Either way round, whichever way the stack grows.
-    (start.0.wrapping_sub(here().0) as i32).unsigned_abs() <= MAX_STACK
+    here().0.wrapping_sub(start.0).wrapping_add(MAX_STACK) <= 2 * MAX_STACK
 }
