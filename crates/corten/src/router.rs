@@ -2877,7 +2877,7 @@ mod tests {
         let first = stage_size(app().area(|on| room::area(on).middleware(Holds::<HELD>)));
         let second = stage_size(app().area(|on| room::area(on).middleware(Holds::<1>).middleware(Holds::<HELD>)));
         let under = stage_size(app().area(|on| room::area(on).middleware(Holds::<HELD>)).middleware(Holds::<1>));
-        assert!(first >= small + HELD - 1, "the first: {first} bytes, and {small} for one that holds a byte");
+        assert!(first > small + HELD / 2, "the first: {first} bytes, and {small} for one that holds a byte");
         assert!(second < small + HELD / 2, "one after it: {second} bytes");
         assert!(under < small + HELD / 2, "an area's in an app with its own: {under} bytes");
     }

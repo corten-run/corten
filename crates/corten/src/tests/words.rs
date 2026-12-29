@@ -362,8 +362,6 @@ fn a_route_without_other_words_under_middleware_starts() {
         .router();
 }
 
-// Guarantee 9: the limits an unstaged route has.
-
 /// An API whose first middleware runs in its stages' own future (`Steps::around`).
 #[crate::routes(api = SteppedApi)]
 mod stepped_api {
@@ -400,6 +398,8 @@ async fn an_api_s_middleware_leaves_its_deadline_its_panics_and_its_words() {
     let (_, headers, _) = words_call(&router, "GET", "/api/long", &offer).await;
     assert_eq!(headers.contains_key("content-encoding"), cfg!(feature = "compress-rust"), "{headers:?}");
 }
+
+// Guarantee 9: the limits an unstaged route has.
 
 #[test]
 #[should_panic(expected = "says without(allowed_origins) in an API that allows no other origin")]
