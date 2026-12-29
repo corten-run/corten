@@ -68,14 +68,15 @@ rules something out.
    fewer instructions than Maud, a Rust macro of the same kind, takes for the same visible page.
 
    Stands on: measured (callgrind, three rounds of each at `a596445fc1`, each function with what it
-   calls: card-market's `Req::render_into`, the whole document, took 41,010 instructions a request in
-   every round, with its own extra work in it, the head's tags, a data attribute a listing row and
+   calls: card-market's `Req::render_into`, the whole document, took 41,007 to 41,010 instructions a
+   request, with its own extra work in it, the head's tags, a data attribute a listing row and
    prices, ratings and counts in the visitor's locale, for 9,283 bytes; the axum + Maud app's
    `pages::item` took 54,790 for 7,483 bytes, and 53,722 to 53,723 on Maud 0.27.0; Maud 0.28.0's
    escaping, which still pushes each byte on its own, is 38,083 of it against `html!`'s
-   `escape_into` at 12,009: that gap, 26,074, is larger than the whole difference of 13,780, and
-   outside escaping `html!` does more than Maud, 29,001 against 16,707, so a Maud release that
-   escaped as cheaply would reverse it); value (one language and one toolchain in an app, Values 6).
+   `escape_into` at 12,008 to 12,009: that gap, at least 26,074, is larger than the whole
+   difference, at most 13,783, and outside escaping `html!` does more than Maud, 28,999 to 29,001
+   against 16,707, so a Maud release that escaped as cheaply would reverse it); value (one language
+   and one toolchain in an app, Values 6).
 
    Revisit when: `Req::render_into` on card-market's item page counts more instructions than
    `pages::item` in the axum + Maud app, or than another compiled template engine writing the
