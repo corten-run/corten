@@ -1,0 +1,605 @@
+{
+ "cwd": "/root/first/probe",
+ "out": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe",
+ "original": [
+  "-m64",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.0vo4j2dgv8enkm5lsih798ac7.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.addr2line-e08da119e908888a.addr2line.51d24875318f0bd-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.adler2-9cc25a0e39011e07.adler2.9a0d4d1d5104cf2b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc-e774e05d6190b772.alloc.cdc26ce5ca339f6b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc_no_stdlib-537df0f3d39b97dc.alloc_no_stdlib.93b15d264245b40-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc_stdlib-189dded1c2adc0c4.alloc_stdlib.7f47f62a2a55c963-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.bitflags-647dd9ecf40fbbfa.bitflags.8d7ca363d463998a-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.brotli-d8e6b66d577a78ef.brotli.106758b39da36a8f-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.brotli_decompressor-0641884ef8cbc710.brotli_decompressor.9518cc9e1ea86efa-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.bytes-958a7874eabeb27f.bytes.e5fb1f23c5475b81-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.cfg_if-7039508bc7326a39.cfg_if.6e7c020242dc2394-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.cfg_if-84eeca36b0c8e04d.cfg_if.a835e247dcaa161e-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.core-954075b96e0129bf.core.699fcedc7b8198c5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.corten-398d0c9667518a8b.corten.5ec86f1db639f225-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.crc32fast-85df1daf26a03a65.crc32fast.bf30f2ae69e2c13-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.errno-5b26df1be8553bb6.errno.75a65e026e49f6ec-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.flate2-dc51ccf7fca19f99.flate2.970a68d700e4220f-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.form_urlencoded-759ea84e64eb743b.form_urlencoded.7d74ff91ab90f489-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_core-ccda01028d0670ab.futures_core.ceec019d374d3372-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_task-ea290f3f2e585586.futures_task.6a5a211a5c5126b3-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_util-fddc18339450e336.futures_util.69a7360c4aaceb66-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.getrandom-1d0b529e79c2c41a.getrandom.e28f0d57c23fb231-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.gimli-fc95888194f4b793.gimli.ad226e94b98d197c-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.hashbrown-5adedbf5c8960751.hashbrown.9413b98837d8c372-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.http-e1c4e62f5a171fb1.http.90e08e1251380de0-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.http_body-ff68509c40b9b8b2.http_body.f888af234f9db90d-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.httparse-bb41c86ac0312389.httparse.52119abc7c3bab55-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.httpdate-c61e16e090598681.httpdate.dbceb41c2d5eb055-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.itoa-4b7ab3d20acf6cd4.itoa.af2c8dbcab382af1-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.libc-186b8c4792ae1f96.libc.f7d35e6e8a28b523-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.libc-9eb709a362984090.libc.47b7e2dd503142c0-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.linux_raw_sys-8f2dd18a729af2dd.linux_raw_sys.9220fc8e47d20851-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.matchit-2992a24675922900.matchit.2fedc2495c1f59f4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.memchr-1ce46751c226dd5e.memchr.fadc66aec3fda3e2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.memchr-6872b184bbb11f81.memchr.de10255618ae5aba-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.miniz_oxide-3a7b66966e329af8.miniz_oxide.69225797ac7e1e69-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.miniz_oxide-79415a61c7777843.miniz_oxide.3555c4bc6872c70-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.mio-2fd2b205c3c4e7f5.mio.bb291ef393bdd402-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.object-33c76e263209461d.object.8b72cb8d984d0f9a-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.panic_unwind-27a772f8b111703b.panic_unwind.82947f1ba1557a5d-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.percent_encoding-6bfbfbf867f15720.percent_encoding.586aebaba86e10f5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.pin_project_lite-435fe185003e3e03.pin_project_lite.632471fc43fe4a89-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.probe.9a814df83cae173-cgu.0.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_demangle-99035b25fceaea80.rustc_demangle.857ba287754b76f8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_std_workspace_alloc-8a81e29341255e8a.rustc_std_workspace_alloc.3103e6e65bd8f197-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_std_workspace_core-64cc4803edb5e9b6.rustc_std_workspace_core.707c6b9c0a851fe8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustix-8ef960207a1df465.rustix.91e969c57ba81c40-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde-75bd64728743088f.serde.54d228b646d269ef-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_core-ef8f3eed36ec73af.serde_core.384ac25f0351d599-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_json-53f399bc43336ecc.serde_json.c1eb5d4246ae00d8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_path_to_error-e8f86da3cc987dc2.serde_path_to_error.81cb8bc939e8fa71-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.signal_hook_registry-db5de718ef728838.signal_hook_registry.8346d5ea36a05740-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.simd_adler32-36a43cb66d9302db.simd_adler32.1f5279a3e63ca912-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.socket2-7f900c22ad1a8dab.socket2.9bfb9138e5d80fd4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.std-dc79d3ab749be42b.std.c48635be1e3e3079-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.std_detect-9e0cf7f112348f21.std_detect.43b1a4b88f8845f6-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tokio-8be81cfa96d0e386.tokio.8f5fe97d96fe4da8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tower_layer-c7ada6022c12eef6.tower_layer.51a8d3d4c5bb19e2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tower_service-ebde60df9be3264d.tower_service.e28efa7463c18373-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tracing-b6054318d6ce10fc.tracing.cc30a6569ce52f1c-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tracing_core-c3e2583af134fc35.tracing_core.9288a546677ea6d2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.unwind-dbb2d857091926c9.unwind.1d5b85686bc6b00b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zmij-bca808a9e3612dd1.zmij.c3dce0255cf197b4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd-340cc4fb69b81d37.zstd.b4374cb781cf96a5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd_safe-735458d65d941b9b.zstd_safe.8138e002254f1d85-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd_sys-c879c00ac437777e.zstd_sys.bbb064ca98389d6e-cgu.0.rcgu.o.rcgu.o",
+  "-Wl,--as-needed",
+  "-Wl,-Bstatic",
+  "/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-ef59dd8dc72b4998.rlib",
+  "-Wl,-Bdynamic",
+  "-lzstd",
+  "-lgcc_s",
+  "-lutil",
+  "-lrt",
+  "-lpthread",
+  "-lm",
+  "-ldl",
+  "-lc",
+  "-L",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/rustcDX8XUx/raw-dylibs",
+  "-B/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+  "-fuse-ld=lld",
+  "-Wl,--eh-frame-hdr",
+  "-Wl,-z,noexecstack",
+  "-L",
+  "/usr/lib/x86_64-linux-gnu",
+  "-L",
+  "/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib",
+  "-o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe",
+  "-Wl,--gc-sections",
+  "-pie",
+  "-Wl,-z,relro,-z,now",
+  "-Wl,-O1",
+  "-Wl,--strip-debug",
+  "-nodefaultlibs"
+ ],
+ "recorded": [
+  "-m64",
+  "/root/first/capture/head/in/001-probe.0vo4j2dgv8enkm5lsih798ac7.rcgu.o",
+  "/root/first/capture/head/in/002-probe.addr2line-e08da119e908888a.addr2line.51d24875318f0bd-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/003-probe.adler2-9cc25a0e39011e07.adler2.9a0d4d1d5104cf2b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/004-probe.alloc-e774e05d6190b772.alloc.cdc26ce5ca339f6b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/005-probe.alloc_no_stdlib-537df0f3d39b97dc.alloc_no_stdlib.93b15d264245b40-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/006-probe.alloc_stdlib-189dded1c2adc0c4.alloc_stdlib.7f47f62a2a55c963-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/007-probe.bitflags-647dd9ecf40fbbfa.bitflags.8d7ca363d463998a-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/008-probe.brotli-d8e6b66d577a78ef.brotli.106758b39da36a8f-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/009-probe.brotli_decompressor-0641884ef8cbc710.brotli_decompressor.9518cc9e1ea86efa-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/010-probe.bytes-958a7874eabeb27f.bytes.e5fb1f23c5475b81-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/011-probe.cfg_if-7039508bc7326a39.cfg_if.6e7c020242dc2394-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/012-probe.cfg_if-84eeca36b0c8e04d.cfg_if.a835e247dcaa161e-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/013-probe.core-954075b96e0129bf.core.699fcedc7b8198c5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/014-probe.corten-398d0c9667518a8b.corten.5ec86f1db639f225-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/015-probe.crc32fast-85df1daf26a03a65.crc32fast.bf30f2ae69e2c13-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/016-probe.errno-5b26df1be8553bb6.errno.75a65e026e49f6ec-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/017-probe.flate2-dc51ccf7fca19f99.flate2.970a68d700e4220f-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/018-probe.form_urlencoded-759ea84e64eb743b.form_urlencoded.7d74ff91ab90f489-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/019-probe.futures_core-ccda01028d0670ab.futures_core.ceec019d374d3372-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/020-probe.futures_task-ea290f3f2e585586.futures_task.6a5a211a5c5126b3-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/021-probe.futures_util-fddc18339450e336.futures_util.69a7360c4aaceb66-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/022-probe.getrandom-1d0b529e79c2c41a.getrandom.e28f0d57c23fb231-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/023-probe.gimli-fc95888194f4b793.gimli.ad226e94b98d197c-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/024-probe.hashbrown-5adedbf5c8960751.hashbrown.9413b98837d8c372-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/025-probe.http-e1c4e62f5a171fb1.http.90e08e1251380de0-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/026-probe.http_body-ff68509c40b9b8b2.http_body.f888af234f9db90d-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/027-probe.httparse-bb41c86ac0312389.httparse.52119abc7c3bab55-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/028-probe.httpdate-c61e16e090598681.httpdate.dbceb41c2d5eb055-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/029-probe.itoa-4b7ab3d20acf6cd4.itoa.af2c8dbcab382af1-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/030-probe.libc-186b8c4792ae1f96.libc.f7d35e6e8a28b523-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/031-probe.libc-9eb709a362984090.libc.47b7e2dd503142c0-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/032-probe.linux_raw_sys-8f2dd18a729af2dd.linux_raw_sys.9220fc8e47d20851-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/033-probe.matchit-2992a24675922900.matchit.2fedc2495c1f59f4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/034-probe.memchr-1ce46751c226dd5e.memchr.fadc66aec3fda3e2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/035-probe.memchr-6872b184bbb11f81.memchr.de10255618ae5aba-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/036-probe.miniz_oxide-3a7b66966e329af8.miniz_oxide.69225797ac7e1e69-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/037-probe.miniz_oxide-79415a61c7777843.miniz_oxide.3555c4bc6872c70-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/038-probe.mio-2fd2b205c3c4e7f5.mio.bb291ef393bdd402-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/039-probe.object-33c76e263209461d.object.8b72cb8d984d0f9a-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/040-probe.panic_unwind-27a772f8b111703b.panic_unwind.82947f1ba1557a5d-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/041-probe.percent_encoding-6bfbfbf867f15720.percent_encoding.586aebaba86e10f5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/042-probe.pin_project_lite-435fe185003e3e03.pin_project_lite.632471fc43fe4a89-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/043-probe.probe.9a814df83cae173-cgu.0.rcgu.o",
+  "/root/first/capture/head/in/044-probe.rustc_demangle-99035b25fceaea80.rustc_demangle.857ba287754b76f8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/045-probe.rustc_std_workspace_alloc-8a81e29341255e8a.rustc_std_workspace_alloc.3103e6e65bd8f197-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/046-probe.rustc_std_workspace_core-64cc4803edb5e9b6.rustc_std_workspace_core.707c6b9c0a851fe8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/047-probe.rustix-8ef960207a1df465.rustix.91e969c57ba81c40-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/048-probe.serde-75bd64728743088f.serde.54d228b646d269ef-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/049-probe.serde_core-ef8f3eed36ec73af.serde_core.384ac25f0351d599-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/050-probe.serde_json-53f399bc43336ecc.serde_json.c1eb5d4246ae00d8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/051-probe.serde_path_to_error-e8f86da3cc987dc2.serde_path_to_error.81cb8bc939e8fa71-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/052-probe.signal_hook_registry-db5de718ef728838.signal_hook_registry.8346d5ea36a05740-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/053-probe.simd_adler32-36a43cb66d9302db.simd_adler32.1f5279a3e63ca912-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/054-probe.socket2-7f900c22ad1a8dab.socket2.9bfb9138e5d80fd4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/055-probe.std-dc79d3ab749be42b.std.c48635be1e3e3079-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/056-probe.std_detect-9e0cf7f112348f21.std_detect.43b1a4b88f8845f6-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/057-probe.tokio-8be81cfa96d0e386.tokio.8f5fe97d96fe4da8-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/058-probe.tower_layer-c7ada6022c12eef6.tower_layer.51a8d3d4c5bb19e2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/059-probe.tower_service-ebde60df9be3264d.tower_service.e28efa7463c18373-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/060-probe.tracing-b6054318d6ce10fc.tracing.cc30a6569ce52f1c-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/061-probe.tracing_core-c3e2583af134fc35.tracing_core.9288a546677ea6d2-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/062-probe.unwind-dbb2d857091926c9.unwind.1d5b85686bc6b00b-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/063-probe.zmij-bca808a9e3612dd1.zmij.c3dce0255cf197b4-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/064-probe.zstd-340cc4fb69b81d37.zstd.b4374cb781cf96a5-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/065-probe.zstd_safe-735458d65d941b9b.zstd_safe.8138e002254f1d85-cgu.0.rcgu.o.rcgu.o",
+  "/root/first/capture/head/in/066-probe.zstd_sys-c879c00ac437777e.zstd_sys.bbb064ca98389d6e-cgu.0.rcgu.o.rcgu.o",
+  "-Wl,--as-needed",
+  "-Wl,-Bstatic",
+  "/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-ef59dd8dc72b4998.rlib",
+  "-Wl,-Bdynamic",
+  "-lzstd",
+  "-lgcc_s",
+  "-lutil",
+  "-lrt",
+  "-lpthread",
+  "-lm",
+  "-ldl",
+  "-lc",
+  "-L",
+  "/root/first/capture/head/in/tmp0/raw-dylibs",
+  "-B/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+  "-fuse-ld=lld",
+  "-Wl,--eh-frame-hdr",
+  "-Wl,-z,noexecstack",
+  "-L",
+  "/usr/lib/x86_64-linux-gnu",
+  "-L",
+  "/root/.rustup/toolchains/1.101.0-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib",
+  "-o",
+  "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe",
+  "-Wl,--gc-sections",
+  "-pie",
+  "-Wl,-z,relro,-z,now",
+  "-Wl,-O1",
+  "-Wl,--strip-debug",
+  "-nodefaultlibs"
+ ],
+ "copied": [
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/rustcDX8XUx",
+   "to": "/root/first/capture/head/in/tmp0",
+   "kind": "rustc temporary directory"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.0vo4j2dgv8enkm5lsih798ac7.rcgu.o",
+   "to": "/root/first/capture/head/in/001-probe.0vo4j2dgv8enkm5lsih798ac7.rcgu.o",
+   "kind": "target file",
+   "sha256": "5a57ead314bde8255402c473293035f996e9a431065590a23c3a9d4688cdddbd"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.addr2line-e08da119e908888a.addr2line.51d24875318f0bd-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/002-probe.addr2line-e08da119e908888a.addr2line.51d24875318f0bd-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c5bddc5c8298898b3a9a4ddd60e9c2d36680b1d96f1c9b2567e9bc6270636d4c"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.adler2-9cc25a0e39011e07.adler2.9a0d4d1d5104cf2b-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/003-probe.adler2-9cc25a0e39011e07.adler2.9a0d4d1d5104cf2b-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "7b87570dc13506101816055790f854cb5d3db44b22f5ec39f129a5bf1003e519"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc-e774e05d6190b772.alloc.cdc26ce5ca339f6b-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/004-probe.alloc-e774e05d6190b772.alloc.cdc26ce5ca339f6b-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "7de5da1d0fc3bb4c43168d29d119962db57911ecaf6fb8ec0f6450d34d1d70d1"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc_no_stdlib-537df0f3d39b97dc.alloc_no_stdlib.93b15d264245b40-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/005-probe.alloc_no_stdlib-537df0f3d39b97dc.alloc_no_stdlib.93b15d264245b40-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "eb37df3eba59c9e4387671aaa9567fdfc814fd38f0475c9ed30023fbc4db103b"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.alloc_stdlib-189dded1c2adc0c4.alloc_stdlib.7f47f62a2a55c963-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/006-probe.alloc_stdlib-189dded1c2adc0c4.alloc_stdlib.7f47f62a2a55c963-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "f762b25522e116242446deffa5e6ffb63a2366bd0a0baf96aac1a06e2a96a197"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.bitflags-647dd9ecf40fbbfa.bitflags.8d7ca363d463998a-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/007-probe.bitflags-647dd9ecf40fbbfa.bitflags.8d7ca363d463998a-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "9acd58d4e164db5f88289cf3107fb7e652d8ae0915eb7b3e3715f338566770c4"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.brotli-d8e6b66d577a78ef.brotli.106758b39da36a8f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/008-probe.brotli-d8e6b66d577a78ef.brotli.106758b39da36a8f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "28367b35907266e58a958b23fe3e87a7de3f2c4f85ecc2b79d9c3b54802459f5"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.brotli_decompressor-0641884ef8cbc710.brotli_decompressor.9518cc9e1ea86efa-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/009-probe.brotli_decompressor-0641884ef8cbc710.brotli_decompressor.9518cc9e1ea86efa-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "93935d24661c185eefcd9049f6aab42165708563955771f0b88e58ada4ce2b43"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.bytes-958a7874eabeb27f.bytes.e5fb1f23c5475b81-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/010-probe.bytes-958a7874eabeb27f.bytes.e5fb1f23c5475b81-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "707f895cd32efade8abf7ee5f964f74371f8317e793c84158888f443bd02afb5"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.cfg_if-7039508bc7326a39.cfg_if.6e7c020242dc2394-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/011-probe.cfg_if-7039508bc7326a39.cfg_if.6e7c020242dc2394-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a362dc220efaac7854cd55cf6c332677b170558ad357715106ab2e0d17e49ccd"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.cfg_if-84eeca36b0c8e04d.cfg_if.a835e247dcaa161e-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/012-probe.cfg_if-84eeca36b0c8e04d.cfg_if.a835e247dcaa161e-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "149ff540d1fcf270cfbdd7833b077c5ae1eb4bb8dbac889889d2e5e4ec460393"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.core-954075b96e0129bf.core.699fcedc7b8198c5-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/013-probe.core-954075b96e0129bf.core.699fcedc7b8198c5-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "64ebacfcb73f27b3798d3344dd410fc9d41641eb3d8d408ea0108ed9aa20dde5"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.corten-398d0c9667518a8b.corten.5ec86f1db639f225-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/014-probe.corten-398d0c9667518a8b.corten.5ec86f1db639f225-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "8d40de177bd28113e24bcf187c64ffad08784087df1c6cabcc48410277827cd2"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.crc32fast-85df1daf26a03a65.crc32fast.bf30f2ae69e2c13-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/015-probe.crc32fast-85df1daf26a03a65.crc32fast.bf30f2ae69e2c13-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "aba35dd18b45f7a37ac2882752a6d62ff97e1f6ab898acd0f9748f5912edf486"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.errno-5b26df1be8553bb6.errno.75a65e026e49f6ec-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/016-probe.errno-5b26df1be8553bb6.errno.75a65e026e49f6ec-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "726cd15cf0bf15534bac19b17a294b4bc134a1ad44d118f46f80168684943f44"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.flate2-dc51ccf7fca19f99.flate2.970a68d700e4220f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/017-probe.flate2-dc51ccf7fca19f99.flate2.970a68d700e4220f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "363712824f4a4b8d87f43ed57c8b45a254df439168347dfedaad46c1d7c8619a"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.form_urlencoded-759ea84e64eb743b.form_urlencoded.7d74ff91ab90f489-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/018-probe.form_urlencoded-759ea84e64eb743b.form_urlencoded.7d74ff91ab90f489-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "e4425bd26dac093f1259e83141535e4f12038feb5b545af656d4aa3f7c0e1f0a"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_core-ccda01028d0670ab.futures_core.ceec019d374d3372-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/019-probe.futures_core-ccda01028d0670ab.futures_core.ceec019d374d3372-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "162389998dd3001ad3b9cc4936a4f15dca861ecb6f69e1e2520e7cacc43eabbf"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_task-ea290f3f2e585586.futures_task.6a5a211a5c5126b3-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/020-probe.futures_task-ea290f3f2e585586.futures_task.6a5a211a5c5126b3-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "27b066cbacc80519e3a567ad4a76e5e290ab1428c69866d60b371e46b9b00557"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.futures_util-fddc18339450e336.futures_util.69a7360c4aaceb66-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/021-probe.futures_util-fddc18339450e336.futures_util.69a7360c4aaceb66-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "07f71e8c746143f82a630ce1ff2261895a78f2efee6f63a37b1178a7d8acc8fe"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.getrandom-1d0b529e79c2c41a.getrandom.e28f0d57c23fb231-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/022-probe.getrandom-1d0b529e79c2c41a.getrandom.e28f0d57c23fb231-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "7087753745afcb208df30655bf2063da57bc10387f203215adff12b131611f05"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.gimli-fc95888194f4b793.gimli.ad226e94b98d197c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/023-probe.gimli-fc95888194f4b793.gimli.ad226e94b98d197c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "be42109dd97870eca33742a0beba9d886f41a4e14872eff50ddf1cd74cbaeda8"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.hashbrown-5adedbf5c8960751.hashbrown.9413b98837d8c372-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/024-probe.hashbrown-5adedbf5c8960751.hashbrown.9413b98837d8c372-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ebb31e8b83d1d0ae84cd75950ac5a06c3f165da9d378a3d73efe3dddefb015d0"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.http-e1c4e62f5a171fb1.http.90e08e1251380de0-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/025-probe.http-e1c4e62f5a171fb1.http.90e08e1251380de0-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "f325deb2eca07105608385432f8f03a2d6b8f69a755e710c557b3c292a4d384a"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.http_body-ff68509c40b9b8b2.http_body.f888af234f9db90d-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/026-probe.http_body-ff68509c40b9b8b2.http_body.f888af234f9db90d-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "0d7d6cdeaf64d2174a722851e1e1cc376e4b16df6b8d91c902258771b5c684f5"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.httparse-bb41c86ac0312389.httparse.52119abc7c3bab55-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/027-probe.httparse-bb41c86ac0312389.httparse.52119abc7c3bab55-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "626c2ba01d6bb2603685a9e7a0217cc50991cf4b323923657c229de8ab82590b"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.httpdate-c61e16e090598681.httpdate.dbceb41c2d5eb055-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/028-probe.httpdate-c61e16e090598681.httpdate.dbceb41c2d5eb055-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "fad73d1de79eee619899ccfdb0505bdee0630403d0b694a05e58a88a166ea6c7"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.itoa-4b7ab3d20acf6cd4.itoa.af2c8dbcab382af1-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/029-probe.itoa-4b7ab3d20acf6cd4.itoa.af2c8dbcab382af1-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a26dfc0afbe91e5dea82489f3460c1ae9a01c8a90dfce01a1d8505e39b5534da"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.libc-186b8c4792ae1f96.libc.f7d35e6e8a28b523-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/030-probe.libc-186b8c4792ae1f96.libc.f7d35e6e8a28b523-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "971fdf7901ece36b14edca2ca422fdf2764527176d2cf00c5251c69e1c3b9561"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.libc-9eb709a362984090.libc.47b7e2dd503142c0-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/031-probe.libc-9eb709a362984090.libc.47b7e2dd503142c0-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "40b9014d508caa8d3683605a7e6cd34f2cc40403bb56d7dabb9743542a6ca2c0"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.linux_raw_sys-8f2dd18a729af2dd.linux_raw_sys.9220fc8e47d20851-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/032-probe.linux_raw_sys-8f2dd18a729af2dd.linux_raw_sys.9220fc8e47d20851-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a4f63a61ceb02a99e7072c6432e1bea8c2bfb0aabc7c73f73404414d39f908a7"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.matchit-2992a24675922900.matchit.2fedc2495c1f59f4-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/033-probe.matchit-2992a24675922900.matchit.2fedc2495c1f59f4-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b72f033e518c0d7713a27aa1a2cef95334f3afbb7141c71047ae0f2f1d34098c"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.memchr-1ce46751c226dd5e.memchr.fadc66aec3fda3e2-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/034-probe.memchr-1ce46751c226dd5e.memchr.fadc66aec3fda3e2-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "83d7a8849ab68025d2c5782aa4fbf2c889b9ef66d22251602283c786bc40e86d"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.memchr-6872b184bbb11f81.memchr.de10255618ae5aba-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/035-probe.memchr-6872b184bbb11f81.memchr.de10255618ae5aba-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "e4b08560077e830cbd2d589e8fbdf347996ec6e97fd15868a829df745c950fa2"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.miniz_oxide-3a7b66966e329af8.miniz_oxide.69225797ac7e1e69-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/036-probe.miniz_oxide-3a7b66966e329af8.miniz_oxide.69225797ac7e1e69-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "71b7ddf41734aab3a858748913bcdf737d049365ebb5296d1891f0841a7ed2c4"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.miniz_oxide-79415a61c7777843.miniz_oxide.3555c4bc6872c70-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/037-probe.miniz_oxide-79415a61c7777843.miniz_oxide.3555c4bc6872c70-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "971ebe9da7868b915fedff749c6e50660796b0e846d6da1a2d85d91828c4affd"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.mio-2fd2b205c3c4e7f5.mio.bb291ef393bdd402-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/038-probe.mio-2fd2b205c3c4e7f5.mio.bb291ef393bdd402-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "3abea2f540b098cbd23fddb9b6618bcb676508253a0c16bee4235d3bda4e3b18"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.object-33c76e263209461d.object.8b72cb8d984d0f9a-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/039-probe.object-33c76e263209461d.object.8b72cb8d984d0f9a-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "826516f7c14b400cb090e9a8b80a306ccc78754ccadcf451c2c182a97deed813"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.panic_unwind-27a772f8b111703b.panic_unwind.82947f1ba1557a5d-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/040-probe.panic_unwind-27a772f8b111703b.panic_unwind.82947f1ba1557a5d-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "580e5c04a46440c09ea174b2a72f71be3d970779c9a6030144abb0b785b4d38f"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.percent_encoding-6bfbfbf867f15720.percent_encoding.586aebaba86e10f5-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/041-probe.percent_encoding-6bfbfbf867f15720.percent_encoding.586aebaba86e10f5-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "5e831dc3b3b8486c06e0d21fd5ed8b12e089cf3ea3d075bed27863033c639715"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.pin_project_lite-435fe185003e3e03.pin_project_lite.632471fc43fe4a89-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/042-probe.pin_project_lite-435fe185003e3e03.pin_project_lite.632471fc43fe4a89-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "6163cf3e22a5c5812d698ad5f5eb18884b7319d32b4c073c6fb76e4de9e16ba0"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.probe.9a814df83cae173-cgu.0.rcgu.o",
+   "to": "/root/first/capture/head/in/043-probe.probe.9a814df83cae173-cgu.0.rcgu.o",
+   "kind": "target file",
+   "sha256": "09cee42de0997fd055f2176d4f584e62774f1e31f7e90a3f556e70cefd6d87d3"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_demangle-99035b25fceaea80.rustc_demangle.857ba287754b76f8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/044-probe.rustc_demangle-99035b25fceaea80.rustc_demangle.857ba287754b76f8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "51d4a94d6e831e2371b973f7bc7d0b18ed7356e4b6f5ddf2172cb399cba4566b"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_std_workspace_alloc-8a81e29341255e8a.rustc_std_workspace_alloc.3103e6e65bd8f197-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/045-probe.rustc_std_workspace_alloc-8a81e29341255e8a.rustc_std_workspace_alloc.3103e6e65bd8f197-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "3b1378dfc3088b8995c8434fa5fe2a642d09197ec60947476f18aa74d4080acc"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustc_std_workspace_core-64cc4803edb5e9b6.rustc_std_workspace_core.707c6b9c0a851fe8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/046-probe.rustc_std_workspace_core-64cc4803edb5e9b6.rustc_std_workspace_core.707c6b9c0a851fe8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "e89ffe937b4a588c6fcaf40a85daabeec71f6a9a867dd8c8424965d1b7291c7b"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.rustix-8ef960207a1df465.rustix.91e969c57ba81c40-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/047-probe.rustix-8ef960207a1df465.rustix.91e969c57ba81c40-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "287b89a4de00edf8fd45f709cfa268891b9021256c02a6af9fa3786c9a24ddf2"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde-75bd64728743088f.serde.54d228b646d269ef-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/048-probe.serde-75bd64728743088f.serde.54d228b646d269ef-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "cae7fedc0279519d607ebddc29775b95ed87a83ffca72dd8328fde8437133f23"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_core-ef8f3eed36ec73af.serde_core.384ac25f0351d599-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/049-probe.serde_core-ef8f3eed36ec73af.serde_core.384ac25f0351d599-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a0c2f0a44c1913597c5bab5d2a202907640f26b3768c6f0b5458a9f21d6116aa"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_json-53f399bc43336ecc.serde_json.c1eb5d4246ae00d8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/050-probe.serde_json-53f399bc43336ecc.serde_json.c1eb5d4246ae00d8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "4fdc464cba33fd39839b7a9427ed9bd15ce8854fa389c90bd58a9dbefdb97900"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.serde_path_to_error-e8f86da3cc987dc2.serde_path_to_error.81cb8bc939e8fa71-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/051-probe.serde_path_to_error-e8f86da3cc987dc2.serde_path_to_error.81cb8bc939e8fa71-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a35c65707db2d5114c3629bb1a5f9a76f1d7e0ff6ee376f639fef3d03ec3cf20"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.signal_hook_registry-db5de718ef728838.signal_hook_registry.8346d5ea36a05740-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/052-probe.signal_hook_registry-db5de718ef728838.signal_hook_registry.8346d5ea36a05740-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ee2b3993b2afb0db39832f3185c93cc2e238325800bfbce66fe86b308c7b9e67"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.simd_adler32-36a43cb66d9302db.simd_adler32.1f5279a3e63ca912-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/053-probe.simd_adler32-36a43cb66d9302db.simd_adler32.1f5279a3e63ca912-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "2a5f87534cf6a30fdc19391aa54639ca6b00e4add4607aca5106178e80bf92d4"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.socket2-7f900c22ad1a8dab.socket2.9bfb9138e5d80fd4-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/054-probe.socket2-7f900c22ad1a8dab.socket2.9bfb9138e5d80fd4-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ccdc98869257b57ad367216742990d3e96b21d454dca1677e2376abd72881fde"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.std-dc79d3ab749be42b.std.c48635be1e3e3079-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/055-probe.std-dc79d3ab749be42b.std.c48635be1e3e3079-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ba668d1651eaedc64f49e33cf7a298d3ac58f4895d2afac5c168a2beb3f52ebe"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.std_detect-9e0cf7f112348f21.std_detect.43b1a4b88f8845f6-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/056-probe.std_detect-9e0cf7f112348f21.std_detect.43b1a4b88f8845f6-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "4b3daaf34e5e61e35b287432b1379055c9af14b7de1f9e86a45c0e8ec677d4ab"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tokio-8be81cfa96d0e386.tokio.8f5fe97d96fe4da8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/057-probe.tokio-8be81cfa96d0e386.tokio.8f5fe97d96fe4da8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ca0b9df31069344b37f78e950b88df9b08af9b9472f92bd281ac2a7bac5f8893"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tower_layer-c7ada6022c12eef6.tower_layer.51a8d3d4c5bb19e2-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/058-probe.tower_layer-c7ada6022c12eef6.tower_layer.51a8d3d4c5bb19e2-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "7a75b99bf32eb383e4a472a97bf9413906d0541a284740175db28b07a358d1dc"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tower_service-ebde60df9be3264d.tower_service.e28efa7463c18373-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/059-probe.tower_service-ebde60df9be3264d.tower_service.e28efa7463c18373-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "19b5faf9c4c8b0d1a206485731ea18aac03d70021d0a17b0591350b0b5245bed"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tracing-b6054318d6ce10fc.tracing.cc30a6569ce52f1c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/060-probe.tracing-b6054318d6ce10fc.tracing.cc30a6569ce52f1c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "d2e060e182b4cc340f18c78e9c8df7a48a9d010cdaa96a09c3ee97f3a53368e1"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.tracing_core-c3e2583af134fc35.tracing_core.9288a546677ea6d2-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/061-probe.tracing_core-c3e2583af134fc35.tracing_core.9288a546677ea6d2-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "1ca1dacb8093f7e2b4a94c0f56929f260b845d1c3aec1347188f83fd0fc7e2ff"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.unwind-dbb2d857091926c9.unwind.1d5b85686bc6b00b-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/062-probe.unwind-dbb2d857091926c9.unwind.1d5b85686bc6b00b-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "fe6ff11b8811fefde43698bb9737a57a9b6e709127de2659bf535568fa745713"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zmij-bca808a9e3612dd1.zmij.c3dce0255cf197b4-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/063-probe.zmij-bca808a9e3612dd1.zmij.c3dce0255cf197b4-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ab7914f5ae50610d9114fcf069a2a48306afb42109e34bb9158fa4234ec67880"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd-340cc4fb69b81d37.zstd.b4374cb781cf96a5-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/064-probe.zstd-340cc4fb69b81d37.zstd.b4374cb781cf96a5-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c5dbc846e90438767357ff191a97b3a16ba6d308b7faa0d79662eb3dc1092a08"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd_safe-735458d65d941b9b.zstd_safe.8138e002254f1d85-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/065-probe.zstd_safe-735458d65d941b9b.zstd_safe.8138e002254f1d85-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "31daf9afc6d56481d8f996f61d09119290f6b67699a8c522ed9fb03a3efeab09"
+  },
+  {
+   "from": "/root/first/target-head/release/build/placement-relay-stage/ee8f15e37d9ecc7b/out/probe.zstd_sys-c879c00ac437777e.zstd_sys.bbb064ca98389d6e-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/first/capture/head/in/066-probe.zstd_sys-c879c00ac437777e.zstd_sys.bbb064ca98389d6e-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ede8975734106cf75125b1e4a5b2cba684e84edc142369ca51e65412b2302eca"
+  }
+ ]
+}
