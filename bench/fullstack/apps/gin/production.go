@@ -97,10 +97,27 @@ func productionHTTPServer(addr string, handler http.Handler) *http.Server {
 		ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 }
 
+// The server a profile builds itself, or nil for one that starts with Gin's Run. Run sets a 10-second
+// header limit from 1.13; the Catalog lean recipe has no header timer for Corten or Express, so it
+// takes the same server without one.
+func profileServer(profile, addr string, r *gin.Engine) *http.Server {
+	switch profile {
+	case "matched":
+		return productionHTTPServer(addr, r)
+	case "catalog-lean":
+		return &http.Server{Addr: addr, Handler: r.Handler()}
+	}
+	return nil
+}
+
 func runGin(r *gin.Engine) error {
-	addr := ":" + envOr("PORT", "8080")
-	if os.Getenv("PROFILE") != "matched" {
+	addr, profile := ":"+envOr("PORT", "8080"), os.Getenv("PROFILE")
+	server := profileServer(profile, addr, r)
+	if server == nil {
 		return r.Run(addr)
+	}
+	if profile != "matched" {
+		return server.ListenAndServe()
 	}
 	limit, err := strconv.Atoi(envOr("MAX_CONNECTIONS", "1000"))
 	if err != nil || limit < 1 {
@@ -111,7 +128,7 @@ func runGin(r *gin.Engine) error {
 		return err
 	}
 	defer listener.Close()
-	return productionHTTPServer(addr, r).Serve(netutil.LimitListener(listener, limit))
+	return server.Serve(netutil.LimitListener(listener, limit))
 }
 
 func acceptsGzip(value string) bool {
