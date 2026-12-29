@@ -4710,9 +4710,9 @@ The handler is an async function of the `corten::upgrade::Connect` the endpoint 
 up to six readers of the request, as a route's handler has (`HeaderMap`, `State<T>`), with the
 state they read, `()` for none. The handler, and what a closure captures, must be `Clone`. A
 `CONNECT` has no content, so a reader of the body does not compile, and no route can ask for a
-`Connect`. A `Caller<T>` that finds nobody answers `401`, a server's challenge. A proxy asks with
-`407` and `Proxy-Authenticate`, so read `Option<Caller<T>>` or the headers and answer that
-yourself, as the example below does.
+`Connect`. A `Caller<T>` that finds nobody answers as a route's does, with a server's `401` or a
+redirect to sign in. A proxy asks with `407` and `Proxy-Authenticate`, so read
+`Option<Caller<T>>` or the headers and answer that yourself, as the example below does.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope

@@ -326,8 +326,8 @@ impl On {
 }
 
 /// Marks a request the router sent to the tunnel endpoint, which no path reaches: the host check
-/// passes its target, and its answer is always a document. It takes no part in the claim, which
-/// is the [`Connect`]'s alone.
+/// passes its target, and it is always read as a document's request, never as one of the browser
+/// runtime's modes. It takes no part in the claim, which is the [`Connect`]'s alone.
 #[derive(Clone)]
 pub(crate) enum TunnelRoute {
     Selected,

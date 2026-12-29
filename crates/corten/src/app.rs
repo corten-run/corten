@@ -1572,8 +1572,9 @@ impl<M: Middleware> App<M> {
     /// read (`()` for none): `.connect(relay, peers)` for
     /// `async fn relay(connect: Connect, State(peers): State<Peers>) -> corten::Result<Switch>`
     /// ([`crate::upgrade::ConnectFn`]).
-    /// A [`Caller`](crate::Caller) that finds nobody answers the server's `401`. A proxy asks for
-    /// credentials with `407` and `Proxy-Authenticate` (RFC 9110 15.5.8), so its handler reads
+    /// A [`Caller`](crate::Caller) that finds nobody answers as a route's does, with a server's
+    /// `401` or a redirect to sign in. A proxy asks for credentials with `407` and
+    /// `Proxy-Authenticate` (RFC 9110 15.5.8), so its handler reads
     /// `Option<Caller<T>>` or the headers and answers that itself.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;

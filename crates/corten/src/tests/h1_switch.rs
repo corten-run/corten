@@ -2131,7 +2131,9 @@ async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() 
     let unoffered = claims.try_recv().unwrap();
     assert!(tokio::time::timeout(WAIT, unoffered).await.unwrap().is_err(), "a claim with no offer drops its callback");
     // A reader's own refusal: `Caller`'s is a server's, not a proxy's.
-    let required = |_: Connect, _: crate::Caller<Client>| async { panic!("nobody is asking") as StatusCode };
+    async fn required(_: Connect, _: crate::Caller<Client>) -> StatusCode {
+        panic!("a request with no caller reached the handler")
+    }
     let required = routes(Table::new()).connect(required, Tokens("Basic good")).router();
     let request = Request::connect("peer.example:443").header(header::HOST, "peer.example:443").body(Body::empty()).unwrap();
     let answer = tower::ServiceExt::oneshot(required, request).await.unwrap();
