@@ -1,15 +1,15 @@
 //! Corten's card-market pages as Maud templates, with the markup of aspnet's Razor pages: the
 //! layout, the home page, the item page, its alert message and the 404 page.
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use crate::model::{ContentLine, ItemView, sort_listings};
 
 /// The document every page shares. htmx boosts links and forms; item.js sorts the listings.
-fn layout(title: &str, content: Markup) -> Markup {
+fn layout(title: &str, content: Html) -> Html {
     document(title, content, false)
 }
 
-pub(crate) fn document(title: &str, content: Markup, catalog: bool) -> Markup {
+pub(crate) fn document(title: &str, content: Html, catalog: bool) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -33,7 +33,7 @@ pub(crate) fn document(title: &str, content: Markup, catalog: bool) -> Markup {
     }
 }
 
-pub fn home(shelf: &[&ItemView]) -> Markup {
+pub fn home(shelf: &[&ItemView]) -> Html {
     layout(
         "Popular items | Card Market",
         html! {
@@ -68,7 +68,7 @@ pub fn home(shelf: &[&ItemView]) -> Markup {
 
 /// The item page: every offer when `all_offers`, and the alert's answer after a form post
 /// without JavaScript (empty otherwise).
-pub fn item(item: &ItemView, all_offers: bool, message: &str) -> Markup {
+pub fn item(item: &ItemView, all_offers: bool, message: &str) -> Html {
     let offers = if all_offers { &item.offers[..] } else { &item.offers[..item.offers.len().min(5)] };
     layout(
         &format!("{} | Card Market", item.title),
@@ -197,13 +197,13 @@ pub fn item(item: &ItemView, all_offers: bool, message: &str) -> Markup {
 }
 
 /// The price alert's answer: part of the item page, and alone as htmx's response to the form.
-pub fn alert_message(message: &str) -> Markup {
+pub fn alert_message(message: &str) -> Html {
     html! {
         p class="alert-form__message" id="alert-message" aria-live="polite" { (message) }
     }
 }
 
-fn content_list(title: &str, lines: &[ContentLine]) -> Markup {
+fn content_list(title: &str, lines: &[ContentLine]) -> Html {
     html! {
         @if !lines.is_empty() {
             section class="item-detail__panel" {
@@ -219,7 +219,7 @@ fn content_list(title: &str, lines: &[ContentLine]) -> Markup {
 }
 
 /// Corten's 404 page, for a missing item and for any address no route serves.
-pub fn not_found() -> Markup {
+pub fn not_found() -> Html {
     layout(
         "Not found | Card Market",
         html! {

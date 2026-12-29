@@ -20,8 +20,9 @@ These reach a request, by reading each release's notes or source:
   answers HEAD by itself, so the app no longer lists HEAD on its JSON routes. In the default
   profile, which did not list it, HEAD used to get a 405.
 - **axum + Maud**: Maud 0.27.0 to [0.28.0](https://github.com/lambda-fairy/maud/blob/main/CHANGELOG.md),
-  whose API and rendering code were rewritten, and hyper 1.12.0 to 1.13.1. The app's source is the
-  same. [Design Choice 1](../../docs/design.md#choice-markup-macro) has its new instruction count.
+  whose API and rendering code were rewritten, and hyper 1.12.0 to 1.13.1. The app names Maud's page
+  type `Html`, as `Markup` is deprecated.
+  [Design Choice 1](../../docs/design.md#choice-markup-macro) has its new instruction count.
 - **Ntex**: ntex-server 4.10.1, ntex-io 4.11.1, ntex-h2 4.11.0, ntex-dispatcher 4.7.0 and ntex-util
   4.12.2, which change how a full write buffer and a graceful stop are handled.
 - **Laravel** (both apps): Guzzle 8.9.1 and promises 3.3.0, which make the upstream call, and
