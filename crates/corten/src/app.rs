@@ -3254,6 +3254,7 @@ where
         stop.await;
         let _ = stopped.set(tokio::time::Instant::now());
         running.stop();
+        finishing.tell_threads();
     };
     // App's router already validates the target alongside its policy, and is always ready.
     serve_service_with_fallback(listeners, wrap, router, connections, stop, prepare, fallback).await;

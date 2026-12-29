@@ -1420,6 +1420,14 @@ with, or stopped by, the next. There are 32,767 numbers; the table of them takes
 each of the most that were held at once. A server that would start while all are held returns
 an error from `serve_on` instead: without a number it could not tell its requests of its stop.
 
+A stream does not wait on the server's one signal but on a copy its thread keeps. With the
+one signal, every stream asked the table and registered in places all workers share: a stream
+of one fragment took 7% more cycles than on `main` with four per-core workers and 12% with
+eight, for 1% more instructions. A thread now asks the table once for each server, and again
+after a server has started or returned, and the stop aborts each thread's copy. With it the
+same stream is within 1% of `main` with 2 to 16 workers (one c-32 host, medians of 12 pairs at
+each number; a diagnostic, not a gate).
+
 What it takes from the steps above. Of step 2, one half of the first of its two breaking
 notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
 connection, which makes the offer and commits already, and its callback hears that server's

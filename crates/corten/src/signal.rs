@@ -1412,6 +1412,23 @@ impl Signal {
             self.0.notify.notify_waiters();
         }
     }
+
+    pub(crate) fn downgrade(&self) -> WeakSignal {
+        WeakSignal(Arc::downgrade(&self.0))
+    }
+}
+
+/// A signal that lasts only while something else holds it.
+pub(crate) struct WeakSignal(std::sync::Weak<Inner>);
+
+impl WeakSignal {
+    pub(crate) fn upgrade(&self) -> Option<Signal> {
+        self.0.upgrade().map(Signal)
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 impl std::fmt::Debug for Signal {

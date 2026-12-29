@@ -69,6 +69,9 @@ pub(crate) struct Finishing {
     stop: Signal,
     running: std::sync::atomic::AtomicUsize,
     idle: tokio::sync::Notify,
+    /// The stop again for each thread that asked for it ([`Finishing::stop_here`]): told by
+    /// [`Finishing::tell_threads`], and gone once its thread and what it made have let it go.
+    threads: std::sync::Mutex<Vec<crate::signal::WeakSignal>>,
 }
 
 /// One piece of work [`Finishing`] counts, until it is dropped.
@@ -138,6 +141,33 @@ struct Servers {
 
 static SERVERS: Servers = Servers::new(Serves::MOST);
 
+/// Counts the changes to the table of servers, so what a thread keeps of it ([`STOPS`]) is
+/// known to be of the table as it is. Read as a stream is made and written as a server starts
+/// and returns, on a cache line of its own: no worker waits for another to read it.
+static CHANGES: Changes = Changes(std::sync::atomic::AtomicU64::new(1));
+
+#[repr(align(128))]
+struct Changes(std::sync::atomic::AtomicU64);
+
+impl Changes {
+    fn now(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn add(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// The stops a thread was given, each with its server's number.
+type Stops = Vec<(Serves, Signal)>;
+
+std::thread_local! {
+    /// This thread's own copies of the stops of the servers whose requests it polled
+    /// ([`Finishing::stop_here`]), with [`CHANGES`] as it was when they were looked up.
+    static STOPS: std::cell::RefCell<(u64, Stops)> = const { std::cell::RefCell::new((0, Vec::new())) };
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// A table of a test's own ([`SmallTable`]), in place of the process's.
@@ -153,6 +183,7 @@ pub(crate) struct SmallTable(());
 impl SmallTable {
     pub(crate) fn of(most: usize) -> SmallTable {
         TABLE.set(Some(Box::leak(Box::new(Servers::new(most)))));
+        CHANGES.add();
         SmallTable(())
     }
 }
@@ -161,6 +192,7 @@ impl SmallTable {
 impl Drop for SmallTable {
     fn drop(&mut self) {
         TABLE.set(None);
+        CHANGES.add();
     }
 }
 
@@ -190,6 +222,8 @@ impl Servers {
             Some(free) => *free = place,
             None => places.push(place),
         }
+        // Before any connection has the number, so no thread takes an earlier server's stop for it.
+        CHANGES.add();
         Some((at, holds))
     }
 
@@ -240,6 +274,7 @@ impl Drop for Serving {
         if let Some(at) = self.number.at() {
             // The number is still held here, so the place is still this server's.
             self.table.places.write().unwrap_or_else(std::sync::PoisonError::into_inner)[at].work = None;
+            CHANGES.add();
         }
     }
 }
@@ -273,8 +308,57 @@ impl Finishing {
     /// The stop of the server that accepted the connection of the request being polled on this
     /// thread: none for a tower service's server, for a server whose stop is the process's
     /// drain (`serve` and its three kin, which take no number), or on another task.
+    ///
+    /// It is this thread's own copy. Every live stream and open feed waits for its server's stop,
+    /// and asking the table and registering with one signal that all workers share made them wait
+    /// for each other's cache lines: 7% more cycles for a short stream with four workers and 12%
+    /// with eight, and none with this. So a thread asks the table once for each server, and again
+    /// after a server has started or returned; every other stream reads what its thread keeps.
     pub(crate) fn stop_here() -> Option<Signal> {
-        serving(crate::client::server()).map(|work| work.stop.clone())
+        let server = crate::client::server();
+        server.at()?;
+        let now = CHANGES.now();
+        // The thread's store is gone as the thread ends: the stop is asked for each time then.
+        let kept = STOPS.try_with(|stops| {
+            let mut stops = stops.borrow_mut();
+            if stops.0 != now {
+                *stops = (now, Vec::new());
+            }
+            if let Some((_, stop)) = stops.1.iter().find(|(number, _)| *number == server) {
+                return Some(stop.clone());
+            }
+            let stop = serving(server)?.for_thread();
+            stops.1.push((server, stop.clone()));
+            Some(stop)
+        });
+        kept.unwrap_or_else(|_| serving(server).map(|work| work.for_thread()))
+    }
+
+    /// A copy of the stop, for one thread's streams: aborted by [`Finishing::tell_threads`], or
+    /// already where the stop has begun.
+    #[cold]
+    fn for_thread(&self) -> Signal {
+        let stop = Signal::default();
+        let mut threads = self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Those of threads that ended, looked at only as the list would grow.
+        if threads.len() == threads.capacity() {
+            threads.retain(crate::signal::WeakSignal::is_held);
+        }
+        threads.push(stop.downgrade());
+        // Under the lock, which `tell_threads` takes after the stop began: one of the two sees
+        // the other.
+        if self.stop.is_aborted() {
+            stop.abort(Abort::Shutdown);
+        }
+        stop
+    }
+
+    /// Tells each thread's copy of the stop that it began. After [`Running::stop`].
+    pub(crate) fn tell_threads(&self) {
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for stop in threads.iter().filter_map(crate::signal::WeakSignal::upgrade) {
+            stop.abort(Abort::Shutdown);
+        }
     }
 
     /// Counts one piece of work until the guard is dropped.
@@ -443,5 +527,71 @@ mod tests {
         assert_eq!(third.number().at(), number.at());
         assert!(std::sync::Arc::ptr_eq(&serving(third.number()).unwrap(), &work));
         assert!(hold(Serves::NONE).is_none() && serving(Serves::NONE).is_none());
+    }
+
+    /// What a stream made on this thread, in a request of the server with this number, waits for.
+    fn stop_for(number: Serves) -> Option<Signal> {
+        let peer = crate::client::Accepted { peer: crate::client::Peer::Unknown, server: number };
+        let mut asked = std::pin::pin!(crate::client::WithPeer::new(peer, None, async { Finishing::stop_here() }));
+        match asked.as_mut().poll(&mut Context::from_waker(std::task::Waker::noop())) {
+            Poll::Ready(stop) => stop,
+            Poll::Pending => unreachable!("nothing to wait for"),
+        }
+    }
+
+    /// Each thread has a stop of its own for a server, one for all its streams, and each hears
+    /// that server's stop alone, also where it asks once the stop has begun.
+    #[test]
+    fn each_thread_has_its_own_copy_of_a_servers_stop() {
+        let (work, other) = (std::sync::Arc::<Finishing>::default(), std::sync::Arc::<Finishing>::default());
+        let (serving, others) = (Serving::begin(&work, true).unwrap(), Serving::begin(&other, true).unwrap());
+        let number = serving.number();
+        let (first, again) = (stop_for(number).unwrap(), stop_for(number).unwrap());
+        let there = std::thread::spawn(move || stop_for(number).unwrap()).join().unwrap();
+        let beside = stop_for(others.number()).unwrap();
+        assert!([&first, &again, &there, &beside].iter().all(|stop| !stop.is_aborted()));
+        work.stop.abort(Abort::Shutdown);
+        let between = std::thread::spawn(move || stop_for(number).unwrap()).join().unwrap();
+        assert_eq!(between.reason(), Some(Abort::Shutdown), "asked after the stop began, before the threads are told");
+        work.tell_threads();
+        for stop in [&first, &again, &there] {
+            assert_eq!(stop.reason(), Some(Abort::Shutdown));
+        }
+        let late = std::thread::spawn(move || stop_for(number).unwrap()).join().unwrap();
+        assert_eq!(late.reason(), Some(Abort::Shutdown), "asked after the threads were told");
+        assert!(!beside.is_aborted(), "another server's");
+        assert!(stop_for(Serves::NONE).is_none());
+    }
+
+    /// What a thread keeps is of the servers that serve now: a server that returned gives no
+    /// stop, and the next one with its number gives its own and not the one before's.
+    #[test]
+    fn a_thread_keeps_no_stop_of_a_server_that_returned() {
+        let _table = SmallTable::of(1);
+        let first = std::sync::Arc::<Finishing>::default();
+        let serving = Serving::begin(&first, true).unwrap();
+        let number = serving.number();
+        let kept = stop_for(number).unwrap();
+        first.stop.abort(Abort::Shutdown);
+        first.tell_threads();
+        assert!(kept.is_aborted());
+        drop(serving);
+        assert!(stop_for(number).is_none(), "its server returned");
+        let next = Serving::begin(&std::sync::Arc::default(), true).unwrap();
+        assert_eq!(next.number(), number);
+        assert!(!stop_for(number).unwrap().is_aborted(), "the next server's own");
+    }
+
+    /// A server does not collect the copies of threads that ended.
+    #[test]
+    fn a_server_lets_go_of_the_stops_of_threads_that_ended() {
+        let work = std::sync::Arc::<Finishing>::default();
+        let serving = Serving::begin(&work, true).unwrap();
+        let number = serving.number();
+        for _ in 0..100 {
+            std::thread::spawn(move || assert!(stop_for(number).is_some())).join().unwrap();
+        }
+        let kept = work.threads.lock().unwrap().len();
+        assert!(kept < 16, "{kept} kept after 100 threads ended");
     }
 }

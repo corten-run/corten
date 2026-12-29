@@ -957,8 +957,9 @@ pin_project_lite::pin_project! {
     /// Each poll reads the stop's state (one load, of what is written once, at the stop). The
     /// wait for it is held in place (`told`, the future [`told`] gives, so no allocation is
     /// its own), polled first at the first poll and again only for a different task, as the
-    /// feed does with the drain's: polling it takes a lock that every stream of the server
-    /// shares, and no patch should pay for that. The wait is needed where a task other than
+    /// feed does with the drain's: polling it takes a lock, shared by the server's streams made
+    /// on one thread ([`crate::task::Finishing::stop_here`]), and no patch should pay for
+    /// that. The wait is needed where a task other than
     /// the connection's polls the stream; the stream cannot tell which task polls it, as a
     /// body is polled without its request's peer, so it is registered for each.
     struct AtStop<B, W> {
