@@ -146,7 +146,8 @@ publication.
    instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
-   It names the notes that link no issue, pull request or advisory: add the link where one is public.
+   It names the notes that link no issue, pull request or advisory: where one is public, add the
+   link in the new section of `CHANGELOG.md`.
    Review the changelog diff and include the archive and fragment deletions in the preparation
    pull request. Repoint links that named the moved headings in `CHANGELOG.md`; `npm run check`
    checks anchors in both the current changelog and archives, accepting known anchors and skipping

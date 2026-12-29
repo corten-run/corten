@@ -273,10 +273,12 @@ test("release names the notes that link no issue, pull request or advisory", (t)
   tree.write("pr-13-1.md", `- A fix\n  ([#12 A bug](${repo}/issues/12)).\n`);
   tree.write("pr-14-1.md", `- A change ([#14 A change](${repo}/pull/14)).\n`);
   tree.write("pr-15-1.md", `- A fix ([an advisory](${repo}/security/advisories/GHSA-aaaa-bbbb-cccc)).\n`);
+  tree.write("pr-16-1.md", `- Report it as [an issue](${repo}/issues/new), not \`[#1 x](${repo}/issues/1)\`.\n`);
   assert.equal(tree.run("--check").status, 0, "the link is not part of the format");
   const released = tree.run("release", "0.3.0", "2026-11-19");
   assert.equal(released.status, 0, released.stderr);
-  assert.match(released.stdout, /^changelog: no link to an issue, pull request or advisory: changelog\.d\/pr-12-1\.md$/m);
+  const named = released.stdout.split("\n").filter((line) => line.includes("no link to"));
+  assert.deepEqual(named.map((line) => /changelog\.d\/(\S+): - (\S+)/.exec(line).slice(1)), [["pr-12-1.md", "Read"], ["pr-16-1.md", "Report"]]);
 
   const linked = checkout(t);
   linked.write("pr-14-1.md", `- A change ([#14 A change](${repo}/pull/14)).\n`);
