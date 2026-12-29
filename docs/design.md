@@ -16439,8 +16439,11 @@ rules something out.
     document left since it was asked for is not drawn. A page that says nothing of the kind is kept
     as before, also in the place of one that did, unless such an answer drew something beside
     `<main>`, which nothing after it is sure to replace. It costs a visitor who comes back to such a
-    page one read of it, their place on it, and what they typed there, as Firefox costs them for one
-    loaded in full.
+    page one read of it and what they typed there, as Firefox costs them for one loaded in full. The
+    emptied document stays as tall as the page was, so the reload puts back their place.
+    A document Firefox kept is also loaded again when its history entry is not the page it shows, which
+    is Firefox's own fault on a Back by several pages at once (seen with the runtime blocked too): the
+    page asked for comes without what was typed in it, where the wrong page would have stayed.
     Not built: emptying it only as it is shown again (Firefox showed the old page for a frame in one
     of five returns measured on a screen), keeping the document out of the browser's cache (no way to
     do so works in each engine, and it would cost the ordinary pages drawn into it), and loading
