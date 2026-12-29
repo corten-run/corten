@@ -176,14 +176,13 @@ export async function checkNative(app, image, { quick = false, regressionsOnly =
           });
           await test(`${profile || "default"}/${source}/${kind}/head`, async () => {
             const result = await read(base, path, "HEAD");
-            const supported = app === "express" || profile === "matched";
-            assert.equal(result.status, supported ? 200 : 405);
+            assert.equal(result.status, 200);
             assert.equal(result.body, "");
             assert.ok(result.type?.startsWith("application/json"));
           });
           await test(`${profile || "default"}/${source}/${kind}/head-missing`, async () => {
             const result = await read(base, `/api/${kind}/missing`, "HEAD");
-            assert.equal(result.status, app === "fastapi" && !profile ? 405 : 404);
+            assert.equal(result.status, 404);
             assert.equal(result.body, "");
             assert.ok(result.type?.startsWith("application/json"));
           });
@@ -205,7 +204,7 @@ export async function checkNative(app, image, { quick = false, regressionsOnly =
               });
               control = null;
             }
-            if (app === "express" || profile === "matched") await test(`${profile || "default"}/${kind}/head-error`, async () => {
+            await test(`${profile || "default"}/${kind}/head-error`, async () => {
               control = "error";
               try {
                 const result = await read(base, path, "HEAD");
