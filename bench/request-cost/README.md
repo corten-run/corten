@@ -81,6 +81,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
 | `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
+| `middleware-get` | `api-middleware`: the `api` configuration's app, whose API has one middleware that passes each request on (`Api::middleware`) | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
 | `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
@@ -382,7 +383,8 @@ change to how `Server` is given what it serves is read in these two beside `get`
 connection (`corten::Serve`), `server-router-get` counts that connection, and
 `server-app-get` counts the app itself on the server it gives, which is `get`'s work by
 another way in. `layer-get` is `get` through a tower layer of the app's, the one place a
-request passes the structure that holds the layer. A `Server`
+request passes the structure that holds the layer. `middleware-get` is `get` through an API's
+own middleware, which no other case has. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
 neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any

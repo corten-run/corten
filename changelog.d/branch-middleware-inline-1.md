@@ -1,0 +1,1 @@
+- In an app with no middleware of its own, the first middleware of an area or API no longer takes a boxed future: a request there makes one allocation fewer. Nothing changes in what you write ([Security headers, middleware and layers](https://github.com/corten-run/corten/blob/main/docs/guide/app.md)).
