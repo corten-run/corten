@@ -484,7 +484,8 @@ pub struct App<M = ()> {
     pages: Vec<(&'static str, bool)>,
     /// The routes that say `unstaged`, the areas' and APIs' too: served outside the stages.
     unstaged: crate::route::UnstagedRoutes,
-    error_page: Option<Box<page::ErrorPage>>,
+    /// The app's, and whether it can read the visitor's address ([`ErrorPageFn::READS_ADDRESS`]).
+    error_page: Option<(Box<page::ErrorPage>, bool)>,
     policy: Policy,
     /// The static directory `embed!` compiled in (`App::assets`): where it was read, and its files.
     static_files: Option<StaticFiles>,
@@ -1849,7 +1850,7 @@ impl<M: Middleware> App<M> {
         H: ErrorPageFn<T, S>,
         S: Clone + Send + Sync + 'static,
     {
-        self.error_page = Some(error_page_fn(page, state));
+        self.error_page = Some((error_page_fn(page, state), H::READS_ADDRESS));
         self
     }
 
@@ -2778,9 +2779,10 @@ impl<M: Middleware> App<M> {
             no_error_page();
         }
         let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
-        let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
+        let (error_page, reads_address) = self.error_page.unwrap_or_else(|| (error_page_fn(default_error_page, ()), false));
         let mut shared = Shared::new(error_page, assets, head);
         shared.error_page_language = error_page_language;
+        shared.error_page_address = reads_address || !self.layout_reads.is_empty();
         shared.finishing = self.finishing.clone();
         shared.offline = offline;
         shared.locales = self.locales;

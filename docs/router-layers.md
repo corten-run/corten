@@ -1157,13 +1157,15 @@ to the issue that stays open for them.
    37 of the switch tests in `tests/h1_switch.rs` run a second time with the app's
    router a tower service on a `Server` (`behind_a_service`).
 
-   Reading: counted, `733793ce7e` against `eaa42406a7`, instructions a request.
-   `server-tower-get` 6,740 to 6,661 (-1.17%), its answer check gone; `server-router-get`
-   13,727 and `server-app-get` 11,974, both unchanged; `App`'s cases between -0.10% and 0; no
-   allocation more or fewer in any of the 13. The switch through a router on a `Server`, which
-   the step was to record, is not recorded: the kit has no such case. It is the same offer and
-   commit as `switch-own` on `App` (34,126 to 34,123). Nor does a case send an offer that
-   nothing takes to a `Server`, which now allocates that offer as `App` does.
+   Reading: counted, `3fd35f1782` against `eaa42406a7`, instructions a request, medians of five
+   windows. `server-tower-get` 6,740 to 6,631 (-1.62%), its answer check gone; the 14 other cases
+   read are lower too, by 0.02% to 0.33%, and `get-10-log-own` by 2.78% and two allocations, since
+   an HTTP/1.0 request no longer carries a marker for the access log. The kit has no case for two
+   requests, read with copies of it. A WebSocket switch through a router in a tower service costs
+   34,967 and 29 allocations, where `switch-own` on `App` costs 34,120 and 28; the base refused it.
+   An offer that nothing takes (`Upgrade: websocket` to a service with no Corten router, answered
+   `200`) costs 9,529 where it cost 8,176, 1,353 more (+16.5%), and 7 allocations where it made 3:
+   the connection now makes the offer, as `App`'s does, before it can know that no route takes it.
 3. Tunnels on `Server`, and one rule for the offer. The transport's `CONNECT` branch goes
    (`security.rs:2834-2837`), and the `tunnels` setting with it: every connection makes the
    tunnel offer for every HTTP/1.1 authority-form `CONNECT` (item 1 of

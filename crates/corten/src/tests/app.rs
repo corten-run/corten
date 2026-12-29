@@ -680,6 +680,235 @@ async fn an_address_another_app_looked_up_still_makes_the_answer_private() {
     assert!(headers["x-inner"].to_str().unwrap().contains("private"), "{headers:?}");
 }
 
+/// An app given a request whose address an app before it found through its own proxies uses that one,
+/// in its handler and its error page, though it lists no proxy itself.
+#[tokio::test]
+async fn an_address_another_app_looked_up_is_the_error_page_s_too() {
+    let page =
+        |_: Failure, req: Req, ip: crate::ClientIp| async move { req.test_page("Failed", html! { <p>{ip.0.to_string()}</p> }) };
+    let ip = |crate::ClientIp(ip): crate::ClientIp| async move { ip.to_string() };
+    let inner = App::new(Routes::from(Table::new().route("/ip", get(ip)))).error_page(page, ()).router();
+    let outer = get(move |mut req: crate::http::Request| {
+        let inner = inner.clone();
+        async move {
+            crate::ClientIp::of(&mut req).unwrap();
+            inner.oneshot(req).await.unwrap()
+        }
+    });
+    let routes = Table::new().route("/ip", outer.clone()).route("/nowhere", outer);
+    let router = App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("10.0.0.0/8")).router();
+    for (path, status, want) in
+        [("/ip", StatusCode::OK, "198.51.100.7"), ("/nowhere", StatusCode::NOT_FOUND, "<p>198.51.100.7</p>")]
+    {
+        let mut req = Request::get(path).header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+        req.extensions_mut().unwrap().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status, "{path}");
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(body.contains(want), "{path}: {body}");
+    }
+}
+
+/// An error page that draws the kept address is that visitor's alone, whatever a middleware told
+/// the caches; one that has none to draw is not marked for it.
+#[tokio::test]
+async fn an_error_page_that_reads_the_kept_address_is_private() {
+    #[derive(Clone)]
+    struct Cached;
+    impl crate::Middleware for Cached {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("public, max-age=600"));
+            res
+        }
+    }
+    let page = |_: Failure, req: Req, ip: Option<crate::ClientIp>| async move {
+        req.test_page("Failed", html! { <p>{ip.map_or("none".to_string(), |ip| ip.0.to_string())}</p> })
+    };
+    // A handler's own failure: the page for a refusal or an unknown URL is never shared anyway.
+    let routes = Table::new().route("/fails", get(|| async { Err::<String, _>(Error::not_found()) }));
+    let app = App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    let router = app.error_page(page, ()).middleware(Cached).router();
+    for (peer, drawn, shared) in [(Some("10.0.0.9:1"), "198.51.100.7", false), (None, "none", true)] {
+        let mut req = Request::get("/fails").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+        if let Some(peer) = peer {
+            req.extensions_mut().unwrap().insert(crate::PeerAddr(peer.parse().unwrap()));
+        }
+        let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(body.contains(&format!("<p>{drawn}</p>")), "{body}");
+        assert!(parts.headers["cache-control"].to_str().unwrap().contains("private"), "{:?}", parts.headers);
+        assert_eq!(parts.headers.contains_key("cdn-cache-control"), shared, "{drawn}: {:?}", parts.headers);
+    }
+}
+
+/// The error page's `ClientIp` is the one a handler of the same request finds, through the app's
+/// proxies and with an address the request was given, whether or not the handler read it (#3813).
+#[tokio::test]
+async fn the_error_page_finds_the_client_address_the_handler_does() {
+    let page = |_: Failure, req: Req, ip: Option<crate::ClientIp>| async move {
+        let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
+        req.test_page("Failed", html! { <p>"address "{ip}</p> })
+    };
+    let app = |policy| {
+        let routes = Table::new()
+            .route("/ip", get(|ip: Option<crate::ClientIp>| async move { ip.map_or("none".to_string(), |ip| ip.0.to_string()) }))
+            .route("/unread", get(|| async { Err::<String, _>(Error::not_found()) }))
+            .route("/read", get(|_: Option<crate::ClientIp>| async { Err::<String, _>(Error::not_found()) }))
+            .route("/write", crate::router::post(|| async { "written" }));
+        App::new(Routes::from(routes)).policy(policy).error_page(page, ()).router()
+    };
+    let proxied = || crate::security::Policy::new().proxy("10.0.0.0/8");
+    let unreadable = HeaderValue::from_bytes(b"198.51.100.1, \xff").unwrap();
+    let line = HeaderValue::from_static;
+    let cases = [
+        ("no proxy listed", crate::security::Policy::new(), Some("10.0.0.9:1"), vec![line("198.51.100.7")], "10.0.0.9"),
+        ("no address", crate::security::Policy::new(), None, vec![], "none"),
+        ("a proxy", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1, 198.51.100.7")], "198.51.100.7"),
+        ("lines", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1"), line("198.51.100.7"), line("10.0.0.2")], "198.51.100.7"),
+        ("nothing forwarded", proxied(), Some("10.0.0.9:1"), vec![], "10.0.0.9"),
+        ("not from the proxy", proxied(), Some("203.0.113.8:1"), vec![line("198.51.100.7")], "203.0.113.8"),
+        ("not text", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1"), unreadable, line("10.0.0.2")], "10.0.0.2"),
+    ];
+    for (name, policy, peer, lines, want) in cases {
+        let router = app(policy);
+        let ask = async |method: &str, path: &str, site: &str| {
+            let mut req =
+                Request::builder().method(method).uri(path).header("accept", "text/html").header("sec-fetch-site", site);
+            for line in &lines {
+                req = req.header("x-forwarded-for", line);
+            }
+            let mut req = req.body(Body::empty()).unwrap();
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(crate::PeerAddr(peer.parse().unwrap()));
+            }
+            let res = router.clone().oneshot(req).await.unwrap();
+            let status = res.status();
+            (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        };
+        assert_eq!(ask("GET", "/ip", "same-origin").await, (StatusCode::OK, want.to_string()), "{name}: the handler");
+        for (method, path, site, status) in [
+            ("GET", "/unread", "same-origin", StatusCode::NOT_FOUND),
+            ("GET", "/read", "same-origin", StatusCode::NOT_FOUND),
+            ("GET", "/nowhere", "same-origin", StatusCode::NOT_FOUND),
+            ("POST", "/write", "cross-site", StatusCode::FORBIDDEN),
+        ] {
+            let (answered, body) = ask(method, path, site).await;
+            assert_eq!(answered, status, "{name} {path}");
+            assert!(body.contains(&format!("<p>address {want}</p>")), "{name} {path}: {want}: {body}");
+        }
+    }
+}
+
+/// The error page's address is the request's as it came in: a middleware that corrects
+/// `X-Forwarded-For` changes the handler's alone, as the guide says, and a layer changes both.
+#[tokio::test]
+async fn the_error_page_s_client_address_is_the_one_before_middleware() {
+    fn corrected(mut req: crate::http::Request) -> crate::http::Request {
+        req.headers_mut().insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        req
+    }
+    #[derive(Clone)]
+    struct Corrects;
+    impl crate::Middleware for Corrects {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            next.run(corrected(req)).await
+        }
+    }
+    let page =
+        |_: Failure, req: Req, ip: crate::ClientIp| async move { req.test_page("Failed", html! { <p>{ip.0.to_string()}</p> }) };
+    let app = || {
+        let routes = Table::new()
+            .route("/ip", get(|ip: crate::ClientIp| async move { ip.0.to_string() }))
+            .route("/fails", get(|_: crate::ClientIp| async { Err::<String, _>(Error::not_found()) }));
+        App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("10.0.0.0/8")).error_page(page, ())
+    };
+    let inside = app().middleware(Corrects).router();
+    let outside = app().router().layer(tower::util::MapRequestLayer::new(corrected));
+    for (router, failed) in [(inside, "203.0.113.8"), (outside, "198.51.100.7")] {
+        let ask = async |path: &str| {
+            let req = Request::get(path).header("accept", "text/html").header("x-forwarded-for", "203.0.113.8");
+            let mut req = req.body(Body::empty()).unwrap();
+            req.extensions_mut().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+            let res = router.clone().oneshot(req).await.unwrap();
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        };
+        assert_eq!(ask("/ip").await, "198.51.100.7");
+        let body = ask("/fails").await;
+        assert!(body.contains(&format!("<p>{failed}</p>")), "{failed}: {body}");
+    }
+}
+
+/// The address is kept for an error page whose `Caller` or own extractor can read it, and not for
+/// one that takes only what cannot (`ErrorPageFn::READS_ADDRESS`).
+#[tokio::test]
+async fn an_error_page_s_caller_and_own_extractors_find_the_client_address() {
+    #[derive(Clone, Hash)]
+    struct From(String);
+    impl<S: Sync> crate::Identify<S> for From {
+        async fn identify(parts: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
+            let found = crate::ClientIp::unmarked(&parts.extensions, &parts.headers).unwrap();
+            Ok(Self(found.map_or("none".to_string(), |ip| ip.0.to_string())))
+        }
+    }
+    struct Own(crate::ClientIp);
+    impl<S: Send + Sync> crate::extract::FromRequestParts<S> for Own {
+        type Rejection = crate::http::Response;
+        async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> std::result::Result<Self, Self::Rejection> {
+            <crate::ClientIp as crate::extract::FromRequestParts<S>>::from_request_parts(parts, state).await.map(Self)
+        }
+    }
+    fn reads<H: crate::page::ErrorPageFn<T, ()>, T>(_: &H) -> bool {
+        H::READS_ADDRESS
+    }
+    let caller = |_: Failure, req: Req, at: Option<crate::Caller<From>>| async move {
+        req.test_page("Failed", html! { <p>{at.unwrap().0.0}</p> })
+    };
+    let own = |_: Failure, req: Req, at: Own| async move { req.test_page("Failed", html! { <p>{at.0.0.to_string()}</p> }) };
+    let tried = |_: Failure, req: Req, ip: std::result::Result<crate::ClientIp, crate::http::Response>| async move {
+        req.test_page("Failed", html! { <p>{ip.unwrap().0.to_string()}</p> })
+    };
+    let neither = |_: Failure, req: Req, _: http::HeaderMap| async move { req.test_page("Failed", html! { <p>"none"</p> }) };
+    assert!(reads(&caller) && reads(&own) && reads(&tried) && !reads(&neither));
+    let app = || App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    let pages = [app().error_page(caller, ()), app().error_page(own, ()), app().error_page(tried, ())];
+    for (i, app) in pages.into_iter().enumerate() {
+        let mut req = Request::get("/nowhere").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+        req.extensions_mut().unwrap().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+        let res = app.router().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(body.contains("<p>198.51.100.7</p>"), "{i}: {body}");
+    }
+}
+
+/// A layout read started for Corten's own error page finds the visitor's address as well.
+#[tokio::test]
+async fn a_layout_read_at_the_error_page_finds_the_client_address() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<Option<std::net::IpAddr>>>>);
+    impl crate::LayoutRead for Seen {
+        type Value = ();
+        fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+            let found = crate::ClientIp::unmarked(&parts.extensions, &parts.headers).unwrap();
+            self.0.lock().unwrap().push(found.map(|ip| ip.0));
+            Some(async {})
+        }
+        fn view(_: &()) -> impl Render + '_ {
+            ""
+        }
+    }
+    let seen = Seen::default();
+    let app = App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    let router = app.layout_read(seen.clone()).router();
+    let mut req = Request::get("/nowhere").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+    req.extensions_mut().unwrap().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+    let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(*seen.0.lock().unwrap(), [Some("198.51.100.7".parse().unwrap())]);
+}
+
 #[cfg(feature = "log")]
 #[test]
 fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {

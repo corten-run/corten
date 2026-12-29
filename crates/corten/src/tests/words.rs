@@ -711,6 +711,19 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
             "{reader}: (without deadline, without error pages, without the same-origin check, unchecked_origin)"
         );
     }
+    // Of Corten's readers of the head, those an error page's request keeps the visitor's address for:
+    // they read it, or have the app's code read the head (`Filled`). Add a new reader of the head here.
+    macro_rules! address {
+        ($trait:ident: $($ty:ty),*) => { [$(<$ty as crate::extract::$trait<()>>::__FILLED.1),*] };
+    }
+    let item = address!(FromRequestParts: crate::Params<ApiItem<'static>>, crate::extract::State<()>);
+    let plain = address!(FromRequestParts: http::Method, http::Uri, http::Version, crate::Signal, http::HeaderMap,
+        crate::ConnectionInfo<u8>, Option<crate::ClientZone>, crate::security::Nonce, crate::Req, crate::upgrade::Upgrade,
+        crate::LiveSince);
+    assert!(!item.contains(&true) && !plain.contains(&true), "{item:?} {plain:?}");
+    let reads = address!(FromRequestParts: crate::ClientIp, Option<crate::ClientIp>, crate::Caller<Viewer>,
+        Option<crate::Caller<Viewer>>, Result<crate::ClientIp, crate::response::Response>);
+    assert!(!reads.contains(&false), "{reads:?}");
     let mut found = impls_of(&["FromRequest", "FromRequestParts", "OptionalFromRequestParts"]);
     // The one reader that implements none of them: only a handler that answers a `Relay` takes it.
     assert!(found.insert("RelayRequest".to_string()));
