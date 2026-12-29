@@ -572,6 +572,11 @@ impl Body {
     /// a client FIN once the response has started, the wrapper is pending, and its output has flushed.
     /// Snapshots and finite resync replies keep ordinary HTTP/1 behavior.
     ///
+    /// An open subscription made in a request also ends at the stop of the server that accepted
+    /// the request's connection, as it ends when the process drains: the stream ends there
+    /// without a last event, so its client connects again elsewhere, and what `wrap` made is
+    /// dropped there without seeing the feed end, so a last frame it would add is not sent.
+    ///
     /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
     /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
     #[cfg(feature = "feed")]
@@ -582,10 +587,17 @@ impl Body {
     {
         let live = feed.is_subscription();
         let body = wrap(feed);
-        if live {
-            Body(Some(Box::pin(Boxing { body, _kind: EndsWithClient })))
-        } else {
-            Self::new(body)
+        if !live {
+            return Self::new(body);
+        }
+        // Its server's stop is asked for here, once, where the handler makes the stream, as a
+        // live stream's is (`crate::live`).
+        match crate::task::Finishing::stop_here() {
+            Some(stop) => {
+                let told = told(stop.clone());
+                Body::piece(Boxing { body: AtStop { body, stop, told, waker: None }, _kind: EndsWithClient })
+            }
+            None => Body::piece(Boxing { body, _kind: EndsWithClient }),
         }
     }
 
@@ -934,6 +946,65 @@ where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
+}
+
+#[cfg(feature = "feed")]
+pin_project_lite::pin_project! {
+    /// A feed's open stream, which ends at `stop` as well: the stop of the server that accepted
+    /// its connection. The feed itself ends when the process drains, which a stop of a server's
+    /// own never is.
+    ///
+    /// Each poll reads the stop's state (one load, of what is written once, at the stop). The
+    /// wait for it is held in place (`told`, the future [`told`] gives, so no allocation is
+    /// its own), polled first at the first poll and again only for a different task, as the
+    /// feed does with the drain's: polling it takes a lock, shared by the server's streams made
+    /// on one thread ([`crate::task::Finishing::stop_here`]), and no patch should pay for
+    /// that. The wait is needed where a task other than
+    /// the connection's polls the stream; the stream cannot tell which task polls it, as a
+    /// body is polled without its request's peer, so it is registered for each.
+    struct AtStop<B, W> {
+        #[pin]
+        body: B,
+        stop: crate::Signal,
+        #[pin]
+        told: W,
+        waker: Option<std::task::Waker>,
+    }
+}
+
+/// The wait of a stream for its server's stop ([`AtStop`]).
+#[cfg(feature = "feed")]
+async fn told(stop: crate::Signal) -> crate::Abort {
+    stop.aborted().await
+}
+
+#[cfg(feature = "feed")]
+impl<B: http_body::Body<Data = Bytes>, W: std::future::Future> http_body::Body for AtStop<B, W> {
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        let this = self.project();
+        if this.stop.is_aborted() {
+            return Poll::Ready(None);
+        }
+        if !this.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
+            // A stop between the look above and here is heard by the wait, which looks again.
+            if std::future::Future::poll(this.told, cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            *this.waker = Some(cx.waker().clone());
+        }
+        this.body.poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
 }
 
 struct EndsWithClient;

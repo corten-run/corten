@@ -603,7 +603,7 @@ pub use answer::{
 #[cfg(feature = "json")]
 pub use answer::{JsonError, JsonResponse, JsonResult};
 pub use api::Api;
-pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Server};
+pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Serve, Server};
 pub use caller::{Caller, Challenge, Identify, Refused};
 pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// Form field names as constants: `#[derive(Fields)] struct AlertInput { email: String }`
@@ -808,7 +808,7 @@ pub use page::{
 };
 pub use relay::RelayRequest;
 pub use route::{routes, Elsewhere, Href, Local, Methods, OnSite, Params, ParamsRejection, Prefix, Route, Routes, UrlValue};
-pub use router::Router;
+pub use router::{Router, RouterError};
 pub use script::{event, Handler, Ref, Script};
 pub use signal::{Abort, Shutdown, Signal};
 pub use style::Style;
@@ -975,7 +975,13 @@ pub(crate) fn commands_path() -> &'static str {
 ///
 /// When `fragments` ends, the element closes its connection instead of reconnecting, so a stream
 /// of one item is a part of the page sent when it is ready. When the server shuts down the stream
-/// ends without that, and the browser reconnects (to another instance, or this one restarted).
+/// ends without that, and the browser reconnects (to another instance, or this one restarted):
+/// at the process's drain, or at the stop of the server that accepted its connection where
+/// that is another (a [`Server`] given the app or its router with a `stop` of the caller's).
+/// A stream made on another task than the connection's (in a request a tower layer of the
+/// app's moved there, or in the handler's own `tokio::spawn`) is known to no server: it ends
+/// at the process's drain alone, and at a server's own stop holds that server to the
+/// request's deadline.
 /// A stream that never ends by itself is marked with [`LiveResponse::ends_with_client`], or it
 /// can stay open about 30 seconds after its client closes.
 ///
@@ -1020,7 +1026,19 @@ where
     let patches = shared.clone().watch(patches);
     // An event with no data is never dispatched, so `end` carries some.
     let end = futures_util::stream::once(async { Event::new().event("end").data("end") });
-    let res = unbuffered(sse::response(patches.chain(end).take_until(signal::draining())));
+    // It ends as the process drains, and at the stop of the server that accepted its
+    // connection: asked for here, where the handler makes it, so no other answer pays for it.
+    let stop = task::Finishing::stop_here();
+    let ended = async move {
+        match stop {
+            Some(stop) => tokio::select! {
+                _ = signal::draining() => {}
+                _ = stop.aborted() => {}
+            },
+            None => _ = signal::draining().await,
+        }
+    };
+    let res = unbuffered(sse::response(patches.chain(end).take_until(ended)));
     #[cfg(debug_assertions)]
     let res = {
         let mut res = res;

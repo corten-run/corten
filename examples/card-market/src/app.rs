@@ -1283,7 +1283,7 @@ mod tests {
             seconds: u64,
         ) -> (u64, Duration, HeaderMap)
         where
-            S: tower::Service<Request<B>, Response = Response<R>, Error = std::convert::Infallible> + Clone,
+            S: tower::Service<Request<B>, Response = Response<R>, Error: std::fmt::Debug> + Clone,
             R: http_body::Body,
             R::Error: std::fmt::Debug,
         {

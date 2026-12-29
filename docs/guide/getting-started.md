@@ -204,9 +204,10 @@ table](../architecture.md#what-belongs-in-the-framework) for the boundaries arou
 An app that has routes with no screen can use `App::api` with a
 `#[corten::routes(api = ApiRoot)]` module and handlers returning `JsonResult<T>`. Every failure
 under that prefix, including an unknown URL, is JSON. See the app guide's
-[JSON-only routes](app.md#json-only-routes). It also documents the existing
-transport-only [`Server::default().serve_on`](app.md#serve-without-an-app) path, which does not
-provide an `App`'s production defaults. The remaining question of building those defaults from
+[JSON-only routes](app.md#json-only-routes). It also documents
+[`Server::default().serve_on`](app.md#serve-without-an-app), which given a tower service is
+transport only and does not provide an `App`'s production defaults, and given an `App` serves
+it as `serve` does with a stop of your own. The remaining question of building those defaults from
 public primitives is tracked in
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
 

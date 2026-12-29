@@ -1285,7 +1285,7 @@ const DENIED: &str = "accelerometer=(), bluetooth=(), camera=(), display-capture
 /// data).
 async fn features<S>(router: &S, path: &str, mode: Option<&str>) -> Option<String>
 where
-    S: tower::Service<Request<Body>, Response = crate::response::Response, Error = std::convert::Infallible> + Clone,
+    S: tower::Service<Request<Body>, Response = crate::response::Response, Error: std::fmt::Debug> + Clone,
 {
     let mut req = Request::get(path);
     match mode {

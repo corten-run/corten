@@ -97,9 +97,11 @@ pub enum Abort {
     /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), the
     /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
     /// a CONNECT tunnel's callback gets; a request's never does. The callback's signal aborts
-    /// with it at the first of two: the process's shutdown ([`crate::shutdown_signal`]), or the
-    /// end of the serving future that accepted its connection, dropped while the process goes
-    /// on (a `tokio::select!` or a timeout around [`crate::serve`]).
+    /// with it at the first of three: the process's shutdown ([`crate::shutdown_signal`]); the
+    /// stop of the server that accepted its connection, where that is another (the `stop` a
+    /// [`crate::Server`] was given with the app or its router); or the end of that server's
+    /// serving future, dropped while the process goes on (a `tokio::select!` or a timeout
+    /// around [`crate::serve`]).
     Shutdown,
 }
 
@@ -241,7 +243,7 @@ const LOCALE_INDEX: u16 = 0x7fff;
 /// ([`Kept::Stop`], where the signal keeps its values).
 const HANDED_OFF: u8 = 5;
 
-type StopWatch = tokio::sync::watch::Receiver<Option<crate::app::Closing>>;
+type StopWatch = crate::app::ClosingWatch;
 
 /// The stop of the server that accepted a handed-off connection, as the connection's task hears
 /// of it: a closing sent when the server's `stop` future resolves, or the channel closed when
@@ -860,7 +862,7 @@ impl Signal {
                 Some(mut stop) => tokio::select! {
                     biased;
                     abort = drained => abort,
-                    _ = stop.wait_for(Option::is_some) => Abort::Shutdown,
+                    _ = stop.wait_for(crate::app::Stop::is_begun) => Abort::Shutdown,
                 },
             }
         }))
@@ -915,11 +917,22 @@ impl Signal {
     /// value. A panic in it is the handler's while the handler awaits it, and is logged once the
     /// handler is gone. Keep it to the claim, the work and the release, and let each slow step end
     /// on the signal: while its client is still there, the handler awaits the work, and shutdown
-    /// waits for the handler up to the [deadline](crate::App::deadline) (none with
-    /// `deadline(None)`); once the handler is gone, shutdown waits for the work up to
-    /// [`crate::App::shutdown_grace`] and then leaves it to end with the process. Served another
-    /// way than [`crate::serve`] (an app's own hyper loop around [`crate::App::router`]), the work still runs to its
-    /// end and sees the client leave and the deadline, but is not told of shutdown or waited for.
+    /// waits for the handler up to the longer of the grace and its
+    /// [deadline](crate::App::deadline) (with `deadline(None)`, the longest the app sets
+    /// anywhere); once the handler is gone, shutdown waits for the work up to
+    /// [`crate::App::shutdown_grace`] and then leaves it to end with the process. A
+    /// [`crate::Server`] given the app does the same at its stop, and one given the app's router
+    /// ([`crate::App::router`]) does it for the work of the requests it accepted itself, within
+    /// its own grace: another server of the same router is not told of its stop. Served another
+    /// way (an app's own hyper loop around the router, the router as a tower service), or from
+    /// another task than the connection's under a router's server (a layer of the app's that
+    /// spawns the call, the handler's own `tokio::spawn`), the work
+    /// still runs to its end and sees the client leave and the deadline, but is not told of
+    /// shutdown or waited for. Under a router's server that also holds for work begun from the
+    /// stream of a response's body, which is polled after the handler has returned, and for
+    /// work begun inside other finish work or an [`crate::Ahead`] read. Work begun while a
+    /// kept page is made again apart from its request is told of that server's stop, but a
+    /// router's server does not wait for it.
     ///
     /// A step that stopping midway would lose (a paid call whose answer is not recorded yet) is the
     /// exception: the work checks the signal before it starts one and bounds it with a timeout, so
@@ -932,7 +945,7 @@ impl Signal {
         Fut: std::future::Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let finishing = self.shared().map(|shared| shared.finishing.clone());
+        let finishing = self.shared().map(|shared| crate::task::Finishing::of(&shared.finishing));
         let counted = finishing.as_ref().map(|finishing| finishing.enter());
         let own = Signal::untied();
         let run = work(own.clone());
@@ -1399,6 +1412,23 @@ impl Signal {
             self.0.notify.notify_waiters();
         }
     }
+
+    pub(crate) fn downgrade(&self) -> WeakSignal {
+        WeakSignal(Arc::downgrade(&self.0))
+    }
+}
+
+/// A signal that lasts only while something else holds it.
+pub(crate) struct WeakSignal(std::sync::Weak<Inner>);
+
+impl WeakSignal {
+    pub(crate) fn upgrade(&self) -> Option<Signal> {
+        self.0.upgrade().map(Signal)
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 impl std::fmt::Debug for Signal {
@@ -1640,6 +1670,11 @@ mod tests {
         crate::app::Closing { began: tokio::time::Instant::now(), drain }
     }
 
+    /// What a server tells its connections of its stop on, for one with no number.
+    fn stop_channel() -> (tokio::sync::watch::Sender<crate::app::Stop>, StopWatch) {
+        crate::app::Stop::channel(crate::task::Serves::NONE)
+    }
+
     /// A wait on `signal` that has not ended after the runtime has run what was ready.
     async fn still_waits(signal: &Signal) -> bool {
         use std::future::Future as _;
@@ -1658,8 +1693,8 @@ mod tests {
     /// not stopped is left as it was.
     #[tokio::test]
     async fn a_handed_off_signal_aborts_at_its_own_servers_stop() {
-        let (stopped, stop) = tokio::sync::watch::channel(None);
-        let (_other_stopped, other_stop) = tokio::sync::watch::channel(None);
+        let (stopped, stop) = stop_channel();
+        let (_other_stopped, other_stop) = stop_channel();
         let signal = Signal::handoff(ServerStop::Watched(stop));
         let other = Signal::handoff(ServerStop::Watched(other_stop));
         let kept = signal.clone();
@@ -1667,7 +1702,7 @@ mod tests {
         assert!(still_waits(&signal).await && still_waits(&other).await);
         let waiter = tokio::spawn(async move { signal.aborted().await });
         tokio::task::yield_now().await;
-        stopped.send(Some(closing())).unwrap();
+        crate::app::Stop::begin(&stopped, closing());
         assert_eq!(tokio::time::timeout(WAIT, waiter).await.expect("the wait ends").unwrap(), Abort::Shutdown);
         assert_eq!((kept.reason(), kept.is_aborted()), (Some(Abort::Shutdown), true));
         assert_eq!(tokio::time::timeout(WAIT, kept.aborted()).await.ok(), Some(Abort::Shutdown));
@@ -1679,7 +1714,7 @@ mod tests {
     /// which tells its handed-off work as a stop does.
     #[tokio::test]
     async fn a_handed_off_signal_aborts_when_its_server_is_gone() {
-        let (stopped, stop) = tokio::sync::watch::channel(None::<crate::app::Closing>);
+        let (stopped, stop) = stop_channel();
         let signal = Signal::handoff(ServerStop::Watched(stop));
         let kept = signal.clone();
         let waiter = tokio::spawn(async move { signal.aborted().await });
@@ -1702,9 +1737,9 @@ mod tests {
     /// (`work_handed_off_while_its_server_drains_starts_aborted` holds that order on a server).
     #[tokio::test]
     async fn a_signal_handed_off_during_the_stop_starts_aborted() {
-        let (stopped, stop) = tokio::sync::watch::channel(None);
-        stopped.send(Some(closing())).unwrap();
-        let (gone, left) = tokio::sync::watch::channel(None);
+        let (stopped, stop) = stop_channel();
+        crate::app::Stop::begin(&stopped, closing());
+        let (gone, left) = stop_channel();
         drop(gone);
         let stops = [ServerStop::Watched(stop), ServerStop::Watched(left), ServerStop::Begun];
         for stop in stops {
@@ -1718,7 +1753,7 @@ mod tests {
     /// own code keeps one and among them after: a lookup neither finds it nor loses it.
     #[tokio::test]
     async fn a_handed_off_signals_lookups_leave_its_servers_stop() {
-        let (stopped, stop) = tokio::sync::watch::channel(None);
+        let (stopped, stop) = stop_channel();
         let signal = Signal::handoff(ServerStop::Watched(stop));
         assert!(signal.provided::<u8>().is_none() && !signal.is_aborted());
         assert!(matches!(*signal.0.found.lock().unwrap(), Kept::Stop(_)));
@@ -1727,7 +1762,7 @@ mod tests {
         assert_eq!(*signal.found::<u64>().get_or_init(|| async { 9 }).await, 9);
         assert_eq!(signal.found::<u32>().get(), Some(&7));
         assert!(!signal.is_aborted() && still_waits(&signal).await);
-        stopped.send(Some(closing())).unwrap();
+        crate::app::Stop::begin(&stopped, closing());
         assert_eq!(
             (signal.reason(), tokio::time::timeout(WAIT, signal.aborted()).await.ok()),
             (Some(Abort::Shutdown), Some(Abort::Shutdown))
@@ -1740,7 +1775,7 @@ mod tests {
     #[tokio::test]
     async fn the_wait_on_a_signal_is_send_and_sync() {
         fn send_and_sync<T: Send + Sync>(_: &T) {}
-        let (_stopped, stop) = tokio::sync::watch::channel(None);
+        let (_stopped, stop) = stop_channel();
         let (request, handed_off) = (Signal::untied(), Signal::handoff(ServerStop::Watched(stop)));
         send_and_sync(&request.aborted());
         send_and_sync(&handed_off.aborted());

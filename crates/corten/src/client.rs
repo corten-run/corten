@@ -229,7 +229,7 @@ impl ClientIp {
         // then the connection's.
         let peer = match extensions.get::<PeerAddr>() {
             Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get(),
+            None => PEER.get().peer,
         };
         let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
             // A value that is not text ends the walk where it is, like an entry that is not an address.
@@ -397,9 +397,31 @@ pub(crate) enum Peer {
     Unknown,
 }
 
+/// A connection's peer with the number of the server that accepted it: what its task lends
+/// the thread while it polls a request. The number is two bytes after the peer's seventeen,
+/// in what was padding in the connection's service and the request's future. The task itself
+/// keeps the peer alone and takes the number from what its server gives every connection
+/// ([`crate::app::OwnHttp1`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Accepted {
+    pub(crate) peer: Peer,
+    pub(crate) server: crate::task::Serves,
+}
+
+impl Accepted {
+    const NONE: Accepted = Accepted { peer: Peer::Unknown, server: crate::task::Serves::NONE };
+}
+
+/// The number of the server that accepted the connection of the request being polled on this
+/// thread ([`crate::task::Serves`]).
+pub(crate) fn server() -> crate::task::Serves {
+    PEER.get().server
+}
+
 std::thread_local! {
-    /// The peer of the request being polled on this thread, while [`WithPeer`] polls it.
-    static PEER: std::cell::Cell<Peer> = const { std::cell::Cell::new(Peer::Unknown) };
+    /// The peer of the request being polled on this thread, and its server's number, while
+    /// [`WithPeer`] polls it.
+    static PEER: std::cell::Cell<Accepted> = const { std::cell::Cell::new(Accepted::NONE) };
     /// Where the request being polled on this thread tells its connection its deadline, while
     /// [`WithPeer`] polls it, in an app whose routes' deadlines differ.
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
@@ -414,7 +436,7 @@ pin_project_lite::pin_project! {
     /// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
     /// request moves to another task (a layer that spawns its call) does not have them there.
     pub(crate) struct WithPeer<F> {
-        peer: Peer,
+        peer: Accepted,
         bound: Option<Arc<Bound>>,
         #[pin]
         inner: F,
@@ -422,7 +444,7 @@ pin_project_lite::pin_project! {
 }
 
 impl<F> WithPeer<F> {
-    pub(crate) fn new(peer: Peer, bound: Option<Arc<Bound>>, inner: F) -> Self {
+    pub(crate) fn new(peer: Accepted, bound: Option<Arc<Bound>>, inner: F) -> Self {
         WithPeer { peer, bound, inner }
     }
 }
@@ -432,7 +454,7 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
         /// Puts back what the thread had, also when the poll panics.
-        struct Restore(Peer);
+        struct Restore(Accepted);
         impl Drop for Restore {
             fn drop(&mut self) {
                 PEER.set(self.0);
@@ -598,7 +620,7 @@ mod tests {
         };
         let bound = Arc::new(Bound::new());
         let mut request = WithPeer::new(
-            Peer::Unknown,
+            Accepted::NONE,
             Some(bound.clone()),
             std::future::poll_fn(|_| -> Poll<()> {
                 assert!(lent(), "the thread has it while the request is polled");
