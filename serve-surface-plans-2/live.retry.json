@@ -1,0 +1,61 @@
+{
+  "plan": 2,
+  "name": "serve-surface-2-live",
+  "base": "83e6b8d5f5cbc4631c71a79337b97c8e36e10a2d",
+  "head": "81f47fdf8ddcf347e595f26220d3a5423c8d48ed",
+  "probe": {
+    "dir": "probe-live",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "live",
+      "declared": "GET /live, a live stream of one fragment that then ends, on an App under serve_on with one per-core worker. No request here reaches the table of servers or a server's stop; the future that hears the stream's end is larger and its code is run by no counted case (kinds 3 and 5). Margin only: no reduction is claimed. Class ordinary-shuffled: one short request at a time on a kept connection, no deliberate wait, no pipelining, no compression.",
+      "request": {
+        "path": "/live",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122912,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
