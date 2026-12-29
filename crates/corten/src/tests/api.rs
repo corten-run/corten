@@ -3118,3 +3118,108 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
         assert!(res.body().read_fields().is_none(), "router {at} took the write plan");
     }
 }
+
+/// A JSON body whose value is read through more than 128 types is a 400, and a parameter read
+/// through more than 32 is one too, the same from a plan as from the stages. A type that ends is
+/// checked before one that holds itself, so a missing bound fails there.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_planned_read_or_write_past_a_nesting_bound_is_refused_as_its_stages_refuse_it() {
+    use crate::FromJson;
+    use serde::Deserialize;
+
+    /// Read by Corten's reader, two types to an array.
+    #[derive(FromJson)]
+    struct Derived(#[allow(dead_code)] Option<Vec<Derived>>);
+    /// Read by serde_json.
+    #[derive(Deserialize)]
+    struct Hand(#[allow(dead_code)] Option<Vec<Hand>>);
+    impl FromJson for Hand {}
+    #[derive(Deserialize)]
+    struct Linked(#[allow(dead_code)] Option<Box<Linked>>);
+    impl FromJson for Linked {}
+
+    #[derive(crate::Route)]
+    #[route("/api/derived/{id}")]
+    struct DerivedAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/hand/{id}")]
+    struct HandAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/linked/{id}")]
+    struct LinkedAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}/{named}.txt")]
+    struct Reads {
+        id: In32<u32>,
+        named: In32<u32>,
+        at: Option<In31<u32>>,
+        past: Option<In32<u32>>,
+        #[route(prefix = "p.")]
+        prefixed: std::collections::BTreeMap<String, In<In32<u32>>>,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/deep/{id}/{named}")]
+    struct Deep {
+        id: In32<u32>,
+        named: In<In32<u32>>,
+    }
+
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+            api.route::<DerivedAt>(crate::route::post(|_: Params<DerivedAt>, _: crate::Json<Derived>| async { "read" }))
+                .route::<HandAt>(crate::route::post(|_: Params<HandAt>, _: crate::Json<Hand>| async { "read" }))
+                .route::<LinkedAt>(crate::route::post(|_: Params<LinkedAt>, _: crate::Json<Linked>| async { "read" }))
+                .route::<Reads>(crate::route::get(|at: Params<Reads>| async move { format!("{} {}", at.id, at.named) }))
+                .route::<Deep>(crate::route::get(|_: Params<Deep>| async { "read" }))
+        })
+    };
+    let (native, ordinary) = (app().build_router(true), app().router());
+    let arrays = |n: usize| "[".repeat(n) + &"]".repeat(n);
+    let body = "a value nests at most 128 types deep";
+    let parameter = "a value nests at most 32 types deep";
+    for (method, uri, sent, refused) in [
+        ("POST", "/api/derived/1", arrays(64), None),
+        ("POST", "/api/derived/1", arrays(65), Some(body)),
+        ("POST", "/api/hand/1", arrays(64), None),
+        ("POST", "/api/hand/1", arrays(65), Some(body)),
+        ("POST", "/api/linked/1", "null".to_owned(), None),
+        ("POST", "/api/linked/1", "1".to_owned(), Some(body)),
+        ("GET", "/api/read/1/2.txt?at=3", String::new(), None),
+        ("GET", "/api/read/1/2.txt?past=3", String::new(), Some(parameter)),
+        ("GET", "/api/read/1/2.txt?p.a=3", String::new(), Some(parameter)),
+        ("GET", "/api/deep/1/2", String::new(), Some(parameter)),
+    ] {
+        let req = || {
+            let req = Request::builder().method(method).uri(uri).header(header::HOST, "localhost");
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/json") } else { req };
+            req.body(Body::from(sent.clone())).unwrap()
+        };
+        let expected = ordinary.clone().oneshot(req()).await.unwrap();
+        let ran = || crate::app::PLANNED_WRITE_RUNS.get() + crate::app::PLANNED_REFUSALS.get();
+        let before = ran();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let said = format!("{method} {uri} {}", &sent[..sent.len().min(8)]);
+        if method == "POST" {
+            assert_eq!(ran() - before, 1, "{said}: the plan answered");
+        }
+        let status = if refused.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+        assert_eq!((expected.status(), got.status()), (status, status), "{said}");
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, expected.into_body().collect().await.unwrap().to_bytes(), "{said}");
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains(refused.unwrap_or_default()), "{said}: {text}");
+        // A parameter's refusal is under its name in `fields` too, in words that repeat no value.
+        for (at, name) in [("?past", "past"), ("?p.a", "p.a"), ("/deep/", "named")] {
+            if uri.contains(at) {
+                assert!(text.contains(&format!(r#""fields":{{"{name}":"{parameter}"}}"#)), "{said}: {text}");
+            }
+        }
+    }
+}
