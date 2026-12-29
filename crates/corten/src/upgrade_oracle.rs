@@ -101,6 +101,9 @@ pub(crate) fn finish_hyper<B>(
 {
     let commit = res.extensions_mut().remove::<HyperCommit>();
     if commit.is_none() && res.extensions().get::<Commit>().is_none() {
+        if let Some(access) = res.extensions_mut().remove::<crate::access::Deferred>() {
+            access.write(res);
+        }
         return;
     }
     let access = res.extensions_mut().remove::<crate::access::Deferred>();

@@ -2741,6 +2741,13 @@ async fn an_answer_is_hypers_byte_for_byte() {
             assert!(theirs.starts_with(status), "{name}: {theirs}");
             let theirs = theirs.replacen(status, &format!("{status}connection: close\r\n"), 1);
             assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
+        } else if name == "101 to a request that asked for no switch" {
+            // hyper's sends the head as written. Corten's sends no 101 but a committed switch.
+            assert_eq!(statuses(&theirs), [101], "{name}: {theirs}");
+            assert_eq!(statuses(&ours), [500], "{name}: {ours}");
+            let (head, body) = ours.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("\r\ncache-control: private, no-store") && head.contains("\r\nconnection: close"), "{ours}");
+            assert!(head.contains("\r\ncontent-length: 0") && body.is_empty(), "{ours}");
         } else {
             assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
         }
@@ -3618,7 +3625,7 @@ async fn http_1_final_informational_answer_logs_its_wire_status() {
         for (path, version, extra, expected) in [
             ("/interim", "HTTP/1.1", "", 500),
             ("/interim", "HTTP/1.0", "", 500),
-            ("/switch", "HTTP/1.1", "", 101),
+            ("/switch", "HTTP/1.1", "", if own { 500 } else { 101 }),
             ("/switch", "HTTP/1.0", "", if own { 500 } else { 101 }),
             ("/switch", "HTTP/1.0", "upgrade: echo\r\n", if own { 500 } else { 101 }),
         ] {

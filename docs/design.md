@@ -13957,10 +13957,11 @@ rules something out.
     finished answer may flush; at shutdown or idle expiry a still-pending readiness sends empty
     503 with private no-store and closes. A complete head that is ready on the boundary may
     dispatch. Corten drops response trailers and uses standard reason phrases. It never changes a
-    raw 101 into a switch without the required acceptance: CONNECT gets 501, an HTTP/1.0 or
-    unmarked HTTP/1.1 switch offer gets an empty 500 and a closing connection, and an App request
-    without an HTTP/1.1 offer sends its head and closes. Standalone ignores unmarked upgrade offers
-    and replaces a service 101 with an empty 500 and a closing connection.
+    raw 101 into a switch without the required acceptance: CONNECT gets 501, and any other
+    request an empty 500 and a closing connection, whether it offered a switch or not. The only
+    101 sent is a committed switch, by one rule for App and standalone: a 101 to a client that
+    asked for no switch names a protocol nobody will speak. Standalone makes the same offer, and
+    a Corten router inside the service is what can take it.
 
     Batching is the default. `App::strict_pipelining(true)` makes each next handler wait for the
     previous final answer to be written and flushed. It does not prove that the client read the
@@ -18265,16 +18266,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
-    `Server` is given as the app or as the router taken out of it (`corten::Serve`). A router
+    `Server` is given as the app, as the router taken out of it (`corten::Serve`) or as a tower
+    service that holds such a router. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
-    open its connection to the target before it asks for the tunnel. A `Server` given a tower
-    service refuses protocol switches,
-    also where the service holds a Corten router,
-    and HTTP/2's extended `CONNECT` is not supported. Handing off for such a service is designed
-    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
-    first step, the stop a callback's `Signal` hears of (below), is built, and until another
-    lands the rest of this Limit stands as written. On
+    open its connection to the target before it asks for the tunnel. A tower service with no
+    Corten router switches nothing: the extractor it may call answers `500` for want of the
+    stages that hold a switch to the app's origins. HTTP/2's extended `CONNECT` is not
+    supported. Tunnels for a `Server`'s service or router are designed
+    ahead of their code in [Router layers](router-layers.md#protocol-handoff-without-app). On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives

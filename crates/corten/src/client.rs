@@ -395,6 +395,9 @@ pub(crate) enum Peer {
     Local,
     /// A listener of the app's own whose address is neither.
     Unknown,
+    /// None: nothing here is polled by a connection of Corten's (a test's call, a request on
+    /// another task, another server).
+    Nowhere,
 }
 
 /// A connection's peer with the number of the server that accepted it: what its task lends
@@ -409,13 +412,19 @@ pub(crate) struct Accepted {
 }
 
 impl Accepted {
-    const NONE: Accepted = Accepted { peer: Peer::Unknown, server: crate::task::Serves::NONE };
+    const NONE: Accepted = Accepted { peer: Peer::Nowhere, server: crate::task::Serves::NONE };
 }
 
 /// The number of the server that accepted the connection of the request being polled on this
 /// thread ([`crate::task::Serves`]).
 pub(crate) fn server() -> crate::task::Serves {
     PEER.get().server
+}
+
+/// Whether a connection of Corten's polls the request on this thread, so that connection has the
+/// last word on the answer's status ([`crate::access::Deferred`]).
+pub(crate) fn connected() -> bool {
+    !matches!(PEER.get().peer, Peer::Nowhere)
 }
 
 std::thread_local! {
@@ -530,7 +539,7 @@ fn client<'a>(peer: Peer, forwarded: impl Iterator<Item = &'a str>, proxies: &[N
     let mut last = match peer {
         Peer::Ip(ip) => Some(ip.to_canonical()),
         Peer::Local => None,
-        Peer::Unknown => return None,
+        Peer::Unknown | Peer::Nowhere => return None,
     };
     if proxies.is_empty() || last.is_some_and(|ip| !trusted(ip)) {
         return last;

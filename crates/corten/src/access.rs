@@ -91,11 +91,14 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        // The switch check writes deferred events. An HTTP/1.0 101 goes straight to the encoder
-        // for its empty 500 even with a foreign marker, unless CONNECT already decides the status.
+        // The switch check writes deferred events, and sends no 101 but a committed switch. An
+        // HTTP/1.0 101 goes straight to the encoder for its empty 500 even with a foreign marker,
+        // unless CONNECT already decides the status. A bare 101 is deferred where a connection of
+        // Corten's polls this; one a layer has answered on another task is logged as the app's,
+        // and the connection's warning gives both statuses.
         let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
         if (wire_connect && (switching || res.status().is_success()))
-            || (switching && sends_101 && (native_offer || crate::upgrade::has_commit(&res)))
+            || (switching && sends_101 && (native_offer || crate::upgrade::has_commit(&res) || crate::client::connected()))
         {
             res.extensions_mut().insert(Deferred(access, matched));
         } else {

@@ -661,7 +661,8 @@ impl Default for Connections {
 /// application policy is added: the service owns origin checks, response security, cache
 /// policy, error handling, and any request deadline. The server enforces HTTP framing and
 /// checks the request target and authority without restricting which hosts are allowed. It
-/// refuses CONNECT, ignores upgrade offers, and never sends a `101`.
+/// refuses CONNECT. A Corten router inside the service switches protocols as it does under
+/// [`serve`] ([`crate::upgrade::Upgrade`]); any other `101` is an empty `500` and a close.
 /// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
 /// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
@@ -782,6 +783,11 @@ impl Server {
     /// connection with its routes' deadlines at the drain, and uses neither the App's
     /// connection settings nor its tasks ([`App::router`]). Convert service errors to
     /// responses before serving.
+    ///
+    /// A socket a protocol switch handed to its callback is no request in progress: the server
+    /// returns without it, and it closes when the callback drops its stream. Until then it
+    /// counts against this server's [`Server::max_connections`], and not against that of a
+    /// server started after this one has returned.
     ///
     /// A process may have 32,767 of these servers given an app or a router at once, one that
     /// has returned with a connection still open among them; one more returns an error as it
@@ -1272,37 +1278,17 @@ pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
 #[derive(Clone)]
 struct Standalone<S>(Option<S>);
 
-type StandaloneAnswer = Result<Response, Infallible>;
-
-fn standalone_answer(answer: StandaloneAnswer) -> StandaloneAnswer {
-    use crate::response::IntoResponse;
-    answer.map(|answer| {
-        if answer.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-            return answer;
-        }
-        // There is no switch to commit on a standalone connection, even after an offer.
-        cache::unshared(
-            (
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CONNECTION, http::HeaderValue::from_static("close")), (header::CACHE_CONTROL, cache::PRIVATE_NO_STORE)],
-            )
-                .into_response(),
-        )
-    })
-}
-
 impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
     type Error = Infallible;
-    type Future = futures_util::future::Map<S::Future, fn(StandaloneAnswer) -> StandaloneAnswer>;
+    type Future = S::Future;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
         self.0.as_mut().expect("a draining service is not polled").poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        use futures_util::FutureExt;
-        self.0.as_mut().expect("a draining service is not called").call(req).map(standalone_answer as fn(_) -> _)
+        self.0.as_mut().expect("a draining service is not called").call(req)
     }
 }
 

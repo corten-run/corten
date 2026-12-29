@@ -930,7 +930,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 /// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
 /// at process drain, at the stop of the server that accepted the connection (the `stop` a
-/// [`crate::Server`] was given with the app or its router), or when that server's serving
+/// [`crate::Server`] was given), or when that server's serving
 /// future is dropped while the process goes on (a `tokio::select!` or a timeout around
 /// [`crate::serve`]), even after the callback returns. Shutdown does not wait for the callback.
 ///

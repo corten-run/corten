@@ -555,10 +555,11 @@ logging never consumes a stream or waits for it to close. A connection rejected 
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
 `500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
-ordinary HTTP/1.0 request. For a `101` to a switch request or a would-be `CONNECT` tunnel,
-the connection writes the same
-access event once it knows the wire status, with zero body bytes. A `101` sent as such is
-logged as `101`.
+ordinary HTTP/1.0 request. For any other `101` and for a would-be `CONNECT` tunnel, the
+connection writes the same access event once it knows the wire status, with zero body bytes: a
+committed switch is logged as `101`, and any other `101` as the `500` sent in its place. A bare
+`101` the router gave on another task, under a layer of the app's that spawns the call, is logged
+as `101`, and a `corten::h1` warning gives both statuses.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -1724,8 +1725,13 @@ Passing a custom `stop` future stops this server without starting process-wide d
 Give separately spawned work its own cancellation: for a tower service `Server`
 neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
-For a tower service `Server` refuses CONNECT and ignores Upgrade offers, including HTTP/1.0 and
-`h2c` offers. If the service answers `101`, the server sends an empty `500` and closes instead.
+For a tower service `Server` refuses CONNECT, before the service is asked. It switches protocols
+as `serve` does, for a Corten router inside the service: a route that takes
+[`Upgrade`](#websockets-and-relays) holds the request to the app's origins, and its callback
+hears this server's stop. The server returns without the callback, whose socket counts against
+this server's `max_connections` until the callback drops it. A service with no Corten router
+switches nothing: an offer, `h2c` too, is an ordinary request, and a `101` the service writes
+itself is an empty `500` and a close.
 
 #### An app or its router on a `Server`
 
@@ -1803,7 +1809,8 @@ As a tower service the router's error is `corten::RouterError`, which has no val
 `Error = Infallible` takes `app.router().map_err(std::convert::Infallible::from)`
 (`tower::ServiceExt`), and `.oneshot(request).await.unwrap()` reads as before. A router inside
 another service is that service: `Server` does not take it with the router's error, and with the
-error mapped it is a tower service like any other, which switches nothing. A tower layer of the
+error mapped it is a tower service like any other, whose routes still switch protocols. A tower
+layer of the
 app's own that asks the service inside it for `Error = Infallible` is given the router the same
 way: `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`.
 
@@ -1811,16 +1818,15 @@ What changed for `app.router()` on a `Server`, all of it to what `serve` does (b
 `Server` served it as a tower service, and `app.router().map_err(Infallible::from)` still
 does):
 
-1. A route that takes `Upgrade` switches, where it answered `400`.
-2. A handler's own `101` with no switch is sent as written, where the server sent an empty
-   `500` and closed.
-3. A request in progress at the stop has its route's deadline, and a live stream or a feed's
+1. A request in progress at the stop has its route's deadline, and a live stream or a feed's
    open stream ends at the stop, where all had the server's grace.
-4. The work its handlers finish is told of the stop and waited for.
-5. A request with a missing or malformed `Host` reaches a tower layer of the app's
+2. The work its handlers finish is told of the stop and waited for.
+3. A request with a missing or malformed `Host` reaches a tower layer of the app's
    (`App::layer`), where the connection refused it before the service was called. The app's
    middleware does not see it. It gets the app's `400` with its headers, where it got an empty
    one.
+
+A route that takes `Upgrade` switches on a `Server` either way, where both answered `400`.
 
 ## One event loop per core
 
@@ -4618,8 +4624,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
    `Abort::Shutdown` when process drain begins, at the stop of the server that accepted the
-   connection where that is another (a `Server` given the app or its router, at the `stop` it
-   was given), or when that server's serving future is dropped while the process goes on (a
+   connection where that is another (a `Server`, at the `stop` it was given), or when that
+   server's serving future is dropped while the process goes on (a
    `tokio::select!` or a timeout around `corten::serve`), even for a clone kept by a task after
    the callback returns. A callback that
    starts after one of them has begun receives an already-aborted signal. Shutdown does not wait for
@@ -4642,7 +4648,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 5. `upgrade.switch(headers, run)` answers with an upstream's 101 and its headers instead, for a
    tunnel that relays another server's switch and then passes bytes both ways
    (`tokio::io::copy_bidirectional`).
-6. Only HTTP/1.1 connections served by `corten::serve` switch; an HTTP/2 request (no extended
+6. Only HTTP/1.1 connections served by `corten::serve` or a `Server` switch; an HTTP/2 request (no extended
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
 
@@ -4668,9 +4674,9 @@ builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an 
 panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
 that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
 the switch; a 101 that carries another request's `Switch` is a 500. A requested 101 without
-a matching `Switch` is also a 500. On HTTP/1.1 a bare 101 without an offer or `Switch` sends
-only a head and closes; on HTTP/1.0 a final 101 becomes an empty 500. The connection strips
-the body and framing fields, including `Trailer`, and flushes the head and earlier replies
+a matching `Switch` is also a 500, and so is any 101 to a request that asked for no switch: the
+only 101 a connection sends is a committed switch. The connection strips
+its body and framing fields, including `Trailer`, and flushes the head and earlier replies
 before handing over the socket.
 
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
