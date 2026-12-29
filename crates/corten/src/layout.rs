@@ -409,10 +409,10 @@ type Gift = (TypeId, Box<dyn Any + Send>);
 #[derive(Clone, Default)]
 pub(crate) struct Given(pub Arc<Mutex<Vec<Gift>>>);
 
-/// On a request's head while a layout read starts: a caller the read looks up
-/// ([`crate::Caller::find`], [`crate::ClientIp`]) is noted here instead of in the page's key,
-/// since a client navigation does not start the read, and makes the answer private only when the
-/// read's value is drawn.
+/// On a request's head while a layout read starts: what the read learns of who is asking is noted
+/// here instead of on the request, and makes the answer private only when the read's value is
+/// drawn. A caller it looks up ([`crate::Caller::find`]) stays out of the page's key too, since a
+/// client navigation does not start the read.
 #[derive(Clone)]
 pub(crate) struct Asking(Arc<Asked>);
 

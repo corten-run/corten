@@ -8,7 +8,6 @@
 //! wrote in it.
 
 use std::{
-    hash::{Hash, Hasher},
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
@@ -142,7 +141,9 @@ impl<S: Send + Sync, T: Clone + Send + Sync + 'static> OptionalFromRequestParts<
 /// reports them as `::ffff:a.b.c.d`.
 ///
 /// It tells who is asking, so a [`Public`](crate::Public) handler cannot take it, and an answer
-/// that read it is private to that address:
+/// that read it is private to that address. The address is not in the page's key, as a
+/// [`crate::Caller`] is: a page that reads it takes the place of one that does not without a full
+/// load, so an element of the layout that draws from the address is marked `page`.
 ///
 /// ```compile_fail,E0277
 /// use std::time::Duration;
@@ -191,27 +192,21 @@ impl ClientIp {
         Ok(found)
     }
 
-    /// The address, and whether it was looked up now (to be kept for the next read): once per
-    /// request, since a second read must not mark the caller again.
+    /// The address, and whether it was looked up now (to be kept for the next read). Every read of
+    /// one makes the answer private, whichever signal the request has by then.
     fn look(extensions: &Extensions, headers: &HeaderMap) -> Result<(Option<Self>, bool), Error> {
         let (signal, found, fresh) = Self::search(extensions, headers)?;
-        if !fresh {
-            return Ok((found, false));
-        }
-        // The answer is for this address: private, and keyed by it like a caller.
-        if let Some(ClientIp(ip)) = found {
+        // Private, but not part of the page's key: a write often passes the address on where the page
+        // its form is on never read it, and a key of its own would have the runtime load that page
+        // again in place of what the write answered (#3810).
+        if found.is_some() {
             match extensions.get::<crate::layout::Asking>() {
-                // A layout read's: private when its value is drawn, not part of the key.
+                // A layout read's: private when its value is drawn.
                 Some(asking) => asking.mark(),
-                None => {
-                    let mut hasher = std::hash::DefaultHasher::new();
-                    "corten::ClientIp".hash(&mut hasher);
-                    ip.hash(&mut hasher);
-                    signal.mark_caller(hasher.finish());
-                }
+                None => signal.mark_personal(),
             }
         }
-        Ok((found, true))
+        Ok((found, fresh))
     }
 
     /// The address without the mark that makes the answer private to it, for a request passed on

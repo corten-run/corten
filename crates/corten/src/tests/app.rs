@@ -611,6 +611,29 @@ async fn a_middleware_reads_the_client_address() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "even a cached address cannot stand in for missing policy");
 }
 
+/// An app handed a request whose address another app already looked up keeps its own answer private
+/// too: every read marks the request it is read from, not only the one that looked it up.
+#[tokio::test]
+async fn an_address_another_app_looked_up_still_makes_the_answer_private() {
+    let shared =
+        |crate::ClientIp(ip): crate::ClientIp| async move { ([("cache-control", "public, max-age=600")], ip.to_string()) };
+    let inner = App::new(Routes::from(Table::new().route("/", get(shared)))).router();
+    let outer = get(move |mut req: crate::http::Request| {
+        let inner = inner.clone();
+        async move {
+            assert!(crate::ClientIp::of(&mut req).unwrap().is_some(), "looked up by the outer app");
+            let res = inner.oneshot(req).await.unwrap();
+            let kept = res.headers()["cache-control"].to_str().unwrap().to_string();
+            ([("x-inner", kept)], res)
+        }
+    });
+    let address = std::net::SocketAddr::from(([203, 0, 113, 8], 1));
+    let router = App::new(Routes::from(Table::new().route("/", outer))).router().layer(peer(address));
+    let (_, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+    assert_eq!(body, "203.0.113.8");
+    assert!(headers["x-inner"].to_str().unwrap().contains("private"), "{headers:?}");
+}
+
 #[cfg(feature = "log")]
 #[test]
 fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {

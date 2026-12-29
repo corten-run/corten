@@ -881,7 +881,11 @@ wrote there. List only the addresses requests reach the app from through the pro
 can reach the app directly from a listed address can name any address it likes.
 
 `ClientIp` tells who is asking, so a `Public` handler cannot take it, and an answer that read it is
-private like one that read a `Caller`. A handler that only passes the request on to another server
+private like one that read a `Caller`. Unlike a `Caller` it is not in the page's key: a write that
+passes the address on answers with its own page, and the runtime draws it although the page the
+form is on never read the address. An element of the layout that draws from the address (a link
+only the office network sees) is marked `page`, so that each page sends its own
+([The document](views.md#the-document)). A handler that only passes the request on to another server
 reads the address from its [`RelayRequest`](#relays) instead, which leaves that server's
 `Cache-Control` as it is. Where the address cannot be known (a Unix socket and no
 proxy, a listener of the app's own whose address is not a socket address, a test's request

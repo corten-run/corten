@@ -8122,6 +8122,17 @@ rules something out.
     value is not required to be hashable or to identify a layout. An app groups several facts
     in one struct and uses `Arc` for a value expensive to clone. The wrapper prevents a value
     of a framework extension's type from replacing that extension.
+    `ClientIp` marks its answer the same way: private, and not in the
+    [page's key](#choice-app-owns-document). A write often passes the address on (to an API with a
+    limit per client) where the page its form is on never read it. When the address was in the key,
+    the write's own page had another key than the page on screen, so the runtime loaded that page
+    again and what the write had said was lost
+    ([#3810 A write that reads ClientIp and answers with its own page is reloaded instead of drawn, because the address keys the layout and the page it came from never read it](https://github.com/corten-run/corten/issues/3810)).
+    A `Caller` stays in the key, since the next person at the same browser must not meet the last
+    one's document ([Choice 27](#choice-caller-types)); an address does not tell those two apart, and changes for
+    one person who moves between networks. An element of the layout that draws from the address is
+    marked `page`, as one that depends on the page is. Not chosen: a second, unkeyed way to read the address,
+    which would leave the mistake one argument away and be two ways to do one thing.
 
     The old `serve_wrapped` keeps its return shape, and `serve_on` still needs no step. Their
     step returns a zero-sized no-data value selecting the unchanged, non-generic connection
@@ -8222,7 +8233,9 @@ rules something out.
     Last checked under 2026-12-19); platform (Tokio 1.55.0 aligns a task's cell to 128 bytes on
     x86-64 and aarch64, keeps 104 bytes in it around the future and writes a task's stage by
     value each time it changes, `runtime/task/core.rs`; jemalloc 5.3.0 has four size classes
-    to each doubling, 1,024 then 1,280, 2,048 then 2,560); value (correctness
+    to each doubling, 1,024 then 1,280, 2,048 then 2,560); reasoned (an address
+    is a network's, not a person's: two people at one browser share it, and one person who moves
+    has two, so it says nothing of whose document is on screen); value (correctness
     before speed, one way to do each thing and a small default surface, README Values).
 
     Revisit when: a change to the connection task, whichever way it is declared, raises a plain
@@ -8265,9 +8278,12 @@ rules something out.
     with other size classes is what most apps run, for which `less_room_boxed` decides by
     classes they do not have; or the runtime stops writing a task's stage by value as it ends,
     or lays out its cell otherwise (it is read again at each Tokio release that changes
-    `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
+    `runtime/task/core.rs`), which takes away what the box is for or what it is decided by; or an
+    app's layout has to follow the visitor's address where an element marked `page` cannot.
 
-    Last checked: 2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
+    Last checked: 2026-12-29, a page's key with and without a read of the address
+    (`tests::caller::the_client_address_is_not_in_the_page_key`, which fails at `83e6b8d5f5`);
+    2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
     how a stage is written are the same, and only a lint attribute and a test's spelling differ;
     2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
     once a step before HTTP takes turns ([Choice 92](#choice-handshake-turns), which changed where
