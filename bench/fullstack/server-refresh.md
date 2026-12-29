@@ -5,50 +5,44 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
-## Comparison apps, 2026-12-29
+## Comparison apps, 2026-12-28
 
-This batch refreshes comparison apps without the former 72-hour wait. Fullstack Astro moves
-Astro 7.5.3 to [7.5.4](https://github.com/withastro/astro/releases/tag/astro%407.5.4)
-(2026-12-28T22:14Z) and `@astrojs/node` 11.2.2 to 11.2.3
-(2026-12-28T22:14Z). Astro's notes fix hydrated-island escaping, external redirect parameters,
-HEAD cancellation and absolute-form request targets; these reach the Node app's request and
-rendering paths, without an app source change. The Node adapter fixes a standalone `TRACE`
-crash with `staticHeaders`; the app does not use that setting.
+Comparison apps take new releases without the 72-hour wait
+([rule](../../CONTRIBUTING.md#comparison-apps)), so this batch brings them to the releases current
+on the day. The pull request lists every locked package that moved, with its publish time.
 
-FastAPI moves from 0.168.5 to [0.170.1](https://pypi.org/project/fastapi/0.170.1/)
-(2026-12-28T18:23Z). 0.170.0 adds automatic HEAD handling for GET routes and 0.170.1 fixes
-the `Content-Length` header on 205 responses. These are server request-path behavior changes;
-the app source and its comparison settings stay unchanged.
+These reach a request, by reading each release's notes or source:
 
-Both Laravel apps take these Composer releases: `league/commonmark` 2.11.4 to 2.12.0
-(2026-12-28T11:09Z), `guzzlehttp/guzzle` 8.8.1 to 8.9.1 (2026-12-26T19:51Z),
-`guzzlehttp/promises` 3.2.1 to 3.3.0 (2026-12-26T16:17Z), `nette/utils` v4.1.6 to v4.1.7
-(2026-12-26T20:01Z), `egulias/email-validator` 4.0.5 to 4.0.7 (2026-12-28T15:38Z), and
-`voku/portable-ascii` 2.1.1 to 2.1.2 (2026-12-27T15:45Z). Guzzle's exception redaction and
-the existing `Http::get` upstream calls reach the request path. CommonMark's security fix is
-in its unused Embed extension, and the other four are transitive utility fixes; none needs an
-app source change or alters a configured comparison setting.
+- **Astro** 7.5.3 to [7.5.4](https://github.com/withastro/astro/releases/tag/astro%407.5.4), with
+  `@astrojs/node` 11.2.3: escaping in hydrated islands, HEAD cancellation and absolute-form
+  request targets.
+- **FastAPI** 0.168.5 to [0.170.1](https://pypi.org/project/fastapi/0.170.1/): a GET route now
+  answers HEAD by itself, so the app no longer lists HEAD on its JSON routes. In the default
+  profile, which did not list it, HEAD used to get a 405.
+- **axum + Maud**: Maud 0.27.0 to [0.28.0](https://github.com/lambda-fairy/maud/blob/main/CHANGELOG.md),
+  whose API and rendering code were rewritten, and hyper 1.12.0 to 1.13.1. The app's source is the
+  same. [Design Choice 1](../../docs/design.md#choice-markup-macro) has its new instruction count.
+- **Ntex**: ntex-server 4.10.1, ntex-io 4.11.1, ntex-h2 4.11.0, ntex-dispatcher 4.7.0 and ntex-util
+  4.12.2, which change how a full write buffer and a graceful stop are handled.
+- **Laravel** (both apps): Guzzle 8.9.1 and promises 3.3.0, which make the upstream call, and
+  CommonMark 2.12.0, `nette/utils` 4.1.7, email-validator 4.0.7 and portable-ascii 2.1.2.
+- **Phoenix**: Mint 1.12.2 (Fullstack) reads the upstream's headers more strictly and no longer
+  allocates by a hostile `Content-Length`; Bandit 1.16.0 (Live) is the server itself.
+- **Rails** (both apps): json 3.3.2, nokogiri 1.20.0, msgpack 1.8.8 and bigdecimal 4.1.4. json 3.2
+  changes what `script_safe` escapes; neither app nor Active Support's encoder uses that option.
 
-The Fullstack Axum + Maud app moves Maud 0.27.0 to [0.28.0](https://crates.io/crates/maud/0.28.0)
-(2026-12-13T11:23Z). Its rewrite still compiles the unchanged app, but it changes the HTML
-rendering implementation and therefore reaches the request path; no performance claim is made.
-Fullstack Leptos was already on Leptos 0.8.23 and only took supporting resolver updates. Live
-Leptos moves its locked Leptos release from 0.8.22 to 0.8.23 (2026-10-31T16:19Z), with
-`leptos_macro` 0.8.19 to 0.8.20 (2026-10-31T16:18Z). The Leptos request/rendering path is
-unchanged in source; 0.8.23 adds the `defer` option to `HydrationScripts` and fixes generated
-component prop documentation, neither of which is used by these apps.
+Live Leptos moves to 0.8.23, Proa to comrak 1.5.0, React Router to isbot 5.2.10 and Fullstack Phoenix
+to ex_cldr_numbers 2.38.6 and lazy_html 0.1.17 (tests only). The Rust locks also take tokio 1.55.1,
+flate2 1.2.0 and other patches. flate2 1.2.0 adds two names to the locks, `sirocco` and
+`adler32furious`; they are optional, and no app here compiles them.
 
-Fullstack Phoenix moves Mint 1.12.1 to 1.12.2 (2026-12-28T14:13Z) and `lazy_html` 0.1.16 to
-0.1.17 (2026-12-18T10:16Z). Mint's release fixes a malicious `content-length` allocation
-path and header parsing; Req and Finch use it for the app's upstream requests. `lazy_html` is
-test-only. Live Phoenix moves Bandit 1.15.0 to 1.16.0 (2026-12-11T18:26Z); the app's server
-transport reaches the request path without changing its settings.
+Not taken: TypeScript 7 and PHPUnit 13 (new majors), tower-http 0.7 for Leptos and base64 0.23 for
+Live Topcoat (outside what the app asks for), and Nuxt's tar 7 and minimatch 10, which wait on
+Nuxt's own packages. Next.js, Express and both ASP.NET apps keep the 72-hour wait.
 
-No new direct dependency or install script was introduced. Nuxt's tar 7 and minimatch 10 paths
-remain held by their upstream block. Next.js, Express, ASP.NET and ASP.NET AOT were left at the
-versions already suitable for the 72-hour exception, and no worthwhile direct move was found
-for Ntex, Proa or Topcoat. Shared images, runners, CI, Corten apps and saved results remain
-unchanged; this section makes no performance claim.
+These are inputs to future builds: do not read a change in one of these rows across this date as
+Corten's or the runner's. Saved results keep their measured inputs, and this makes no performance
+claim.
 
 ## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-28
 

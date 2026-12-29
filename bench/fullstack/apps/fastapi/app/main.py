@@ -35,9 +35,6 @@ DOCUMENT_HEADERS = {
                           "payment=(), usb=()",
 }
 CATALOG_HEADERS = {**DOCUMENT_HEADERS, "Cache-Control": "private, no-cache"} if os.environ.get("PROFILE") == "catalog-lean" else None
-# The JSON routes: in the profile GET and HEAD, as Corten's get routes (FastAPI answers HEAD only
-# where a route lists it).
-GET = ["GET", "HEAD"] if PROFILE else ["GET"]
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 record_routes = APIRouter(route_class=RecordJsonRoute)
@@ -89,7 +86,7 @@ async def item(request: Request, item_id: str):
     })
 
 
-@app.api_route("/api/items/{item_id}", methods=GET)
+@app.get("/api/items/{item_id}")
 async def item_json(item_id: str) -> ItemView:
     view = await fetch_item(item_id)
     if view is None:
@@ -172,7 +169,7 @@ async def alert_list(request: Request, response: Response) -> list[Alert]:
     return alerts.read(request.cookies.get(COOKIE))
 
 
-@record_routes.api_route("/api/marketplace/{record_id}", methods=GET)
+@record_routes.get("/api/marketplace/{record_id}")
 async def marketplace_json(request: Request, record_id: str) -> MarketplaceRecord:
     return await read_record(request, marketplace_source, record_id, request.headers.get("traceparent"))
 
@@ -191,7 +188,7 @@ async def catalog(request: Request, record_id: str):
     }, headers=CATALOG_HEADERS)
 
 
-@record_routes.api_route("/api/catalog/{record_id}", methods=GET)
+@record_routes.get("/api/catalog/{record_id}")
 async def catalog_json(request: Request, record_id: str) -> CatalogRecord:
     return await read_record(request, catalog_source, record_id)
 

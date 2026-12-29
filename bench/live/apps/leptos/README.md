@@ -1,6 +1,6 @@
 # Native Leptos live port
 
-Independent Leptos 0.8.22 application. `#[server] initial_snapshot` materializes
+Independent Leptos 0.8.23 application. `#[server] initial_snapshot` materializes
 the initial server-rendered component, using Leptos's Axum integration and
 hydration. `Screen`, `RwSignal`, derived row signals and keyed `<For>` own every
 DOM row and the independently incremented visible effect counter. The browser
