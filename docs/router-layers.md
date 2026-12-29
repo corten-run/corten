@@ -1571,7 +1571,7 @@ gives the counts and the cycles.
    streams of each at the stop of one, and the router served again.
 7. 2026-12-29, step 2 as built: RFC 9110 7.8, read in the RFC Editor's text; the counts of the
    step's record; and, by test on a `Server` given a tower service with a Corten router in it,
-   the switch cases of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
+   37 of the switch tests of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
    serving future dropped and during its drain, the socket's close when the callback drops it
    after the server has returned, an offer that waits for the service (its later bytes, the stop,
    the idle expiry), and one access event for each `101`. No cycles were read.

@@ -30,8 +30,9 @@ struct Held {
 }
 
 /// What the line needs but the status. It is written in the span the router answered in, as the
-/// line of any other answer is: a span of a service around the router is not entered where the
-/// connection writes, or where a copy drops.
+/// line of any other answer is: a span of a service around the router may not be entered where
+/// the connection writes, or where a copy drops. Where the router answered in no span, the line
+/// is in whichever span that place is in.
 struct Event {
     access: Access,
     matched: Option<Arc<str>>,

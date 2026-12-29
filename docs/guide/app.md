@@ -1723,8 +1723,9 @@ On Linux `Server::per_core()` uses the same workers as `App::per_core()`. A towe
 and writes in progress get `shutdown_grace` to finish before the server drops their futures and
 sockets; those of an app or its router get their request's deadline where that is longer (below).
 Passing a custom `stop` future stops this server without starting process-wide drain.
-Give other work spawned apart from the call its own cancellation: for a tower service `Server`
-neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
+Give work spawned apart from the call, other than a switch's callback (below), its own
+cancellation: for a tower service `Server` neither signals it nor waits for it. On Linux
+`Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
 For a tower service `Server` refuses CONNECT, before the service is asked. It switches protocols
 as `serve` does, for a Corten router inside the service: a route that takes

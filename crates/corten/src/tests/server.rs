@@ -5268,24 +5268,25 @@ async fn a_stopped_servers_clock_ends(by: own_stop::By, test: &str) {
         return;
     }
     assert_eq!(clock_threads(), 0);
-    // A tick every 20 ms.
-    let quick = |app: App| app.header_timeout(Duration::from_millis(200)).max_connections(4);
-    let mut served = serve_by(by, false, false, quick).await;
-    let work = if by == By::Tower { vec![open_switch(&mut served).await] } else { open(&mut served).await.into() };
-    assert_eq!(clock_threads(), 1);
-    served.stop();
-    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns").unwrap().unwrap();
-    told(&mut served, &work, "the stopped server").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(clock_threads(), 1, "the sockets the callbacks hold are still watched");
-    let kept: Vec<_> = work.iter().map(|(_, started)| started.kept.clone()).collect();
-    closes_when_dropped(work, "after the server returned").await;
-    let ended = async {
-        while clock_threads() != 0 {
+    // A new thread has its parent's name until it first runs, and an old one ends at its next tick.
+    let clocks = |expected: usize| async move {
+        while clock_threads() != expected {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(WAIT, ended).await.expect("the clock's thread ends with the last watched socket");
+    // A tick every 100 ms.
+    let quick = |app: App| app.header_timeout(Duration::from_secs(1)).max_connections(4);
+    let mut served = serve_by(by, false, false, quick).await;
+    let work = if by == By::Tower { vec![open_switch(&mut served).await] } else { open(&mut served).await.into() };
+    tokio::time::timeout(WAIT, clocks(1)).await.expect("the server's clock has a thread");
+    served.stop();
+    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns").unwrap().unwrap();
+    told(&mut served, &work, "the stopped server").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(clock_threads(), 1, "the sockets the callbacks hold are still watched");
+    let kept: Vec<_> = work.iter().map(|(_, started)| started.kept.clone()).collect();
+    closes_when_dropped(work, "after the server returned").await;
+    tokio::time::timeout(WAIT, clocks(0)).await.expect("the clock's thread ends with the last watched socket");
     assert!(kept.iter().all(crate::Signal::is_aborted));
 }
 
