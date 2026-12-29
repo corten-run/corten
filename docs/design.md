@@ -2660,30 +2660,22 @@ rules something out.
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
     against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
     1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
-    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`; 2026-12-26, what
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`; 2026-12-28, what
     the bounds of [Limit 35](#limit-form-nesting) cost a read, before, on `5ea50a34`, and after, on
-    `cf94cfdc` (callgrind, 1,200 reads less 200 over 1,000, three runs each, all three the same, in
-    a release program that calls the public readers on the values of the `what_reading_*_costs`
-    tests, so its figures are not comparable with those above): the seven-field form 8,638 and 8,646
-    instructions, an order with a group and three rows 25,349 and 25,400, a route's own parameters
-    4,000 and 3,972, a JSON listing through Corten's reader 3,939 and 3,930, and through serde_json
-    alone 5,466 and 5,563 (1.8% more; 0.14% more of a whole `POST` with that body, 20,780 and
-    20,810, in a copy of `bench/request-cost` whose `json-write` reads it); 2026-12-26, the bound on
-    what a JSON value's types take, `f0c8ad12` and `63ab5609` (the same way, against `5ea50a34`):
-    the listing through Corten's reader 3,923 and 3,924 instructions, and through serde_json alone
-    5,561 and 5,559. A search filter that holds itself, of seven values of 3,896 bytes, costs
-    through Corten's reader 20,836 and 21,020, against 20,544 before either bound, and through
-    serde_json alone 32,346 and 32,600, against 31,695. A whole `POST` with the listing's body read
-    by serde_json alone costs 20,810 and 20,830, against 20,780, and one with the filter's 52,899
-    and 52,387, against 52,762; 2026-12-27, that bound at 96 KiB where it was 128, `ca6aeb8d` against
-    `ba4e9c2c`: the listing and the filter cost the same instructions through either reader (one run
-    each); 2026-12-27, the bound on the stack a read has used, which replaces that one, `1ccfc981`
-    against `5ea50a34` (the same way): the form 8,686 instructions against 8,637, the order 25,520
-    against 25,319, a route's own parameters 4,250 against 4,187, the listing 3,942 against 3,903
-    through Corten's reader and 5,575 against 5,434 through serde_json alone, and the filter 20,898
-    against 20,529 and 32,311 against 31,692. A whole `POST` with the listing's body read by
-    serde_json alone costs 20,850 against 20,780 (0.34% more), and one with the filter's 53,223
-    against 52,761 (0.87% more).
+    `edb7faf0` (callgrind, 1,200 reads less 200 over 1,000, one run each, in a release program that
+    calls the public readers on the values of the `what_reading_*_costs` tests, so its figures are
+    not comparable with those above): the seven-field form 8,637 and 8,713 instructions, an order
+    with a group and three rows 25,319 and 25,486, a route's own parameters 4,187 and 4,229, a JSON
+    listing 3,903 and 3,902 through Corten's reader and 5,434 and 5,509 through serde_json alone,
+    and a search filter that holds itself (143 bytes, five conditions) 20,529 and 20,573, and 31,692
+    and 34,404. The same day, whole `POST`s in copies of `bench/request-cost` whose `json-write`
+    reads the value, three runs each: that filter through serde_json alone 52,763 on `5ea50a34` and
+    52,029 on `74767a7b` (1.4% less, where the read alone costs more in the other program); and 37
+    bodies from 1 to 126 levels deep, on `5ea50a34` and on a tree that differs from `edb7faf0` in
+    comments alone. One level deep costs at most 0.3% more, and the instructions added grow with the
+    depth: a comment of six fields 20 deep costs 1.0% more through Corten's reader and 1.1% through
+    serde_json alone, rows in rows 32 deep 2.3%, and the most, a type of one field 60 deep, 5.9%
+    (28,421 and 30,105) through Corten's reader.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
