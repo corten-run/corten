@@ -236,7 +236,7 @@ const LAYOUT_PAGE = new RegExp('^<!DOCTYPE html>.*<meta name="corten-callers" co
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "api-layer" | "api-middleware", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -535,6 +535,11 @@ const historicalCases = {
     configuration: "switch", own: true, turnover: "close", closingDrain: true, body: "ok",
     request: (port) => { const { head, tail } = closingPipeline(port); return Buffer.from(head + tail); },
   },
+  // One admitted `CONNECT` a connection, whose tunnel writes four bytes and drops the stream.
+  "tunnel-own": {
+    configuration: "tunnel", own: true, turnover: "tunnel", body: "open",
+    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+  },
   "body-reset-own": {
     configuration: "api", own: true, turnover: "close", bodyReset: true, body: "",
     request: (port) => { const { head, first } = resetUpload(port); return Buffer.concat([head, first]); },
@@ -713,6 +718,10 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (fieldValues(head, "sec-websocket-protocol:").length) return "unsolicited Sec-WebSocket-Protocol";
     if (fieldValues(head, "sec-websocket-extensions:").length) return "unsolicited Sec-WebSocket-Extensions";
     if (hasFraming(head)) return "a 101 cannot frame HTTP content";
+  } else if (turnover === "tunnel") {
+    // RFC 9110 9.3.6: the bytes behind a 2xx to CONNECT are the tunnel's, not its content.
+    if (hasFraming(head)) return "a 2xx to CONNECT cannot frame HTTP content";
+    if (fieldValues(head, "connection:").length) return "unexpected Connection field on an open tunnel";
   } else if (status === 204) {
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
@@ -828,7 +837,7 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
   }
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
-  if (expected?.turnover === "switch") {
+  if (expected?.turnover === "switch" || expected?.turnover === "tunnel") {
     const why = unexpected(name, bytes, expected);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
