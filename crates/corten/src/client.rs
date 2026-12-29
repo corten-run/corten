@@ -13,13 +13,11 @@ use std::{
 };
 
 use crate::extract::{FromRequestParts, OptionalFromRequestParts};
-use http::{request::Parts, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http::{request::Parts, Extensions, HeaderMap, StatusCode};
 
 use crate::response::{IntoResponse, Response};
 
 use crate::{app::Bound, Error, Signal};
-
-const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 /// A fact learned once for this connection by [`crate::serve_wrapped_with`], such as a verified
 /// client certificate. Every request on the connection receives its own clone. Several facts
@@ -227,17 +225,7 @@ impl ClientIp {
         if let Some(Found(found)) = extensions.get::<Found>() {
             return Ok((signal, *found, false));
         }
-        // An address the request was given first (a test's, or a server's of the app's own),
-        // then the connection's.
-        let peer = match extensions.get::<PeerAddr>() {
-            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get(),
-        };
-        let forwarded = headers.get_all(FORWARDED_FOR).iter().rev().flat_map(|value| {
-            // A value that is not text ends the walk where it is, like an entry that is not an address.
-            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
-        });
-        Ok((signal, client(peer, forwarded, proxies).map(ClientIp), true))
+        Ok((signal, Found::walk(extensions, headers, proxies).0, true))
     }
 }
 
@@ -250,52 +238,30 @@ pub struct PeerAddr(pub SocketAddr);
 
 /// The request's [`ClientIp`], once looked up.
 #[derive(Clone, Copy)]
-struct Found(Option<ClientIp>);
+pub(crate) struct Found(Option<ClientIp>);
 
-/// What [`ClientIp`] reads of a request beside the connection's peer, kept for the request the
-/// error page is drawn for ([`crate::page::Asked`]), so that it finds the address the handler did.
-pub(crate) struct Via {
-    /// The `X-Forwarded-For` entries, where the app lists a proxy to follow them from.
-    forwarded: Option<HeaderValue>,
-    /// The address the request was given in place of the connection's.
-    peer: Option<PeerAddr>,
-}
-
-impl Via {
-    pub(crate) fn of(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
-        let forwarded = if proxies.is_empty() { None } else { forwarded(headers) };
-        Self { forwarded, peer: extensions.get().copied() }
+impl Found {
+    /// The address of the request as it came to the app, found before its handler takes it, for the
+    /// request the error page is drawn for ([`crate::page::Asked`]): that one has neither the
+    /// request's `X-Forwarded-For` nor its [`PeerAddr`]. Marks nothing, as nothing has read it yet.
+    pub(crate) fn before(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        extensions.get().copied().unwrap_or_else(|| Self::walk(extensions, headers, proxies))
     }
 
-    pub(crate) fn give(self, parts: &mut Parts) {
-        if let Some(value) = self.forwarded {
-            parts.headers.insert(FORWARDED_FOR, value);
-        }
-        if let Some(peer) = self.peer {
-            parts.extensions.insert(peer);
-        }
+    fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        // An address the request was given first (a test's, or a server's of the app's own),
+        // then the connection's.
+        let peer = match extensions.get::<PeerAddr>() {
+            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
+            None => PEER.get(),
+        };
+        let lines = (!proxies.is_empty()).then(|| headers.get_all("x-forwarded-for"));
+        let forwarded = lines.iter().flat_map(|lines| lines.iter().rev()).flat_map(|value| {
+            // A value that is not text ends the walk where it is, like an entry that is not an address.
+            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
+        });
+        Self(client(peer, forwarded, proxies).map(ClientIp))
     }
-}
-
-/// The request's `X-Forwarded-For` as one line: a list, so its lines are joined with commas (RFC
-/// 9110, 5.3). They are read from the right up to one that is not text, which ends that walk, so
-/// what is left of one is not kept.
-fn forwarded(headers: &HeaderMap) -> Option<HeaderValue> {
-    let mut lines = headers.get_all(FORWARDED_FOR).iter();
-    let first = lines.next()?;
-    if lines.next().is_none() {
-        return Some(first.clone());
-    }
-    let mut kept = Vec::new();
-    for line in headers.get_all(FORWARDED_FOR).iter().rev() {
-        let text = line.to_str();
-        kept.push(text.unwrap_or("?"));
-        if text.is_err() {
-            break;
-        }
-    }
-    kept.reverse();
-    HeaderValue::from_str(&kept.join(",")).ok()
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {

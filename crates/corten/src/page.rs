@@ -1582,7 +1582,8 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
 /// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
 /// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
-/// mode; not its other headers or its body. An extractor's rejection
+/// mode, and [`crate::ClientIp`] finds the address the request came from; not its other headers or
+/// its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1809,8 +1810,8 @@ pub(crate) struct Asked<'a> {
     nonce: Option<&'a NonceSlot>,
     signal: &'a crate::Signal,
     credentials: Credentials,
-    /// What tells the visitor's address, where anything at the error page can read it.
-    via: Option<crate::client::Via>,
+    /// The visitor's address, where something the error page draws can read it.
+    client: Option<crate::client::Found>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
@@ -1822,16 +1823,17 @@ impl<'a> Asked<'a> {
         let (mode, fetched) = page.mode;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
-        let via = shared.error_page_reads.then(|| crate::client::Via::of(req.extensions(), req.headers(), &shared.proxies));
+        let client = (shared.own_error_page || !shared.layout_reads.is_empty())
+            .then(|| crate::client::Found::before(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
             mode,
             fetched,
-            accept_language: if shared.error_page_reads { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
+            accept_language: if shared.error_page_language { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
             nonce: page.nonce.as_ref(),
             signal,
             credentials: std::mem::take(&mut page.credentials),
-            via,
+            client,
             here,
         }
     }
@@ -1850,7 +1852,7 @@ impl<'a> Asked<'a> {
             nonce,
             signal,
             credentials: Credentials { cookie, authorization },
-            via,
+            client,
             here,
         } = self;
         let (mut parts, ()) = Request::new(()).into_parts();
@@ -1881,11 +1883,11 @@ impl<'a> Asked<'a> {
         if let Some(value) = authorization {
             parts.headers.insert(header::AUTHORIZATION, value);
         }
-        if let Some(via) = via {
-            via.give(&mut parts);
-        }
         if let Some(nonce) = nonce {
             parts.extensions.insert(nonce.clone());
+        }
+        if let Some(client) = client {
+            parts.extensions.insert(client);
         }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
         // out rather than not at all.
@@ -1901,10 +1903,10 @@ impl<'a> Asked<'a> {
 /// Everything a request needs from the app: the error page, where scripts live.
 pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
-    /// The app has an error page of its own, a layout read or locales, any of which can read the
-    /// language the request asked for, and the first two the visitor's address. Corten's own error
-    /// page reads neither.
-    pub error_page_reads: bool,
+    /// A custom error page, a layout read or the app's locales can use the original language.
+    pub error_page_language: bool,
+    /// The error page is the app's, whose extractors can read the visitor's address.
+    pub own_error_page: bool,
     pub assets: Option<Arc<Assets>>,
     /// Each build of the runtime's URL and the directory of the scripts linked to it, indexed by
     /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
@@ -2226,7 +2228,8 @@ impl Shared {
         });
         Shared {
             error_page,
-            error_page_reads: true,
+            error_page_language: true,
+            own_error_page: true,
             finishing: Arc::default(),
             assets,
             runtimes,

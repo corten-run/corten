@@ -617,7 +617,9 @@ async fn a_middleware_reads_the_client_address() {
 async fn an_address_another_app_looked_up_still_makes_the_answer_private() {
     let shared =
         |crate::ClientIp(ip): crate::ClientIp| async move { ([("cache-control", "public, max-age=600")], ip.to_string()) };
-    let inner = App::new(Routes::from(Table::new().route("/", get(shared)))).router();
+    let page =
+        |_: Failure, req: Req, ip: crate::ClientIp| async move { req.test_page("Failed", html! { <p>{ip.0.to_string()}</p> }) };
+    let inner = App::new(Routes::from(Table::new().route("/", get(shared)))).error_page(page, ()).router();
     let outer = get(move |mut req: crate::http::Request| {
         let inner = inner.clone();
         async move {
@@ -628,15 +630,18 @@ async fn an_address_another_app_looked_up_still_makes_the_answer_private() {
         }
     });
     let address = std::net::SocketAddr::from(([203, 0, 113, 8], 1));
-    let router = App::new(Routes::from(Table::new().route("/", outer))).router().layer(peer(address));
-    let (_, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+    let routes = Table::new().route("/", outer.clone()).route("/nowhere", outer);
+    let router = App::new(Routes::from(routes)).router().layer(peer(address));
+    let (_, headers, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
     assert_eq!(body, "203.0.113.8");
     assert!(headers["x-inner"].to_str().unwrap().contains("private"), "{headers:?}");
+    // The inner app's error page finds that address as well.
+    let (status, _, body) = call_with(router, "GET", "/nowhere", None, Some("text/html")).await;
+    assert!(status == StatusCode::NOT_FOUND && body.contains("<p>203.0.113.8</p>"), "{status} {body}");
 }
 
 /// The error page's `ClientIp` is the one a handler of the same request finds, through the app's
-/// proxies and with an address the request was given, whoever read it before or if no one did
-/// (#3813).
+/// proxies and with an address the request was given, whether or not the handler read it (#3813).
 #[tokio::test]
 async fn the_error_page_finds_the_client_address_the_handler_does() {
     let page = |_: Failure, req: Req, ip: Option<crate::ClientIp>| async move {

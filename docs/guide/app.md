@@ -5885,7 +5885,10 @@ Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offlin
 neither), `Accept-Language` and mode, not its body (a body extractor does not compile). A
 `HeaderMap` compiles there and holds those headers alone: any other, one the client sent (`Host`) or
 one a layer or a middleware added to the request (`X-Request-Id`), is missing from it, and nothing
-says so. The caller is looked up only when the error
+says so. `ClientIp` there is the visitor's address behind a listed proxy too. It is found as the
+request comes in, so a middleware that changes `X-Forwarded-For` or gives a `PeerAddr` changes what
+the handler reads and not this: have the proxy, or a layer outside the app (`App::layer`), set them
+right. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
@@ -5918,9 +5921,7 @@ Problem Details document instead
 (`application/problem+json`, `{"title","status","detail"}`).
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each). An app with an error page of its own keeps the `Accept-Language` line and what
-`ClientIp` is found by (`X-Forwarded-For` where it lists a proxy, or a `PeerAddr`), so `ClientIp`
-is the handler's address there too; any other header is not kept. A failure rebuilds the request for the error page's extractors and runs them. When the
+count each); a failure rebuilds the request for the error page's extractors and runs them. When the
 error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
 instructions, and a small page from 21,100 to 21,201.
 [Performance](../performance.md#the-error-page) has both counts, and those of a request through
