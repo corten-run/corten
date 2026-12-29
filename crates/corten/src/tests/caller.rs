@@ -333,7 +333,10 @@ async fn the_client_address_is_not_in_the_page_key() {
     }
     async fn refuse(req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
         let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
-        Ok(req.test_page("Cart", html! { <p>"Refused from "{ip}</p> })?.with_status(StatusCode::UNPROCESSABLE_ENTITY))
+        req.test_page("Cart", html! { <p>"Refused from "{ip}</p> }).map(|mut page| {
+            *page.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            page
+        })
     }
     let routes = Table::new()
         .route("/cart", get(|req: Req| async move { req.test_page("Cart", html! { <p>"The form"</p> }) }).post(save))
