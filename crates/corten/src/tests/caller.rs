@@ -364,7 +364,8 @@ async fn an_error_page_that_reads_the_client_address_has_the_page_key() {
     let routes = Table::new()
         .route("/ok", get(|req: Req| async move { req.test_page("Ok", html! { <p>"ok"</p> }) }))
         .route("/fail", get(|crate::ClientIp(_): crate::ClientIp| async { crate::Result::<String>::Err(Error::not_found()) }));
-    let app = App::new(Routes::from(routes)).error_page(ip_error_page, ());
+    let app =
+        App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("127.0.0.1")).error_page(ip_error_page, ());
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -377,9 +378,13 @@ async fn an_error_page_that_reads_the_client_address_has_the_page_key() {
     };
     let ok = raw_get(addr, "/ok", "corten: nav\r\n").await;
     let failed = raw_get(addr, "/fail", "corten: nav\r\n").await;
+    // Through the proxy the app lists, which is the connection's peer (#3813).
+    let forwarded = raw_get(addr, "/fail", "corten: nav\r\nx-forwarded-for: 198.51.100.7\r\n").await;
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
     assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(forwarded.starts_with("HTTP/1.1 404") && forwarded.contains("<p>198.51.100.7</p>"), "{forwarded}");
+    assert_eq!(shell(&forwarded), shell(&ok));
     assert!(failed.starts_with("HTTP/1.1 404") && failed.contains("<p>127.0.0.1</p>"), "{failed}");
     assert_eq!(shell(&failed), shell(&ok));
 }

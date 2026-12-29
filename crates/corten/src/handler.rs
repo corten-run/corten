@@ -30,7 +30,8 @@ pub type Request<T = crate::body::Body> = http::Request<T>;
 /// claim Corten's.
 ///
 /// The second says that filling it can read the visitor's address ([`crate::ClientIp`]), which an
-/// error page's request is given only where one of its extractors can ([`crate::page::Asked`]).
+/// error page's request is given only where one of its extractors can or the app has a layout read
+/// ([`crate::page::Asked`]).
 pub struct Filled(bool, pub(crate) bool);
 
 impl Filled {

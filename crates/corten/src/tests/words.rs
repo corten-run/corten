@@ -675,7 +675,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         );
     }
     // Of Corten's readers of the head, those an error page's request keeps the visitor's address for:
-    // they read it, or have the app's code read the head (`Filled`). A reader added is put in one.
+    // they read it, or have the app's code read the head (`Filled`). Add a new reader of the head here.
     macro_rules! address {
         ($trait:ident: $($ty:ty),*) => { [$(<$ty as crate::extract::$trait<()>>::__FILLED.1),*] };
     }

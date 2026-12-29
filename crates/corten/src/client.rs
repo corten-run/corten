@@ -267,9 +267,9 @@ fn peer(extensions: &Extensions) -> Peer {
     }
 }
 
-/// The address of the request as it came to the app, kept before its handler takes it for the request
-/// the error page is drawn for ([`crate::page::Asked`]): that one has neither the request's
-/// `X-Forwarded-For` nor its [`PeerAddr`]. Marks nothing, as nothing has read it yet.
+/// The visitor's address as the request came in, kept for the error page. The request made again for
+/// that page ([`crate::page::Asked`]) has neither `X-Forwarded-For` nor a [`PeerAddr`]. Keeping it
+/// marks nothing, as nothing has read it yet.
 pub(crate) enum Before {
     Found(Found),
     /// Behind a proxy, from the request's one `X-Forwarded-For` line, which is read only where an

@@ -5879,9 +5879,9 @@ whoever a middleware found before, and no layout read is drawn. One that must ha
 be drawn there: after a refusal the worker is installed without an offline page. After one with
 `429`, or a lookup that failed (`503`), it is not installed, on any load until that is mended, and
 an earlier worker that is active stays. Take `Option<Caller<..>>`. The request still passes the
-app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do
-not draw a visitor's name or address from either on that page. A route of your own at the page's path is drawn as any
-page is. Behind a login proxy, or a bot check
+app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`
+(behind a proxy too), so do not draw a visitor's name or address from either on that page. A route of
+your own at the page's path is drawn as any page is. Behind a login proxy, or a bot check
 that answers a request without cookies with a `403`, let the page's path through: where a request
 without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
 without a client certificate, or the network fails the new connection the request needs while the

@@ -1582,9 +1582,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
 /// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
 /// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
-/// mode, and [`crate::ClientIp`] finds the visitor's address, as it was before any middleware (which
-/// may correct one the client wrote, so do not limit, log or identify by it there); not its other
-/// headers or its body. An extractor's rejection
+/// mode; not its other headers or its body. [`crate::ClientIp`] finds the visitor's address as the
+/// request came in: a middleware that corrects `X-Forwarded-For` does not change it, so in such an app
+/// do not limit, log or identify by it here. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1777,6 +1777,9 @@ pub(crate) struct RequestPage {
     pub credentials: Credentials,
     pub target: RequestTarget,
     pub nonce: Option<NonceSlot>,
+    /// The visitor's address, where the error page or a layout read can read it: set and lent by
+    /// [`Asked::new`], so that a request's future holds it once.
+    client: Option<crate::client::Before>,
     #[cfg(debug_assertions)]
     pub form_check: Option<crate::security::FormCheck>,
 }
@@ -1794,6 +1797,7 @@ impl RequestPage {
             credentials: Credentials::default(),
             target: RequestTarget::of(req),
             nonce,
+            client: None,
             #[cfg(debug_assertions)]
             form_check: None,
         }
@@ -1817,8 +1821,7 @@ pub(crate) struct Asked<'a> {
     nonce: Option<&'a NonceSlot>,
     signal: &'a crate::Signal,
     credentials: Credentials,
-    /// The visitor's address, where the error page or a layout read can read it.
-    client: Option<crate::client::Before>,
+    client: &'a mut Option<crate::client::Before>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
@@ -1830,7 +1833,7 @@ impl<'a> Asked<'a> {
         let (mode, fetched) = page.mode;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
-        let client =
+        page.client =
             shared.error_page_address.then(|| crate::client::Before::of(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
@@ -1840,7 +1843,7 @@ impl<'a> Asked<'a> {
             nonce: page.nonce.as_ref(),
             signal,
             credentials: std::mem::take(&mut page.credentials),
-            client,
+            client: &mut page.client,
             here,
         }
     }
@@ -1893,7 +1896,7 @@ impl<'a> Asked<'a> {
         if let Some(nonce) = nonce {
             parts.extensions.insert(nonce.clone());
         }
-        if let Some(client) = client {
+        if let Some(client) = client.take() {
             parts.extensions.insert(client.found(&shared.proxies));
         }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
