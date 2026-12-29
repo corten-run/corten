@@ -1467,13 +1467,24 @@ with, or stopped by, the next. There are 32,767 numbers; the table of them takes
 each of the most that were held at once. A server that would start while all are held returns
 an error from `serve_on` instead: without a number it could not tell its requests of its stop.
 
-A stream does not wait on the server's one signal but on a copy its thread keeps. With the
-one signal, every stream asked the table and registered in places all workers share: a stream
-of one fragment took 7% more cycles than on `main` with four per-core workers and 12% with
-eight, for 1% more instructions. A thread now asks the table once for each server, and again
-after a server has started or returned, and the stop aborts each thread's copy. With it the
-same stream is within 1% of `main` with 2 to 16 workers (one c-32 host, medians of 12 pairs at
-each number; a diagnostic, not a gate).
+A stream does not wait on the server's one signal but on a copy its thread keeps. A thread
+asks the table once for each server, and again after a server has returned, and the stop
+aborts each thread's copy. With the one signal (`01d93d2f10`), every stream asked the table and
+registered in places all workers share, and cost more with each worker. The cycles of
+`GET /live`, a stream of one fragment, on a router's server with a stop of its own, against
+`1970c8c130` before any of this:
+
+| Per-core workers | One signal, `01d93d2f10` | A copy for each thread, `850adf7b09` |
+| ---: | ---: | ---: |
+| 1 | +4.24% | +0.78% |
+| 2 | +3.68% | +1.07% |
+| 4 | +6.24% | +0.54% |
+| 8 | +12.59% | +1.25% |
+| 16 | +6.79% | +0.52% |
+
+Medians of 12 pairs, the three builds in turn on one host of 32 processors, one placement of
+each build: a diagnostic, not a gate. Instructions are about 1% more in both. The first form of
+the copies (`1f2130967a`), on another such host, read -1.95% to +0.53%.
 
 What it takes from the steps above. Of step 2, one half of the first of its two breaking
 notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
