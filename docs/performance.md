@@ -1103,7 +1103,9 @@ the default error page):
 | unknown URL, HTML 404 page | 20,650 (20,650-20,716) | 26,122 (26,097-26,150) |
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them.
+count each); a failure rebuilds the request for the error page's extractors and runs them. The
+counts are from before a page also kept the visitor's address, in an app with an error page of its
+own or a layout read.
 
 ### JSON held as bytes
 

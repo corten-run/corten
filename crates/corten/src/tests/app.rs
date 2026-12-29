@@ -698,6 +698,72 @@ async fn the_error_page_finds_the_client_address_the_handler_does() {
     }
 }
 
+/// The error page's address is the request's as it came in: a middleware that corrects
+/// `X-Forwarded-For` changes the handler's alone, as the guide says, and a layer changes both.
+#[tokio::test]
+async fn the_error_page_s_client_address_is_the_one_before_middleware() {
+    fn corrected(mut req: crate::http::Request) -> crate::http::Request {
+        req.headers_mut().insert("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        req
+    }
+    #[derive(Clone)]
+    struct Corrects;
+    impl crate::Middleware for Corrects {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            next.run(corrected(req)).await
+        }
+    }
+    let page =
+        |_: Failure, req: Req, ip: crate::ClientIp| async move { req.test_page("Failed", html! { <p>{ip.0.to_string()}</p> }) };
+    let app = || {
+        let routes = Table::new()
+            .route("/ip", get(|ip: crate::ClientIp| async move { ip.0.to_string() }))
+            .route("/fails", get(|_: crate::ClientIp| async { Err::<String, _>(Error::not_found()) }));
+        App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("10.0.0.0/8")).error_page(page, ())
+    };
+    let inside = app().middleware(Corrects).router();
+    let outside = app().router().layer(tower::util::MapRequestLayer::new(corrected));
+    for (router, failed) in [(inside, "203.0.113.8"), (outside, "198.51.100.7")] {
+        let ask = async |path: &str| {
+            let req = Request::get(path).header("accept", "text/html").header("x-forwarded-for", "203.0.113.8");
+            let mut req = req.body(Body::empty()).unwrap();
+            req.extensions_mut().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+            let res = router.clone().oneshot(req).await.unwrap();
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        };
+        assert_eq!(ask("/ip").await, "198.51.100.7");
+        let body = ask("/fails").await;
+        assert!(body.contains(&format!("<p>{failed}</p>")), "{failed}: {body}");
+    }
+}
+
+/// A layout read started for Corten's own error page finds the visitor's address as well.
+#[tokio::test]
+async fn a_layout_read_at_the_error_page_finds_the_client_address() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<Option<std::net::IpAddr>>>>);
+    impl crate::LayoutRead for Seen {
+        type Value = ();
+        fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+            let found = crate::ClientIp::unmarked(&parts.extensions, &parts.headers).unwrap();
+            self.0.lock().unwrap().push(found.map(|ip| ip.0));
+            Some(async {})
+        }
+        fn view(_: &()) -> impl Render + '_ {
+            ""
+        }
+    }
+    let seen = Seen::default();
+    let app = App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    let router = app.layout_read(seen.clone()).router();
+    let mut req = Request::get("/nowhere").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+    req.extensions_mut().unwrap().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+    let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(*seen.0.lock().unwrap(), [Some("198.51.100.7".parse().unwrap())]);
+}
+
 #[cfg(feature = "log")]
 #[test]
 fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {

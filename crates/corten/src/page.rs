@@ -1582,7 +1582,8 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
 /// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
 /// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
-/// mode, and [`crate::ClientIp`] finds the address the request came from; not its other headers or
+/// mode, and [`crate::ClientIp`] finds the visitor's address, as it was before any middleware (which
+/// may correct one the client wrote, so do not limit or log by it there); not its other headers or
 /// its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
@@ -1800,7 +1801,7 @@ impl RequestPage {
 }
 
 /// What the error page's extractors see of a request, kept before the handler took it: what
-/// [`Req`] reads and the credentials a caller is found by.
+/// [`Req`] reads, the credentials a caller is found by and the visitor's address.
 pub(crate) struct Asked<'a> {
     target: &'a RequestTarget,
     mode: Mode,
