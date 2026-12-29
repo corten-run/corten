@@ -81,6 +81,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
 | `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
+| `middleware-get` | `api-middleware`: the `api` configuration's app, whose API has one middleware that passes each request on (`Api::middleware`) | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
 | `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
 | `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
@@ -112,6 +113,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `idle-feed-own` | `idle-feed`, Corten's native HTTP/1 connection | HTTP/1.1 `GET /feed`, then FIN after the opening chunk of an idle subscription | Chunked `200 text/event-stream`, exactly one `retry: 1000` frame and clean EOF without a terminating chunk |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
+| `tunnel-own` | `tunnel`: an app with `App::connect`, on Corten's native HTTP/1 connection | `CONNECT localhost:<port>`, once per connection | 200 with no framing and no `Connection` field, `open` from the tunnel's own work, then EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
 | `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
@@ -382,7 +384,8 @@ change to how `Server` is given what it serves is read in these two beside `get`
 connection (`corten::Serve`), `server-router-get` counts that connection, and
 `server-app-get` counts the app itself on the server it gives, which is `get`'s work by
 another way in. `layer-get` is `get` through a tower layer of the app's, the one place a
-request passes the structure that holds the layer. A `Server`
+request passes the structure that holds the layer. `middleware-get` is `get` through an API's
+own middleware, which no other case has. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
 neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
@@ -404,6 +407,12 @@ the handler returns `ok`. The client waits for server EOF in both cases; the pla
 controls for connection turnover without a protocol switch. Each adds one answer capture, three
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
+
+`tunnel-own` is the same reading of an accepted `CONNECT`, where `connect-tunnel` and
+`connect-portless` read refusals: the endpoint admits the request, the handler accepts it without
+looking at the target, and the tunnel's work writes four bytes and drops the stream. The bytes
+prove the work was given the socket, not just that a `200` was sent. The client sends nothing
+behind its head and waits for EOF.
 
 The three `error-page` cases count a page route's failure and the small error page the app draws in
 its place, in an app with one middleware. They differ in what the failure says of caching, which
@@ -1433,7 +1442,8 @@ order, each checked against its request. An abandoned-upload capture keeps the e
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
-the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
+the complete saved bytes with the case oracle. `tunnel-own` is read and checked so too, its 200
+without framing and the four bytes behind it. The unsendable head capture also bypasses the
 length parser: it must exist and hold exactly zero bytes. The `idle-feed-own` capture also
 bypasses it: it must hold exactly the opening SSE chunk and then clean EOF after the client's
 FIN. Anything else is no figure or no answer, and a

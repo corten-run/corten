@@ -16,6 +16,7 @@ export function answer(name, native = false) {
   const { body, encoding, keep10, turnover, quiet, replyAfterFin, discardUpload, bodyReset, stalledOffer, type, status, cache, allow, afterPost, setCookie, cookies, location, hsts } = casesFor(native)[name];
   if (turnover === "no-answer") return Buffer.alloc(0);
   if (turnover === "switch") return Buffer.from("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\ndate: -\r\n\r\n\x88\x00", "latin1");
+  if (turnover === "tunnel") return Buffer.from(`HTTP/1.1 200 OK\r\ndate: -\r\n\r\n${body}`);
   if (status === 204) return Buffer.from(`HTTP/1.1 204 No Content\r\nallow: ${allow}\r\ndate: -\r\n\r\n`);
   if (quiet) return Buffer.from(`HTTP/${quiet} 503 Service Unavailable\r\ncontent-length: 0\r\ncache-control: private, no-store\r\n${quiet === "1.1" ? "connection: close\r\n" : ""}date: -\r\n\r\n`);
   if (discardUpload) return Buffer.concat([Buffer.from(CONTINUE), answer("quiet-timeout-own")]);

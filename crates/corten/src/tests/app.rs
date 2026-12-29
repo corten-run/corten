@@ -376,6 +376,52 @@ async fn an_area_or_an_api_has_middleware_of_its_own() {
     assert!(!body.is_empty());
 }
 
+/// The same with no middleware of the app's own, where an area's or API's first runs in the
+/// stages' own future (`Steps::around`): the same ones run, in the same order, for the same
+/// requests, and one that answers itself still answers.
+#[tokio::test]
+async fn an_area_or_an_api_has_middleware_where_the_app_has_none() {
+    let steps = || {
+        crate::Methods::reads(get(|headers: http::HeaderMap| async move {
+            headers.get("x-steps").map_or(String::new(), |v| v.to_str().unwrap().to_string())
+        }))
+    };
+    let router = App::new(Routes::from(Table::new().route("/slow", steps().0)))
+        .error_page(test_error_page, ())
+        .area::<AdminQuick>(|quick| quick.route::<AdminQuickSlow>(steps()).middleware(Step("quick", false)))
+        .area::<Admin>(|admin| {
+            admin
+                .middleware((Step("admin", false), Step("limit", true)))
+                .route::<AdminSlow>(steps())
+                .middleware(Step("last", false))
+        })
+        .area::<AdminOther>(|other| other.route::<AdminOtherSlow>(steps()))
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(steps()).middleware(Step("api", true)))
+        .api::<AdminHooks>(|hooks| hooks.route::<AdminHooksPing>(steps()).middleware(Step("hooks", false)))
+        .router();
+    for (uri, met) in [
+        ("/slow", ""),
+        ("/admin/slow", "admin limit last"),
+        ("/admin/quick/slow", "admin limit last quick"),
+        ("/admin/other/slow", "admin limit last"),
+        ("/api/slow", "api"),
+        ("/admin/hooks/ping", "admin limit last hooks"),
+    ] {
+        assert_eq!(call_with(router.clone(), "GET", uri, None, Some("text/html")).await.2, met, "{uri}");
+    }
+    for (uri, status) in [
+        ("/slow", StatusCode::OK),
+        ("/admin/slow", StatusCode::TOO_MANY_REQUESTS),
+        ("/admin/quick/slow", StatusCode::TOO_MANY_REQUESTS),
+        ("/admin/nope", StatusCode::TOO_MANY_REQUESTS),
+        ("/api/slow", StatusCode::TOO_MANY_REQUESTS),
+        ("/admin/hooks/ping", StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let req = Request::get(uri).header("accept", "text/html").header("x-flood", "1").body(Body::empty()).unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), status, "{uri}");
+    }
+}
+
 /// Adds its name to the answer's `x-met`, so a test reads the middleware a request met, the
 /// innermost first, a `404`'s too.
 struct Met(&'static str);

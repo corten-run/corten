@@ -230,6 +230,10 @@ pub(crate) trait Erased: Send + Sync + 'static {
 
     /// Its type's name, for a refusal at startup that names it.
     fn name(&self) -> &'static str;
+
+    /// The stages of a scope whose first middleware this is, with its future in theirs and not in
+    /// a box of its own: made here, the one place that knows its type once it is erased.
+    fn around(self: Arc<Self>, around: crate::app::Around<'_>) -> Arc<dyn crate::router::Stages>;
 }
 
 impl<M: Middleware> Erased for M {
@@ -239,6 +243,10 @@ impl<M: Middleware> Erased for M {
 
     fn name(&self) -> &'static str {
         std::any::type_name::<M>()
+    }
+
+    fn around(self: Arc<Self>, around: crate::app::Around<'_>) -> Arc<dyn crate::router::Stages> {
+        around.first(self)
     }
 }
 

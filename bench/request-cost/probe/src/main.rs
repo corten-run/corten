@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware|tunnel>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -373,6 +373,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
         // The same app inside a tower layer that does nothing (`App::layer`).
         Some("api-layer") => App::new(Routes::new()).api(url::api).layer(tower_layer::Identity::new()),
+        // The same app, whose API has one middleware that passes each request on (`Api::middleware`).
+        Some("api-middleware") => App::new(Routes::new()).api(|routes| url::api(routes).middleware(Pass)),
         // The same app, whose policy says it is served only over HTTPS.
         Some("api-hsts") => App::new(Routes::new()).api(url::api).policy(corten::security::Policy::new().hsts()),
         Some("planned-json") => App::new(Routes::new()).api(planned_json::api),
@@ -396,6 +398,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),
         Some("switch") => App::new(socket_switch::router()),
+        Some("tunnel") => App::new(Routes::new()).connect(open_tunnel),
         Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(any(feature = "own-http1", feature = "native-http1"))]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
@@ -621,6 +624,15 @@ async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Re
             .into()),
         None => Ok(SwitchOr::Answer("ok")),
     }
+}
+
+/// A tunnel that writes four bytes and drops the stream, as the switch's work does.
+async fn open_tunnel(mut req: corten::http::Request) -> corten::Result<corten::http::Response> {
+    use tokio::io::AsyncWriteExt;
+
+    corten::upgrade::tunnel(&mut req, |mut stream, _signal| async move {
+        let _ = stream.write_all(b"open").await;
+    })
 }
 
 #[corten::routes]
