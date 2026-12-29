@@ -1,0 +1,1253 @@
+{
+ "name": "serve-surface-app",
+ "part": "gated",
+ "workload": "app",
+ "dry": null,
+ "K": 53,
+ "declaredK": "ordinary-shuffled",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026122903,
+ "rank": 33,
+ "lowerRank": 21,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    14,
+    13,
+    13,
+    13
+   ],
+   "pageQuarters": [
+    14,
+    12,
+    14,
+    13
+   ],
+   "pages": [
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    5
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    16,
+    13,
+    12,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    14
+   ],
+   "pages": [
+    5,
+    5,
+    5,
+    6,
+    5,
+    6,
+    5,
+    5,
+    5,
+    6
+   ],
+   "min": 832,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592
+  ],
+  "distinctDiffs": 53,
+  "diffQuarters": [
+   14,
+   13,
+   13,
+   13
+  ]
+ },
+ "fixedK": "ordinary-shuffled",
+ "margin": 0.02,
+ "linkOrder": "shuffled",
+ "linkSeeds": [
+  [
+   320,
+   1790893749
+  ],
+  [
+   15120,
+   3350863487
+  ],
+  [
+   25824,
+   2067943358
+  ],
+  [
+   40624,
+   1920398567
+  ],
+  [
+   10304,
+   958771296
+  ],
+  [
+   21008,
+   3663611019
+  ],
+  [
+   35808,
+   723276329
+  ],
+  [
+   5552,
+   2672337705
+  ],
+  [
+   20288,
+   2576344913
+  ],
+  [
+   30992,
+   1518393799
+  ],
+  [
+   736,
+   4054293378
+  ],
+  [
+   15536,
+   4101756101
+  ],
+  [
+   26176,
+   2797243239
+  ],
+  [
+   36880,
+   3377579760
+  ],
+  [
+   10720,
+   2448201789
+  ],
+  [
+   21424,
+   2285473986
+  ],
+  [
+   36160,
+   4092437996
+  ],
+  [
+   5904,
+   3234004403
+  ],
+  [
+   16608,
+   1633988260
+  ],
+  [
+   31408,
+   1030260799
+  ],
+  [
+   1088,
+   366090665
+  ],
+  [
+   15888,
+   1733345194
+  ],
+  [
+   26592,
+   324269552
+  ],
+  [
+   37296,
+   531562462
+  ],
+  [
+   11072,
+   1845613781
+  ],
+  [
+   21776,
+   3088607615
+  ],
+  [
+   36576,
+   3429399580
+  ],
+  [
+   6320,
+   2818428402
+  ],
+  [
+   16960,
+   3042953336
+  ],
+  [
+   31760,
+   2633723473
+  ],
+  [
+   1504,
+   1666408113
+  ],
+  [
+   16304,
+   2842095595
+  ],
+  [
+   26944,
+   4133716280
+  ],
+  [
+   37648,
+   4263159531
+  ],
+  [
+   11488,
+   1290460372
+  ],
+  [
+   22192,
+   2393919996
+  ],
+  [
+   32832,
+   99134899
+  ],
+  [
+   6672,
+   2758989297
+  ],
+  [
+   17376,
+   1583877628
+  ],
+  [
+   32176,
+   465462533
+  ],
+  [
+   1856,
+   3968751778
+  ],
+  [
+   12560,
+   4061564317
+  ],
+  [
+   27360,
+   1533509053
+  ],
+  [
+   38064,
+   3678713328
+  ],
+  [
+   11840,
+   2550808664
+  ],
+  [
+   22544,
+   1360627337
+  ],
+  [
+   33248,
+   686963004
+  ],
+  [
+   7088,
+   2300487127
+  ],
+  [
+   17728,
+   2883057013
+  ],
+  [
+   32528,
+   1515116937
+  ],
+  [
+   2272,
+   3452005988
+  ],
+  [
+   12976,
+   1557552011
+  ],
+  [
+   27712,
+   3865035595
+  ],
+  [
+   22848,
+   888507779
+  ],
+  [
+   12160,
+   1021779778
+  ],
+  [
+   38336,
+   3650932653
+  ],
+  [
+   27648,
+   2950142600
+  ],
+  [
+   12880,
+   1092112402
+  ],
+  [
+   2192,
+   2841361512
+  ],
+  [
+   32464,
+   347769815
+  ],
+  [
+   17680,
+   942251542
+  ],
+  [
+   7008,
+   3746687102
+  ],
+  [
+   33184,
+   2251579412
+  ],
+  [
+   22496,
+   1165478776
+  ],
+  [
+   11808,
+   1091765638
+  ],
+  [
+   38000,
+   3791298970
+  ],
+  [
+   27312,
+   2821059393
+  ],
+  [
+   12528,
+   3377331783
+  ],
+  [
+   1840,
+   2269418997
+  ],
+  [
+   32064,
+   1480209108
+  ],
+  [
+   17280,
+   1835028073
+  ],
+  [
+   6592,
+   941521091
+  ],
+  [
+   32768,
+   2110763023
+  ],
+  [
+   22096,
+   2288170148
+  ],
+  [
+   11408,
+   1700636500
+  ],
+  [
+   37584,
+   1525749774
+  ],
+  [
+   26896,
+   2184532580
+  ],
+  [
+   16224,
+   3474134840
+  ],
+  [
+   1440,
+   3142153440
+  ],
+  [
+   31712,
+   3223582550
+  ],
+  [
+   16928,
+   247330382
+  ],
+  [
+   6256,
+   4255244264
+  ],
+  [
+   36528,
+   4161573675
+  ],
+  [
+   20528,
+   128800474
+  ],
+  [
+   12080,
+   1749832641
+  ],
+  [
+   39424,
+   1585238564
+  ],
+  [
+   27008,
+   533199892
+  ],
+  [
+   14400,
+   1866543195
+  ],
+  [
+   832,
+   104293026
+  ],
+  [
+   29200,
+   429879228
+  ],
+  [
+   16656,
+   3645546097
+  ],
+  [
+   7248,
+   469686135
+  ],
+  [
+   35664,
+   1767331315
+  ],
+  [
+   23072,
+   438441541
+  ],
+  [
+   9504,
+   258556977
+  ],
+  [
+   37920,
+   2342451497
+  ],
+  [
+   25440,
+   4142328350
+  ],
+  [
+   12848,
+   3000560973
+  ],
+  [
+   3376,
+   4208295042
+  ],
+  [
+   31856,
+   3407395959
+  ],
+  [
+   19312,
+   1834476471
+  ],
+  [
+   5696,
+   3669730982
+  ],
+  [
+   34240,
+   4136715564
+  ],
+  [
+   21632,
+   2671047101
+  ],
+  [
+   16256,
+   1069420527
+  ],
+  [
+   40592,
+   3770141228
+  ]
+ ],
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-app",
+  "change-app"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-app",
+   "i": 48
+  },
+  {
+   "seq": 2,
+   "comparison": "change-app",
+   "i": 48
+  },
+  {
+   "seq": 3,
+   "comparison": "change-app",
+   "i": 49
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-app",
+   "i": 49
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-app",
+   "i": 5
+  },
+  {
+   "seq": 6,
+   "comparison": "change-app",
+   "i": 5
+  },
+  {
+   "seq": 7,
+   "comparison": "change-app",
+   "i": 18
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-app",
+   "i": 18
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-app",
+   "i": 41
+  },
+  {
+   "seq": 10,
+   "comparison": "change-app",
+   "i": 41
+  },
+  {
+   "seq": 11,
+   "comparison": "change-app",
+   "i": 3
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-app",
+   "i": 3
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-app",
+   "i": 35
+  },
+  {
+   "seq": 14,
+   "comparison": "change-app",
+   "i": 35
+  },
+  {
+   "seq": 15,
+   "comparison": "change-app",
+   "i": 23
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-app",
+   "i": 23
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-app",
+   "i": 9
+  },
+  {
+   "seq": 18,
+   "comparison": "change-app",
+   "i": 9
+  },
+  {
+   "seq": 19,
+   "comparison": "change-app",
+   "i": 38
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-app",
+   "i": 38
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-app",
+   "i": 40
+  },
+  {
+   "seq": 22,
+   "comparison": "change-app",
+   "i": 40
+  },
+  {
+   "seq": 23,
+   "comparison": "change-app",
+   "i": 12
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-app",
+   "i": 12
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-app",
+   "i": 43
+  },
+  {
+   "seq": 26,
+   "comparison": "change-app",
+   "i": 43
+  },
+  {
+   "seq": 27,
+   "comparison": "change-app",
+   "i": 8
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-app",
+   "i": 8
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-app",
+   "i": 22
+  },
+  {
+   "seq": 30,
+   "comparison": "change-app",
+   "i": 22
+  },
+  {
+   "seq": 31,
+   "comparison": "change-app",
+   "i": 1
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-app",
+   "i": 1
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-app",
+   "i": 2
+  },
+  {
+   "seq": 34,
+   "comparison": "change-app",
+   "i": 2
+  },
+  {
+   "seq": 35,
+   "comparison": "change-app",
+   "i": 6
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-app",
+   "i": 6
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-app",
+   "i": 37
+  },
+  {
+   "seq": 38,
+   "comparison": "change-app",
+   "i": 37
+  },
+  {
+   "seq": 39,
+   "comparison": "change-app",
+   "i": 21
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-app",
+   "i": 21
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-app",
+   "i": 26
+  },
+  {
+   "seq": 42,
+   "comparison": "change-app",
+   "i": 26
+  },
+  {
+   "seq": 43,
+   "comparison": "change-app",
+   "i": 25
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-app",
+   "i": 25
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-app",
+   "i": 13
+  },
+  {
+   "seq": 46,
+   "comparison": "change-app",
+   "i": 13
+  },
+  {
+   "seq": 47,
+   "comparison": "change-app",
+   "i": 47
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-app",
+   "i": 47
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-app",
+   "i": 4
+  },
+  {
+   "seq": 50,
+   "comparison": "change-app",
+   "i": 4
+  },
+  {
+   "seq": 51,
+   "comparison": "change-app",
+   "i": 29
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-app",
+   "i": 29
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-app",
+   "i": 17
+  },
+  {
+   "seq": 54,
+   "comparison": "change-app",
+   "i": 17
+  },
+  {
+   "seq": 55,
+   "comparison": "change-app",
+   "i": 16
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-app",
+   "i": 16
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-app",
+   "i": 52
+  },
+  {
+   "seq": 58,
+   "comparison": "change-app",
+   "i": 52
+  },
+  {
+   "seq": 59,
+   "comparison": "change-app",
+   "i": 46
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-app",
+   "i": 46
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-app",
+   "i": 31
+  },
+  {
+   "seq": 62,
+   "comparison": "change-app",
+   "i": 31
+  },
+  {
+   "seq": 63,
+   "comparison": "change-app",
+   "i": 33
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-app",
+   "i": 33
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-app",
+   "i": 32
+  },
+  {
+   "seq": 66,
+   "comparison": "change-app",
+   "i": 32
+  },
+  {
+   "seq": 67,
+   "comparison": "change-app",
+   "i": 53
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-app",
+   "i": 53
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-app",
+   "i": 10
+  },
+  {
+   "seq": 70,
+   "comparison": "change-app",
+   "i": 10
+  },
+  {
+   "seq": 71,
+   "comparison": "change-app",
+   "i": 42
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-app",
+   "i": 42
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-app",
+   "i": 44
+  },
+  {
+   "seq": 74,
+   "comparison": "change-app",
+   "i": 44
+  },
+  {
+   "seq": 75,
+   "comparison": "change-app",
+   "i": 20
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-app",
+   "i": 20
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-app",
+   "i": 27
+  },
+  {
+   "seq": 78,
+   "comparison": "change-app",
+   "i": 27
+  },
+  {
+   "seq": 79,
+   "comparison": "change-app",
+   "i": 7
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-app",
+   "i": 7
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-app",
+   "i": 50
+  },
+  {
+   "seq": 82,
+   "comparison": "change-app",
+   "i": 50
+  },
+  {
+   "seq": 83,
+   "comparison": "change-app",
+   "i": 36
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-app",
+   "i": 36
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-app",
+   "i": 28
+  },
+  {
+   "seq": 86,
+   "comparison": "change-app",
+   "i": 28
+  },
+  {
+   "seq": 87,
+   "comparison": "change-app",
+   "i": 14
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-app",
+   "i": 14
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-app",
+   "i": 19
+  },
+  {
+   "seq": 90,
+   "comparison": "change-app",
+   "i": 19
+  },
+  {
+   "seq": 91,
+   "comparison": "change-app",
+   "i": 30
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-app",
+   "i": 30
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-app",
+   "i": 45
+  },
+  {
+   "seq": 94,
+   "comparison": "change-app",
+   "i": 45
+  },
+  {
+   "seq": 95,
+   "comparison": "change-app",
+   "i": 34
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-app",
+   "i": 34
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-app",
+   "i": 15
+  },
+  {
+   "seq": 98,
+   "comparison": "change-app",
+   "i": 15
+  },
+  {
+   "seq": 99,
+   "comparison": "change-app",
+   "i": 24
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-app",
+   "i": 24
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-app",
+   "i": 11
+  },
+  {
+   "seq": 102,
+   "comparison": "change-app",
+   "i": 11
+  },
+  {
+   "seq": 103,
+   "comparison": "change-app",
+   "i": 51
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-app",
+   "i": 51
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-app",
+   "i": 39
+  },
+  {
+   "seq": 106,
+   "comparison": "change-app",
+   "i": 39
+  }
+ ],
+ "base": "1970c8c130ef58e9d9d9ad06315b0623c42bb47b",
+ "head": "01d93d2f102a2d9b2df4fc82160fd9280ded6cc0",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /baseline11?a=1&b=2 to the counted kit's configuration api: an App on corten::serve_on. router::Dispatch, which every routed request reads, is one pointer larger on the head (kind 3). Margin only: no reduction is claimed. Class ordinary-shuffled: one short request at a time on a kept connection, no deliberate wait, no pipelining, no compression.",
+ "plan": "b8dfa06f8421bedcdf1b8e9f78df1ac0cbda5566644eeedbf6f466f759e4d1ef",
+ "inputs": "b526aefb3d7dc642013bacbd1bc683db10e132133aaceecb2b7df833280274c3",
+ "sized": null,
+ "request": {
+  "path": "/baseline11?a=1&b=2",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT api",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features native-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

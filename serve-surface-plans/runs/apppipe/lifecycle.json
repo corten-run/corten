@@ -1,0 +1,18 @@
+{
+ "workload": "apppipe",
+ "size": "c-16",
+ "cap_hours": 5.5,
+ "draws": [
+  {
+   "id": 634987805,
+   "region": "sfo2",
+   "created": "2026-12-29T05:07:39+00:00",
+   "model": "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz",
+   "gone": "2026-12-29T06:54:13+00:00",
+   "hours": 1.776
+  }
+ ],
+ "go": "2026-12-29T05:09:35+00:00",
+ "end": "complete",
+ "archive_sha256": "0c36700ab07b27361ddd605e5c3fcc5863666efae249d1de158b5cf30e4abe28"
+}

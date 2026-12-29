@@ -1,0 +1,1443 @@
+{
+ "name": "serve-surface-routerpipe",
+ "part": "gated",
+ "workload": "routerpipe",
+ "dry": null,
+ "K": 62,
+ "declaredK": "pipeline-shuffled",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026122902,
+ "rank": 38,
+ "lowerRank": 25,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712,
+  38416,
+  12256,
+  22960,
+  33600,
+  7440,
+  18144,
+  28848,
+  2624,
+  13328
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592,
+  27984,
+  14480,
+  1936,
+  30304,
+  16736,
+  4192,
+  36768,
+  23152,
+  10608
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    16,
+    16,
+    15,
+    15
+   ],
+   "pageQuarters": [
+    16,
+    15,
+    16,
+    15
+   ],
+   "pages": [
+    7,
+    6,
+    6,
+    7,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    16,
+    16,
+    16,
+    14
+   ],
+   "pageQuarters": [
+    15,
+    14,
+    17,
+    16
+   ],
+   "pages": [
+    6,
+    6,
+    6,
+    7,
+    6,
+    7,
+    6,
+    6,
+    6,
+    6
+   ],
+   "min": 832,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592,
+   1856,
+   2224,
+   3552,
+   800,
+   1104,
+   2432,
+   3824,
+   48,
+   1376
+  ],
+  "distinctDiffs": 62,
+  "diffQuarters": [
+   16,
+   16,
+   15,
+   15
+  ]
+ },
+ "fixedK": "pipeline-shuffled",
+ "margin": 0.02,
+ "linkOrder": "shuffled",
+ "linkSeeds": [
+  [
+   320,
+   515570380
+  ],
+  [
+   15120,
+   2237584067
+  ],
+  [
+   25824,
+   2107180877
+  ],
+  [
+   40624,
+   1121435603
+  ],
+  [
+   10304,
+   3690861632
+  ],
+  [
+   21008,
+   2555269920
+  ],
+  [
+   35808,
+   2940745637
+  ],
+  [
+   5552,
+   3437426328
+  ],
+  [
+   20288,
+   2228296663
+  ],
+  [
+   30992,
+   1860450217
+  ],
+  [
+   736,
+   1421166356
+  ],
+  [
+   15536,
+   1126962260
+  ],
+  [
+   26176,
+   521690216
+  ],
+  [
+   36880,
+   4014824186
+  ],
+  [
+   10720,
+   1060435229
+  ],
+  [
+   21424,
+   1705612686
+  ],
+  [
+   36160,
+   3844282567
+  ],
+  [
+   5904,
+   2080790877
+  ],
+  [
+   16608,
+   929018915
+  ],
+  [
+   31408,
+   1370216677
+  ],
+  [
+   1088,
+   836854656
+  ],
+  [
+   15888,
+   1439132053
+  ],
+  [
+   26592,
+   1061256301
+  ],
+  [
+   37296,
+   2804947547
+  ],
+  [
+   11072,
+   1975201647
+  ],
+  [
+   21776,
+   183914849
+  ],
+  [
+   36576,
+   126127033
+  ],
+  [
+   6320,
+   1094159264
+  ],
+  [
+   16960,
+   1288261800
+  ],
+  [
+   31760,
+   1874547540
+  ],
+  [
+   1504,
+   3532877106
+  ],
+  [
+   16304,
+   3840268064
+  ],
+  [
+   26944,
+   3227756429
+  ],
+  [
+   37648,
+   2490914088
+  ],
+  [
+   11488,
+   4116237852
+  ],
+  [
+   22192,
+   1037743127
+  ],
+  [
+   32832,
+   1919081700
+  ],
+  [
+   6672,
+   1097324155
+  ],
+  [
+   17376,
+   3809815728
+  ],
+  [
+   32176,
+   2360927000
+  ],
+  [
+   1856,
+   1113786539
+  ],
+  [
+   12560,
+   1420904460
+  ],
+  [
+   27360,
+   1467876839
+  ],
+  [
+   38064,
+   2163881562
+  ],
+  [
+   11840,
+   1137054022
+  ],
+  [
+   22544,
+   3433458518
+  ],
+  [
+   33248,
+   3232342453
+  ],
+  [
+   7088,
+   2822885345
+  ],
+  [
+   17728,
+   927150910
+  ],
+  [
+   32528,
+   3293310804
+  ],
+  [
+   2272,
+   2857561741
+  ],
+  [
+   12976,
+   1552545214
+  ],
+  [
+   27712,
+   177990587
+  ],
+  [
+   38416,
+   1590028928
+  ],
+  [
+   12256,
+   2785682174
+  ],
+  [
+   22960,
+   3545308852
+  ],
+  [
+   33600,
+   4093493471
+  ],
+  [
+   7440,
+   2341955755
+  ],
+  [
+   18144,
+   3712355997
+  ],
+  [
+   28848,
+   475333423
+  ],
+  [
+   2624,
+   3333389707
+  ],
+  [
+   13328,
+   176049121
+  ],
+  [
+   22848,
+   1626828113
+  ],
+  [
+   12160,
+   1869043638
+  ],
+  [
+   38336,
+   220765904
+  ],
+  [
+   27648,
+   1492627753
+  ],
+  [
+   12880,
+   3827949644
+  ],
+  [
+   2192,
+   1165454524
+  ],
+  [
+   32464,
+   2178374923
+  ],
+  [
+   17680,
+   2682973841
+  ],
+  [
+   7008,
+   1150802683
+  ],
+  [
+   33184,
+   1059866429
+  ],
+  [
+   22496,
+   1875547476
+  ],
+  [
+   11808,
+   867083024
+  ],
+  [
+   38000,
+   1147800846
+  ],
+  [
+   27312,
+   3311897874
+  ],
+  [
+   12528,
+   3363427989
+  ],
+  [
+   1840,
+   2979808308
+  ],
+  [
+   32064,
+   139443028
+  ],
+  [
+   17280,
+   180223996
+  ],
+  [
+   6592,
+   1730727912
+  ],
+  [
+   32768,
+   3794892136
+  ],
+  [
+   22096,
+   4109781551
+  ],
+  [
+   11408,
+   3608787098
+  ],
+  [
+   37584,
+   2385414156
+  ],
+  [
+   26896,
+   3768976689
+  ],
+  [
+   16224,
+   2728126835
+  ],
+  [
+   1440,
+   370987318
+  ],
+  [
+   31712,
+   1050704988
+  ],
+  [
+   16928,
+   3877153948
+  ],
+  [
+   6256,
+   1234633112
+  ],
+  [
+   36528,
+   1659238269
+  ],
+  [
+   20528,
+   360986799
+  ],
+  [
+   12080,
+   1955421628
+  ],
+  [
+   39424,
+   2973034378
+  ],
+  [
+   27008,
+   1575265174
+  ],
+  [
+   14400,
+   2493174277
+  ],
+  [
+   832,
+   2108385800
+  ],
+  [
+   29200,
+   135990480
+  ],
+  [
+   16656,
+   3927809565
+  ],
+  [
+   7248,
+   888261377
+  ],
+  [
+   35664,
+   2858311240
+  ],
+  [
+   23072,
+   147971159
+  ],
+  [
+   9504,
+   2321795478
+  ],
+  [
+   37920,
+   3442201060
+  ],
+  [
+   25440,
+   3073030857
+  ],
+  [
+   12848,
+   214736107
+  ],
+  [
+   3376,
+   1766118104
+  ],
+  [
+   31856,
+   1031154763
+  ],
+  [
+   19312,
+   37012615
+  ],
+  [
+   5696,
+   2826404773
+  ],
+  [
+   34240,
+   2284042451
+  ],
+  [
+   21632,
+   682317761
+  ],
+  [
+   16256,
+   3991010463
+  ],
+  [
+   40592,
+   647337955
+  ],
+  [
+   27984,
+   1928142319
+  ],
+  [
+   14480,
+   2622406926
+  ],
+  [
+   1936,
+   1456033145
+  ],
+  [
+   30304,
+   2658632136
+  ],
+  [
+   16736,
+   1517740765
+  ],
+  [
+   4192,
+   2138801557
+  ],
+  [
+   36768,
+   1320301688
+  ],
+  [
+   23152,
+   2409028538
+  ],
+  [
+   10608,
+   1715255754
+  ]
+ ],
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-routerpipe",
+  "change-routerpipe"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-routerpipe",
+   "i": 40
+  },
+  {
+   "seq": 2,
+   "comparison": "change-routerpipe",
+   "i": 40
+  },
+  {
+   "seq": 3,
+   "comparison": "change-routerpipe",
+   "i": 36
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-routerpipe",
+   "i": 36
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-routerpipe",
+   "i": 34
+  },
+  {
+   "seq": 6,
+   "comparison": "change-routerpipe",
+   "i": 34
+  },
+  {
+   "seq": 7,
+   "comparison": "change-routerpipe",
+   "i": 11
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-routerpipe",
+   "i": 11
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-routerpipe",
+   "i": 28
+  },
+  {
+   "seq": 10,
+   "comparison": "change-routerpipe",
+   "i": 28
+  },
+  {
+   "seq": 11,
+   "comparison": "change-routerpipe",
+   "i": 25
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-routerpipe",
+   "i": 25
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-routerpipe",
+   "i": 4
+  },
+  {
+   "seq": 14,
+   "comparison": "change-routerpipe",
+   "i": 4
+  },
+  {
+   "seq": 15,
+   "comparison": "change-routerpipe",
+   "i": 19
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-routerpipe",
+   "i": 19
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-routerpipe",
+   "i": 44
+  },
+  {
+   "seq": 18,
+   "comparison": "change-routerpipe",
+   "i": 44
+  },
+  {
+   "seq": 19,
+   "comparison": "change-routerpipe",
+   "i": 21
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-routerpipe",
+   "i": 21
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-routerpipe",
+   "i": 24
+  },
+  {
+   "seq": 22,
+   "comparison": "change-routerpipe",
+   "i": 24
+  },
+  {
+   "seq": 23,
+   "comparison": "change-routerpipe",
+   "i": 9
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-routerpipe",
+   "i": 9
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-routerpipe",
+   "i": 5
+  },
+  {
+   "seq": 26,
+   "comparison": "change-routerpipe",
+   "i": 5
+  },
+  {
+   "seq": 27,
+   "comparison": "change-routerpipe",
+   "i": 2
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-routerpipe",
+   "i": 2
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-routerpipe",
+   "i": 33
+  },
+  {
+   "seq": 30,
+   "comparison": "change-routerpipe",
+   "i": 33
+  },
+  {
+   "seq": 31,
+   "comparison": "change-routerpipe",
+   "i": 30
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-routerpipe",
+   "i": 30
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-routerpipe",
+   "i": 57
+  },
+  {
+   "seq": 34,
+   "comparison": "change-routerpipe",
+   "i": 57
+  },
+  {
+   "seq": 35,
+   "comparison": "change-routerpipe",
+   "i": 32
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-routerpipe",
+   "i": 32
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-routerpipe",
+   "i": 55
+  },
+  {
+   "seq": 38,
+   "comparison": "change-routerpipe",
+   "i": 55
+  },
+  {
+   "seq": 39,
+   "comparison": "change-routerpipe",
+   "i": 53
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-routerpipe",
+   "i": 53
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-routerpipe",
+   "i": 62
+  },
+  {
+   "seq": 42,
+   "comparison": "change-routerpipe",
+   "i": 62
+  },
+  {
+   "seq": 43,
+   "comparison": "change-routerpipe",
+   "i": 6
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-routerpipe",
+   "i": 6
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-routerpipe",
+   "i": 45
+  },
+  {
+   "seq": 46,
+   "comparison": "change-routerpipe",
+   "i": 45
+  },
+  {
+   "seq": 47,
+   "comparison": "change-routerpipe",
+   "i": 58
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-routerpipe",
+   "i": 58
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-routerpipe",
+   "i": 50
+  },
+  {
+   "seq": 50,
+   "comparison": "change-routerpipe",
+   "i": 50
+  },
+  {
+   "seq": 51,
+   "comparison": "change-routerpipe",
+   "i": 13
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-routerpipe",
+   "i": 13
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-routerpipe",
+   "i": 20
+  },
+  {
+   "seq": 54,
+   "comparison": "change-routerpipe",
+   "i": 20
+  },
+  {
+   "seq": 55,
+   "comparison": "change-routerpipe",
+   "i": 17
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-routerpipe",
+   "i": 17
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-routerpipe",
+   "i": 15
+  },
+  {
+   "seq": 58,
+   "comparison": "change-routerpipe",
+   "i": 15
+  },
+  {
+   "seq": 59,
+   "comparison": "change-routerpipe",
+   "i": 38
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-routerpipe",
+   "i": 38
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-routerpipe",
+   "i": 35
+  },
+  {
+   "seq": 62,
+   "comparison": "change-routerpipe",
+   "i": 35
+  },
+  {
+   "seq": 63,
+   "comparison": "change-routerpipe",
+   "i": 29
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-routerpipe",
+   "i": 29
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-routerpipe",
+   "i": 18
+  },
+  {
+   "seq": 66,
+   "comparison": "change-routerpipe",
+   "i": 18
+  },
+  {
+   "seq": 67,
+   "comparison": "change-routerpipe",
+   "i": 42
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-routerpipe",
+   "i": 42
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-routerpipe",
+   "i": 51
+  },
+  {
+   "seq": 70,
+   "comparison": "change-routerpipe",
+   "i": 51
+  },
+  {
+   "seq": 71,
+   "comparison": "change-routerpipe",
+   "i": 52
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-routerpipe",
+   "i": 52
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-routerpipe",
+   "i": 60
+  },
+  {
+   "seq": 74,
+   "comparison": "change-routerpipe",
+   "i": 60
+  },
+  {
+   "seq": 75,
+   "comparison": "change-routerpipe",
+   "i": 14
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-routerpipe",
+   "i": 14
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-routerpipe",
+   "i": 1
+  },
+  {
+   "seq": 78,
+   "comparison": "change-routerpipe",
+   "i": 1
+  },
+  {
+   "seq": 79,
+   "comparison": "change-routerpipe",
+   "i": 16
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-routerpipe",
+   "i": 16
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-routerpipe",
+   "i": 31
+  },
+  {
+   "seq": 82,
+   "comparison": "change-routerpipe",
+   "i": 31
+  },
+  {
+   "seq": 83,
+   "comparison": "change-routerpipe",
+   "i": 46
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-routerpipe",
+   "i": 46
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-routerpipe",
+   "i": 22
+  },
+  {
+   "seq": 86,
+   "comparison": "change-routerpipe",
+   "i": 22
+  },
+  {
+   "seq": 87,
+   "comparison": "change-routerpipe",
+   "i": 47
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-routerpipe",
+   "i": 47
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-routerpipe",
+   "i": 37
+  },
+  {
+   "seq": 90,
+   "comparison": "change-routerpipe",
+   "i": 37
+  },
+  {
+   "seq": 91,
+   "comparison": "change-routerpipe",
+   "i": 26
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-routerpipe",
+   "i": 26
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-routerpipe",
+   "i": 56
+  },
+  {
+   "seq": 94,
+   "comparison": "change-routerpipe",
+   "i": 56
+  },
+  {
+   "seq": 95,
+   "comparison": "change-routerpipe",
+   "i": 61
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-routerpipe",
+   "i": 61
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-routerpipe",
+   "i": 3
+  },
+  {
+   "seq": 98,
+   "comparison": "change-routerpipe",
+   "i": 3
+  },
+  {
+   "seq": 99,
+   "comparison": "change-routerpipe",
+   "i": 54
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-routerpipe",
+   "i": 54
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-routerpipe",
+   "i": 7
+  },
+  {
+   "seq": 102,
+   "comparison": "change-routerpipe",
+   "i": 7
+  },
+  {
+   "seq": 103,
+   "comparison": "change-routerpipe",
+   "i": 49
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-routerpipe",
+   "i": 49
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-routerpipe",
+   "i": 59
+  },
+  {
+   "seq": 106,
+   "comparison": "change-routerpipe",
+   "i": 59
+  },
+  {
+   "seq": 107,
+   "comparison": "change-routerpipe",
+   "i": 12
+  },
+  {
+   "seq": 108,
+   "comparison": "aa-routerpipe",
+   "i": 12
+  },
+  {
+   "seq": 109,
+   "comparison": "aa-routerpipe",
+   "i": 43
+  },
+  {
+   "seq": 110,
+   "comparison": "change-routerpipe",
+   "i": 43
+  },
+  {
+   "seq": 111,
+   "comparison": "change-routerpipe",
+   "i": 39
+  },
+  {
+   "seq": 112,
+   "comparison": "aa-routerpipe",
+   "i": 39
+  },
+  {
+   "seq": 113,
+   "comparison": "aa-routerpipe",
+   "i": 41
+  },
+  {
+   "seq": 114,
+   "comparison": "change-routerpipe",
+   "i": 41
+  },
+  {
+   "seq": 115,
+   "comparison": "change-routerpipe",
+   "i": 10
+  },
+  {
+   "seq": 116,
+   "comparison": "aa-routerpipe",
+   "i": 10
+  },
+  {
+   "seq": 117,
+   "comparison": "aa-routerpipe",
+   "i": 23
+  },
+  {
+   "seq": 118,
+   "comparison": "change-routerpipe",
+   "i": 23
+  },
+  {
+   "seq": 119,
+   "comparison": "change-routerpipe",
+   "i": 48
+  },
+  {
+   "seq": 120,
+   "comparison": "aa-routerpipe",
+   "i": 48
+  },
+  {
+   "seq": 121,
+   "comparison": "aa-routerpipe",
+   "i": 8
+  },
+  {
+   "seq": 122,
+   "comparison": "change-routerpipe",
+   "i": 8
+  },
+  {
+   "seq": 123,
+   "comparison": "change-routerpipe",
+   "i": 27
+  },
+  {
+   "seq": 124,
+   "comparison": "aa-routerpipe",
+   "i": 27
+  }
+ ],
+ "base": "1970c8c130ef58e9d9d9ad06315b0623c42bb47b",
+ "head": "01d93d2f102a2d9b2df4fc82160fd9280ded6cc0",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "The request and configuration of the plan router, 16 identical requests written together (batch 16): where the two connections differ most, in how a batch's heads are admitted (kind 3). Margin only: no reduction is claimed. Class pipeline-shuffled: 16 requests written together before their answers are read, no deliberate wait, no compression.",
+ "plan": "51e8e73d74a3eef5d184dace2db6d65a9fa1e8671195051ce9a9907333543283",
+ "inputs": "015b71988bb8fe4844ce611dd5bb9e249b09304be3065f298046b92665ba0ae5",
+ "sized": null,
+ "request": {
+  "path": "/baseline11?a=1&b=2",
+  "headers": [],
+  "batch": 16
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT server-router",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release --features native-http1",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

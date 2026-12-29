@@ -1,0 +1,18 @@
+{
+ "workload": "router",
+ "size": "c-16",
+ "cap_hours": 4.75,
+ "draws": [
+  {
+   "id": 634987802,
+   "region": "sfo2",
+   "created": "2026-12-29T05:07:39+00:00",
+   "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+   "gone": "2026-12-29T06:46:24+00:00",
+   "hours": 1.646
+  }
+ ],
+ "go": "2026-12-29T05:09:34+00:00",
+ "end": "complete",
+ "archive_sha256": "09ad5f2f94fcf666a93021900c80c992fff0b401e69d1ee5c913ed5083d5918a"
+}
