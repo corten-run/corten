@@ -1250,6 +1250,14 @@ to the issue that stays open for them.
    their context, and what the handler adds over the closure is the extraction of its
    arguments, a copy of the headers where it takes `HeaderMap` among them.
 
+   Built, before step 3 and step 4. The handler is any function of a `Connect` and up to six
+   readers of the request's parts (`upgrade::ConnectFn`), a trait of its own: a route's
+   `Handler` may read the body and answer a feed, and neither is a tunnel's. `Connect` holds
+   the offer itself, so the state between admission and claim is gone from the offer, and
+   dropping a `Connect` unclaimed closes it as an answer without a claim did. One refusal is
+   new: a `CONNECT` whose target middleware took off the request is a closing `400`, since a
+   `Connect` always has an authority; before, the handler ran and found none.
+
 ### Decided in review
 
 The first draft of this section left five questions open. The review of

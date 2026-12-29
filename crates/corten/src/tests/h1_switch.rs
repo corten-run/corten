@@ -2,7 +2,7 @@
 
 use super::{h1_fuzz::Piped, *};
 use crate::response::IntoResponse;
-use crate::upgrade::{Stream, Upgrade};
+use crate::upgrade::{Connect, Stream, Upgrade};
 use ::http::{HeaderMap, HeaderName, HeaderValue};
 use bytes::Bytes;
 use std::{
@@ -1477,19 +1477,21 @@ async fn per_core_serves_connect_tunnels_on_both_connections() {
         let addr = listener.local_addr().unwrap();
         // Which connection handed the tunnel off, as the stream itself says.
         let (seen, mut handed) = mpsc::unbounded_channel();
-        let app = App::new(Routes::new()).per_core().test_connection(own).connect(move |mut req| {
-            let seen = seen.clone();
-            async move {
-                assert!(super::server::on_per_core_worker());
-                crate::upgrade::tunnel(&mut req, move |mut stream, _| async move {
-                    seen.send(stream.is_own()).unwrap();
-                    let mut bytes = [0; 4];
-                    stream.read_exact(&mut bytes).await.unwrap();
-                    stream.write_all(&bytes).await.unwrap();
-                })
-                .unwrap()
-            }
-        });
+        let app = App::new(Routes::new()).per_core().test_connection(own).connect(
+            move |connect: Connect| {
+                let seen = seen.clone();
+                async move {
+                    assert!(super::server::on_per_core_worker());
+                    connect.tunnel(move |mut stream, _| async move {
+                        seen.send(stream.is_own()).unwrap();
+                        let mut bytes = [0; 4];
+                        stream.read_exact(&mut bytes).await.unwrap();
+                        stream.write_all(&bytes).await.unwrap();
+                    })
+                }
+            },
+            (),
+        );
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
             let _ = stopped.await;
@@ -1525,22 +1527,31 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
             }
         }
     }
+    /// Reads what a handler's reader is given of the request.
+    struct NoHandle;
+    impl<S: Sync> crate::extract::FromRequestParts<S> for NoHandle {
+        type Rejection = std::convert::Infallible;
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+            assert!(parts.extensions.get::<hyper::upgrade::OnUpgrade>().is_none(), "unchecked handle after admission");
+            Ok(NoHandle)
+        }
+    }
     for own in [false, true] {
         let (opened, mut streams) = mpsc::unbounded_channel();
         let app = routes(Table::new())
-            .connect(move |mut req| {
-                let opened = opened.clone();
-                async move {
-                    assert_eq!(req.uri().authority().unwrap().as_str(), "other.example:443");
-                    assert!(req.extensions().get::<hyper::upgrade::OnUpgrade>().is_none(), "unchecked handle after admission");
-                    let mut res = crate::upgrade::tunnel(&mut req, move |stream, _| async move {
-                        opened.send(stream).unwrap();
-                    })
-                    .unwrap();
-                    *res.status_mut() = StatusCode::CREATED;
-                    res
-                }
-            })
+            .connect(
+                move |connect: Connect, _: NoHandle| {
+                    let opened = opened.clone();
+                    async move {
+                        assert_eq!(connect.authority(), "other.example:443");
+                        let mut res =
+                            connect.tunnel(move |stream, _| async move { opened.send(stream).unwrap() }).into_response();
+                        *res.status_mut() = StatusCode::CREATED;
+                        res
+                    }
+                },
+                (),
+            )
             .middleware(Authorize)
             .policy(crate::security::Policy::new().host("proxy.example"))
             .max_connections(1);
@@ -1584,7 +1595,8 @@ async fn a_tunnel_runs_after_host_and_app_policy_and_holds_its_connection_permit
 /// came behind it may be the tunnel's bytes, and is not read as a request.
 #[tokio::test]
 async fn a_refused_connect_says_no_keep_alive_and_reads_nothing_behind_it() {
-    let app = routes(Table::new()).connect(|_| async { (StatusCode::FORBIDDEN, [(header::CONNECTION, "keep-alive")], "denied") });
+    let app = routes(Table::new())
+        .connect(|_: Connect| async { (StatusCode::FORBIDDEN, [(header::CONNECTION, "keep-alive")], "denied") }, ());
     let server = Server::start(app, true, None);
     let mut client = server.client();
     client.write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n{SENTINEL}").as_bytes()).await.unwrap();
@@ -1599,7 +1611,7 @@ async fn a_refused_connect_says_no_keep_alive_and_reads_nothing_behind_it() {
 async fn a_tunnel_refusal_waits_for_a_stalled_writer() {
     for own in [true, false] {
         let flush = Arc::new(Flush::default());
-        let app = App::new(Routes::new()).connect(|_| async { (StatusCode::FORBIDDEN, "denied") });
+        let app = App::new(Routes::new()).connect(|_: Connect| async { (StatusCode::FORBIDDEN, "denied") }, ());
         let server = Server::start(app, own, Some(flush.clone()));
         // Only the own connection promises to finish the refusal when content never arrives.
         let outstanding = own.then_some(("Content-Length: 1\r\n\r\n", 400));
@@ -1636,7 +1648,7 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
     for own in [false, true] {
         let app = App::new(Routes::new())
             .api::<Root>(|api| api.allow_origin("https://web.example").middleware(ApiOnly))
-            .connect(|mut req| async move { crate::upgrade::tunnel(&mut req, |_, _| async {}) });
+            .connect(|connect: Connect| async move { connect.tunnel(|_, _| async {}) }, ());
         let server = Server::start(app, own, None);
         for (origin, status) in [("", 200), ("Origin: https://web.example\r\n", 403)] {
             let mut client = server.client();
@@ -1661,7 +1673,6 @@ async fn an_authority_form_tunnel_is_not_under_a_root_api() {
 
 #[tokio::test]
 async fn a_connect_handler_sees_document_mode_even_after_a_method_override() {
-    use crate::extract::FromRequestParts;
     use tokio::net::{TcpListener, TcpStream};
 
     struct Override;
@@ -1679,16 +1690,13 @@ async fn a_connect_handler_sees_document_mode_even_after_a_method_override() {
     let (seen, mut modes) = mpsc::unbounded_channel();
     let redirect = |req: Req| async move { req.redirect::<()>(&Done) };
     let app = routes(Table::new().route("/redirect", get(redirect).post(redirect)))
-        .connect(move |req| {
-            let seen = seen.clone();
-            async move {
-                let (mut parts, _) = req.into_parts();
-                let method = parts.method.clone();
-                let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
+        .connect(
+            move |_: Connect, method: http::Method, req: Req| {
                 seen.send((method, req.mode)).unwrap();
-                StatusCode::FORBIDDEN
-            }
-        })
+                async { StatusCode::FORBIDDEN }
+            },
+            (),
+        )
         .middleware(Override);
     let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
@@ -1756,31 +1764,29 @@ fn connect_redirect(req: &Req, helper: &str, mode: &str) -> Response {
 /// head reaches it, and the server closes.
 #[tokio::test]
 async fn a_redirecting_connect_handler_never_answers_2xx_or_opens_its_handed_off_tunnel() {
-    use crate::extract::FromRequestParts;
     use tokio::net::{TcpListener, TcpStream};
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (ended, mut tunnels) = mpsc::unbounded_channel();
     let app = routes(Table::new().route("/redirect", get(|req: Req| async move { req.redirect::<()>(&Done) }))).connect(
-        move |mut req| {
+        move |connect: Connect, headers: HeaderMap, req: Req| {
             let ended = ended.clone();
             async move {
                 let (started, start) = oneshot::channel();
                 ended.send(start).unwrap();
-                let _discarded = crate::upgrade::tunnel(&mut req, move |mut stream, _| async move {
-                    let mut passed = Vec::new();
-                    let _ = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut passed)).await;
-                    let _ = started.send(passed);
-                })
-                .unwrap();
-                let helper = req.uri().host().unwrap().trim_end_matches(".example").to_owned();
-                let mode = req.headers()["corten"].to_str().unwrap().to_owned();
-                let (mut parts, _) = req.into_parts();
-                let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
-                connect_redirect(&req, &helper, &mode)
+                let helper = connect.authority().host().trim_end_matches(".example").to_owned();
+                let _discarded = connect
+                    .tunnel(move |mut stream, _| async move {
+                        let mut passed = Vec::new();
+                        let _ = tokio::time::timeout(Duration::from_millis(200), stream.read_to_end(&mut passed)).await;
+                        let _ = started.send(passed);
+                    })
+                    .unwrap();
+                connect_redirect(&req, &helper, headers["corten"].to_str().unwrap())
             }
         },
+        (),
     );
     let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
@@ -1821,19 +1827,19 @@ async fn a_tunnel_callback_does_not_run_if_a_layer_replaces_the_success() {
     }) {
         let (closed, mut results) = mpsc::unbounded_channel();
         let app = routes(Table::new())
-            .connect(move |mut req| {
-                let closed = closed.clone();
-                async move {
-                    let (started, start) = oneshot::channel();
-                    closed.send(start).unwrap();
-                    let mut res = crate::upgrade::tunnel(&mut req, |_, _| async move {
-                        started.send(()).unwrap();
-                    })
-                    .unwrap();
-                    *res.status_mut() = StatusCode::CREATED;
-                    res
-                }
-            })
+            .connect(
+                move |connect: Connect| {
+                    let closed = closed.clone();
+                    async move {
+                        let (started, start) = oneshot::channel();
+                        closed.send(start).unwrap();
+                        let mut res = connect.tunnel(|_, _| async move { started.send(()).unwrap() }).into_response();
+                        *res.status_mut() = StatusCode::CREATED;
+                        res
+                    }
+                },
+                (),
+            )
             .layer(tower::util::MapResponseLayer::new(move |res: Response| {
                 if res.status() != StatusCode::CREATED {
                     res
@@ -1871,16 +1877,17 @@ async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
         let (record, mut results) = mpsc::unbounded_channel();
         let saved = Arc::new(Mutex::new(None::<Body>));
         let app = routes(Table::new())
-            .connect(move |mut req| {
-                let record = record.clone();
-                async move {
-                    let (started, start) = oneshot::channel();
-                    record.send(start).unwrap();
-                    crate::upgrade::tunnel(&mut req, |_, _| async move {
-                        started.send(()).unwrap();
-                    })
-                }
-            })
+            .connect(
+                move |connect: Connect| {
+                    let record = record.clone();
+                    async move {
+                        let (started, start) = oneshot::channel();
+                        record.send(start).unwrap();
+                        connect.tunnel(|_, _| async move { started.send(()).unwrap() })
+                    }
+                },
+                (),
+            )
             .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
                 if res.status() == StatusCode::OK {
                     let mut saved = saved.lock().unwrap();
@@ -1911,11 +1918,12 @@ async fn a_connect_acceptance_cannot_be_reused_for_another_request() {
 async fn a_connect_acceptance_follows_the_body_not_the_head() {
     for (own, keep) in [false, true].into_iter().flat_map(|own| [false, true].map(|keep| (own, keep))) {
         let app = routes(Table::new())
-            .connect(|mut req| async move {
-                crate::upgrade::tunnel(&mut req, |mut stream, _| async move {
-                    stream.write_all(b"accepted").await.unwrap();
-                })
-            })
+            .connect(
+                |connect: Connect| async move {
+                    connect.tunnel(|mut stream, _| async move { stream.write_all(b"accepted").await.unwrap() })
+                },
+                (),
+            )
             .layer(tower::util::MapResponseLayer::new(move |res: Response| {
                 let mut res = if keep { Response::new(res.into_body()) } else { res.map(|_| Body::from("replacement")) };
                 *res.status_mut() = StatusCode::CREATED;
@@ -1938,7 +1946,7 @@ async fn a_connect_acceptance_follows_the_body_not_the_head() {
 }
 
 /// A `2xx` to CONNECT tells the client the connection now tunnels (RFC 9110 9.3.6). After
-/// admission, one that carries no acceptance (the handler never called `upgrade::tunnel`) has
+/// admission, one that carries no acceptance (the handler never called `Connect::tunnel`) has
 /// no tunnel behind it, so it becomes the closing `501`, whether the handler returned it or
 /// middleware turned a refusal into it, and nothing after it is read as HTTP.
 #[tokio::test]
@@ -1964,15 +1972,15 @@ async fn a_success_without_this_requests_acceptance_is_refused_even_after_admiss
                 async { "not a subsequent HTTP response" }
             }),
         );
-        let app = App::new(Routes::from(table))
-            .connect(move |_| async move {
-                if replaced {
-                    (StatusCode::FORBIDDEN, "not tunnel bytes").into_response()
-                } else {
-                    (StatusCode::OK, "not tunnel bytes").into_response()
-                }
-            })
-            .middleware(ReplaceRefusal);
+        let app =
+            App::new(Routes::from(table))
+                .connect(
+                    move |_: Connect| async move {
+                        (if replaced { StatusCode::FORBIDDEN } else { StatusCode::OK }, "not tunnel bytes")
+                    },
+                    (),
+                )
+                .middleware(ReplaceRefusal);
         let server = Server::start(app, own, None);
         let mut client = server.client();
         client
@@ -2030,18 +2038,19 @@ async fn closing_a_refused_tunnel_offer_releases_its_live_hyper_receiver() {
 
 #[tokio::test]
 async fn a_tunnel_endpoint_refuses_framing_before_the_handler_on_both_connections() {
-    async fn not_called(_: Request<Body>) -> StatusCode {
+    async fn not_called(_: Connect) -> StatusCode {
         panic!("framed CONNECT reached the handler")
     }
     for own in [false, true] {
-        let app = routes(Table::new()).connect(not_called).layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
-            if req.headers().contains_key("x-strip-framing") {
-                req.headers_mut().remove(header::CONTENT_LENGTH);
-                req.headers_mut().remove(header::TRANSFER_ENCODING);
-                req.headers_mut().remove(header::EXPECT);
-            }
-            req
-        }));
+        let app =
+            routes(Table::new()).connect(not_called, ()).layer(tower::util::MapRequestLayer::new(|mut req: Request<Body>| {
+                if req.headers().contains_key("x-strip-framing") {
+                    req.headers_mut().remove(header::CONTENT_LENGTH);
+                    req.headers_mut().remove(header::TRANSFER_ENCODING);
+                    req.headers_mut().remove(header::EXPECT);
+                }
+                req
+            }));
         let server = Server::start(app, own, None);
         for strip in ["", "X-Strip-Framing: yes\r\n"] {
             for (fields, content, status) in [
@@ -2067,6 +2076,93 @@ async fn a_tunnel_endpoint_refuses_framing_before_the_handler_on_both_connection
     }
 }
 
+/// A tunnel's handler has readers of the request after its `Connect`, with the state they read,
+/// and runs with no connection too: each refusal is its own or a reader's, sent as a route's is,
+/// and a claim nothing offered is the `501`, whose callback is dropped.
+#[tokio::test]
+async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() {
+    #[derive(Clone)]
+    struct Tokens(&'static str);
+    #[derive(Clone, Hash)]
+    struct Client(String);
+    impl crate::Identify<Tokens> for Client {
+        async fn identify(parts: &http::request::Parts, tokens: &Tokens) -> Result<Self, crate::Refused> {
+            match parts.headers.get(header::PROXY_AUTHORIZATION) {
+                Some(said) if said == tokens.0 => Ok(Client("relay-1".into())),
+                _ => Err(crate::Refused::unauthorized(crate::Challenge::basic("relay"))),
+            }
+        }
+    }
+    let (claimed, mut claims) = mpsc::unbounded_channel();
+    let relay = move |connect: Connect, caller: crate::Caller<Client>| {
+        let claimed = claimed.clone();
+        async move {
+            if connect.authority() != "peer.example:443" {
+                return Err(crate::Error::status(StatusCode::FORBIDDEN));
+            }
+            let (started, start) = oneshot::channel();
+            claimed.send(start).unwrap();
+            connect.tunnel(|mut stream, _| async move {
+                started.send(()).unwrap();
+                stream.write_all(caller.0 .0.as_bytes()).await.unwrap();
+            })
+        }
+    };
+    let app = || routes(Table::new()).connect(relay.clone(), Tokens("Basic good"));
+    let cases =
+        [("peer.example:443", "", 401), ("other.example:443", "Basic good", 403), ("peer.example:443", "Basic good", 200)];
+    let router = app().router();
+    for (target, token, status) in cases {
+        let mut request = Request::connect(target).header(header::HOST, target);
+        if !token.is_empty() {
+            request = request.header(header::PROXY_AUTHORIZATION, token);
+        }
+        let answer = tower::ServiceExt::oneshot(router.clone(), request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(answer.status(), if status == 200 { 501 } else { status }, "{target} {token:?}, with no connection");
+    }
+    let unoffered = claims.try_recv().unwrap();
+    assert!(tokio::time::timeout(WAIT, unoffered).await.unwrap().is_err(), "a claim with no offer drops its callback");
+    let server = Server::start(app(), true, None);
+    for (target, token, status) in cases {
+        let mut client = server.client();
+        let field = if token.is_empty() { String::new() } else { format!("Proxy-Authorization: {token}\r\n") };
+        client.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{field}\r\n").as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{target} {token:?}: {answer}");
+        let rest = tail(&mut client).await;
+        assert_eq!(status == 200, rest == b"relay-1", "{target} {token:?}");
+    }
+    let opened = claims.try_recv().unwrap();
+    assert!(tokio::time::timeout(WAIT, opened).await.unwrap().is_ok());
+    assert!(claims.try_recv().is_err(), "a refused request claims nothing");
+    server.stop().await;
+}
+
+/// Middleware that takes the target off the request leaves nothing to admit: a closing `400`,
+/// and the handler does not run.
+#[tokio::test]
+async fn a_connect_whose_target_middleware_took_is_refused_before_the_handler() {
+    struct TakesTarget;
+    impl crate::Middleware for TakesTarget {
+        async fn call(&self, mut req: Request<Body>, next: impl crate::Next) -> Response {
+            *req.uri_mut() = ::http::Uri::from_static("/");
+            next.run(req).await
+        }
+    }
+    async fn not_called(_: Connect) -> StatusCode {
+        panic!("a request with no target reached the handler")
+    }
+    for own in [false, true] {
+        let server = Server::start(routes(Table::new()).connect(not_called, ()).middleware(TakesTarget), own, None);
+        let mut client = server.client();
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 400 ") && answer.contains("connection: close\r\n"), "own={own}: {answer}");
+        tail(&mut client).await;
+        server.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() {
     struct ShortCircuit;
@@ -2081,7 +2177,7 @@ async fn connect_cannot_switch_with_101_or_with_a_success_before_the_endpoint() 
     }
     for own in [false, true] {
         let app = routes(Table::new().route("/switch", crate::router::any(|| async { StatusCode::SWITCHING_PROTOCOLS })))
-            .connect(|_req| async { StatusCode::SWITCHING_PROTOCOLS })
+            .connect(|_: Connect| async { StatusCode::SWITCHING_PROTOCOLS }, ())
             .middleware(ShortCircuit);
         let server = Server::start(app, own, None);
         for (target, fields, status) in
@@ -2106,10 +2202,13 @@ async fn only_http11_authority_form_reaches_a_registered_tunnel_endpoint() {
     for own in [false, true] {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = calls.clone();
-        let app = routes(Table::new()).connect(move |_| {
-            count.fetch_add(1, SeqCst);
-            async { StatusCode::NO_CONTENT }
-        });
+        let app = routes(Table::new()).connect(
+            move |_: Connect| {
+                count.fetch_add(1, SeqCst);
+                async { StatusCode::NO_CONTENT }
+            },
+            (),
+        );
         let server = Server::start(app, own, None);
         for (target, version, status) in [("localhost:443", "1.0", 501), ("http://localhost/missing", "1.1", 400)] {
             let mut client = server.client();
@@ -2126,9 +2225,10 @@ async fn only_http11_authority_form_reaches_a_registered_tunnel_endpoint() {
 #[tokio::test]
 async fn a_tower_layer_cannot_accept_a_tunnel_in_place_of_the_endpoint() {
     for own in [false, true] {
-        let app = routes(Table::new()).connect(|_| async { StatusCode::NO_CONTENT }).layer(tower::layer::layer_fn(|_| {
-            tower::service_fn(|_: Request<Body>| async { Ok::<_, std::convert::Infallible>(StatusCode::OK) })
-        }));
+        let app =
+            routes(Table::new()).connect(|_: Connect| async { StatusCode::NO_CONTENT }, ()).layer(tower::layer::layer_fn(|_| {
+                tower::service_fn(|_: Request<Body>| async { Ok::<_, std::convert::Infallible>(StatusCode::OK) })
+            }));
         let server = Server::start(app, own, None);
         for (target, version) in
             [("localhost:443", "1.1"), ("/tunnel", "1.1"), ("http://localhost/tunnel", "1.1"), ("*", "1.1"), ("/tunnel", "1.0")]
@@ -2276,12 +2376,12 @@ async fn access_logging_counts_the_final_status_once() {
         .route("/committed", good())
         .route("/invalid", bad)
         .route("/tunnel", crate::router::any(|| async { StatusCode::CREATED }));
-    let tunnel = |mut req: Request<Body>| async move {
-        let mut res = crate::upgrade::tunnel(&mut req, |_, _| async {}).unwrap();
+    let tunnel = |connect: Connect| async move {
+        let mut res = connect.tunnel(|_, _| async {}).into_response();
         *res.status_mut() = StatusCode::CREATED;
         res
     };
-    let server = Server::start(routes(table).connect(tunnel).access_log(true), true, None);
+    let server = Server::start(routes(table).connect(tunnel, ()).access_log(true), true, None);
     let requests = [
         ("", "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 201),
         ("/unfinished", ask("/unfinished", "echo", "Content-Length: 4\r\n"), 400),
@@ -3003,12 +3103,12 @@ async fn a_switch_is_checked_before_its_request_end_and_a_connect_before_both() 
             let bare = crate::router::any(|| async {
                 (StatusCode::SWITCHING_PROTOCOLS, [("connection", "upgrade"), ("upgrade", "echo")], "")
             });
-            let app = routes(Table::new().route("/bare", bare)).connect(|_| async { StatusCode::SWITCHING_PROTOCOLS }).layer(
-                tower::util::MapResponseLayer::new(move |mut res: Response| {
+            let app = routes(Table::new().route("/bare", bare))
+                .connect(|_: Connect| async { StatusCode::SWITCHING_PROTOCOLS }, ())
+                .layer(tower::util::MapResponseLayer::new(move |mut res: Response| {
                     *res.extensions_mut() = marker.clone();
                     res
-                }),
-            );
+                }));
             let server = Server::start(app, own, None);
             let connect = "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned();
             for (request, status) in [(ask("/bare", "echo", WAITING), 500), (connect, 501)] {
@@ -3294,7 +3394,7 @@ async fn a_refused_switch_or_a_connect_as_the_sixteenth_answer_goes_in_order_and
         });
         let table = Table::new().route("/count", count).route("/bad", bad);
         PARSED.set(0);
-        let app = routes(table).connect(|_| async { StatusCode::SWITCHING_PROTOCOLS });
+        let app = routes(table).connect(|_: Connect| async { StatusCode::SWITCHING_PROTOCOLS }, ());
         let server = Server::start(app, true, Some(flush.clone()));
         let mut client = server.client();
         let sent = "GET /count HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(15) + &refused + SENTINEL;

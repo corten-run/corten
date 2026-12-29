@@ -808,19 +808,21 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 let app = App::new(Routes::from(table)).test_connection(own).max_request_head(HEAD_LIMIT).access_log(true);
                 let app = if then == Then::Tunnel {
                     let (ran, switched) = (ran.clone(), switched.clone());
-                    app.connect(move |mut req: Request<Body>| {
+                    let tunnel = move |connect: crate::upgrade::Connect| {
                         ran.lock().unwrap().push("case");
                         let switched = switched.clone();
-                        let mut response = crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
-                            switched.fetch_add(1, Relaxed);
-                            io.write_all(SWITCHED).await.unwrap();
-                            io.shutdown().await.unwrap();
-                        })
-                        .unwrap();
+                        let mut response = connect
+                            .tunnel(move |mut io, _| async move {
+                                switched.fetch_add(1, Relaxed);
+                                io.write_all(SWITCHED).await.unwrap();
+                                io.shutdown().await.unwrap();
+                            })
+                            .into_response();
                         response.headers_mut().insert("x-reply-tag", http::HeaderValue::from_static("case"));
                         *response.version_mut() = version;
                         ready(response)
-                    })
+                    };
+                    app.connect(tunnel, ())
                 } else {
                     app
                 };

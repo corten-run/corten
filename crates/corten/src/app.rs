@@ -1567,23 +1567,28 @@ impl<M: Middleware> App<M> {
 
     /// Receives authority-form HTTP/1.1 CONNECT requests after the syntax and same-origin
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
+    /// The handler is an async function of the [`crate::upgrade::Connect`] the endpoint admitted
+    /// and then readers of the request's parts, as a route's handler has, with the state they
+    /// read (`()` for none): `.connect(relay, peers)` for
+    /// `async fn relay(connect: Connect, caller: Caller<Client>) -> corten::Result<Switch>`
+    /// ([`crate::upgrade::ConnectFn`]).
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
+    /// [`crate::upgrade::Connect::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
     /// carrying that acceptance opens a tunnel; any other becomes a closing `501`.
     ///
     /// The tunnel is the app's: [`serve`] and a [`Server`] given the app offer it. A [`Server`]
     /// given the app's router alone ([`App::router`]) does not: its connection refuses a
     /// `CONNECT` before the app's layers or this handler see it, since the handler may open its
     /// connection to the target before it asks for the tunnel.
-    pub fn connect<H, F, R>(mut self, handler: H) -> Self
+    pub fn connect<H, T, S>(mut self, handler: H, state: S) -> Self
     where
-        H: Fn(Request) -> F + Send + Sync + 'static,
-        F: Future<Output = R> + Send + 'static,
-        R: crate::http::IntoResponse,
+        H: crate::upgrade::ConnectFn<T, S>,
+        T: 'static,
+        S: Clone + Send + Sync + 'static,
     {
         self.connections.tunnels = true;
-        self.connect = Some(Arc::new(crate::router::TunnelHandler(handler)));
+        self.connect = Some(crate::router::tunnel_handler(handler, state));
         self
     }
 

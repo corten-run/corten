@@ -13974,7 +13974,9 @@ rules something out.
     previous final answer to be written and flushed. It does not prove that the client read the
     answer or prevent retries. CONNECT is app-wide opt-in, after normal checks and middleware,
     always in document mode. The target is host and port only. A path, absolute URL or `*`, bad
-    framing, an unadmitted success, a 101 or a 2xx without `upgrade::tunnel` is refused; only an
+    framing, an unadmitted success, a 101 or a 2xx without `Connect::tunnel` is refused. A
+    `Connect` is what the endpoint admitted, given to the handler of `App::connect` and to nothing
+    else, so a claim is written nowhere but there. Only an
     admitted final 2xx hands over the flushed socket and buffered suffix without HTTP content or
     framing headers. Standalone refuses CONNECT. Every refusal closes without another request.
     The gate requires no unadmitted tunnel.
