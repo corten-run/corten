@@ -5,6 +5,53 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-28
+
+Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
+(2026-12-26T05:08Z), with the modules it asks for. By reading, two of its changes affect the app's
+ordinary requests:
+
+- `Run` now sets a 10-second limit on reading a request's headers, and Go sets a read deadline for it
+  on each request. The default profile takes it. The matched profile builds its own server and keeps
+  its 30-second limits. The Catalog lean profile now builds its own server too, without a header
+  timer, as before and as [that recipe](../catalog/README.md) does for Corten and Express.
+- The access log is written with fewer allocations, in the default and matched profiles.
+
+Do not read a change in Gin's rows across this date as Corten's or the runner's.
+
+Both Laravel apps take:
+
+- Carbon [3.17.0](https://github.com/CarbonPHP/carbon/releases/tag/3.17.0) (2026-12-26T11:58Z), which
+  fixes three advisories. By reading, neither app's own code calls the affected functions.
+- Guzzle's promises 3.2.1 (2026-12-25T19:49Z) and psr7 3.8.0 (2026-12-25T19:45Z), and the test
+  packages PHPUnit 12.5.51 (2026-12-25T13:20Z), php-code-coverage 12.5.11 (2026-12-25T08:19Z) and
+  global-state 8.0.5 (2026-12-25T11:13Z).
+
+CommonMark stays on 2.11.4. 2.12.0 (2026-12-28T11:09Z) fixes a
+[denial of service in its Embed extension](https://github.com/thephpleague/commonmark/security/advisories/GHSA-5gh6-chcf-gvwv),
+which neither app uses. It and newer Guzzle, `nette/utils`, email-validator and portable-ascii
+releases are left for a later refresh.
+
+ASP.NET's test parser moves AngleSharp from 1.11.3 to 1.11.4 (2026-12-25T15:09Z).
+
+Gin and Carbon are taken inside the 72-hour wait, which most benchmark apps of other frameworks no
+longer have; the rest had cleared it. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
+## Rails twitter_cldr 6.15.2, 2026-12-28
+
+Fullstack Rails moves twitter_cldr, which writes its numbers, currencies and plurals, from 6.15.0 to
+[6.15.2](https://rubygems.org/gems/twitter_cldr/versions/6.15.2) (2026-12-26T21:53Z). The packages
+differ in calendar data and in a fallback when a number format is missing; by reading, the app's
+calls reach neither. The project now lives at
+[ruby-i18n/twitter-cldr-rb](https://github.com/ruby-i18n/twitter-cldr-rb).
+
+Live Rails drops the gem. Nothing in that app called it, but `Bundler.require` loaded it at startup,
+so future builds install and load less.
+
+6.15.2 is taken inside the 72-hour wait, as Gin above. These are inputs to future builds; saved
+results keep their measured inputs, and this makes no performance claim.
+
 ## Proa 0.4.5 and Rust comparison locks, 2026-12-28
 
 The Catalog Proa adapter moves from 0.4.3 to [0.4.5](https://crates.io/crates/proa/0.4.5)
@@ -128,8 +175,8 @@ only and make no performance claim.
   [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
   the newest node-pre-gyp and archiver still ask for them.
 - Both Laravel apps waited for FrankenPHP 1.14.3, which they
-  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and still wait for Carbon 3.17.0.
-  Both fix published advisories.
+  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and for Carbon 3.17.0, taken on
+  2026-12-28 (above). Both fix published advisories.
 
 ## Language images and Puma, 2026-12-26
 

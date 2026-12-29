@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS tools
 ENV CARGO_BUILD_JOBS=2
-RUN --mount=type=cache,target=/var/cache/cargo \
+RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
     CARGO_HOME=/var/cache/cargo cargo install topcoat-cli --version 0.12.1 --locked --root /usr/local/cargo
 
 FROM tools AS build
 WORKDIR /src
 COPY . .
 ENV CARGO_HOME=/var/cache/cargo
-RUN --mount=type=cache,target=/var/cache/cargo \
+RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
     --mount=type=cache,id=live-parity-topcoat,target=/src/target,sharing=locked \
     find src static -type f -exec touch {} + \
     && cargo build --release --locked && topcoat asset bundle --release \

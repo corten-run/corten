@@ -266,6 +266,11 @@ again on the first Back to it, since the runtime's answer is not the document th
 While a service worker (an app's PWA worker) controls the page, WebKit asks again each time;
 Chromium and Firefox still use their cache.
 
+Going back several pages at once (the Back button's list, `history.go(-2)`) can end in a document the
+browser kept, at a page the runtime drew there before the last one. Firefox then shows the last one,
+though its history is at the earlier page. The runtime loads the earlier page from the server in that
+case, whether or not anything was written since, and what was typed in it is gone.
+
 Once a write sent through the runtime (a `data-patch` form, a sign-in among them) goes out,
 whatever answers it (a page, a patch, a redirect, or a `204` with nothing to draw), the runtime
 has the browser check each page with the server the first time it reads that page after the

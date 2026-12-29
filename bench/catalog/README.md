@@ -155,13 +155,13 @@ unbounded search across runtimes, compilers or framework internals.
 | ASP.NET Razor | Minimum request/response data rates unset; native Kestrel header/keepalive timers remain at their defaults after infinite timers caused early connection closure in Linux checks. Razor rendering, source failures and logging remain. |
 | Express | Production EJS view cache; no ETag generation or HTTP header/request/keepalive timers; fresh response rendering remains. |
 | FastAPI | Uvicorn access logging disabled; error logging, worker count, event loop and parser selection unchanged. |
-| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger. |
+| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger or the 10-second header timer Gin's `Run` sets from 1.13. |
 | Drogon | Gzip/Brotli disabled; warning/error logging, release build and existing thread selection retained. |
 
 These use public [Node HTTP options](https://nodejs.org/api/http.html),
 [Kestrel limits](https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/options),
 [Uvicorn settings](https://uvicorn.dev/settings/),
-[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.12.0/gin.go)
+[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.13.0/gin.go)
 and [Drogon configuration](https://github.com/drogonframework/drogon/blob/v1.9.14/lib/inc/drogon/HttpAppFramework.h).
 Different stacks still retain different mandatory stages and transport behavior;
 settings not safely supported as disabled stay unchanged. In particular, Uvicorn's
