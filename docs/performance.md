@@ -1103,9 +1103,18 @@ the default error page):
 | unknown URL, HTML 404 page | 20,650 (20,650-20,716) | 26,122 (26,097-26,150) |
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them. The
-counts are from before a page also kept the visitor's address, which it does in an app with a layout
-read, or whose error page takes `ClientIp`, a `Caller` or an extractor of its own.
+count each); a failure rebuilds the request for the error page's extractors and runs them.
+
+An app with a layout read, or whose error page takes `ClientIp`, a `Caller` or an extractor of its
+own, also keeps what tells the visitor's address. Instructions a request, a two-byte answer through
+the default stages, in process, callgrind, Rust 1.101.0, `19391bac86` before and `3bb52d8741` after:
+
+| The app's error page | Before | After |
+|---|---|---|
+| takes none of these | 10,245 | 10,288 |
+| takes none of these, behind a listed proxy | 11,290 | 11,337 |
+| takes `Option<ClientIp>` | 10,246 | 10,458 |
+| takes `Option<ClientIp>`, behind a listed proxy | 11,291 | 11,866 |
 
 ### JSON held as bytes
 

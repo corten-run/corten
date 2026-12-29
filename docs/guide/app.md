@@ -6055,7 +6055,7 @@ Problem Details document instead
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
 count each); in an app with a layout read, or whose error page takes `ClientIp`, a `Caller` or an
-extractor of its own, it also finds the visitor's address, behind a listed proxy from
+extractor of its own, it also keeps what tells the visitor's address, behind a listed proxy the
 `X-Forwarded-For`. A failure rebuilds the request for the error page's extractors and runs them. When the
 error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
 instructions, and a small page from 21,100 to 21,201.
