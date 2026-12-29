@@ -5,6 +5,22 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## htmx 4.0.2 and Spring's runtime image, 2026-12-29
+
+The eight htmx apps (ASP.NET, axum + Maud, Django, Drogon, Express, FastAPI, Gin and Spring) move from
+htmx 4.0.1 to [4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2), published
+2026-11-18. The pages' markup is unchanged. The script is 37,477 bytes instead of 37,448, which every
+page that loads it sends. Compared with 4.0.1, a new trigger cancels only pending delays of its own
+`hx-trigger`, history restore works in Firefox 159 and later, and the workaround for Chrome 150 to
+156 dropping HTML comments is gone; no app here swaps comments.
+
+Spring's `eclipse-temurin:27-jre` moves to the digest pushed 2026-12-11,
+`sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d`. Its packages and its
+Java, 27.0.1.1+4, are the same as before. The .NET images are in
+[the .NET notes](dotnet-runtime-refresh.md#net-1101-image-rebuild-2026-12-21).
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
 ## Comparison apps, 2026-12-28
 
 Comparison apps take new releases without the 72-hour wait

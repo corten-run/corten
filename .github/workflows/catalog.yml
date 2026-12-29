@@ -398,7 +398,7 @@ jobs:
         run: >-
           docker run --rm
           -v "$PWD/bench/fullstack/apps/aspnet:/src" -w /src
-          mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01
+          mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831
           dotnet test tests/Marketplace.Tests.csproj -c Release
       # Chromium for the compiled-app browser checks comes from Playwright's image, as in the
       # harness job (#2011), with the same trust in it. The checks that start app containers
@@ -564,7 +564,7 @@ jobs:
         run: >-
           docker run --rm
           -v "$PWD/bench/fullstack/apps/aspnet-aot:/src" -w /src
-          mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01
+          mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831
           dotnet run --project tests/Records.Tests.csproj -c Release
       - name: Publish the native AOT JSON adapter
         run: docker build -t catalog-json-aot bench/fullstack/apps/aspnet-aot
