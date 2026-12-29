@@ -6,7 +6,7 @@ ENV CARGO_HOME=/var/cache/cargo
 # Builds of this app share its target cache: one at a time (`locked`), and with the
 # sources touched first, since cargo goes by file times and a checkout older than the last build
 # would get that build's crates.
-RUN --mount=type=cache,target=/var/cache/cargo \
+RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
     --mount=type=cache,id=bench-fullstack-axum-maud.target,target=/src/target,sharing=locked \
     find . -name target -prune -o -type f -exec touch {} + \
     && cargo build --release --locked && mkdir -p /out && cp target/release/item-page-axum-maud /out/server

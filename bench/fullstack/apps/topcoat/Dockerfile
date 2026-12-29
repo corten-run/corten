@@ -2,7 +2,7 @@
 # The toolchain alone, which bench/fullstack/build.mjs builds the app with.
 FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS tools
 # The Topcoat CLI bundles the assets the binary declares (stylesheets, the runtime's script).
-RUN --mount=type=cache,target=/var/cache/cargo \
+RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
     CARGO_HOME=/var/cache/cargo cargo install topcoat-cli --version =0.12.1 --locked --root /usr/local/cargo
 
 FROM tools AS build
@@ -12,7 +12,7 @@ ENV CARGO_HOME=/var/cache/cargo
 # Builds of this app share its target cache: one at a time (`locked`), and with the
 # sources touched first, since cargo goes by file times and a checkout older than the last build
 # would get that build's crates.
-RUN --mount=type=cache,target=/var/cache/cargo \
+RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
     --mount=type=cache,id=bench-fullstack-topcoat.target,target=/src/target,sharing=locked \
     find . -name target -prune -o -type f -exec touch {} + \
     && cargo build --release --locked && topcoat asset bundle --release \

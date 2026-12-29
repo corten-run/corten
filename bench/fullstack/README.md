@@ -432,18 +432,21 @@ The run's `report.json` and ledger are under that tag.
 
 ## Rust Build Caches
 
-The Rust app Dockerfiles under `bench/` give each build path a distinct target-cache id with
-`sharing=locked`. Different apps do not warm each other's compiled artifacts or wait for each
-other's target lock; two builds of the same app still take turns. Corten's historical live and
-native parity Dockerfiles have separate ids. The live Leptos and Topcoat images keep their
-existing distinct ids. Each target cache stores its own compiled dependencies; old id-less
-caches remain on the builder until the operator prunes them.
+The Rust app Dockerfiles under `bench/` that cache compiled artifacts (all but ntex and Proa) give
+each build path a distinct target-cache id with `sharing=locked`. Different apps do not warm each
+other's compiled artifacts or wait for each other's target lock; two builds of the same app still
+take turns. Corten's historical live and native parity Dockerfiles have separate ids. The live
+Leptos and Topcoat images keep their existing distinct ids. Each target cache stores its own
+compiled dependencies; old id-less caches remain on the builder until the operator prunes them.
 
 Downloaded crates share `/var/cache/cargo`, mounted as the whole `CARGO_HOME`, including Cargo's
-`.package-cache` lock, not just `registry/`. Rustup stays at the toolchain image's location.
-CLI installs use `--root /usr/local/cargo`, keeping their pinned binaries in the tools image and
-on its `PATH`, outside the mount. Do not put credentials, global configuration or executables
-in the shared home; use secret mounts or registry-token environment variables for credentials.
+`.package-cache` lock, not just `registry/`. The comparison apps share one such cache
+(`bench-comparison.cargo`) and Corten's builds another, so what a comparison app's build leaves
+there reaches [no build of Corten's](../../CONTRIBUTING.md#comparison-apps). Rustup stays at the
+toolchain image's location. CLI installs use `--root /usr/local/cargo`, keeping their pinned
+binaries in the tools image and on its `PATH`, outside the mount. Do not put credentials, global
+configuration or executables in the shared home; use secret mounts or registry-token environment
+variables for credentials.
 
 ## Results
 
