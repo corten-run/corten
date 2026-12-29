@@ -8261,7 +8261,7 @@ rules something out.
     or lays out its cell otherwise (it is read again at each Tokio release that changes
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
-    Last checked: 2026-12-28, at `c1f7a226d8` against `main` at `118b343691`, the connection
+    Last checked: 2026-12-28, at `fd811164eb` against `main` at `1970c8c130`, the connection
     service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
     the service the Revisit-when names: optimized, an
     app's connection task is 1,024 bytes as it was, a router's on a `Server` 1,024 where it was
