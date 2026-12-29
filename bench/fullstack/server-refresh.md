@@ -5,6 +5,49 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Comparison apps, 2026-12-29
+
+This batch refreshes comparison apps without the former 72-hour wait. Fullstack Astro moves
+Astro 7.5.3 to [7.5.4](https://github.com/withastro/astro/releases/tag/astro%407.5.4)
+(2026-12-28T22:14Z) and `@astrojs/node` 11.2.2 to 11.2.3
+(2026-12-28T22:14Z). Astro's notes fix hydrated-island escaping, external redirect parameters,
+HEAD cancellation and absolute-form request targets; these reach the Node app's request and
+rendering paths, without an app source change. The Node adapter fixes a standalone `TRACE`
+crash with `staticHeaders`; the app does not use that setting.
+
+FastAPI moves from 0.168.5 to [0.170.1](https://pypi.org/project/fastapi/0.170.1/)
+(2026-12-28T18:23Z). 0.170.0 adds automatic HEAD handling for GET routes and 0.170.1 fixes
+the `Content-Length` header on 205 responses. These are server request-path behavior changes;
+the app source and its comparison settings stay unchanged.
+
+Both Laravel apps take these Composer releases: `league/commonmark` 2.11.4 to 2.12.0
+(2026-12-28T11:09Z), `guzzlehttp/guzzle` 8.8.1 to 8.9.1 (2026-12-26T19:51Z),
+`guzzlehttp/promises` 3.2.1 to 3.3.0 (2026-12-26T16:17Z), `nette/utils` v4.1.6 to v4.1.7
+(2026-12-26T20:01Z), `egulias/email-validator` 4.0.5 to 4.0.7 (2026-12-28T15:38Z), and
+`voku/portable-ascii` 2.1.1 to 2.1.2 (2026-12-27T15:45Z). Guzzle's exception redaction and
+the existing `Http::get` upstream calls reach the request path. CommonMark's security fix is
+in its unused Embed extension, and the other four are transitive utility fixes; none needs an
+app source change or alters a configured comparison setting.
+
+The Fullstack Axum + Maud app moves Maud 0.27.0 to [0.28.0](https://crates.io/crates/maud/0.28.0)
+(2026-12-13T11:23Z). Its rewrite still compiles the unchanged app, but it changes the HTML
+rendering implementation and therefore reaches the request path; no performance claim is made.
+Fullstack and Live Leptos move their locked Leptos release from 0.8.22 to 0.8.23
+(2026-10-31T16:19Z), with `leptos_macro` 0.8.19 to 0.8.20 (2026-10-31T16:18Z) and only
+the resolver's supporting crates. The Leptos request/rendering path is unchanged in source.
+
+Fullstack Phoenix moves Mint 1.12.1 to 1.12.2 (2026-12-28T14:13Z) and `lazy_html` 0.1.16 to
+0.1.17 (2026-12-18T10:16Z). Mint's release fixes a malicious `content-length` allocation
+path and header parsing; Req and Finch use it for the app's upstream requests. `lazy_html` is
+test-only. Live Phoenix moves Bandit 1.15.0 to 1.16.0 (2026-12-11T18:26Z); the app's server
+transport reaches the request path without changing its settings.
+
+No new direct dependency or install script was introduced. Nuxt's tar 7 and minimatch 10 paths
+remain held by their upstream block. Next.js, Express, ASP.NET and ASP.NET AOT were left at the
+versions already suitable for the 72-hour exception, and no worthwhile direct move was found
+for Ntex, Proa or Topcoat. Shared images, runners, CI, Corten apps and saved results remain
+unchanged; this section makes no performance claim.
+
 ## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-28
 
 Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
