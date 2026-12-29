@@ -32,9 +32,11 @@ app source change or alters a configured comparison setting.
 The Fullstack Axum + Maud app moves Maud 0.27.0 to [0.28.0](https://crates.io/crates/maud/0.28.0)
 (2026-12-13T11:23Z). Its rewrite still compiles the unchanged app, but it changes the HTML
 rendering implementation and therefore reaches the request path; no performance claim is made.
-Fullstack and Live Leptos move their locked Leptos release from 0.8.22 to 0.8.23
-(2026-10-31T16:19Z), with `leptos_macro` 0.8.19 to 0.8.20 (2026-10-31T16:18Z) and only
-the resolver's supporting crates. The Leptos request/rendering path is unchanged in source.
+Fullstack Leptos was already on Leptos 0.8.23 and only took supporting resolver updates. Live
+Leptos moves its locked Leptos release from 0.8.22 to 0.8.23 (2026-10-31T16:19Z), with
+`leptos_macro` 0.8.19 to 0.8.20 (2026-10-31T16:18Z). The Leptos request/rendering path is
+unchanged in source; 0.8.23 adds the `defer` option to `HydrationScripts` and fixes generated
+component prop documentation, neither of which is used by these apps.
 
 Fullstack Phoenix moves Mint 1.12.1 to 1.12.2 (2026-12-28T14:13Z) and `lazy_html` 0.1.16 to
 0.1.17 (2026-12-18T10:16Z). Mint's release fixes a malicious `content-length` allocation
