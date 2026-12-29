@@ -1,6 +1,6 @@
-use maud::{Markup, html};
+use maud::{Html, html};
 
-pub fn render(record: &crate::catalog::Record, prefix: &str) -> Markup {
+pub fn render(record: &crate::catalog::Record, prefix: &str) -> Html {
     crate::pages::document(
         &format!("{} | Card Market", record.title),
         html! {

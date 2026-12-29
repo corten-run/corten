@@ -26,7 +26,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{Stream, stream};
-use maud::Markup;
+use maud::Html;
 use serde::Deserialize;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tower_http::{
@@ -105,7 +105,7 @@ fn matched(router: Router) -> Router {
         .layer(header(HeaderName::from_static("permissions-policy"), DOCUMENT_PERMISSIONS))
 }
 
-async fn home(State(app): AppState) -> Markup {
+async fn home(State(app): AppState) -> Html {
     pages::home(&app.items.shelf())
 }
 

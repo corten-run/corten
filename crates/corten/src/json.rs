@@ -84,8 +84,11 @@
 //! the text and skips (validating) the rest; where it meets anything it does not follow (an escaped
 //! key, a missing or duplicate field, a number it does not parse itself) serde_json reads the text
 //! instead, through that `Deserialize`, so the value, and every error, is
-//! `serde_json::from_slice`'s. The item page's 55 KB API
-//! response takes a fifth fewer instructions than through serde_json (see the changelog).
+//! `serde_json::from_slice`'s, but for a value read through more than 128 types inside one another
+//! (an `Option` holding a value, a newtype), or past 8 levels with more than 1 MiB of stack, which
+//! both refuse. The benchmark's 500 responses cost about three fifths of serde_json's instructions
+//! (measured before those bounds, in `docs/design.md#choice-derived-deserialize`, which also says
+//! what they cost a read).
 //!
 //! ```
 //! use corten::FromJson;
@@ -324,6 +327,7 @@ use crate::{
 
 pub use corten_macros::{FromJson, ToJson};
 
+pub(crate) mod nest;
 mod read;
 pub use read::{from_slice, from_str, FromJson};
 
@@ -1574,9 +1578,11 @@ pub mod __private {
 /// A body with a JSON content type (`application/json`, or a `+json` one), up to the route's
 /// limit ([`crate::App::body_limit`], 2 MiB unless set), read by
 /// Corten's reader, or by serde_json where that reader gives up, which also says why one does not
-/// read: a 415 for another content type, a 400 for JSON that does not parse, and a 422 naming the
-/// field for JSON that does not fit `T` ([`BodyRejection`]). Under [`crate::App::api`], that 422
-/// is a Problem Details document whose `fields` member names that field's path (`lines[7].qty`).
+/// read: a 415 for another content type, a 400 for JSON that does not parse or reads a value
+/// through more than 128 types inside one another, or past 8 levels with more than 1 MiB of
+/// stack, and a 422 naming the field for JSON that does not fit `T` ([`BodyRejection`]). Under
+/// [`crate::App::api`], that 422 is a Problem Details document whose `fields` member names that
+/// field's path (`lines[7].qty`).
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
@@ -1712,11 +1718,13 @@ fn is_json(value: &str) -> bool {
 }
 
 /// `bytes` read by serde_json, or why not: a 422 naming the field (`target: invalid value ..`)
-/// for a value that does not fit `T`, a 400 for JSON that does not parse.
+/// for a value that does not fit `T`, a 400 for JSON that does not parse or a value past the bounds
+/// on nesting ([`nest`]), refused as serde_json refuses arrays nested too deep.
 fn from_bytes<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, BodyRejection> {
     let mut json = serde_json::Deserializer::from_slice(bytes);
-    let value = serde_path_to_error::deserialize(&mut json).map_err(|error| match error.inner().classify() {
-        serde_json::error::Category::Data => {
+    let bounded = nest::Bounded::new(&mut json, nest::Inside::begin());
+    let value = serde_path_to_error::deserialize(bounded).map_err(|error| match error.inner().classify() {
+        serde_json::error::Category::Data if !nest::refused(error.inner()) => {
             let text = format!("Failed to deserialize the JSON body into the target type: {error}");
             let rejection = BodyRejection::new(StatusCode::UNPROCESSABLE_ENTITY, text);
             match field(error.path(), error.inner()) {
@@ -2931,5 +2939,86 @@ mod tests {
             }
         }
         assert_eq!(read::<Alert>(Some("application/json"), bodies[0]).await.0, "ok");
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct SelfOption(#[allow(dead_code)] Option<Box<SelfOption>>);
+    impl FromJson for SelfOption {}
+
+    #[derive(Debug, serde::Deserialize)]
+    struct SelfBox(#[allow(dead_code)] Box<SelfBox>);
+    impl FromJson for SelfBox {}
+
+    #[derive(Debug, FromJson)]
+    struct SelfDerived(#[allow(dead_code)] Option<Box<SelfDerived>>);
+
+    #[derive(Debug, FromJson)]
+    struct Tree(#[allow(dead_code)] Option<Vec<Tree>>);
+
+    #[derive(Debug, FromJson)]
+    struct Chain {
+        #[allow(dead_code)]
+        next: Option<Box<Chain>>,
+    }
+
+    /// A body whose value is read through more than 128 types inside one another is a 400, as JSON
+    /// nested too deep is, so a body's cost and depth stay proportional to its length; a
+    /// body up to the bound reads, and a value that does not fit is still a 422.
+    #[tokio::test]
+    async fn a_value_read_through_too_many_types_is_a_400() {
+        let ct = Some("application/json");
+        let refused = |(status, text): (String, String)| {
+            assert_eq!(status, "400 Bad Request", "{text}");
+            assert!(text.starts_with("Failed to parse the request body as JSON: "), "{text}");
+            assert!(text.contains("a value nests at most 128 types deep"), "{text}");
+        };
+        // The type that ends first: without the bound it reads, and the test fails there.
+        let nested = |n: usize| -> &'static [u8] { ("[".repeat(n) + &"]".repeat(n)).leak().as_bytes() };
+        assert_eq!(read::<Tree>(ct, nested(64)).await.0, "ok");
+        refused(read::<Tree>(ct, nested(65)).await);
+        for body in [&b"1"[..], b" 1", b"[1]", b"{\"a\":1}", b"\"\xff\""] {
+            refused(read::<SelfOption>(ct, body).await);
+            refused(read::<SelfBox>(ct, body).await);
+            refused(read::<SelfDerived>(ct, body).await);
+        }
+        assert_eq!(read::<SelfOption>(ct, b"null").await, ("ok".into(), "SelfOption(None)".into()));
+        assert_eq!(read::<SelfDerived>(ct, b"null").await, ("ok".into(), "SelfDerived(None)".into()));
+        let chain = |n: usize| -> &'static [u8] { ("{\"next\":".repeat(n) + "null" + &"}".repeat(n)).leak().as_bytes() };
+        assert_eq!(read::<Chain>(ct, chain(127)).await.0, "ok");
+        let (status, text) = read::<Chain>(ct, chain(128)).await;
+        assert_eq!(status, "400 Bad Request");
+        assert!(text.contains("recursion limit exceeded"), "{text}");
+        let (status, text) = read::<Alert>(ct, br#"{"email":"a@b.c","target":"x"}"#).await;
+        assert_eq!(status, "422 Unprocessable Entity", "{text}");
+    }
+
+    /// A deep body reads in a debug build: 127 objects inside one another, with an `Option` and a
+    /// `Box` at each level, read by serde_json through the bound on types and the path that names
+    /// a field. `Level` has no reader of its own (its `FromJson` is empty), so serde_json reads
+    /// it; `Chain`'s derived reader gives up past 100 levels, so serde_json reads it too.
+    #[test]
+    fn a_deep_body_reads_through_serde_json_and_the_bound() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Level {
+            #[allow(dead_code)]
+            next: Option<Box<Level>>,
+        }
+        impl FromJson for Level {}
+        let deepest = ("{\"next\":".repeat(127) + "null" + &"}".repeat(127)).leak().as_bytes();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                runtime.block_on(async {
+                    let text = std::str::from_utf8(deepest).unwrap();
+                    assert!(read::fast::<Level>(text).is_none(), "Level has no reader of its own");
+                    assert!(read::fast::<Chain>(text).is_none(), "Chain's reader gives up");
+                    assert_eq!(read::<Level>(Some("application/json"), deepest).await.0, "ok");
+                    assert_eq!(read::<Chain>(Some("application/json"), deepest).await.0, "ok");
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

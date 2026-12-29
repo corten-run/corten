@@ -567,6 +567,7 @@ pub mod security;
 pub mod seo;
 mod signal;
 mod sse;
+mod stack;
 pub mod stage;
 pub mod style;
 mod task;

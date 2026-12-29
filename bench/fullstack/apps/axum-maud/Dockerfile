@@ -14,7 +14,7 @@ RUN --mount=type=cache,id=bench-comparison.cargo,target=/var/cache/cargo \
 FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 WORKDIR /app
 COPY static /app/static
-ADD --checksum=sha256:a0abb04f2f45a1f89d1d4844023245537e5e6014c87b144553e0607b4cc32130 https://unpkg.com/htmx.org@4.0.1/dist/htmx.min.js /app/static/htmx.min.js
+ADD --checksum=sha256:fd25ba3fe5e44768756f23862a6daa4f928192199a121e825e882e719bc8aabd https://unpkg.com/htmx.org@4.0.2/dist/htmx.min.js /app/static/htmx.min.js
 COPY --from=build /out/server /app/server
 ENV PORT=8080
 EXPOSE 8080

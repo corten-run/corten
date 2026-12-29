@@ -2645,7 +2645,8 @@ impl<A: Send + 'static> Tools<A> {
         let handler: Handler<A> = Arc::new(move |caller, args| {
             let handler = handler.clone();
             Box::pin(async move {
-                let input: I = serde_json::from_value(args).map_err(|error| Ran::Corten(error.into()))?;
+                // As a JSON body is read, with its bound on how many types a value is read through.
+                let input: I = crate::json::nest::from_value(args).map_err(|error| Ran::Corten(error.into()))?;
                 let output = handler(caller, input).await.map_err(Ran::Tool)?;
                 // A value in the output that its `ToJson` cannot write (a field whose own
                 // `Serialize` fails) panics there; the call answers it as the tool's internal
@@ -3858,6 +3859,102 @@ mod tests {
             "{wrong}"
         );
         assert!(!wrong.to_string().contains("fields"), "{wrong}");
+    }
+
+    /// A tree two types to an array, which ends: without the bound a deep one reads.
+    #[derive(crate::json::FromJson)]
+    pub struct DeepTree(#[allow(dead_code)] Option<Vec<DeepTree>>);
+
+    /// An `Option` of itself, which a value that is not `null` never ends.
+    #[derive(crate::json::FromJson)]
+    pub struct DeepLink(#[allow(dead_code)] Option<Box<DeepLink>>);
+
+    #[derive(crate::json::FromJson)]
+    #[allow(dead_code)]
+    pub struct DeepInput {
+        tree: Option<DeepTree>,
+        link: Option<DeepLink>,
+    }
+
+    async fn deep_save(_: crate::Json<DeepInput>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "read".to_owned() }))
+    }
+
+    /// A newtype with a schema, which a tool's parameter needs.
+    #[derive(crate::json::FromJson)]
+    pub struct Held<T>(#[allow(dead_code)] T);
+    pub type Held4<T> = Held<Held<Held<Held<T>>>>;
+    pub type Held16<T> = Held4<Held4<Held4<Held4<T>>>>;
+    pub type Held31 = Held16<Held4<Held4<Held4<Held<Held<Held<u32>>>>>>>;
+    pub type Held32 = Held16<Held16<u32>>;
+
+    impl<T: std::fmt::Display> std::fmt::Display for Held<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    async fn deep_read(_: crate::Params<deep_routes::DeepRead>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "read".to_owned() }))
+    }
+
+    #[crate::routes]
+    mod deep_routes {
+        /// Saves a tree.
+        #[route("/deep", post = deep_save, tool = "deep.route", tool_output = DerivedValue)]
+        pub struct Deep;
+
+        /// Saves a tree, beside a read that is a tool of its own.
+        #[route("/deep-read", get = deep_read, post = deep_save,
+            tool(get) = "deep.read", tool_output(get) = DerivedValue, tool = "deep.beside", tool_output = DerivedValue)]
+        pub struct DeepRead {
+            /// Through 32 types, the `Option` among them.
+            pub at: Option<super::Held31>,
+            pub past: Option<super::Held32>,
+        }
+    }
+
+    /// A tool's input is read through at most 128 types inside one another, as a JSON body is: by a
+    /// tool of its own, reading or writing, and by a route's, whose handler reads it as its body.
+    /// The type that ends comes first, so a missing bound fails there. The arguments of a route's
+    /// read are its parameters, read through at most 32.
+    #[tokio::test]
+    async fn a_tool_s_input_past_the_nesting_bound_is_refused() {
+        let tools = Tools::<()>::new("deep", "1.0")
+            .tool("deep.own", "Saves a tree.", |_, _: DeepInput| async {
+                Ok::<_, ToolError>(DerivedValue { value: "read".to_owned() })
+            })
+            .read_tool("deep.look", "Reads a tree.", |_, _: DeepInput| async {
+                Ok::<_, ToolError>(DerivedValue { value: "read".to_owned() })
+            })
+            .from_route::<deep_routes::Deep>()
+            .from_route::<deep_routes::DeepRead>();
+        let mut routes = deep_routes::router();
+        routes.0 = routes.0.route("/mcp", tools.route::<()>().0);
+        let router = crate::App::new(routes).router();
+        let arrays = |n: usize| (0..n).fold(Value::Null, |inner, _| if inner.is_null() { json!([]) } else { json!([inner]) });
+        for (input, reads) in [(json!({ "at": 1 }), true), (json!({ "past": 1 }), false)] {
+            let answer = derived_rpc(&router, call("deep.read", input), &[]).await;
+            assert_eq!(answer["result"]["structuredContent"]["value"] == "read", reads, "{answer}");
+            assert_eq!(answer.to_string().contains("past: a value nests at most 32 types deep"), !reads, "{answer}");
+        }
+        for name in ["deep.own", "deep.look", "deep.route", "deep.beside"] {
+            for (input, reads) in [
+                // The field's `Option`, then two types to an array.
+                (json!({ "tree": arrays(63) }), true),
+                (json!({ "tree": arrays(64) }), false),
+                (json!({ "link": null }), true),
+                (json!({ "link": 1 }), false),
+            ] {
+                let said = format!("{name} {}", input.to_string().chars().take(12).collect::<String>());
+                let answer = derived_rpc(&router, call(name, input), &[]).await;
+                if reads {
+                    assert_eq!(answer["result"]["structuredContent"]["value"], "read", "{said}: {answer}");
+                } else {
+                    assert!(answer.to_string().contains("a value nests at most 128 types deep"), "{said}: {answer}");
+                }
+            }
+        }
     }
 
     /// The endpoint's route in an API inside the routes' area, for

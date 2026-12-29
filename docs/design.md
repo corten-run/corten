@@ -67,25 +67,26 @@ rules something out.
    writes a hand-written renderer would do. On the benchmark's item page it writes the document in
    fewer instructions than Maud, a Rust macro of the same kind, takes for the same visible page.
 
-   Stands on: measured (callgrind, three rounds of each at `ff1701b8`, alternating, each
-   function with what it calls: card-market's `Req::render_into`, the whole document, took 44,494
-   instructions a request in every round, with its own extra work in it, the head's tags, a data
-   attribute a listing row and prices, ratings and counts in the visitor's locale, for 8,931 bytes;
-   the axum + Maud app's `pages::item` took 53,935 to 53,937 for 7,473 bytes; Maud 0.27.0's
-   escaping, which pushes each byte on its own, is 38,060 of it against `html!`'s `escape_into`
-   at 12,881: that gap, 25,179, is larger than the whole difference of 9,441 to 9,443, and outside
-   escaping `html!` does about twice Maud's work, 31,613 against 15,877, so a Maud release that
-   escaped as cheaply would reverse it); value (one language and one toolchain in an app, Values 6).
+   Stands on: measured (callgrind, three rounds of each at `a596445fc1`, each function with what it
+   calls: card-market's `Req::render_into`, the whole document, took 41,007 to 41,010 instructions a
+   request, with its own extra work in it, the head's tags, a data attribute a listing row and
+   prices, ratings and counts in the visitor's locale, for 9,283 bytes; the axum + Maud app's
+   `pages::item` took 54,790 for 7,483 bytes, and 53,722 to 53,723 on Maud 0.27.0; Maud 0.28.0's
+   escaping, which still pushes each byte on its own, is 38,083 of it against `html!`'s
+   `escape_into` at 12,008 to 12,009: that gap, at least 26,074, is larger than the whole
+   difference, at most 13,783, and outside escaping `html!` does more than Maud, 28,999 to 29,001
+   against 16,707, so a Maud release that escaped as cheaply would reverse it); value (one language
+   and one toolchain in an app, Values 6).
 
    Revisit when: `Req::render_into` on card-market's item page counts more instructions than
    `pages::item` in the axum + Maud app, or than another compiled template engine writing the
-   same page, by more than the runs' range (the benchmark README has the command); the axum + Maud
-   app moves past maud 0.27.0; or TSX compiles for the server with no JavaScript runtime and no
-   second toolchain in the app.
+   same page, by more than the runs' range (the
+   [archived benchmark README](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/README.md#writing-the-item-page-html-against-maud-callgrind-2026-11-06)
+   has the command and its scripts); the axum + Maud app moves past maud 0.28.0; or TSX compiles for
+   the server with no JavaScript runtime and no second toolchain in the app.
 
-   Last checked: 2026-11-06, the callgrind rounds of card-market and axum + Maud (maud 0.27.0) at
-   `ff1701b8`
-   ([#963 Design Choice 1 rests on an unrecorded askama comparison; it should state html!'s rendering cost against Maud on equal work](https://github.com/corten-run/corten/issues/963)).
+   Last checked: 2026-12-28, the callgrind rounds of card-market and axum + Maud (maud 0.28.0 and
+   0.27.0) at `a596445fc1`, with that README's scripts.
 
 2. <a id="choice-no-wasm"></a>**No WASM.** Hydrating a WASM app costs hundreds of kilobytes before the page responds; the
    server already has the HTML, so the browser only needs behavior where there is behavior.
@@ -2700,7 +2701,8 @@ rules something out.
     common enough that their serde_json read shows in a measured page or API, which would ask for a
     reader that repeats serde's inferred bounds or reads past a word it does not know; or rustc stops
     reporting that `SHAPE` cycle, or those doctests stop failing on a new toolchain, which would ask
-    for another refusal of rows that reach their own type, or a depth the reader keeps to.
+    for another refusal of rows that reach their own type (the reader's depth is bounded either
+    way, [Limit 35](#limit-form-nesting)).
 
     Last checked: 2026-11-06, the form read at `8cd5934e`; 2026-11-08, the JSON read for `FromJson`
     at `a791d9ba` and `58b8c2f8`; 2026-11-09, serde_derive 1.0.229 at `b44bd54b` (the twin tests, on
@@ -2721,7 +2723,21 @@ rules something out.
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
     against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
     1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
-    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`; 2026-12-28, what
+    the bounds of [Limit 35](#limit-form-nesting) cost a read, before, on `5ea50a34`, and after, on
+    `edb7faf0` (callgrind, 1,200 reads less 200 over 1,000, one run each, in a release program that
+    calls the public readers on the values of the `what_reading_*_costs` tests, so its figures are
+    not comparable with those above): the seven-field form 8,637 and 8,713 instructions, an order
+    with a group and three rows 25,319 and 25,486, a route's own parameters 4,187 and 4,229, a JSON
+    listing 3,903 and 3,902 through Corten's reader and 5,434 and 5,509 through serde_json alone,
+    and a search filter that holds itself (143 bytes, five conditions) 20,529 and 20,573, and 31,692
+    and 34,404. The same day, whole `POST`s in copies of `bench/request-cost` whose `json-write`
+    reads the value, on `5ea50a34` and `74767a7b`, three runs each: that filter through serde_json
+    alone 52,763 and 52,029 (1.4% less, where the read alone costs more in the other program), and
+    37 bodies from 1 to 126 levels deep. One level deep costs at most 0.3% more, and the
+    instructions added grow with the depth: a comment of six fields 20 deep costs 1.0% more through
+    Corten's reader and 1.1% through serde_json alone, rows in rows 32 deep 2.3%, and the most, a
+    type of one field 60 deep, 5.9% (28,421 and 30,105) through Corten's reader.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -18707,3 +18723,89 @@ by design; where it is known, a limit says what would lift it or why it is so.
     sequence. Revisit when deployments need raw stream ordering
     ([#1657 Measure JetStream atomic batch publish for the cluster relay, so a disconnect cannot store a feed's later patches without the earlier ones](https://github.com/corten-run/corten/issues/1657));
     see [Choice 63](#choice-cluster-feed-subjects) for other criteria.
+
+35. <a id="limit-form-nesting"></a>A form's or query string's names nest at most 32 deep: each `.`
+    or `[` a name is read through is one level (`domains[seller-portal].contact.zip` is three), in a
+    urlencoded body, a `GET`'s query string read by `Form` and an `Upload`'s text fields alike; a
+    level is counted where the type reads a group or rows, so a key under a field that is neither
+    (an `Option`'s `x.y`) is not one. One value is likewise read through at most 32 types inside one
+    another (an `Option`, a newtype, a list's element) at each level of its name, the count starting
+    again at a group or a row, in a form and in a route's own parameters (`Params`: its query
+    parameters, prefixed entries and path parameters), whose names do not nest. A deeper name or
+    value refuses the request as a value that does not fit its type does (a 422 for a body, a 400
+    for a query string or a path), naming the key in a body or a query string; a path parameter's
+    refusal names it only in an API, in `fields`. A type that holds itself (rows, a `Box`, a list or
+    an `Option` of itself) is read a level at a time, so the bound keeps a request's cost and depth
+    proportional to its length. A derived form's groups and rows nest at most a handful of levels,
+    and 32 leaves room for more; a field of one can still have a type of the app's own that holds
+    itself, which these bounds hold. A JSON value is likewise read through at most 128 types inside
+    one another (an `Option` holding a value, a newtype), as Corten's reader and serde_json hand it
+    to a type, in a `Json` body, `corten::json::from_str` and `from_slice`, and an agent tool's
+    input; a deeper one is refused as JSON nested too deep is (a 400 for a body). A JSON value's
+    arrays and objects nest at most 100 levels in Corten's reader and 127 in serde_json, so that
+    bound is serde_json's own: a tree that reads one type per array or object reads as deep as
+    serde_json reads it, and one that reads two a level (a newtype of an `Option`) half as deep.
+
+    Those counts do not bound the stack, since a level is frames the compiler makes, whose size
+    follows neither from the type's size nor from its number of fields and changes with the build.
+    So every one of these readers also looks at the stack itself: a read that goes more than 8
+    levels deep is refused in the same way once it has used more than 1 MiB of stack since it began.
+    A level is an array, an object or an enum in JSON (a struct in a list is two), a group or rows
+    in a form's names, and in one form or query value a type it is read through. Eight levels are
+    never refused for it, so that a type of fixed depth reads as it did on a thread with room for
+    it. How deep a type reads past them is the build's, not a number to rely on: a type of 120
+    `Option<String>` fields with a `BTreeSet` of itself reads 50 levels of itself in this
+    repository's release profile, 30 in the one `corten new` writes and in Cargo's default one, and
+    11 in a debug build; an enum of 16 bytes with such a struct in a `Box` reads 71 in the first and
+    as deep as serde_json reads in the others; and a comment of six fields with a list of itself
+    reads 40 levels and more in a debug build too. An app's test of a deep value of a wide type may
+    so get a 400 in a debug build where a release reads it.
+
+    The number is what 2 MiB, a Tokio worker's stack, leaves: 1,024 KiB for the read, up to about
+    330 KiB for the level it goes into after the last look, with the innermost value (the most
+    measured in a release build, for an innermost value up to 32 KB; about 600 in a debug build),
+    and 17 KiB above the read in a server of the default stages over HTTP/1.1 (74 in a debug build),
+    so a release build leaves about 670 KiB to the app's own frames there, its middleware and what
+    its handler calls. Measured on 155 types that hold themselves in a release build, 85 of them in
+    all three profiles and in a debug build, and on 41 others in all four, read and refused as
+    `Json` bodies, forms, parameters and tool inputs: past the 8 levels the most a release build of
+    the three profiles takes, with all that is above the read, but for serde's own copies (below)
+    and the types whose eight levels alone pass the bound, is 1,246 KiB, for a tree of 60 fields
+    that ends in a boxed value of 32 KB.
+
+    Three things are left to the app. One is a type so large that eight levels alone are too much:
+    in a release build of this repository's profile between 24 and 28 KB a level, or 15 KB inside a
+    chain of 15 newtypes, and in a debug build between 300 and 400 `Option<String>` fields (7 and 10
+    KB), or 5 KB inside five newtypes; and a JSON type that holds itself through `Option` and
+    newtypes alone, with no array, object or enum between, is held by the 128 types and by no look
+    at the stack (one of 14 KB took 1,934 KiB; it can read nothing but `null`, so an ordinary app
+    has none). Give the threads that read such a type a larger stack (`thread_stack_size` on the
+    runtime's builder), or the type fewer levels or narrower ones. One is a type read from a copy of
+    the value, by a deserializer that is not the readers': serde's derive for an `untagged`,
+    internally tagged (`tag`) or adjacently tagged enum, or for a struct with a `flatten` field,
+    which keeps a copy of the value and reads it again (an adjacently tagged one when its content
+    comes before its tag), and a `Deserialize` that reads a `Value` and then
+    `serde_json::from_value`, a string and then `serde_json::from_str`, or through
+    `IntoDeserializer`; one that calls `corten::json::from_str` begins a new read, with bounds of
+    its own. Such a type that holds itself can end the process, in every release profile. Held
+    inline, about 120 `Option<String>` fields are enough where the enum is flattened, in the profile
+    `corten new` writes and in Cargo's default one, and 200 are in all three release profiles, in
+    each of the forms measured. At the 126 levels serde_json reads, an `id` beside a flattened `tag`
+    enum takes 2,269 KiB with 120 fields in the first two profiles (1,534 in this repository's) and
+    2,493 to 3,692 with 200; a `tag` enum alone takes 1,486 to 1,534 with 120 and 2,445 to 2,493
+    with 200; and an `untagged` enum of one or many of a struct 1,518 to 1,630 and 2,477 to 2,669. A
+    `Box` around the wide type does not settle it: a `tag` enum beside a boxed struct of 400 fields
+    takes 2,461 in the profile `corten new` writes. In a debug build a JSON Schema type of about 45
+    fields, with an `untagged` boolean or schema, took 2,030. Leave such an enum to serde's default
+    form (`{"hero": {..}}`), which the readers see, or bound its depth, or give the threads a larger
+    stack. An `untagged` enum's cost needs a bound of the app's too: one with two variants that each
+    hold the enum tries both at every level, so a value that fits neither costs about twice as much
+    for each level (from reading serde's derive, not measured). `#[derive(FromJson)]` refuses `tag`
+    and `flatten`, so a type that uses them is read by serde, with `impl FromJson for T {}`. One is
+    a thread with less than 2 MiB: a smaller `thread_stack_size`, or a current-thread runtime on
+    Windows, whose main thread has 1 MiB; run the app on threads of 2 MiB or more.
+
+    Under AddressSanitizer the bound on the stack holds with `detect_stack_use_after_return=0` only:
+    with it on, a local's address is not on the stack (measured). The bounds are constants
+    (`MAX_NESTING`, `form/de.rs`; `MAX_TYPES`, `json/nest.rs`; `MAX_STACK` and `FREE_LEVELS`,
+    `stack.rs`), not settings: an app whose forms or JSON nest deeper is one that would raise them.
