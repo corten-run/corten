@@ -8508,7 +8508,7 @@ rules something out.
     that would open a `CONNECT` tunnel, the own connection can still replace the status. The
     router leaves the event in the answer's extensions until the connection knows the final status
     ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes, in the tracing
-    span the router answered in. Where no connection of Corten's settles that answer (a tower
+    span the router answered in, if there was one. Where no connection of Corten's settles that answer (a tower
     service around the router replaced it or edited its status, another server has it, or its
     connection failed before writing the head), the event is written as the answer's last copy
     drops, with the router's own status, which is what the line of any other answer has there. A response
@@ -8679,7 +8679,8 @@ rules something out.
     keeps, replaces, edits or copies the answer, calls the router on another task or rebuilds the
     request, each in the service's span, by
     `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
-    (the costs were not taken again: the event waits for a `101` or a `CONNECT` alone).
+    at `3fd35f1782` (the costs were not taken again: the event waits for a `101` or a `CONNECT`
+    alone, and any other request does one marker look less).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -14302,7 +14303,8 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`; 2026-12-26, the
+    Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
+    `733793ce7e`; 2026-12-26, the
     two always-inlined reads at `b955dc5a11`, each attribute alone,
     the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
     outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,

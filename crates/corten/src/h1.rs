@@ -2246,7 +2246,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.feed = None;
                     self.ends = true;
                     if let Some(access) = answer.extensions_mut().remove::<crate::access::Deferred>() {
-                        access.write(StatusCode::INTERNAL_SERVER_ERROR);
+                        access.write(head::final_status(answer.status(), asked.http11));
                     }
                 }
                 answering.set(None);
