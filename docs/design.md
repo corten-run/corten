@@ -2722,7 +2722,7 @@ rules something out.
     and a search filter that holds itself (143 bytes, five conditions) 20,529 and 20,573, and 31,692
     and 34,404. The same day, whole `POST`s in copies of `bench/request-cost` whose `json-write`
     reads the value, three runs each: that filter through serde_json alone 52,763 on `5ea50a34` and
-    52,029 on `74767a7b` (1.4% less, where the read alone costs more in the other program); and 37
+    52,029 on `74767a7b` (1.4% less, where the read alone costs more in the other program), and 37
     bodies from 1 to 126 levels deep, on `5ea50a34` and on a tree that differs from `edb7faf0` in
     comments alone. One level deep costs at most 0.3% more, and the instructions added grow with the
     depth: a comment of six fields 20 deep costs 1.0% more through Corten's reader and 1.1% through
