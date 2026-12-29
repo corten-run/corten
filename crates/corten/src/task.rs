@@ -644,9 +644,12 @@ mod tests {
             let work = std::sync::Arc::<Finishing>::default();
             let serving = Serving::begin(&work, true).unwrap();
             let (number, told) = (serving.number(), std::sync::atomic::AtomicBool::new(false));
+            // So each thread asks while the servers below come and go, and not only after.
+            let ready = std::sync::Barrier::new(5);
             std::thread::scope(|scope| {
                 for _ in 0..4 {
                     scope.spawn(|| {
+                        ready.wait();
                         let mut stops = vec![stop_for(number).unwrap()];
                         while !told.load(std::sync::atomic::Ordering::Acquire) {
                             let stop = stop_for(number).unwrap();
@@ -658,6 +661,7 @@ mod tests {
                         assert!(stops.iter().all(Signal::is_aborted), "a copy that was not told");
                     });
                 }
+                ready.wait();
                 for _ in 0..20 {
                     drop(Serving::begin(&std::sync::Arc::default(), true).unwrap());
                 }
