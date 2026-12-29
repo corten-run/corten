@@ -2669,13 +2669,12 @@ rules something out.
     listing 3,903 and 3,902 through Corten's reader and 5,434 and 5,509 through serde_json alone,
     and a search filter that holds itself (143 bytes, five conditions) 20,529 and 20,573, and 31,692
     and 34,404. The same day, whole `POST`s in copies of `bench/request-cost` whose `json-write`
-    reads the value, three runs each: that filter through serde_json alone 52,763 on `5ea50a34` and
-    52,029 on `74767a7b` (1.4% less, where the read alone costs more in the other program), and 37
-    bodies from 1 to 126 levels deep, on `5ea50a34` and on a tree that differs from `edb7faf0` in
-    comments alone. One level deep costs at most 0.3% more, and the instructions added grow with the
-    depth: a comment of six fields 20 deep costs 1.0% more through Corten's reader and 1.1% through
-    serde_json alone, rows in rows 32 deep 2.3%, and the most, a type of one field 60 deep, 5.9%
-    (28,421 and 30,105) through Corten's reader.
+    reads the value, on `5ea50a34` and `74767a7b`, three runs each: that filter through serde_json
+    alone 52,763 and 52,029 (1.4% less, where the read alone costs more in the other program), and
+    37 bodies from 1 to 126 levels deep. One level deep costs at most 0.3% more, and the
+    instructions added grow with the depth: a comment of six fields 20 deep costs 1.0% more through
+    Corten's reader and 1.1% through serde_json alone, rows in rows 32 deep 2.3%, and the most, a
+    type of one field 60 deep, 5.9% (28,421 and 30,105) through Corten's reader.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
