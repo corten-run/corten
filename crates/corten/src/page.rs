@@ -1675,7 +1675,7 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     if for_no_one {
         asked.signal.draw_for_no_one();
     }
-    let mut parts = asked.parts();
+    let mut parts = asked.parts(shared);
     if for_no_one {
         // Nor does an extractor that reads the headers itself, or parts without the signal, find
         // one. Taken from the parts, since a `mut asked` is held twice in every page's stages.
@@ -1818,7 +1818,7 @@ pub(crate) struct Asked<'a> {
     signal: &'a crate::Signal,
     credentials: Credentials,
     /// The visitor's address, where the error page or a layout read can read it.
-    client: Option<crate::client::Found>,
+    client: Option<crate::client::Before>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
@@ -1831,7 +1831,7 @@ impl<'a> Asked<'a> {
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
         let client =
-            shared.error_page_address.then(|| crate::client::Found::before(req.extensions(), req.headers(), &shared.proxies));
+            shared.error_page_address.then(|| crate::client::Before::of(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
             mode,
@@ -1850,7 +1850,7 @@ impl<'a> Asked<'a> {
     }
 
     /// The request again, for the error page's extractors.
-    pub(crate) fn parts(self) -> Parts {
+    pub(crate) fn parts(self, shared: &Shared) -> Parts {
         let Asked {
             target,
             mode,
@@ -1894,7 +1894,7 @@ impl<'a> Asked<'a> {
             parts.extensions.insert(nonce.clone());
         }
         if let Some(client) = client {
-            parts.extensions.insert(client);
+            parts.extensions.insert(client.found(&shared.proxies));
         }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
         // out rather than not at all.

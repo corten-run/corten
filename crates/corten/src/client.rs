@@ -240,29 +240,62 @@ pub struct PeerAddr(pub SocketAddr);
 #[derive(Clone, Copy)]
 pub(crate) struct Found(Option<ClientIp>);
 
+/// Not parsed for each request, as a name given as text is.
+static FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
+
 impl Found {
-    /// The address of the request as it came to the app, found before its handler takes it, for the
-    /// request the error page is drawn for ([`crate::page::Asked`]): that one has neither the
-    /// request's `X-Forwarded-For` nor its [`PeerAddr`]. Marks nothing, as nothing has read it yet.
-    pub(crate) fn before(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
-        extensions.get().copied().unwrap_or_else(|| Self::walk(extensions, headers, proxies))
+    fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        let lines = (!proxies.is_empty()).then(|| headers.get_all(&FORWARDED_FOR));
+        Self::of(peer(extensions), lines.iter().flat_map(|lines| lines.iter()), proxies)
     }
 
-    fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
-        // Not parsed for each request, as a name given as text is.
-        static FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
-        // An address the request was given first (a test's, or a server's of the app's own),
-        // then the connection's.
-        let peer = match extensions.get::<PeerAddr>() {
-            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get(),
-        };
-        let lines = (!proxies.is_empty()).then(|| headers.get_all(&FORWARDED_FOR));
-        let forwarded = lines.iter().flat_map(|lines| lines.iter().rev()).flat_map(|value| {
+    fn of<'a>(peer: Peer, lines: impl DoubleEndedIterator<Item = &'a http::HeaderValue>, proxies: &[Network]) -> Self {
+        let forwarded = lines.rev().flat_map(|value| {
             // A value that is not text ends the walk where it is, like an entry that is not an address.
             value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
         });
         Self(client(peer, forwarded, proxies).map(ClientIp))
+    }
+}
+
+/// An address the request was given first (a test's, or a server's of the app's own), then the
+/// connection's.
+fn peer(extensions: &Extensions) -> Peer {
+    match extensions.get::<PeerAddr>() {
+        Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
+        None => PEER.get(),
+    }
+}
+
+/// The address of the request as it came to the app, kept before its handler takes it for the request
+/// the error page is drawn for ([`crate::page::Asked`]): that one has neither the request's
+/// `X-Forwarded-For` nor its [`PeerAddr`]. Marks nothing, as nothing has read it yet.
+pub(crate) enum Before {
+    Found(Found),
+    /// Behind a proxy, from the request's one `X-Forwarded-For` line, which is read only where an
+    /// error page is drawn.
+    Line(Peer, http::HeaderValue),
+}
+
+impl Before {
+    pub(crate) fn of(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        if let Some(found) = extensions.get() {
+            return Self::Found(*found);
+        }
+        if !proxies.is_empty() {
+            let mut lines = headers.get_all(&FORWARDED_FOR).iter();
+            if let (Some(line), None) = (lines.next(), lines.next()) {
+                return Self::Line(peer(extensions), line.clone());
+            }
+        }
+        Self::Found(Found::walk(extensions, headers, proxies))
+    }
+
+    pub(crate) fn found(self, proxies: &[Network]) -> Found {
+        match self {
+            Self::Found(found) => found,
+            Self::Line(peer, line) => Found::of(peer, std::iter::once(&line), proxies),
+        }
     }
 }
 
