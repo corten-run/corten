@@ -1,0 +1,62 @@
+{
+  "plan": 2,
+  "name": "serve-surface-apppipe",
+  "base": "1970c8c130ef58e9d9d9ad06315b0623c42bb47b",
+  "head": "01d93d2f102a2d9b2df4fc82160fd9280ded6cc0",
+  "probe": {
+    "dir": "probe-routes",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release --features native-http1",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT api"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "apppipe",
+      "declared": "The request and configuration of the plan app, 16 identical requests written together (batch 16) (kind 3). Margin only: no reduction is claimed. Class pipeline-shuffled: 16 requests written together before their answers are read, no deliberate wait, no compression.",
+      "request": {
+        "path": "/baseline11?a=1&b=2",
+        "headers": [],
+        "batch": 16
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline-shuffled",
+      "seed": 2026122904,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
