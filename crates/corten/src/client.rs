@@ -141,9 +141,9 @@ impl<S: Send + Sync, T: Clone + Send + Sync + 'static> OptionalFromRequestParts<
 /// reports them as `::ffff:a.b.c.d`.
 ///
 /// It tells who is asking, so a [`Public`](crate::Public) handler cannot take it, and an answer
-/// that read it is private to that address. A page's layout is not keyed by it, as it is by a
-/// [`crate::Caller`]: pages that read the address and pages that do not swap for each other, so a
-/// layout that depends on it draws from a `Caller`.
+/// that read it is private to that address. The address is not in the page's key, as a
+/// [`crate::Caller`] is: a page that reads it takes the place of one that does not without a full
+/// load, so an element of the layout that draws from the address is marked `page`.
 ///
 /// ```compile_fail,E0277
 /// use std::time::Duration;

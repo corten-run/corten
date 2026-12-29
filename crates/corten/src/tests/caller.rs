@@ -317,17 +317,9 @@ async fn which_optional_rules_passed_is_in_the_key() {
 
 /// The client's address is not in a page's key, unlike a caller: a write that takes it answers with
 /// its own page under the key of the page its form is on, which never read it, so the runtime draws
-/// that answer instead of loading the page again (#3810). The error page's read of it, and another
-/// address, change nothing either.
+/// that answer instead of loading the page again (#3810). Another address changes nothing either.
 #[tokio::test]
 async fn the_client_address_is_not_in_the_page_key() {
-    async fn error_page(failure: Failure, req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
-        let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
-        req.page(test_error_document(&req, failure, None)).map(|mut page| {
-            page.headers_mut().insert("x-ip", ip.parse().unwrap());
-            page
-        })
-    }
     async fn save(req: Req, crate::ClientIp(ip): crate::ClientIp) -> HtmlResult {
         req.test_page("Cart", html! { <p>"Added from "{ip.to_string()}</p> })
     }
@@ -340,29 +332,56 @@ async fn the_client_address_is_not_in_the_page_key() {
     }
     let routes = Table::new()
         .route("/cart", get(|req: Req| async move { req.test_page("Cart", html! { <p>"The form"</p> }) }).post(save))
-        .route("/refuse", crate::router::post(refuse))
-        .route("/fail", crate::router::post(|_: crate::ClientIp| async { Err::<HtmlResponse, _>(Error::not_found()) }));
-    let router = App::new(Routes::from(routes)).error_page(error_page, ()).router();
+        .route("/refuse", crate::router::post(refuse));
+    let router = App::new(Routes::from(routes)).router();
     let ask = |address: [u8; 4], method: &'static str, uri: &'static str| {
         let router = router.clone().layer(peer((address, 1).into()));
         async move {
             let mode = if method == "POST" { "action" } else { "nav" };
             let (status, headers, body) = call_with(router, method, uri, Some(mode), Some("text/html")).await;
-            (status, headers["corten-shell"].to_str().unwrap().to_string(), headers, body)
+            (status, headers["corten-shell"].to_str().unwrap().to_string(), body)
         }
     };
-    let (_, form, ..) = ask([203, 0, 113, 8], "GET", "/cart").await;
+    let (_, form, _) = ask([203, 0, 113, 8], "GET", "/cart").await;
     for (address, ip) in [([203, 0, 113, 8], "203.0.113.8"), ([198, 51, 100, 4], "198.51.100.4")] {
-        let (status, key, _, body) = ask(address, "POST", "/cart").await;
+        let (status, key, body) = ask(address, "POST", "/cart").await;
         assert!(status == StatusCode::OK && body.contains(&format!("Added from {ip}")), "{status}: {body}");
         assert_eq!(key, form, "{ip}: the write's page has the key of the page its form is on");
-        let (status, key, _, body) = ask(address, "POST", "/refuse").await;
+        let (status, key, body) = ask(address, "POST", "/refuse").await;
         assert!(status == StatusCode::UNPROCESSABLE_ENTITY && body.contains(&format!("Refused from {ip}")), "{status}: {body}");
         assert_eq!(key, form, "{ip}: and so has a refusal's");
-        let (status, key, headers, _) = ask(address, "POST", "/fail").await;
-        assert_eq!((status, headers["x-ip"].to_str().unwrap()), (StatusCode::NOT_FOUND, ip));
-        assert_eq!(key, form, "{ip}: and an error page that reads the address again");
     }
+}
+
+/// An error page that reads `ClientIp` has the key of a page that did not (#3810). Over a
+/// connection, which is where the error page has the peer too.
+#[tokio::test]
+async fn an_error_page_that_reads_the_client_address_has_the_page_key() {
+    async fn ip_error_page(_: Failure, req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
+        let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
+        req.page(Shell { req: &req, title: "Failed", head: "", children: html! { <p>{ip}</p> } })
+    }
+    let routes = Table::new()
+        .route("/ok", get(|req: Req| async move { req.test_page("Ok", html! { <p>"ok"</p> }) }))
+        .route("/fail", get(|crate::ClientIp(_): crate::ClientIp| async { crate::Result::<String>::Err(Error::not_found()) }));
+    let app = App::new(Routes::from(routes)).error_page(ip_error_page, ());
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let shell = |answer: &str| {
+        let line = answer.lines().find(|line| line.to_ascii_lowercase().starts_with("corten-shell:")).expect(answer);
+        line.split_once(':').unwrap().1.trim().to_string()
+    };
+    let ok = raw_get(addr, "/ok", "corten: nav\r\n").await;
+    let failed = raw_get(addr, "/fail", "corten: nav\r\n").await;
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(failed.starts_with("HTTP/1.1 404") && failed.contains("<p>127.0.0.1</p>"), "{failed}");
+    assert_eq!(shell(&failed), shell(&ok));
 }
 
 /// A rule read first by a layer outside the app's (`App::layer`) keys the page as when the
