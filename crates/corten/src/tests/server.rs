@@ -8729,6 +8729,95 @@ mod composed {
         }
     }
 
+    /// Each of the four functions that serve an app until the process is asked to stop, in a
+    /// process of its own, since the drain is the process's: a request finds no stop of a
+    /// server's to ask for (the function says its stop is the drain), and at `corten::shutdown()`
+    /// an open live stream and a feed's open stream end whole and the function returns.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_four_ways_to_serve_an_app_give_no_stop_and_end_streams_at_the_drain() {
+        const CHILD: &str = "CORTEN_TEST_DRAINS_CHILD";
+        let Ok(way) = std::env::var(CHILD) else {
+            for way in ["serve", "serve_per_core", "serve_on", "serve_on_per_core", "serve_wrapped", "serve_wrapped_with"] {
+                // A port for `serve`, which binds its own: free a moment ago.
+                let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+                let child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "tests::server::composed::the_four_ways_to_serve_an_app_give_no_stop_and_end_streams_at_the_drain",
+                    ])
+                    .arg("--nocapture")
+                    .envs([(CHILD, way), ("HOST", "127.0.0.1"), ("PORT", &port.to_string())])
+                    .kill_on_drop(true)
+                    .output();
+                let output = tokio::time::timeout(Duration::from_secs(30), child).await.expect("the child settled").unwrap();
+                let out = String::from_utf8_lossy(&output.stdout);
+                let shown = format!("{way}: {out}{}", String::from_utf8_lossy(&output.stderr));
+                assert!(output.status.success() && out.contains("1 passed"), "{shown}");
+            }
+            return;
+        };
+
+        #[cfg(feature = "feed")]
+        let feed = Followed::feed();
+        let routes = Table::new()
+            .route(
+                "/live",
+                get(|| async {
+                    crate::live(futures_util::StreamExt::chain(
+                        futures_util::stream::iter([String::from(r#"<p id="n">retry</p>"#)]),
+                        futures_util::stream::pending(),
+                    ))
+                }),
+            )
+            .route("/stop", get(|| async { crate::task::Finishing::stop_here().is_some().to_string() }));
+        #[cfg(feature = "feed")]
+        let routes = routes.route("/feed", get(move || std::future::ready(Followed::open(&feed))));
+        let app = App::new(Routes::from(routes));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut addr = listener.local_addr().unwrap();
+        let serving = match way.as_str() {
+            "serve" | "serve_per_core" => {
+                addr.set_port(std::env::var("PORT").unwrap().parse().unwrap());
+                drop(listener);
+                tokio::spawn(crate::serve(if way == "serve" { app } else { app.per_core() }))
+            }
+            "serve_on" => tokio::spawn(crate::serve_on(vec![listener], app)),
+            "serve_on_per_core" => tokio::spawn(crate::serve_on(vec![listener], app.per_core())),
+            "serve_wrapped" => {
+                tokio::spawn(crate::serve_wrapped(vec![listener], |tcp| async { Ok::<_, std::io::Error>(tcp) }, app))
+            }
+            _ => tokio::spawn(crate::serve_wrapped_with(vec![listener], |tcp| async { Ok::<_, std::io::Error>((tcp, ())) }, app)),
+        };
+        for _ in 0..500 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(raw_get(addr, "/stop", "").await.ends_with("false"), "{way}: its stop is the drain, so it gives none");
+        let mut streams = Vec::new();
+        for path in ["/live", "/feed"] {
+            if path == "/feed" && !cfg!(feature = "feed") {
+                continue;
+            }
+            let mut stream = send(addr, format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n").as_bytes()).await;
+            let mut got = Vec::new();
+            while !String::from_utf8_lossy(&got).contains("retry") {
+                assert!(stream.read_buf(&mut got).await.unwrap() > 0, "{way} {path}");
+            }
+            streams.push((path, stream));
+        }
+        crate::shutdown();
+        for (path, mut stream) in streams {
+            let mut rest = Vec::new();
+            let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+            ended.unwrap_or_else(|_| panic!("{way} {path}: the stream ends at the drain")).unwrap();
+            assert!(rest.ends_with(b"0\r\n\r\n"), "{way} {path}: whole");
+        }
+        tokio::time::timeout(Duration::from_secs(5), serving).await.expect("the function returns").unwrap().unwrap();
+    }
+
     /// An app served as `serve_on` serves it beside a server with a stop of its own, in one
     /// process: the second server's stop ends its own stream and leaves the app's open, and
     /// the app's stream is the drain's to end, not its server's stop, which in `serve_on` comes

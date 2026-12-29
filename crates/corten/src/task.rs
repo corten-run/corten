@@ -106,8 +106,10 @@ impl Serves {
     }
 }
 
-/// The work of each server serving now, at its number. Locked to write as a server starts and
-/// returns, and to read by what asks for its server; no request that asks for none comes here.
+/// The work of each server serving now that has a stop of its own, at its number (a server
+/// whose stop is the process's drain takes none, [`Serving::unnumbered`]). Locked to write as
+/// such a server starts and returns, and to read by what asks for its server; no request that
+/// asks for none comes here, and none under a server without a number.
 ///
 /// A number is not given twice while one never given is left. A connection can be polled
 /// after its server is gone, still carrying the number: once more when the serving future
@@ -187,7 +189,8 @@ impl Finishing {
     }
 
     /// The stop of the server that accepted the connection of the request being polled on this
-    /// thread: none for a tower service's server, or on another task.
+    /// thread: none for a tower service's server, for a server whose stop is the process's
+    /// drain (`serve` and its three kin, which take no number), or on another task.
     pub(crate) fn stop_here() -> Option<Signal> {
         serving(crate::client::server()).map(|work| work.stop.clone())
     }

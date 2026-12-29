@@ -1048,9 +1048,9 @@ pub(crate) struct Started {
     alone: bool,
     /// Its stop is [`crate::shutdown_signal`], which resolves only once the process drains:
     /// every live stream and feed stream has been told to end by then, and hears the drain by
-    /// itself. So this server takes no number, and a stream made under it asks for no stop and
-    /// waits for none: it pays what it paid before a server had a stop of its own. The work its
-    /// handlers finish is the app's with or without a number.
+    /// itself. So this server takes no number, and a stream made under it finds no stop and
+    /// waits for none: it takes no lock and registers with no stop (a live stream still has the
+    /// room for that wait). The work its handlers finish is the app's with or without a number.
     drains: bool,
 }
 
