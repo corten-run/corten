@@ -2077,10 +2077,12 @@ async fn a_tunnel_endpoint_refuses_framing_before_the_handler_on_both_connection
 }
 
 /// A tunnel's handler has readers of the request after its `Connect`, with the state they read,
-/// and runs with no connection too: each refusal is its own or a reader's, sent as a route's is,
-/// and a claim nothing offered is the `501`, whose callback is dropped.
+/// and runs with no connection too: each refusal is its own, a proxy's `407` with its challenge
+/// among them, or a reader's, sent as a route's is, and a claim nothing offered is the `501`,
+/// whose callback is dropped.
 #[tokio::test]
 async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() {
+    use crate::upgrade::SwitchOr;
     #[derive(Clone)]
     struct Tokens(&'static str);
     #[derive(Clone, Hash)]
@@ -2094,23 +2096,28 @@ async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() 
         }
     }
     let (claimed, mut claims) = mpsc::unbounded_channel();
-    let relay = move |connect: Connect, caller: crate::Caller<Client>| {
+    let relay = move |connect: Connect, caller: Option<crate::Caller<Client>>| {
         let claimed = claimed.clone();
         async move {
+            let Some(caller) = caller else {
+                let challenge = [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")];
+                return Ok(SwitchOr::Answer((StatusCode::PROXY_AUTHENTICATION_REQUIRED, challenge)));
+            };
             if connect.authority() != "peer.example:443" {
                 return Err(crate::Error::status(StatusCode::FORBIDDEN));
             }
             let (started, start) = oneshot::channel();
             claimed.send(start).unwrap();
-            connect.tunnel(|mut stream, _| async move {
+            let tunnel = connect.tunnel(|mut stream, _| async move {
                 started.send(()).unwrap();
                 stream.write_all(caller.0 .0.as_bytes()).await.unwrap();
-            })
+            })?;
+            Ok(tunnel.into())
         }
     };
     let app = || routes(Table::new()).connect(relay.clone(), Tokens("Basic good"));
     let cases =
-        [("peer.example:443", "", 401), ("other.example:443", "Basic good", 403), ("peer.example:443", "Basic good", 200)];
+        [("peer.example:443", "", 407), ("other.example:443", "Basic good", 403), ("peer.example:443", "Basic good", 200)];
     let router = app().router();
     for (target, token, status) in cases {
         let mut request = Request::connect(target).header(header::HOST, target);
@@ -2119,9 +2126,17 @@ async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() 
         }
         let answer = tower::ServiceExt::oneshot(router.clone(), request.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(answer.status(), if status == 200 { 501 } else { status }, "{target} {token:?}, with no connection");
+        assert_eq!(answer.headers().contains_key(header::PROXY_AUTHENTICATE), status == 407, "{target} {token:?}");
     }
     let unoffered = claims.try_recv().unwrap();
     assert!(tokio::time::timeout(WAIT, unoffered).await.unwrap().is_err(), "a claim with no offer drops its callback");
+    // A reader's own refusal: `Caller`'s is a server's, not a proxy's.
+    let required = |_: Connect, _: crate::Caller<Client>| async { panic!("nobody is asking") as StatusCode };
+    let required = routes(Table::new()).connect(required, Tokens("Basic good")).router();
+    let request = Request::connect("peer.example:443").header(header::HOST, "peer.example:443").body(Body::empty()).unwrap();
+    let answer = tower::ServiceExt::oneshot(required, request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+    assert!(answer.headers().contains_key(header::WWW_AUTHENTICATE));
     let server = Server::start(app(), true, None);
     for (target, token, status) in cases {
         let mut client = server.client();
@@ -2129,6 +2144,7 @@ async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() 
         client.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{field}\r\n").as_bytes()).await.unwrap();
         let answer = head(&mut client).await;
         assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{target} {token:?}: {answer}");
+        assert_eq!(answer.contains("proxy-authenticate: Basic realm=\"relay\"\r\n"), status == 407, "{answer}");
         let rest = tail(&mut client).await;
         assert_eq!(status == 200, rest == b"relay-1", "{target} {token:?}");
     }
@@ -2136,6 +2152,123 @@ async fn a_tunnel_handler_reads_its_caller_and_state_and_claims_only_an_offer() 
     assert!(tokio::time::timeout(WAIT, opened).await.unwrap().is_ok());
     assert!(claims.try_recv().is_err(), "a refused request claims nothing");
     server.stop().await;
+}
+
+/// One offer is claimed once, however often a layer sends its request to the endpoint: a second
+/// claim is the `501` and drops its callback, and an attempt that claimed nothing leaves the
+/// offer to the next.
+#[tokio::test]
+async fn a_connect_sent_to_the_endpoint_twice_claims_its_offer_once() {
+    // Which of the two attempts claim, which answer goes out, its status, and whose work runs.
+    for (claims, sent, status, runs) in
+        [([true, true], 0, 200, [true, false]), ([true, true], 1, 501, [false, false]), ([false, true], 1, 200, [false, true])]
+    {
+        for own in [false, true] {
+            let (claimed, mut results) = mpsc::unbounded_channel();
+            let app = routes(Table::new())
+                .connect(
+                    move |connect: Connect, headers: HeaderMap| {
+                        let claimed = claimed.clone();
+                        async move {
+                            let (started, start) = oneshot::channel();
+                            claimed.send(start).unwrap();
+                            if !claims[usize::from(headers.contains_key("x-again"))] {
+                                return Err(crate::Error::status(StatusCode::FORBIDDEN));
+                            }
+                            connect.tunnel(|_, _| async move { started.send(()).unwrap() })
+                        }
+                    },
+                    (),
+                )
+                .layer(tower::layer::layer_fn(move |router: crate::Router| {
+                    tower::service_fn(move |req: Request<Body>| {
+                        let router = router.clone();
+                        async move {
+                            let (parts, _) = req.into_parts();
+                            let first = Request::from_parts(parts.clone(), Body::empty());
+                            let mut again = Request::from_parts(parts, Body::empty());
+                            again.headers_mut().insert("x-again", HeaderValue::from_static("yes"));
+                            let first = tower::ServiceExt::oneshot(router.clone(), first).await?;
+                            let again = tower::ServiceExt::oneshot(router, again).await?;
+                            Ok::<_, std::convert::Infallible>(if sent == 0 { first } else { again })
+                        }
+                    })
+                }));
+            let server = Server::start(app, own, None);
+            let mut client = server.client();
+            client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+            let answer = head(&mut client).await;
+            let case = format!("own={own}, claims={claims:?}, sent={sent}");
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "{case}: {answer}");
+            tail(&mut client).await;
+            for (at, ran) in runs.into_iter().enumerate() {
+                let start = results.try_recv().unwrap();
+                assert_eq!(tokio::time::timeout(WAIT, start).await.unwrap().is_ok(), ran, "{case}: attempt {at}");
+            }
+            server.stop().await;
+        }
+    }
+}
+
+/// A `Connect` that work of the handler's keeps past the refusal claims nothing: the connection
+/// has closed the offer.
+#[tokio::test]
+async fn a_tunnel_claimed_after_its_refusal_was_sent_starts_nothing() {
+    for own in [false, true] {
+        let (keep, mut kept) = mpsc::unbounded_channel();
+        let app = routes(Table::new()).connect(
+            move |connect: Connect| {
+                assert!(keep.send(connect).is_ok());
+                async { StatusCode::FORBIDDEN }
+            },
+            (),
+        );
+        let server = Server::start(app, own, None);
+        let mut client = server.client();
+        client.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.starts_with("HTTP/1.1 403 "), "own={own}: {answer}");
+        tail(&mut client).await;
+        let connect = kept.recv().await.unwrap();
+        let (started, start) = oneshot::channel();
+        let Err(refused) = connect.tunnel(|_, _| async move { started.send(()).unwrap() }) else {
+            panic!("own={own}: claimed after the refusal")
+        };
+        assert_eq!(refused.into_response().status(), StatusCode::NOT_IMPLEMENTED, "own={own}");
+        assert!(tokio::time::timeout(WAIT, start).await.unwrap().is_err(), "own={own}: its callback is dropped");
+        server.stop().await;
+    }
+}
+
+/// A handler that claims its tunnel and then fails or panics opens nothing: its refusal closes
+/// the connection, and what came behind the request is not read as HTTP.
+#[tokio::test]
+async fn an_error_or_panic_after_claiming_a_tunnel_opens_nothing_on_both_connections() {
+    for own in [false, true] {
+        let (started, mut runs) = mpsc::unbounded_channel();
+        let fail = move |connect: Connect, headers: HeaderMap| {
+            let started = started.clone();
+            async move {
+                let _tunnel = connect.tunnel(move |_, _| async move { started.send(()).unwrap() });
+                assert!(!headers.contains_key("x-panic"), "handler panics after claiming its tunnel");
+                Err::<crate::upgrade::Switch, _>(crate::Error::status(StatusCode::FORBIDDEN))
+            }
+        };
+        let server = Server::start(routes(Table::new()).connect(fail, ()), own, None);
+        for (fields, status) in [("", 403), ("X-Panic: yes\r\n", 500)] {
+            let mut client = server.client();
+            client
+                .write_all(format!("CONNECT localhost:443 HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n{SENTINEL}").as_bytes())
+                .await
+                .unwrap();
+            let answer = head(&mut client).await;
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")), "own={own}: {answer}");
+            assert!(answer.contains("connection: close\r\n"), "own={own}: {answer}");
+            assert!(!tail(&mut client).await.ends_with(b"sentinel answer"), "own={own}: nothing after it is read as HTTP");
+        }
+        server.stop().await;
+        assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.unwrap(), None, "own={own}: no work started");
+    }
 }
 
 /// Middleware that takes the target off the request leaves nothing to admit: a closing `400`,

@@ -4707,9 +4707,12 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
 URL in place of the authority, gets `400` before a route handler runs.
 The handler is an async function of the `corten::upgrade::Connect` the endpoint admitted and then
-readers of the request, as a route's handler has (`HeaderMap`, `Caller<T>`, `State<T>`), with the
-state they read, `()` for none. A `CONNECT` has no content, so a reader of the body does not
-compile, and no route can ask for a `Connect`.
+up to six readers of the request, as a route's handler has (`HeaderMap`, `State<T>`), with the
+state they read, `()` for none. The handler, and what a closure captures, must be `Clone`. A
+`CONNECT` has no content, so a reader of the body does not compile, and no route can ask for a
+`Connect`. A `Caller<T>` that finds nobody answers `401`, a server's challenge. A proxy asks with
+`407` and `Proxy-Authenticate`, so read `Option<Caller<T>>` or the headers and answer that
+yourself, as the example below does.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -4720,7 +4723,8 @@ handler runs after the usual app checks and middleware. There is no path, so no 
 steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; only the
 registered handler can accept the tunnel. The endpoint refuses a nonzero
 `Content-Length` or any `Transfer-Encoding` with `400`, and `Expect: 100-continue` with `417`
-when the framing is otherwise empty.
+when the framing is otherwise empty. It also refuses with `400` a request whose target your
+middleware took off its URI.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.

@@ -325,7 +325,9 @@ impl On {
     }
 }
 
-/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
+/// Marks a request the router sent to the tunnel endpoint, which no path reaches: the host check
+/// passes its target, and its answer is always a document. It takes no part in the claim, which
+/// is the [`Connect`]'s alone.
 #[derive(Clone)]
 pub(crate) enum TunnelRoute {
     Selected,
@@ -339,7 +341,8 @@ struct TunnelNative(Native);
 pub(crate) enum TunnelRefusal {
     Content,
     Continue,
-    /// A layer or middleware took the target's authority off the request.
+    /// Middleware took the target's authority off the request. Where a tower layer took it, the
+    /// router finds no tunnel in the request and never sends it to the endpoint.
     Target,
 }
 
@@ -413,25 +416,29 @@ pub(crate) fn admit_tunnel(parts: &mut Parts) -> Result<Connect, TunnelRefusal> 
 /// a claim cannot be written anywhere else. The connection checks the final answer again.
 ///
 /// ```
-/// use corten::{http::{HeaderMap, StatusCode}, prelude::*, upgrade::{Connect, Switch}, Error};
+/// use corten::{http::{uri::Authority, HeaderMap, StatusCode}, prelude::*, upgrade::{Connect, Switch}, Error};
 ///
-/// async fn relay(connect: Connect, headers: HeaderMap) -> corten::Result<Switch> {
-///     // The app's own check of who is asking, and of the exact destination and port.
-///     if !headers.contains_key("proxy-authorization") || connect.authority() != "peer.example:443" {
+/// /// The app's own check of who is asking, and of the exact destination and port.
+/// type MayOpen = fn(&HeaderMap, &Authority) -> bool;
+///
+/// async fn echo(connect: Connect, headers: HeaderMap, State(may_open): State<MayOpen>) -> corten::Result<Switch> {
+///     if !may_open(&headers, connect.authority()) {
 ///         return Err(Error::status(StatusCode::FORBIDDEN));
 ///     }
 ///     connect.tunnel(|mut stream, _signal| async move {
-///         // Bytes both ways, to the peer this app has chosen.
+///         // Sends the client's bytes back to it. A proxy copies them to its peer instead.
 ///         let (mut from, mut to) = tokio::io::split(&mut stream);
 ///         let _ = tokio::io::copy(&mut from, &mut to).await;
 ///     })
 /// }
-/// let _ = App::new(Routes::new()).connect(relay, ());
+/// # fn app(may_open: MayOpen) -> App {
+/// App::new(Routes::new()).connect(echo, may_open)
+/// # }
 /// ```
 ///
 /// No route is given one:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use corten::{prelude::*, upgrade::{Connect, Switch}};
 ///
 /// async fn relay(connect: Connect) -> corten::Result<Switch> {
@@ -483,9 +490,9 @@ impl Connect {
 }
 
 /// A handler of [`App::connect`](crate::App::connect): an async function of the [`Connect`] and
-/// then readers of the request's parts, as a route's handler has them, with the state they read
-/// (`()` for none). It answers anything a handler does. A reader's rejection is sent in the
-/// answer's place and opens no tunnel.
+/// then up to six readers of the request's parts, as a route's handler has them, with the state
+/// they read (`()` for none). It is `Clone`, as each request runs a copy, and answers anything a
+/// handler does. A reader's rejection is sent in the answer's place and opens no tunnel.
 ///
 /// ```
 /// use corten::{http::StatusCode, prelude::*, upgrade::{Connect, Switch}, Error};
@@ -504,7 +511,7 @@ impl Connect {
 ///
 /// A `CONNECT` has no content, so one that reads the body does not compile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use corten::{http::StatusCode, prelude::*, upgrade::{Connect, Switch}};
 ///
 /// async fn relay(connect: Connect, _body: String) -> corten::Result<Switch> {
@@ -512,6 +519,12 @@ impl Connect {
 /// }
 /// let _ = App::new(Routes::new()).connect(relay, ());
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a tunnel's handler with the state `{S}`",
+    label = "not a handler of App::connect",
+    note = "it is an async function whose first argument is `upgrade::Connect`, and then at most six readers of the request's parts (`HeaderMap`, `Method`, `Caller<T>`, `State<T>`), with the state they read given to `App::connect` (`()` for none)",
+    note = "a CONNECT has no content, so none of them reads the body; the handler and what it captures are `Clone`, and its answer is `IntoResponse`"
+)]
 pub trait ConnectFn<T, S>: Clone + Send + Sync + 'static {
     #[doc(hidden)]
     fn answer(self, connect: Connect, parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static;
@@ -1093,7 +1106,9 @@ impl crate::Answer for Switch {
 }
 
 /// What a route that takes `Option<Upgrade>` answers: the [`Switch`] a request asked for, or the
-/// route's answer `A` to one that did not. The route's failures are answered as `A`'s are.
+/// route's answer `A` to one that did not. The route's failures are answered as `A`'s are. A
+/// tunnel's handler ([`ConnectFn`]) can answer one too: the tunnel, or its refusal `A`, such as a
+/// `407` with its challenge.
 ///
 /// ```
 /// use corten::{prelude::*, upgrade::{SwitchOr, Upgrade}, HtmlResponse};
@@ -1113,7 +1128,7 @@ impl crate::Answer for Switch {
 pub enum SwitchOr<A> {
     /// The connection switches.
     Switch(Switch),
-    /// The request did not ask to switch.
+    /// The request did not ask to switch, or its tunnel is refused.
     Answer(A),
 }
 
