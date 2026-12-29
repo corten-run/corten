@@ -1,0 +1,18 @@
+{
+ "workload": "multiworker",
+ "size": "c-16",
+ "cap_hours": 4.75,
+ "draws": [
+  {
+   "id": 635173951,
+   "region": "sfo2",
+   "created": "2026-12-29T16:37:18+00:00",
+   "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+   "gone": "2026-12-29T18:19:14+00:00",
+   "hours": 1.699
+  }
+ ],
+ "go": "2026-12-29T16:38:51+00:00",
+ "end": "complete",
+ "archive_sha256": "13f5b3cb9dce5dd65a1ef31503717f381ace4461d3a02fd17c48f3308eb2e6cd"
+}
