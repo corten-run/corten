@@ -265,7 +265,7 @@ impl Found {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -282,7 +282,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 }
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {

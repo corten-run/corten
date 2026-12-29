@@ -1104,8 +1104,8 @@ the default error page):
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
 count each); a failure rebuilds the request for the error page's extractors and runs them. The
-counts are from before a page also kept the visitor's address, in an app with an error page of its
-own or a layout read.
+counts are from before a page also kept the visitor's address, which it does in an app with a layout
+read, or whose error page takes `ClientIp`, a `Caller` or an extractor of its own.
 
 ### JSON held as bytes
 

@@ -1607,6 +1607,10 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// let _ = App::new(Routes::new()).error_page(error_page, ());
 /// ```
 pub trait ErrorPageFn<T, S>: Clone + Send + Sync + 'static {
+    /// One of its extractors can read the visitor's address.
+    #[doc(hidden)]
+    const READS_ADDRESS: bool = true;
+
     #[doc(hidden)]
     fn answer(self, failure: Failure, parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static;
 }
@@ -1621,6 +1625,8 @@ macro_rules! error_page_fn {
             S: Send + Sync + 'static,
             $($t: FromRequestParts<S> + Send + 'static,)*
         {
+            const READS_ADDRESS: bool = false $(|| $t::__FILLED.1)*;
+
             fn answer(self, failure: Failure, mut parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static {
                 async move {
                 $(
@@ -1811,7 +1817,7 @@ pub(crate) struct Asked<'a> {
     nonce: Option<&'a NonceSlot>,
     signal: &'a crate::Signal,
     credentials: Credentials,
-    /// The visitor's address, where something the error page draws can read it.
+    /// The visitor's address, where the error page or a layout read can read it.
     client: Option<crate::client::Found>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
@@ -1824,8 +1830,8 @@ impl<'a> Asked<'a> {
         let (mode, fetched) = page.mode;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
-        let client = (shared.own_error_page || !shared.layout_reads.is_empty())
-            .then(|| crate::client::Found::before(req.extensions(), req.headers(), &shared.proxies));
+        let client =
+            shared.error_page_address.then(|| crate::client::Found::before(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
             mode,
@@ -1906,8 +1912,9 @@ pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
     /// A custom error page, a layout read or the app's locales can use the original language.
     pub error_page_language: bool,
-    /// The error page is the app's, whose extractors can read the visitor's address.
-    pub own_error_page: bool,
+    /// An extractor of the error page ([`ErrorPageFn::READS_ADDRESS`]) or a layout read can read the
+    /// visitor's address.
+    pub error_page_address: bool,
     pub assets: Option<Arc<Assets>>,
     /// Each build of the runtime's URL and the directory of the scripts linked to it, indexed by
     /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
@@ -2230,7 +2237,7 @@ impl Shared {
         Shared {
             error_page,
             error_page_language: true,
-            own_error_page: true,
+            error_page_address: true,
             finishing: Arc::default(),
             assets,
             runtimes,

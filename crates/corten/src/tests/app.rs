@@ -737,6 +737,49 @@ async fn the_error_page_s_client_address_is_the_one_before_middleware() {
     }
 }
 
+/// The address is kept for an error page whose `Caller` or own extractor can read it, and not for
+/// one that takes only what cannot (`ErrorPageFn::READS_ADDRESS`).
+#[tokio::test]
+async fn an_error_page_s_caller_and_own_extractors_find_the_client_address() {
+    #[derive(Clone, Hash)]
+    struct From(String);
+    impl<S: Sync> crate::Identify<S> for From {
+        async fn identify(parts: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
+            let found = crate::ClientIp::unmarked(&parts.extensions, &parts.headers).unwrap();
+            Ok(Self(found.map_or("none".to_string(), |ip| ip.0.to_string())))
+        }
+    }
+    struct Own(crate::ClientIp);
+    impl<S: Send + Sync> crate::extract::FromRequestParts<S> for Own {
+        type Rejection = crate::http::Response;
+        async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> std::result::Result<Self, Self::Rejection> {
+            <crate::ClientIp as crate::extract::FromRequestParts<S>>::from_request_parts(parts, state).await.map(Self)
+        }
+    }
+    fn reads<H: crate::page::ErrorPageFn<T, ()>, T>(_: &H) -> bool {
+        H::READS_ADDRESS
+    }
+    let caller = |_: Failure, req: Req, at: Option<crate::Caller<From>>| async move {
+        req.test_page("Failed", html! { <p>{at.unwrap().0.0}</p> })
+    };
+    let own = |_: Failure, req: Req, at: Own| async move { req.test_page("Failed", html! { <p>{at.0.0.to_string()}</p> }) };
+    let tried = |_: Failure, req: Req, ip: std::result::Result<crate::ClientIp, crate::http::Response>| async move {
+        req.test_page("Failed", html! { <p>{ip.unwrap().0.to_string()}</p> })
+    };
+    let neither = |_: Failure, req: Req, _: http::HeaderMap| async move { req.test_page("Failed", html! { <p>"none"</p> }) };
+    assert!(reads(&caller) && reads(&own) && reads(&tried) && !reads(&neither));
+    let app = || App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    let pages = [app().error_page(caller, ()), app().error_page(own, ()), app().error_page(tried, ())];
+    for (i, app) in pages.into_iter().enumerate() {
+        let mut req = Request::get("/nowhere").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+        req.extensions_mut().unwrap().insert(crate::PeerAddr("10.0.0.9:1".parse().unwrap()));
+        let res = app.router().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(body.contains("<p>198.51.100.7</p>"), "{i}: {body}");
+    }
+}
+
 /// A layout read started for Corten's own error page finds the visitor's address as well.
 #[tokio::test]
 async fn a_layout_read_at_the_error_page_finds_the_client_address() {
