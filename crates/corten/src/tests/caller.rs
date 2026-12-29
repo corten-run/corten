@@ -315,22 +315,54 @@ async fn which_optional_rules_passed_is_in_the_key() {
     assert_eq!(keys[3], viewer["corten-shell"], "every rule passed: keyed as the viewer alone");
 }
 
-/// An error page that reads `ClientIp` again keys its answer as the handler's one read does: a
-/// caller marked twice in a request is mixed in once (#709). Over a connection, which is where
-/// the error page has the peer too.
+/// The client's address is not in a page's key, unlike a caller: a write that takes it answers with
+/// its own page under the key of the page its form is on, which never read it, so the runtime draws
+/// that answer instead of loading the page again (#3810). Another address changes nothing either.
 #[tokio::test]
-async fn an_error_page_that_reads_the_client_ip_again_keys_it_once() {
+async fn the_client_address_is_not_in_the_page_key() {
+    async fn save(req: Req, crate::ClientIp(ip): crate::ClientIp) -> HtmlResult {
+        req.test_page("Cart", html! { <p>"Added from "{ip.to_string()}</p> })
+    }
+    async fn refuse(req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
+        let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
+        req.test_page("Cart", html! { <p>"Refused from "{ip}</p> }).map(|mut page| {
+            *page.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+            page
+        })
+    }
+    let routes = Table::new()
+        .route("/cart", get(|req: Req| async move { req.test_page("Cart", html! { <p>"The form"</p> }) }).post(save))
+        .route("/refuse", crate::router::post(refuse));
+    let router = App::new(Routes::from(routes)).router();
+    let ask = |address: [u8; 4], method: &'static str, uri: &'static str| {
+        let router = router.clone().layer(peer((address, 1).into()));
+        async move {
+            let mode = if method == "POST" { "action" } else { "nav" };
+            let (status, headers, body) = call_with(router, method, uri, Some(mode), Some("text/html")).await;
+            (status, headers["corten-shell"].to_str().unwrap().to_string(), body)
+        }
+    };
+    let (_, form, _) = ask([203, 0, 113, 8], "GET", "/cart").await;
+    for (address, ip) in [([203, 0, 113, 8], "203.0.113.8"), ([198, 51, 100, 4], "198.51.100.4")] {
+        let (status, key, body) = ask(address, "POST", "/cart").await;
+        assert!(status == StatusCode::OK && body.contains(&format!("Added from {ip}")), "{status}: {body}");
+        assert_eq!(key, form, "{ip}: the write's page has the key of the page its form is on");
+        let (status, key, body) = ask(address, "POST", "/refuse").await;
+        assert!(status == StatusCode::UNPROCESSABLE_ENTITY && body.contains(&format!("Refused from {ip}")), "{status}: {body}");
+        assert_eq!(key, form, "{ip}: and so has a refusal's");
+    }
+}
+
+/// An error page that reads `ClientIp` has the key of a page that did not (#3810). Over a
+/// connection, which is where the error page has the peer too.
+#[tokio::test]
+async fn an_error_page_that_reads_the_client_address_has_the_page_key() {
     async fn ip_error_page(_: Failure, req: Req, ip: Option<crate::ClientIp>) -> HtmlResult {
         let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
         req.page(Shell { req: &req, title: "Failed", head: "", children: html! { <p>{ip}</p> } })
     }
     let routes = Table::new()
-        .route(
-            "/ok",
-            get(|req: Req, crate::ClientIp(ip): crate::ClientIp| async move {
-                req.test_page("Ok", html! { <p>{ip.to_string()}</p> })
-            }),
-        )
+        .route("/ok", get(|req: Req| async move { req.test_page("Ok", html! { <p>"ok"</p> }) }))
         .route("/fail", get(|crate::ClientIp(_): crate::ClientIp| async { crate::Result::<String>::Err(Error::not_found()) }));
     let app = App::new(Routes::from(routes)).error_page(ip_error_page, ());
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();

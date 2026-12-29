@@ -13,7 +13,7 @@ const javaVersion = (release, date, patch) => [
 for (const [app, command, output, observed] of [
   ["nextjs", ["node", "--version"], "v26.13.1", { engine: "node", version: "26.13.1" }],
   ["django", ["python", "--version"], "Python 3.15.2", { engine: "python", version: "3.15.2" }],
-  ["rails", ["ruby", "-e"], "4.0.10", { engine: "ruby", version: "4.0.10" }],
+  ["rails", ["ruby", "-e"], "4.1.0", { engine: "ruby", version: "4.1.0" }],
   ["laravel", ["frankenphp", "version"], "FrankenPHP v1.13.5 PHP 8.5.12 Caddy v2.11.9 h1:" + "a".repeat(43) + "=",
     { engine: "php", version: "8.5.12", frankenphp: "1.13.5" }],
   ["spring", ["java", "--version"], javaVersion("27.0.1.1", "2026-11-17", "4").join("\n"),

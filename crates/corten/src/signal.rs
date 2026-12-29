@@ -329,7 +329,7 @@ struct Inner {
     #[cfg(debug_assertions)]
     locale_read: std::sync::Mutex<Vec<&'static str>>,
     /// The first callers marked, so one marked again (a rule that holds only the caller it is
-    /// over, the error page's [`crate::ClientIp`] looked up again) is not mixed in twice.
+    /// over) is not mixed in twice.
     marked: [AtomicU64; 4],
     /// Values kept for the request: a caller type's lookup ([`crate::Caller`]), its handler, its
     /// middleware, a caller type that is a rule over another and its error page share one, as do
@@ -1124,7 +1124,7 @@ impl Signal {
     }
 
     /// Marks the answer as differing by something of the visitor's that does not change the page
-    /// around `<main>` (their time zone): private, but not part of the page's key.
+    /// around `<main>` (their address, their time zone): private, but not part of the page's key.
     pub(crate) fn mark_personal(&self) {
         saw(SAW_PERSONAL);
         self.0.personal.store(true, Ordering::Relaxed);

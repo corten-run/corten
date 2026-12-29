@@ -14,8 +14,8 @@ Active Storage dependency constrains Marcel to `~> 1.0`, retaining 1.2.1 rather
 than the incompatible latest major. On 2026-11-23 Ruby moved to 4.0.10 and Rack to
 3.2.9, both security releases ([#1376 bench/fullstack runs Rails, Phoenix, Gin and Nuxt on releases with published security fixes, so its production comparison is not each framework's supported configuration](https://github.com/corten-run/corten/issues/1376));
 runs measured before that keep the versions they recorded. Puma moved to 8.2.1,
-Bootsnap to 1.27.1 and Bundler to 4.1.4 on 2026-12-26, as recorded in the
-[server refresh notes](../../../fullstack/server-refresh.md).
+Bootsnap to 1.27.1 and Bundler to 4.1.4 on 2026-12-26, and Ruby to 4.1.0, whose image carries that
+Bundler, on 2026-12-29, as recorded in the [server refresh notes](../../../fullstack/server-refresh.md).
 No new library or broker is required. One Puma process uses
 Action Cable's native asynchronous adapter, in one container. Multiple application
 processes or instances are not supported by this synthetic in-memory store.

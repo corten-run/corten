@@ -12,6 +12,7 @@ const lastUncappedPr = 1736;
 // A fragment is one paragraph, not arbitrary Markdown. Mask supported inline forms before
 // checking for anything that could introduce a different kind of link or a block.
 const codeSpan = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+const changeLink = /\]\(https:\/\/github\.com\/corten-run\/corten\/(?:(?:issues|pull)\/\d|security\/advisories\/GHSA-)[^\s)]*\)/;
 const inlineLink = /\[([^[\]<>\\\0]+)\]\((https:\/\/[^\s<>()\\[\]\0"']+)\)/g;
 const bareLink = /(?:https?:\/\/|ftp:\/\/|www\.|[a-z\d_.+-]@[a-z\d_.-]+\.[a-z\d_-]*[a-z\d])/i;
 const entity = /&(?:#(?:x[\da-f]+|\d+)|[a-z][a-z\d]*);/i;
@@ -76,7 +77,8 @@ function readFragments(dir) {
     if ((!name[1] || Number(name[1]) > lastUncappedPr) && length > maxVisibleLength) {
       throw new Error(`${label}: ${length} visible characters exceeds the ${maxVisibleLength}-character limit; keep the change and link, move details to the guide, PR or Choice`);
     }
-    return { label, path, lines: [first, ...rest], breaking: bullet[2].startsWith("**Breaking:** ") };
+    return { label, path, lines: [first, ...rest], breaking: bullet[2].startsWith("**Breaking:** "),
+      linked: [first, ...rest].some((line) => changeLink.test(line.replace(codeSpan, ""))) };
   });
 }
 
@@ -188,6 +190,10 @@ function main() {
     writeFileSync(path, updated);
     for (const fragment of fragments) unlinkSync(fragment.path);
     console.log(`changelog: ${fragments.length} fragment(s) released in ${version}`);
+    const unlinked = fragments.filter(({ linked }) => !linked);
+    for (const { label, lines } of unlinked) {
+      console.log(`changelog: no link to an issue, pull request or advisory: ${label}: ${lines[0]}`);
+    }
   }
 }
 
