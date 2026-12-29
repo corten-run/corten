@@ -2214,7 +2214,8 @@ impl<M: Middleware> App<M> {
         // guarantee 9): the stages it goes without are its path's, so no other module routes its
         // path with stages it would not see, and the scope whose stages it keeps is the one it is
         // declared in, and the only one it can answer in.
-        for (written, declared_in, says) in self.unstaged.named_routes() {
+        for route in self.unstaged.named_routes() {
+            let (written, declared_in, says) = (route.written, route.declared_in, route.says());
             let shape = routed(written);
             if all_routed.iter().filter(|p| **p == shape).count() > 1 {
                 panic!("corten: the route {written:?} {says} and its path is routed again in another module, whose methods there would go without those stages unseen; give the route a path of its own");
@@ -2224,6 +2225,9 @@ impl<M: Middleware> App<M> {
                 let declared = declared_in.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
                 let holder = holder.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
                 panic!("corten: the route {written:?} {says} and is declared in {declared}, but its path is under {holder}, whose stages it would go without unseen; declare it there");
+            }
+            if route.relays() {
+                continue;
             }
             if let Some(reached) = prefixes.iter().find(|prefix| crate::api::reaches(written, prefix)) {
                 panic!("corten: the route {written:?} {says} and can answer under {reached:?}, whose stages it would go without; give it a segment of its own text before the parameter");
@@ -2348,9 +2352,16 @@ impl<M: Middleware> App<M> {
             }
         }
         // Nor does a route that says `without(..)` reach them, whose stages it would take away.
-        for (path, _, says) in self.unstaged.named_routes() {
+        // A relay leaves them what its parameter or catch-all matches of them.
+        for route in self.unstaged.named_routes() {
+            let (path, says) = (route.written, route.says());
+            let yields = route.relays() && path.contains('{');
             let reached = (own.prefixes.iter().map(|prefix| prefix.trim_end_matches('/')))
-                .find(|prefix| crate::api::under(prefix, path) || crate::api::reaches(path, prefix))
+                .find(|prefix| crate::api::under(prefix, path) || !yields && crate::api::reaches(path, prefix));
+            if yields && reached.is_none() {
+                continue;
+            }
+            let reached = reached
                 .or_else(|| own.exact.iter().copied().find(|exact| crate::route::routes_path(path, exact)))
                 .or_else(|| {
                     (own.companions.iter().map(String::as_str)).find(|companion| crate::route::routes_path(path, companion))
@@ -2485,8 +2496,7 @@ impl<M: Middleware> App<M> {
             unstaged
         });
         // What each area's and API's requests meet, resolved once and given to each route's entry.
-        let scopes = Arc::new(Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy));
-        shared.scopes = Some(scopes.clone());
+        let mut scopes = Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy);
         owned.extend(self.areas.into_iter().map(|area| area.routes));
         // One table: a path routed in two of them (the app's routes and an area's) is one route
         // with the methods of both. The unstaged routes are beside the others, each in its lane
@@ -2500,6 +2510,9 @@ impl<M: Middleware> App<M> {
         if let Some(unstaged) = unstaged {
             table = table.merge(unstaged);
         }
+        scopes.as_read = table.as_read(scopes.prefixes());
+        let scopes = Arc::new(scopes);
+        shared.scopes = Some(scopes.clone());
         // An app with no route eligible to keep a page has none for a write to drop, so its writes
         // are not counted. Under `corten dev` every load is the handler's, so a change shows on the
         // next one: the store stands so the code that decides what it keeps runs as it does in a
@@ -2509,6 +2522,7 @@ impl<M: Middleware> App<M> {
         let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
         shared.untimed = saying(crate::stage::Words::DEADLINE);
         shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
+        let relays = if self.access_log { table.relays() } else { Box::default() };
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -2529,8 +2543,15 @@ impl<M: Middleware> App<M> {
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
-            let foreign = |pattern: &str| !lanes.contains(&pattern) && scopes.of_route(pattern).is_none();
-            router.access_names(scopes.clone(), foreign)
+            router.access_names(scopes.clone(), |pattern| {
+                if let Some((_, written)) = relays.iter().find(|(relay, _)| **relay == *pattern) {
+                    crate::router::Leaves::ToOthers(*written)
+                } else if !lanes.contains(&pattern) && scopes.of_route(pattern).is_none() {
+                    crate::router::Leaves::ToApis
+                } else {
+                    crate::router::Leaves::None
+                }
+            })
         });
         // With app layers, the route is named inside them and carried out to the log.
         let (inside, outside) = if self.layers.is_empty() { (None, names) } else { (names, None) };
@@ -4712,6 +4733,12 @@ impl Own {
     fn under_prefix(&self, path: &str) -> bool {
         self.prefixes.iter().any(|prefix| path.starts_with(prefix.as_str()))
     }
+
+    /// [`Own::under_prefix`] whatever the case of either.
+    fn under_prefix_in_any_case(&self, path: &str) -> bool {
+        let starts = |prefix: &String| path.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix));
+        self.prefixes.iter().any(starts)
+    }
 }
 
 /// What a request meets from the area or API it is in, or from the app where it is in none:
@@ -4770,6 +4797,8 @@ pub(crate) struct Scopes {
     /// Each area's and API's, innermost prefix first, so the first whose prefix holds a path is
     /// its own.
     prefixed: Vec<(String, Arc<Scope>)>,
+    /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`.
+    as_read: Option<crate::router::AsRead>,
 }
 
 impl Scopes {
@@ -4859,7 +4888,7 @@ impl Scopes {
                 middleware: Default::default(),
             })
         };
-        Scopes { own_paths, own: app(true), app: app(false), prefixed }
+        Scopes { own_paths, own: app(true), app: app(false), prefixed, as_read: None }
     }
 
     /// The scope of the requests at `path`: Corten's own, else the innermost area's or API's whose
@@ -4869,6 +4898,12 @@ impl Scopes {
             return &self.own;
         }
         self.prefixed_at(path)
+    }
+
+    /// Corten's own, and each area's and API's.
+    fn prefixes(&self) -> impl Iterator<Item = &str> {
+        let own = self.own_paths.prefixes.iter().map(String::as_str);
+        own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()))
     }
 
     fn prefixed_at(&self, path: &str) -> &Arc<Scope> {
@@ -4884,13 +4919,72 @@ impl Scopes {
         if !pattern.contains('{') {
             return Some(self.at(pattern));
         }
-        let own = self.own_paths.prefixes.iter().map(String::as_str);
-        let mut prefixes = own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()));
-        if prefixes.any(|prefix| crate::api::can_match_under(pattern, prefix)) {
+        if self.prefixes().any(|prefix| crate::api::can_match_under(pattern, prefix)) {
             return None;
         }
         // Corten's exact paths are compared as written, so no request a parameter matches is one.
         Some(if self.own_paths.under_prefix(pattern) { &self.own } else { self.prefixed_at(pattern) })
+    }
+
+    /// The scope whose stages a route that names `words` at `pattern` (as the router holds it) goes
+    /// through: [`Scopes::of_route`]'s, and for a relay (`unchecked_origin`), which may be written to
+    /// match paths of other scopes, the one it is declared in.
+    fn of_named(&self, pattern: &str, words: crate::stage::Words) -> Option<&Arc<Scope>> {
+        if words.has(crate::stage::Words::UNCHECKED_ORIGIN) {
+            return Some(self.prefixed_at(pattern));
+        }
+        self.of_route(pattern)
+    }
+
+    /// Whether a relay (`unchecked_origin`) at `pattern` leaves a request at `path` to a `404`: the
+    /// decision [`Relays`] makes, for the access log, which names no route for such a request.
+    pub(crate) fn yields(&self, pattern: &str, path: &str) -> bool {
+        self.instead_of(self.prefixed_at(pattern), pattern, path).is_some()
+    }
+
+    /// The scope whose `404` answers a request at `path` in place of the relay of `scope` at `pattern`,
+    /// or none for a path the relay passes on: one that finds this relay in every way the server behind
+    /// may read it ([`crate::relay::read_again`]). The scope is the one `path` is in as sent, or as read,
+    /// where that is another, else `scope` itself.
+    fn instead_of<'a>(&'a self, scope: &'a Arc<Scope>, pattern: &str, path: &str) -> Option<&'a Arc<Scope>> {
+        let sent = self.at(path);
+        if !Arc::ptr_eq(sent, scope) {
+            return Some(sent);
+        }
+        let Some(read) = crate::relay::read_again(path, false) else { return Some(scope) };
+        let routes = self.as_read.as_ref().expect("the app has a relay with the word");
+        if matches!(read, std::borrow::Cow::Borrowed(_)) && routes.finds_as_the_router(path) {
+            debug_assert!(self.looked_up(scope, pattern, path, &read, routes).is_none(), "{path}");
+            return None;
+        }
+        self.looked_up(scope, pattern, path, &read, routes)
+    }
+
+    /// [`Scopes::instead_of`] for `path`, in `scope` as sent, whose reading is `read`.
+    fn looked_up<'a>(
+        &'a self,
+        scope: &'a Arc<Scope>,
+        pattern: &str,
+        path: &str,
+        read: &str,
+        routes: &crate::router::AsRead,
+    ) -> Option<&'a Arc<Scope>> {
+        // An unknown URL under a prefix of Corten's own, an area's or an API's is no route's to find.
+        let by = if self.own_paths.under_prefix_in_any_case(read) {
+            &self.own
+        } else {
+            self.prefixed
+                .iter()
+                .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, read))
+                .map_or(&self.app, |(_, scope)| scope)
+        };
+        if !Arc::ptr_eq(by, scope) {
+            return Some(by);
+        }
+        let is_its = routes.finds(pattern, read)
+            && (!path.contains("%2F") && !path.contains("%2f")
+                || crate::relay::read_again(path, true).is_some_and(|read| routes.finds(pattern, &read)));
+        (!is_its).then_some(scope)
     }
 
     /// The API whose prefix holds `path`, if one does.
@@ -5862,6 +5956,44 @@ impl<S: Steps> crate::router::Stages for FromAnySite<S> {
     }
 }
 
+/// A route that says `unchecked_origin`, its stages in front of its handler: the server behind it
+/// makes the same-origin check, so the request goes on to the handler as it was sent, whichever site
+/// sent it. It answers the paths that find it and no other route or scope, as sent and as that server
+/// may read them, so what stands before the app's other routes is never gone around by way of it; any
+/// other path is an unknown URL there, with the ordinary stages. What a write says of who is asking is
+/// out of the app's sight until the handler has it ([`crate::relay::Held`]), as on [`FromAnySite`]'s
+/// routes. An endpoint, not stages the router runs ([`crate::router::Staged`]).
+struct Relays<S: Steps> {
+    layer: Arc<Layer<S>>,
+    scope: Arc<Scope>,
+    pattern: Arc<str>,
+    /// The route as written, where text follows a parameter: a path without the text is not its.
+    written: Option<&'static str>,
+    stages: Arc<dyn crate::router::Stages>,
+    unknown: Unknown,
+    not_found: Route,
+    route: Route,
+}
+
+/// Each scope with its stages for a route that names no word: made once, so a path that a relay
+/// leaves to a `404` counts one set of stages, as an unknown URL does.
+type Unknown = Arc<[(Arc<Scope>, Arc<dyn crate::router::Stages>)]>;
+
+impl<S: Steps> crate::router::Endpoint for Relays<S> {
+    fn call(&self, mut req: Request) -> crate::router::Answering {
+        let (scopes, path) = (&self.layer.scopes, req.uri().path());
+        let part = self.written.is_some_and(|written| !crate::route::routes_path(written, path));
+        let other = if part { Some(scopes.at(path)) } else { scopes.instead_of(&self.scope, &self.pattern, path) };
+        if let Some(scope) = other {
+            req.extensions_mut().remove::<crate::router::MatchedPath>();
+            let (_, stages) = self.unknown.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
+            return stages.clone().run(req, &self.not_found);
+        }
+        crate::relay::Held::take(&mut req);
+        self.stages.clone().run(req, &self.route)
+    }
+}
+
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in. `base` is
 /// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
@@ -5879,7 +6011,7 @@ fn staged<S: Steps>(
     // for each scope and set of words a route in it names (`without(..)`), which the routes that
     // name the same words there share.
     let scopes = &layer.scopes;
-    use crate::stage::Words;
+    use crate::{router::Staged, stage::Words};
     let mut stacks: Vec<(&Arc<Scope>, Words)> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
@@ -5887,7 +6019,7 @@ fn staged<S: Steps>(
         .collect();
     for (path, words) in table.named() {
         // `App::router` refused a route that names words and may answer in another scope.
-        let scope = scopes.of_route(path).expect("a route that says without(..) has its scope");
+        let scope = scopes.of_named(path, words).expect("a route that says without(..) has its scope");
         if !stacks.iter().any(|(each, named)| Arc::ptr_eq(each, scope) && *named == words) {
             stacks.push((scope, words));
         }
@@ -5899,7 +6031,7 @@ fn staged<S: Steps>(
             // own), and no word removes it: a route without the deadline is in a scope with none.
             let steps = S::names(&layer.steps.scope(scope));
             let routes = || -> String {
-                let routes: Vec<&str> = table.named().filter(|(path, named)| *named == words && scopes.of_route(path).is_some_and(|of| Arc::ptr_eq(of, scope))).map(|(path, _)| path).collect();
+                let routes: Vec<&str> = table.named().filter(|(path, named)| *named == words && scopes.of_named(path, words).is_some_and(|of| Arc::ptr_eq(of, scope))).map(|(path, _)| path).collect();
                 routes.join(", ")
             };
             // Without the API's allowed origins is a word only where the API names one: elsewhere it
@@ -5926,14 +6058,24 @@ fn staged<S: Steps>(
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
     let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
+    // What answers a path that a relay leaves to a scope's `404`: that scope's own, with every stage.
+    let ordinary = each.iter().filter(|(_, words, _, _)| words.is_empty());
+    let unknown: Unknown = ordinary.map(|(scope, _, stages, _)| ((*scope).clone(), stages.clone())).collect();
     Router::new(table, connect, Some(by_path), policies, |path, words| {
-        let scope = scopes.of_route(path)?;
+        let scope = scopes.of_named(path, words)?;
         let (_, _, stages, plan) = each
             .iter()
             .find(|(each, named, _, _)| Arc::ptr_eq(each, scope) && *named == words)
             .expect("every scope has its stages");
+        if words.has(Words::UNCHECKED_ORIGIN) {
+            let (layer, scope, stages, unknown) = (layer.clone(), scope.clone(), stages.clone(), unknown.clone());
+            let (pattern, not_found) = (path.into(), crate::router::not_found());
+            return Some(Staged::Endpoint(Box::new(move |route, written| {
+                Arc::new(Relays { layer, scope, pattern, written, stages, unknown, not_found, route })
+            })));
+        }
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
-        Some((stages.clone(), plan.cloned()))
+        Some(Staged::Stages(stages.clone(), plan.cloned()))
     })
 }
 
@@ -6139,9 +6281,10 @@ impl<S: Steps> Layer<S> {
         // The body limit, the same way, carried by the request's signal.
         let body_limit = scope.body_limit;
         // A route that says `without(allowed_origins)` reads none of the API's: it answers no
-        // preflight and sends no `Access-Control-Allow-Origin`.
+        // preflight and sends no `Access-Control-Allow-Origin`. Nor does a relay that leaves both to
+        // the server behind it (`unchecked_origin`).
         let cors = {
-            let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
+            let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS | Words::UNCHECKED_ORIGIN));
             let cors = crossing.filter(|mount| !mount.origins().is_none()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
                 if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
@@ -6159,10 +6302,10 @@ impl<S: Steps> Layer<S> {
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
         // A form's post to a route that says `without(same_origin)` is let through, from any site
-        // ([`FromAnySite`]). Asked only of a write the check refused, so no other request reads the
-        // word.
+        // ([`FromAnySite`]), and a write to one that says `unchecked_origin`, whatever its method
+        // ([`Relays`]). Asked only of a write the check refused, so no other request reads the word.
         let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
-        if let Some(refused) = refused.filter(|_| !(said.has(Words::SAME_ORIGIN) && *req.method() == http::Method::POST)) {
+        if let Some(refused) = refused.filter(|_| !said.let_by(req.method())) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
@@ -6404,7 +6547,7 @@ impl<S: Steps> Layer<S> {
             cache::drop_joined_cookies(&mut res);
         }
         // CORS adds no line that blocks coding.
-        if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {
+        if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS | Words::UNCHECKED_ORIGIN)) {
             mount.cors(cors, &mut res);
         }
         Secured {

@@ -87,23 +87,24 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if prefetched && eq.as_char() == '=' => {
                             return err(
                                 key.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         [TokenTree::Ident(i)] | [TokenTree::Ident(i), TokenTree::Group(_)]
                             if prefetched
-                                && ["no_store", "gives", "unstaged", "patches", "without"].contains(&i.to_string().as_str()) =>
+                                && ["no_store", "gives", "unstaged", "patches", "without", "unchecked_origin"]
+                                    .contains(&i.to_string().as_str()) =>
                         {
                             return err(
                                 i.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         _ if prefetched => {}
                         [other, ..] => {
                             return err(
                                 other.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                     }

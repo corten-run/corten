@@ -9,7 +9,9 @@
 //! 2. A request for a host the app does not answer to gets `421` and nothing else, and one HTTP
 //!    does not allow `400` ([`crate::security::Policy::host`]); a write another site sent is refused
 //!    ([`crate::Failure::CrossSite`]), but a post to a route that says `without(same_origin)`,
-//!    which goes on without its `Cookie` and `Authorization` ([`crate::stage::WithoutSameOrigin`]).
+//!    which goes on without its `Cookie` and `Authorization` ([`crate::stage::WithoutSameOrigin`]),
+//!    and any to a relay that says `unchecked_origin`, whose handler alone finds the two
+//!    ([`crate::stage::UncheckedOrigin`]).
 //! 3. The request gets its [`crate::Signal`], its nonce and the app.
 //! 4. The deadline and the panic catch start ([`crate::Failure::TimedOut`],
 //!    [`crate::Failure::Panicked`]).
