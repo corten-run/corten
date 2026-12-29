@@ -4465,7 +4465,22 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
             !self.0.words.has(crate::stage::Words::SAME_ORIGIN) || self.0.posts_alone(),
             "corten: a route says without(same_origin), which lets a form on any site post to it, so post is its only handler"
         );
+        assert!(!self.0.words.has(crate::stage::Words::UNCHECKED_ORIGIN), "corten: unchecked_origin is no word of without(..)");
         self
+    }
+
+    /// Used by `#[corten::routes]` for a route that says `unchecked_origin`, once it has checked the
+    /// route's handler (`__private::unchecked_origin`): the server behind the route makes the
+    /// same-origin check. Like `__without`, it checks nothing of the handler itself, whose type is
+    /// gone from the methods: a call written by hand gives any handler, one that answers for itself
+    /// too, other sites' writes with the visitor's cookies and credentials. Not a public API.
+    #[doc(hidden)]
+    pub fn __unchecked_origin(self) -> Self {
+        assert!(
+            self.0.any_alone() && self.0.words.is_empty(),
+            "corten: a route says unchecked_origin, which goes with any = .., the route's only handler, and with no without(..)"
+        );
+        Methods(self.0.unchecked(), self.1, self.2, std::marker::PhantomData)
     }
 }
 
@@ -4627,11 +4642,25 @@ pub(crate) struct UnstagedRoute {
     pub(crate) declared_in: Option<&'static str>,
 }
 
-/// A route that says `without(..)`: where it is written and declared, and what it goes without.
+/// A route that says `without(..)` or `unchecked_origin`: where it is written and declared, and what
+/// it goes without.
 pub(crate) struct NamedRoute {
     pub(crate) written: &'static str,
     pub(crate) declared_in: Option<&'static str>,
     pub(crate) words: crate::stage::Words,
+}
+
+impl NamedRoute {
+    /// How it says so, for a refusal at startup.
+    pub(crate) fn says(&self) -> String {
+        format!("says {}", self.words.written())
+    }
+
+    /// It says `unchecked_origin`: a relay, which leaves every path of another scope to that scope
+    /// as it answers ([`crate::app::Scopes::yields`]), so it may be written to match some.
+    pub(crate) fn relays(&self) -> bool {
+        self.words.has(crate::stage::Words::UNCHECKED_ORIGIN)
+    }
 }
 
 impl UnstagedRoutes {
@@ -4663,10 +4692,9 @@ impl UnstagedRoutes {
         self.0.iter().map(|route| route.written)
     }
 
-    /// Each route that says `without(..)`, as written, with the module that declares it and how
-    /// it says so.
-    pub(crate) fn named_routes(&self) -> impl Iterator<Item = (&'static str, Option<&'static str>, String)> + '_ {
-        self.1.iter().map(|route| (route.written, route.declared_in, format!("says {}", route.words.written())))
+    /// Each route that says `without(..)` or `unchecked_origin`.
+    pub(crate) fn named_routes(&self) -> impl Iterator<Item = &NamedRoute> {
+        self.1.iter()
     }
 }
 
@@ -5502,6 +5530,20 @@ pub mod __private {
             !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),
             "corten: the route says without(deadline) or without(error_pages), and its handler answers a document, a live stream, a feed, a relay or a switch, which keeps them (Answer::KEEPS_STAGES): answer text, JSON or a file, or leave those words out"
         );
+    }
+
+    /// `unchecked_origin`: the route's handler passes the request on to the server that makes the
+    /// check, takes only what says nothing of who is asking beside it
+    /// ([`crate::stage::UncheckedOrigin`]), and its route's `P`. A `const` that runs nothing, as
+    /// [`without`] is. What it answers is held where `RelayRequest`'s handlers are.
+    #[inline]
+    pub const fn unchecked_origin<H, T, S, P, J>(_: &H)
+    where
+        T: crate::stage::PassesOn,
+        H: RouteHandler<T, S> + crate::answer::Signature<T>,
+        <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
+        <H as crate::answer::Signature<T>>::Args: crate::stage::AllUnchecked + crate::answer::Holds<P, J>,
+    {
     }
 
     /// A routes module's `prefetch = cheap`: the function, named where the module is declared (as

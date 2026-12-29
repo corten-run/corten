@@ -45,6 +45,9 @@ struct Routed {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(deadline, compression)`: the stages it goes without.
     without: Option<Without>,
+    /// `unchecked_origin`: the server its handler passes requests on to makes the same-origin check;
+    /// where it is written.
+    unchecked: Option<Span>,
     /// `tool = ".."`: the MCP tool of its one write, or of its `get` without one.
     tool: NamedTool,
     /// `tool(get) = ".."`: the MCP tool of its `get` beside a write.
@@ -80,6 +83,7 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
+        "unchecked_origin" => format!("{word} is no word of without(..): it goes beside the route's any = .., #[route(\"/auth/{{*rest}}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself"),
         "host" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
@@ -112,19 +116,28 @@ impl Without {
 enum NoStore {
     #[default]
     Not,
-    All,
+    All(Span),
     Only(Vec<Ident>),
 }
 
 impl NoStore {
     fn said(&self) -> bool {
-        !matches!(self, NoStore::Not)
+        self.at().is_some()
+    }
+
+    /// Where the route says it.
+    fn at(&self) -> Option<Span> {
+        match self {
+            NoStore::Not => None,
+            NoStore::All(at) => Some(*at),
+            NoStore::Only(methods) => methods.first().map(Ident::span),
+        }
     }
 
     fn covers(&self, method: &Ident) -> bool {
         match self {
             NoStore::Not => false,
-            NoStore::All => true,
+            NoStore::All(_) => true,
             NoStore::Only(methods) => methods.iter().any(|m| m.to_string() == method.to_string()),
         }
     }
@@ -156,6 +169,9 @@ struct Serves {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(compression)`: the stages it goes without.
     without: Option<Without>,
+    /// `unchecked_origin`: the server behind the route makes the same-origin check; where it is
+    /// written.
+    unchecked: Option<Span>,
     tool: NamedTool,
     read_tool: NamedTool,
 }
@@ -367,6 +383,11 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             format!("{} says unstaged, which reads no caller, and this module's caller = .. holds every route to taking one: put it in a routes module without caller", route.name),
         );
     }
+    // Any site can write to it, so its handler learns nothing of who is asking, which a module's
+    // `caller = ..` has each take.
+    if let (Some((_, at)), true) = (routed.iter().find_map(|r| r.unchecked.map(|at| (r, at))), caller.is_some()) {
+        return err(at, "the handler of a route that says unchecked_origin learns nothing of who is asking, and this module's caller = .. holds every route to taking one: put it in a routes module of the same area without caller, or leave unchecked_origin out, and Corten checks");
+    }
     // The words a route's scope has: an API's failure is the floor's JSON, which no word takes
     // away, and only an API has allowed origins. Outside one, the app's error page answers a
     // deadline (a document drawn for who is asking), so a route without the deadline goes without
@@ -564,6 +585,24 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 check.extend(respan(q(";", &[]), at));
                 checks.extend(check);
             }
+            // `unchecked_origin`: the handler checked, at its name too, to pass the request on and to
+            // read nothing of who is asking.
+            if route.unchecked.is_some() {
+                let mut check = respan(
+                    q(
+                        "const _: () = ::corten::route::__private::unchecked_origin::<_, _, __A0, __A1, _>",
+                        &[state_ty.clone(), params.clone()],
+                    ),
+                    at,
+                );
+                let mut argument = respan(q("&", &[]), at);
+                argument.extend(handler.clone());
+                let mut argument = Group::new(Delimiter::Parenthesis, argument);
+                argument.set_span(at);
+                check.extend([TokenTree::Group(argument)]);
+                check.extend(respan(q(";", &[]), at));
+                checks.extend(check);
+            }
             if route.patches.is_some() && method.to_string() == "get" {
                 let mut check = respan(
                     q("const _: () = ::corten::route::__private::patches::<_, _, __A0>", std::slice::from_ref(&state_ty)),
@@ -609,6 +648,10 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         if let Some(without) = &route.without {
             let bits = TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(without.bits()));
             methods = q("::corten::Methods::__without(__A0, __A1)", &[methods, bits.into()]);
+        }
+        // `unchecked_origin`: the methods say so.
+        if route.unchecked.is_some() {
+            methods = q("::corten::Methods::__unchecked_origin(__A0)", &[methods]);
         }
         // An unstaged route is added apart from the others, in an area's or API's module too: the
         // app serves it outside the stages, its host check aside.
@@ -1401,6 +1444,11 @@ fn scan(
                             return err(at, format!("unstaged serves {name} with a handler that takes no Req, so it cannot answer a screen's data: say unstaged or data, not both"));
                         }
                     }
+                    if let Some(at) = serves.unchecked {
+                        if path.trim_start_matches('/').split('/').next() == Some("corten") {
+                            return err(at, format!("{name} says unchecked_origin, which passes requests on to another server, and \"{path}\" is under a path of Corten's own (/corten/..): give it a first segment of its own text"));
+                        }
+                    }
                     if let Some(without) = &serves.without {
                         if serves.unstaged.is_some() {
                             return err(without.at, format!("unstaged serves {name} without every stage, so it names none: say unstaged or without(..), not both"));
@@ -1411,6 +1459,9 @@ fn scan(
                         // A form sends a GET or a POST; another method from another site's page is a
                         // script's, which asks first (CORS). A read never meets the check.
                         if without.has("same_origin") {
+                            if let Some((any, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() == "any") {
+                                return err(any.span(), format!("without(same_origin) is for the one post = .. of a form on any site. A relay that leaves the check to the server behind it says unchecked_origin: #[route(\"{path}\", any = pass_on, unchecked_origin)]"));
+                            }
                             if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "post") {
                                 return err(method.span(), format!("without(same_origin) lets a form on any site post to {name}, so post = .. is its only handler: serve {method} on a route of its own, at another path"));
                             }
@@ -1475,6 +1526,7 @@ fn scan(
                             patches: None,
                             actions: Vec::new(),
                             without: None,
+                            unchecked: None,
                             tool: NamedTool::default(),
                             read_tool: NamedTool::default(),
                             unit: false,
@@ -1555,6 +1607,7 @@ fn scan(
                         patches: serves.patches,
                         actions: serves.actions,
                         without: serves.without,
+                        unchecked: serves.unchecked,
                         tool: serves.tool,
                         read_tool: serves.read_tool,
                         unit: match tokens.get(i + 2) {
@@ -1611,7 +1664,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 if serves.no_store.said() {
                     return err(key.span(), "no_store is named twice");
                 }
-                serves.no_store = NoStore::All;
+                serves.no_store = NoStore::All(key.span());
             }
             // `no_store(post)`: only the answers of the methods named.
             [TokenTree::Ident(key), TokenTree::Group(list)]
@@ -1753,6 +1806,22 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             [TokenTree::Ident(key), ..] if key.to_string() == "without" => {
                 return err(key.span(), format!("without names the stages the route goes without in parentheses: #[route(\"{path}\", get = show, without(compression))]"));
             }
+            // `unchecked_origin`: the server the route's handler passes requests on to makes the check.
+            [TokenTree::Ident(key), ..] if key.to_string() == "unchecked_origin" => {
+                if part.len() > 1 {
+                    return err(part[1].span(), format!("unchecked_origin takes no value: #[route(\"{path}\", any = pass_on, unchecked_origin)]"));
+                }
+                if serves.unchecked.is_some() {
+                    return err(key.span(), "unchecked_origin is named twice");
+                }
+                serves.unchecked = Some(key.span());
+            }
+            [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if eq.as_char() == '=' && key.to_string() == "relay" => {
+                return err(
+                    key.span(),
+                    "write any = pass_on, where Corten refuses other sites' writes, or any = pass_on, unchecked_origin, where the server behind the route must check them itself",
+                );
+            }
             // `patches`: the route's `get` answers a patch whenever the runtime asks.
             [TokenTree::Ident(key), ..] if key.to_string() == "patches" => {
                 if part.len() > 1 {
@@ -1852,7 +1921,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             _ => {
                 return err(
                     part[0].span(),
-                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged, patches or without(compression)",
+                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged, patches, without(compression) or unchecked_origin",
                 )
             }
         }
@@ -1867,6 +1936,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             }
         }
     }
+    check_unchecked_origin(&serves, path)?;
     check_tools(&serves)?;
     // A screen's data is one answer of its `get`: `req.screen`'s, not a patch the runtime
     // applies nor a feed's rows, so a route says `data` alone of the three.
@@ -1991,6 +2061,41 @@ fn tool_key(serves: &mut Serves, key: &Ident, rest: &[TokenTree]) -> Result<(), 
     };
     if twice {
         return err(key.span(), format!("{said} is named twice"));
+    }
+    Ok(())
+}
+
+/// Holds a route that says `unchecked_origin` to one handler for every method and to none of the
+/// words that say something of an answer of the app's own: a relay's answer is another server's, and
+/// it keeps every stage but the one check.
+fn check_unchecked_origin(serves: &Serves, path: &str) -> Result<(), Error> {
+    let Some(at) = serves.unchecked else { return Ok(()) };
+    if !matches!(serves.handlers.as_slice(), [(method, _)] if method.to_string() == "any") || !serves.actions.is_empty() {
+        return err(at, "unchecked_origin goes with any = .., the route's only handler: #[route(\"/auth/{*rest}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself");
+    }
+    if let Some(without) = &serves.without {
+        return err(without.at, format!("unchecked_origin leaves the same-origin check of \"{path}\" to the server behind it, and the route keeps every other stage: leave without(..) out"));
+    }
+    if let Some(at) = serves.unstaged {
+        return err(at, format!("unchecked_origin leaves the same-origin check of \"{path}\" to the server behind it, and the route keeps every other stage: leave unstaged out"));
+    }
+    let tool = |tool: &NamedTool| {
+        let output = tool.output.clone().and_then(|output| output.into_iter().next()).map(|token| token.span());
+        tool.name.as_ref().map(|(_, at)| *at).or(output).or(tool.description.as_ref().map(TokenTree::span))
+    };
+    let of_an_answer =
+        |word: &Option<TokenStream>| word.clone().and_then(|word| word.into_iter().next()).map(|token| token.span());
+    for (word, said) in [
+        ("tool", tool(&serves.tool).or_else(|| tool(&serves.read_tool))),
+        ("data", of_an_answer(&serves.data)),
+        ("rows", of_an_answer(&serves.rows)),
+        ("patches", serves.patches),
+        ("gives(..)", serves.gives_at),
+        ("no_store", serves.no_store.at()),
+    ] {
+        if let Some(said) = said {
+            return err(said, format!("unchecked_origin says the answers of \"{path}\" are another server's, passed on as they come, and {word} says what an answer of the app's own is: leave {word} out"));
+        }
     }
     Ok(())
 }
