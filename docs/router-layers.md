@@ -1263,6 +1263,13 @@ to the issue that stays open for them.
    and found none. The `407` is the handler's own, from `Option<Caller<T>>` or the headers: a
    `Caller<T>` that finds nobody is a server's `401`.
 
+   Reading: counted, `2a4a3940c7` against `ff40655cbd`, instructions a request, medians of 21
+   windows: `tunnel-own` 22,166 to 22,094 (-0.32%), `connect-portless-own` 18,385 to 18,459
+   (+0.40%), `switch-own` 34,351 to 34,347, `close-own` 18,142 to 18,204 (+0.34%), the last three
+   with windows that differ by 600 to 2,000 on one build. Of five windows: `connect-tunnel-own`
+   18,044 to 18,036, and `get`, `post`, `unstaged` and `server-tower-get` unchanged to the
+   instruction. No allocation more or fewer; a tunnel makes 29.
+
 ### Decided in review
 
 The first draft of this section left five questions open. The review of
@@ -1580,6 +1587,11 @@ gives the counts and the cycles.
    serving future dropped and during its drain, the socket's close when the callback drops it
    after the server has returned, an offer that waits for the service (its later bytes, the stop,
    the idle expiry), and one access event for each `101`. No cycles were read.
+8. 2026-12-29, step 5 as built: the counts of the step's record; and, by test, a handler with its
+   caller and state through `app.router()` and through a connection (its `407`, `403` and `501`),
+   one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
+   panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
+   again. No cycles were read.
 
 ## The order it is built in
 
