@@ -298,7 +298,8 @@ impl Finishing {
     /// Waits until no work is running, or `until`; work still running then is left to end with
     /// the process, and logged. The bound is a thread's, made only where work is running: the
     /// caller's runtime may have no clock (tokio's `enable_io()` alone), where making a timer
-    /// of tokio's panics.
+    /// of tokio's panics. Where that thread cannot start, a timer on this runtime is the bound;
+    /// without a clock there is none then, and the wait is for the work, which was told to stop.
     pub(crate) async fn wait(&self, until: tokio::time::Instant, grace: Duration) {
         let idle = async {
             loop {

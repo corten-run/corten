@@ -1465,6 +1465,29 @@ fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
     assert!(timer.poll(&mut Context::from_waker(Waker::noop())).is_pending());
 }
 
+/// With no thread to be had and no clock on the runtime, nothing can time the drain: what it
+/// bounds goes on to its own end, neither cut at once nor ended by the timer's panic.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drain_timer_with_neither_a_thread_nor_a_clock_leaves_the_drain_to_end() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    runtime.block_on(async {
+        let here = [tokio::runtime::Handle::current()];
+        let drain = async {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = crate::app::worker_drain_timeout(std::time::Instant::now(), &here, |_, _| {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }) => panic!("nothing timed the drain"),
+            () = drain => {}
+        }
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_drain_timer_falls_back_to_a_worker_that_can_poll() {
@@ -8657,7 +8680,8 @@ mod composed {
             () = std::future::ready(()) => {}
         }
         // Refused in its first poll, so this waits for nothing either.
-        let refused = serve(router.clone(), more.pop().unwrap(), oneshot::channel().1).await;
+        let mut refused = serve(router.clone(), more.pop().unwrap(), oneshot::channel().1);
+        let refused = tokio::time::timeout(WAIT, &mut refused).await.expect("refused, or stopped as it starts");
         let refused = refused.expect_err("each number is held").to_string();
         assert!(refused.contains("servers with a stop of their own"), "{refused}");
         let _ = tokio::time::timeout(WAIT, asked).await.expect("the connection of a server that is gone closes");
@@ -8720,9 +8744,13 @@ mod composed {
     #[test]
     fn a_routers_server_stops_with_no_clock_and_with_no_bound() {
         let short = Duration::from_millis(300);
-        for (clock, grace, path) in
-            [(false, WAIT, "/"), (true, Duration::MAX, "/"), (false, Duration::MAX, "/"), (false, short, "/leave")]
-        {
+        for (clock, grace, path) in [
+            (false, WAIT, "/"),
+            (true, Duration::MAX, "/"),
+            (false, Duration::MAX, "/"),
+            (true, short, "/leave"),
+            (false, short, "/leave"),
+        ] {
             let (done, returned) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut runtime = tokio::runtime::Builder::new_current_thread();
