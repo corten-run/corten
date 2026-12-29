@@ -1273,11 +1273,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         #[cfg(test)]
         DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(head.held));
-        // The thread's spare map, which a request before this one gave back. One the head already
-        // put a value in (an HTTP/1.0 request's) keeps its own.
-        if head.parts.extensions.is_empty() {
-            head.parts.extensions = head::spare_extensions();
-        }
+        // The thread's spare map, which a request before this one gave back. The head has put
+        // nothing in the map it was made with.
+        debug_assert!(head.parts.extensions.is_empty());
+        head.parts.extensions = head::spare_extensions();
         // Noted for the service's call with the request alone, until it returns or unwinds, and
         // the field lines with it.
         let mut forget = Forget::note(head.names, head.held);

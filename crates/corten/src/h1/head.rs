@@ -834,12 +834,7 @@ fn build<const DEFER: bool>(
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
     parts.uri = uri;
-    parts.version = if http11 {
-        Version::HTTP_11
-    } else {
-        parts.extensions.insert(OwnHttp10);
-        Version::HTTP_10
-    };
+    parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
     // The map `Request::new` made holds nothing and has no room: `HeaderMap::new` does not
     // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
     debug_assert_eq!(parts.headers.capacity(), 0);
@@ -1116,11 +1111,6 @@ pub(crate) struct Asked {
     /// The connection goes on after this answer, unless the answer says otherwise.
     pub keep_alive: bool,
 }
-
-/// An HTTP/1.0 request whose answer Corten, not hyper, will encode. The access log needs this
-/// distinction because hyper can send a `101` in HTTP/1.0 and this connection cannot.
-#[derive(Clone)]
-pub(crate) struct OwnHttp10;
 
 /// The final status when an HTTP/1 encoder has to substitute an empty `500` for an interim answer.
 ///

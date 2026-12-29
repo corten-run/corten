@@ -4797,7 +4797,7 @@ mod own_stop {
         Run,
         /// The public way to the same: `app.server().serve_on(listeners, app, stop)`.
         Server,
-        /// Its router taken out of it, on a `Server` with the app's grace.
+        /// Its router taken out of it, on that same server.
         Bare,
         /// That router as a tower service there, as it is inside a service of the program's own.
         Tower,
@@ -4857,9 +4857,7 @@ mod own_stop {
             By::Run => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
             By::Server => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
             By::Bare | By::Tower => {
-                let server = crate::Server::default().shutdown_grace(GRACE);
-                let server = if per_core { server.per_core() } else { server };
-                let router = app.router();
+                let (server, router) = (app.server(), app.router());
                 if by == By::Bare {
                     tokio::spawn(server.serve_on(listeners, router, stopped))
                 } else {
@@ -4887,13 +4885,19 @@ mod own_stop {
 
     /// A WebSocket and a tunnel on `served`, with what their callbacks reported at their start.
     pub(super) async fn open(served: &mut Served) -> [(tokio::net::TcpStream, Started); 2] {
-        let mut ws = send(served.addr, WS).await;
-        head(&mut ws, b"HTTP/1.1 101").await;
-        let switch = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the switch's callback").unwrap();
+        let switched = open_switch(served).await;
         let mut tunnel = send(served.addr, CONNECT).await;
         head(&mut tunnel, b"HTTP/1.1 200").await;
         let tunnelled = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the tunnel's callback").unwrap();
-        [(ws, switch), (tunnel, tunnelled)]
+        [switched, (tunnel, tunnelled)]
+    }
+
+    /// The WebSocket alone, for a server that opens no tunnel.
+    pub(super) async fn open_switch(served: &mut Served) -> (tokio::net::TcpStream, Started) {
+        let mut ws = send(served.addr, WS).await;
+        head(&mut ws, b"HTTP/1.1 101").await;
+        let switch = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the switch's callback").unwrap();
+        (ws, switch)
     }
 
     pub(super) fn untold(served: &mut Served, work: &[(tokio::net::TcpStream, Started)], who: &str) {
@@ -4916,7 +4920,7 @@ mod own_stop {
     }
 
     /// The callbacks still hold their sockets, and each closes once its callback drops it.
-    pub(super) async fn closes_when_dropped<const N: usize>(work: [(tokio::net::TcpStream, Started); N], who: &str) {
+    pub(super) async fn closes_when_dropped(work: impl IntoIterator<Item = (tokio::net::TcpStream, Started)>, who: &str) {
         for (mut socket, started) in work {
             let open = tokio::time::timeout(Duration::from_millis(100), socket.read(&mut [0])).await;
             assert!(open.is_err(), "{who}: the callback holds its socket: {open:?}");
@@ -5227,13 +5231,27 @@ async fn a_connection_taken_at_shutdown_hands_off_work_that_starts_aborted() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped() {
+    const TEST: &str = "tests::server::a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped";
+    a_stopped_servers_clock_ends(own_stop::By::Run, TEST).await;
+}
+
+/// The same for the switch a router inside a tower service made.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stopped_tower_servers_clock_ends_when_its_switched_socket_is_dropped() {
+    const TEST: &str = "tests::server::a_stopped_tower_servers_clock_ends_when_its_switched_socket_is_dropped";
+    a_stopped_servers_clock_ends(own_stop::By::Tower, TEST).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn a_stopped_servers_clock_ends(by: own_stop::By, test: &str) {
     use own_stop::*;
     const CHILD: &str = "CORTEN_TEST_HANDOFF_CLOCK_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = tokio::time::timeout(
             Duration::from_secs(30),
             tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::server::a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped"])
+                .args(["--exact", test])
                 .env(CHILD, "1")
                 .kill_on_drop(true)
                 .output(),
@@ -5251,8 +5269,9 @@ async fn a_stopped_servers_clock_ends_when_its_handed_off_socket_is_dropped() {
     }
     assert_eq!(clock_threads(), 0);
     // A tick every 20 ms.
-    let mut served = serve(false, false, |app| app.header_timeout(Duration::from_millis(200)).max_connections(4)).await;
-    let work = open(&mut served).await;
+    let quick = |app: App| app.header_timeout(Duration::from_millis(200)).max_connections(4);
+    let mut served = serve_by(by, false, false, quick).await;
+    let work = if by == By::Tower { vec![open_switch(&mut served).await] } else { open(&mut served).await.into() };
     assert_eq!(clock_threads(), 1);
     served.stop();
     tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns").unwrap().unwrap();
@@ -8281,7 +8300,7 @@ async fn an_offer_still_waiting_for_its_service_at_the_stop_or_its_idle_expiry_i
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = crate::Server::default().header_timeout(if expires { Duration::from_millis(200) } else { WAIT * 4 });
+        let server = crate::Server::default().header_timeout(if expires { Duration::from_secs(1) } else { WAIT * 4 });
         let server = tokio::spawn(server.serve_on(vec![listener], Never(asked.clone()), async {
             let _ = stopped.await;
         }));

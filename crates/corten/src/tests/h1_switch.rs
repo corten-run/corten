@@ -2442,7 +2442,8 @@ async fn access_logging_counts_an_http_1_0_101_with_a_foreign_marker_as_a_500() 
 }
 
 /// A `101` whose answer no connection of Corten's sends (another server's, a test's call) is
-/// logged as the app gave it, once, when that answer is dropped.
+/// logged as the app gave it, once, when that answer is dropped, with the time to the answer and
+/// not to its drop.
 #[cfg(feature = "log")]
 #[tokio::test]
 async fn access_logging_counts_a_bare_101_no_connection_of_cortens_sends() {
@@ -2451,21 +2452,37 @@ async fn access_logging_counts_a_bare_101_no_connection_of_cortens_sends() {
     let route = get(|| async { StatusCode::SWITCHING_PROTOCOLS });
     let router = routes(Table::new().route("/bare", route)).access_log(true).router();
     let request = Request::get("/bare").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let asked = std::time::Instant::now();
     let answer = tower::ServiceExt::oneshot(router, request).await.unwrap();
+    let answered = asked.elapsed();
     assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);
     let copy = answer.extensions().clone();
     drop(answer);
     assert!(!String::from_utf8_lossy(&lines.0.lock().unwrap()).contains("corten::access:"), "a copy still holds the event");
+    std::thread::sleep(Duration::from_millis(20));
     drop(copy);
     let log = String::from_utf8_lossy(&lines.0.lock().unwrap()).into_owned();
     let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
     assert_eq!(events.len(), 1, "{log}");
     assert!(events[0].contains("path=\"/bare\"") && events[0].contains("status=101 bytes=0"), "{log}");
+    // As `Duration`'s `Debug` writes it.
+    let duration = events[0].split("duration=").nth(1).unwrap().split(' ').next().unwrap();
+    let unit = duration.find(|c: char| c != '.' && !c.is_ascii_digit()).unwrap();
+    let nanos = duration[..unit].parse::<f64>().unwrap()
+        * match &duration[unit..] {
+            "ns" => 1.0,
+            "\u{b5}s" => 1e3,
+            "ms" => 1e6,
+            "s" => 1e9,
+            other => panic!("{other}: {log}"),
+        };
+    assert!(nanos <= answered.as_nanos() as f64 + 1.0, "the answer took {answered:?}: {log}");
 }
 
 /// One access event for each `101` of a router inside a tower service, whatever that service
 /// does with the request or the answer: with the status sent in its place where the connection
-/// still gets the router's answer, and with the router's own where the service replaced it.
+/// still gets the router's answer, and with the router's own where the service replaced it. Each
+/// is in the span the service called the router in, as any other line is.
 #[cfg(feature = "log")]
 #[tokio::test]
 async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_does() {
@@ -2479,7 +2496,9 @@ async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_d
         .route("/edited", switch())
         .route("/copied", bare())
         .route("/spawned", bare())
-        .route("/rebuilt", bare());
+        .route("/rebuilt", bare())
+        .route("/bare-replaced", bare())
+        .route("/plain", get(|| async { "plain" }));
     let router = routes(table).access_log(true).router();
     let copies = Arc::new(Mutex::new(Vec::new()));
     let service = tower::service_fn({
@@ -2489,14 +2508,14 @@ async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_d
             async move {
                 let path = req.uri().path().to_owned();
                 if path == "/rebuilt" {
-                    // Without the connection's extensions, one of which says that it sends no
-                    // `101` to HTTP/1.0.
+                    // Without what the connection put in them.
                     *req.extensions_mut() = ::http::Extensions::new();
                 }
-                let call = tower::ServiceExt::oneshot(router, req);
+                let span = tracing::info_span!("service", id = 7);
+                let call = tracing::Instrument::instrument(tower::ServiceExt::oneshot(router, req), span);
                 let mut res = if path == "/spawned" { tokio::spawn(call).await.unwrap() } else { call.await }.unwrap();
                 match path.as_str() {
-                    "/replaced" => res = StatusCode::FORBIDDEN.into_response(),
+                    "/replaced" | "/bare-replaced" => res = StatusCode::FORBIDDEN.into_response(),
                     "/edited" => *res.status_mut() = StatusCode::FORBIDDEN,
                     "/copied" => copies.lock().unwrap().push(res.extensions().clone()),
                     _ => {}
@@ -2511,15 +2530,18 @@ async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_d
         let _ = stopped.await;
     }));
     let plain = |path: &str, version| format!("GET {path} HTTP/{version}\r\nHost: localhost\r\n\r\n");
-    for (path, request, sent, logged) in [
-        ("/kept", ask("/kept", "echo", ""), 101, 101),
-        ("/replaced", ask("/replaced", "echo", ""), 403, 101),
-        ("/edited", ask("/edited", "echo", ""), 403, 101),
-        ("/copied", plain("/copied", "1.1"), 500, 500),
-        ("/copied", ask("/copied", "echo", ""), 500, 500),
-        ("/spawned", plain("/spawned", "1.1"), 500, 500),
-        ("/spawned", ask("/spawned", "echo", ""), 500, 500),
-        ("/rebuilt", plain("/rebuilt", "1.0"), 500, 500),
+    for (path, request, sent, logged, bytes) in [
+        ("/plain", plain("/plain", "1.1"), 200, 200, 5),
+        ("/kept", ask("/kept", "echo", ""), 101, 101, 0),
+        ("/replaced", ask("/replaced", "echo", ""), 403, 101, 0),
+        ("/edited", ask("/edited", "echo", ""), 403, 101, 0),
+        ("/copied", plain("/copied", "1.1"), 500, 500, 0),
+        ("/copied", ask("/copied", "echo", ""), 500, 500, 0),
+        ("/spawned", plain("/spawned", "1.1"), 500, 500, 0),
+        ("/spawned", ask("/spawned", "echo", ""), 500, 500, 0),
+        ("/rebuilt", plain("/rebuilt", "1.0"), 500, 500, 0),
+        ("/bare-replaced", plain("/bare-replaced", "1.1"), 403, 101, 0),
+        ("/bare-replaced", plain("/bare-replaced", "1.0"), 403, 101, 0),
     ] {
         let (mut client, io) = tokio::io::duplex(8192);
         connect.send(io).unwrap();
@@ -2530,8 +2552,9 @@ async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_d
         let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
         let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
         assert_eq!(events.len(), 1, "{path}: {log}");
-        let (field, status) = (format!("path=\"{path}\""), format!("status={logged} bytes=0"));
+        let (field, status) = (format!("path=\"{path}\""), format!("status={logged} bytes={bytes}"));
         assert!(events[0].contains(&field) && events[0].contains(&status), "{path}: {log}");
+        assert!(events[0].contains("service{id=7}: corten::access:"), "{path}: outside the service's span: {log}");
         assert!(!log.contains("wire_status="), "{path}: the access event already has the status sent: {log}");
     }
     stop.send(()).unwrap();

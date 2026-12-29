@@ -554,13 +554,13 @@ response is ready, including the error page's waits, not the time to transmit th
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
-`500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
-ordinary HTTP/1.0 request. For any other `101` and for a would-be `CONNECT` tunnel, the
-connection writes the same access event once it knows the wire status, with zero body bytes: a
-committed switch is logged as `101`, and any other `101` with the status sent in its place
-(`500`, or the `400` or `501` of [a refused switch](#websockets-and-relays)). Where a tower
-service around the router replaces such an answer, or another server sends it, the event has the
-router's own status, as it has for every other answer.
+`500`, with zero bytes: a final `100`, `102`, or `103`. For a `101` and for a would-be `CONNECT`
+tunnel, the connection writes the same access event once it knows the wire status, with zero body
+bytes: a committed switch is logged as `101`, and any other `101` with the status sent in its
+place (`500`, or the `400` or `501` of [a refused switch](#websockets-and-relays)). Where a tower
+service around the router replaces such an answer or changes its status, another server sends it,
+or its connection fails before writing it, the event has the router's own status, as it has for
+every other answer.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -1723,7 +1723,7 @@ On Linux `Server::per_core()` uses the same workers as `App::per_core()`. A towe
 and writes in progress get `shutdown_grace` to finish before the server drops their futures and
 sockets; those of an app or its router get their request's deadline where that is longer (below).
 Passing a custom `stop` future stops this server without starting process-wide drain.
-Give separately spawned work its own cancellation: for a tower service `Server`
+Give other work spawned apart from the call its own cancellation: for a tower service `Server`
 neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
 For a tower service `Server` refuses CONNECT, before the service is asked. It switches protocols
