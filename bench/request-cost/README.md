@@ -412,7 +412,8 @@ idle runs for them.
 `connect-portless` read refusals: the endpoint admits the request, the handler accepts it without
 looking at the target, and the tunnel's work writes four bytes and drops the stream. The bytes
 prove the work was given the socket, not just that a `200` was sent. The client sends nothing
-behind its head and waits for EOF.
+behind its head and waits for EOF. It adds one answer capture, three depth-one instruction
+windows and one allocation window per build to the hosted job, and no depth-16 or idle run.
 
 The three `error-page` cases count a page route's failure and the small error page the app draws in
 its place, in an app with one middleware. They differ in what the failure says of caching, which
