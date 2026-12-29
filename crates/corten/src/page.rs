@@ -1582,7 +1582,9 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// It is sent with the failure's status (or as it answers, when it redirects). The extractors see
 /// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
 /// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
-/// mode; not its other headers or its body. An extractor's rejection
+/// mode; not its other headers or its body. [`crate::ClientIp`] finds the visitor's address as the
+/// request came in: a middleware that corrects `X-Forwarded-For` does not change it, so in such an app
+/// do not limit, log or identify by it here. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```
@@ -1605,6 +1607,10 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// let _ = App::new(Routes::new()).error_page(error_page, ());
 /// ```
 pub trait ErrorPageFn<T, S>: Clone + Send + Sync + 'static {
+    /// One of its extractors can read the visitor's address.
+    #[doc(hidden)]
+    const READS_ADDRESS: bool = true;
+
     #[doc(hidden)]
     fn answer(self, failure: Failure, parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static;
 }
@@ -1619,6 +1625,8 @@ macro_rules! error_page_fn {
             S: Send + Sync + 'static,
             $($t: FromRequestParts<S> + Send + 'static,)*
         {
+            const READS_ADDRESS: bool = false $(|| $t::__FILLED.1)*;
+
             fn answer(self, failure: Failure, mut parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static {
                 async move {
                 $(
@@ -1667,7 +1675,7 @@ pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failu
     if for_no_one {
         asked.signal.draw_for_no_one();
     }
-    let mut parts = asked.parts();
+    let mut parts = asked.parts(shared);
     if for_no_one {
         // Nor does an extractor that reads the headers itself, or parts without the signal, find
         // one. Taken from the parts, since a `mut asked` is held twice in every page's stages.
@@ -1769,6 +1777,9 @@ pub(crate) struct RequestPage {
     pub credentials: Credentials,
     pub target: RequestTarget,
     pub nonce: Option<NonceSlot>,
+    /// The visitor's address, where the error page or a layout read can read it: set and lent by
+    /// [`Asked::new`], so that a request's future holds it once.
+    client: Option<crate::client::Before>,
     #[cfg(debug_assertions)]
     pub form_check: Option<crate::security::FormCheck>,
 }
@@ -1786,6 +1797,7 @@ impl RequestPage {
             credentials: Credentials::default(),
             target: RequestTarget::of(req),
             nonce,
+            client: None,
             #[cfg(debug_assertions)]
             form_check: None,
         }
@@ -1799,7 +1811,7 @@ impl RequestPage {
 }
 
 /// What the error page's extractors see of a request, kept before the handler took it: what
-/// [`Req`] reads and the credentials a caller is found by.
+/// [`Req`] reads, the credentials a caller is found by and the visitor's address.
 pub(crate) struct Asked<'a> {
     target: &'a RequestTarget,
     mode: Mode,
@@ -1809,6 +1821,7 @@ pub(crate) struct Asked<'a> {
     nonce: Option<&'a NonceSlot>,
     signal: &'a crate::Signal,
     credentials: Credentials,
+    client: &'a mut Option<crate::client::Before>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
@@ -1820,6 +1833,8 @@ impl<'a> Asked<'a> {
         let (mode, fetched) = page.mode;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
+        page.client =
+            shared.error_page_address.then(|| crate::client::Before::of(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
             mode,
@@ -1828,6 +1843,7 @@ impl<'a> Asked<'a> {
             nonce: page.nonce.as_ref(),
             signal,
             credentials: std::mem::take(&mut page.credentials),
+            client: &mut page.client,
             here,
         }
     }
@@ -1837,7 +1853,7 @@ impl<'a> Asked<'a> {
     }
 
     /// The request again, for the error page's extractors.
-    pub(crate) fn parts(self) -> Parts {
+    pub(crate) fn parts(self, shared: &Shared) -> Parts {
         let Asked {
             target,
             mode,
@@ -1846,6 +1862,7 @@ impl<'a> Asked<'a> {
             nonce,
             signal,
             credentials: Credentials { cookie, authorization },
+            client,
             here,
         } = self;
         let (mut parts, ()) = Request::new(()).into_parts();
@@ -1879,6 +1896,9 @@ impl<'a> Asked<'a> {
         if let Some(nonce) = nonce {
             parts.extensions.insert(nonce.clone());
         }
+        if let Some(client) = client.take() {
+            parts.extensions.insert(client.found(&shared.proxies));
+        }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
         // out rather than not at all.
         signal.mark_error_page();
@@ -1895,6 +1915,9 @@ pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
     /// A custom error page, a layout read or the app's locales can use the original language.
     pub error_page_language: bool,
+    /// An extractor of the error page ([`ErrorPageFn::READS_ADDRESS`]) or a layout read can read the
+    /// visitor's address.
+    pub error_page_address: bool,
     pub assets: Option<Arc<Assets>>,
     /// Each build of the runtime's URL and the directory of the scripts linked to it, indexed by
     /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
@@ -2217,6 +2240,7 @@ impl Shared {
         Shared {
             error_page,
             error_page_language: true,
+            error_page_address: true,
             finishing: Arc::default(),
             assets,
             runtimes,
