@@ -225,17 +225,7 @@ impl ClientIp {
         if let Some(Found(found)) = extensions.get::<Found>() {
             return Ok((signal, *found, false));
         }
-        // An address the request was given first (a test's, or a server's of the app's own),
-        // then the connection's.
-        let peer = match extensions.get::<PeerAddr>() {
-            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get().peer,
-        };
-        let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
-            // A value that is not text ends the walk where it is, like an entry that is not an address.
-            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
-        });
-        Ok((signal, client(peer, forwarded, proxies).map(ClientIp), true))
+        Ok((signal, Found::walk(extensions, headers, proxies).0, true))
     }
 }
 
@@ -248,10 +238,69 @@ pub struct PeerAddr(pub SocketAddr);
 
 /// The request's [`ClientIp`], once looked up.
 #[derive(Clone, Copy)]
-struct Found(Option<ClientIp>);
+pub(crate) struct Found(Option<ClientIp>);
+
+/// Not parsed for each request, as a name given as text is.
+static FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
+
+impl Found {
+    fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        let lines = (!proxies.is_empty()).then(|| headers.get_all(&FORWARDED_FOR));
+        Self::of(peer(extensions), lines.iter().flat_map(|lines| lines.iter()), proxies)
+    }
+
+    fn of<'a>(peer: Peer, lines: impl DoubleEndedIterator<Item = &'a http::HeaderValue>, proxies: &[Network]) -> Self {
+        let forwarded = lines.rev().flat_map(|value| {
+            // A value that is not text ends the walk where it is, like an entry that is not an address.
+            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
+        });
+        Self(client(peer, forwarded, proxies).map(ClientIp))
+    }
+}
+
+/// An address the request was given first (a test's, or a server's of the app's own), then the
+/// connection's.
+fn peer(extensions: &Extensions) -> Peer {
+    match extensions.get::<PeerAddr>() {
+        Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
+        None => PEER.get().peer,
+    }
+}
+
+/// The visitor's address as the request came in, kept for the error page. The request made again for
+/// that page ([`crate::page::Asked`]) has neither `X-Forwarded-For` nor a [`PeerAddr`]. Keeping it
+/// marks nothing, as nothing has read it yet.
+pub(crate) enum Before {
+    Found(Found),
+    /// Behind a proxy, from the request's one `X-Forwarded-For` line, which is read only where an
+    /// error page is drawn.
+    Line(Peer, http::HeaderValue),
+}
+
+impl Before {
+    pub(crate) fn of(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        if let Some(found) = extensions.get() {
+            return Self::Found(*found);
+        }
+        if !proxies.is_empty() {
+            let mut lines = headers.get_all(&FORWARDED_FOR).iter();
+            if let (Some(line), None) = (lines.next(), lines.next()) {
+                return Self::Line(peer(extensions), line.clone());
+            }
+        }
+        Self::Found(Found::walk(extensions, headers, proxies))
+    }
+
+    pub(crate) fn found(self, proxies: &[Network]) -> Found {
+        match self {
+            Self::Found(found) => found,
+            Self::Line(peer, line) => Found::of(peer, std::iter::once(&line), proxies),
+        }
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -268,7 +317,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 }
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
