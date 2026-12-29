@@ -23,7 +23,7 @@ If your app reads a type that can hold itself, such as a tree of comments or a n
 limits below: a value nested past them is now refused. They do not cover such a type where serde reads
 it with `tag`, `untagged` or `flatten`: a request can still end the process there, so bound its depth in
 the app. They count on threads with at least 2 MiB of stack, which Tokio's workers have by default. The
-advisory says how to find such types.
+advisory lists the other cases left open and says how to find such types.
 
 - Names in a form or query string nest at most 32 levels, and one value there or in a route's
   parameters at most 32 types. A JSON value nests at most 128 types. A read more than 8 levels deep is
