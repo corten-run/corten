@@ -266,6 +266,23 @@ test("single-line absolute HTTPS links survive release unchanged", (t) => {
   assert.equal(tree.read(), prefix + "## 0.3.0 (2026-11-19)\n\n" + links + "\n" + archiveIndex("0.2.0"));
 });
 
+test("release names the notes that link no issue, pull request or advisory", (t) => {
+  const tree = checkout(t);
+  const repo = "https://github.com/corten-run/corten";
+  tree.write("pr-12-1.md", `- Read [the guide](${repo}/blob/main/docs/guide/kit.md).\n`);
+  tree.write("pr-13-1.md", `- A fix\n  ([#12 A bug](${repo}/issues/12)).\n`);
+  tree.write("pr-14-1.md", `- A change ([#14 A change](${repo}/pull/14)).\n`);
+  tree.write("pr-15-1.md", `- A fix ([an advisory](${repo}/security/advisories/GHSA-aaaa-bbbb-cccc)).\n`);
+  assert.equal(tree.run("--check").status, 0, "the link is not part of the format");
+  const released = tree.run("release", "0.3.0", "2026-11-19");
+  assert.equal(released.status, 0, released.stderr);
+  assert.match(released.stdout, /^changelog: no link to an issue, pull request or advisory: changelog\.d\/pr-12-1\.md$/m);
+
+  const linked = checkout(t);
+  linked.write("pr-14-1.md", `- A change ([#14 A change](${repo}/pull/14)).\n`);
+  assert.doesNotMatch(linked.run("release", "0.3.0", "2026-11-19").stdout, /no link/);
+});
+
 test("the visible length cap applies only to branch fragments and PRs after the cutoff", (t) => {
   const tree = checkout(t);
   const note = (length) => "- " + "x".repeat(length) + "\n";

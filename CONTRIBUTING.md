@@ -1749,7 +1749,8 @@ establish a general ranking.
    These links work in both the pending file and the released changelog.
    Use emphasis and single-line code spans for prose; put literal brackets, angle brackets,
    backslashes, URLs, and link examples inside code spans. Do not use raw HTML, character
-   references, images, or reference links or definitions. `npm run check` validates this format.
+   references, images, or reference links or definitions. `npm run check` validates this format, but
+   not that the note links its issue or pull request: release preparation lists the notes that do not.
    It caps entries at 400 visible characters only in `branch-*` files and in numbered fragments
    for pull requests after [#1736 Keep changelog entries short and move released sections to their own files](https://github.com/corten-run/corten/pull/1736).
    Count Unicode code points, including spaces and
