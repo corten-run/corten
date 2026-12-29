@@ -93,7 +93,7 @@ impl Inside {
     fn one_level<const HELD: bool>(self) -> Option<Self> {
         let inside = Inside(self.0 + ONE_LEVEL + if HELD { ONE_TYPE } else { 0 });
         // Of the types, the bit of 128 is set by the last one that may be: `further` tells.
-        (inside.0 & (PAST * ONE_LEVEL | PAST * ONE_TYPE) == 0 || inside.further()).then_some(inside)
+        (inside.0 & ((PAST * ONE_LEVEL) | (PAST * ONE_TYPE)) == 0 || inside.further()).then_some(inside)
     }
 
     /// Whether a value past a free count may be read: within [`MAX_TYPES`] and, past
