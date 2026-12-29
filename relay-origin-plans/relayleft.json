@@ -1,0 +1,62 @@
+{
+  "plan": 2,
+  "name": "relay-origin-relayleft",
+  "base": "2a9456606434b6f8f8b880580bef78e53a79e76d",
+  "head": "7be9cb311234ebb33d1763fd92fde144676cb187",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.101.0",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "relayleft",
+      "declared": "GET /left/account/orders with a cookie, to a relay of every path under /left. Head: any = leave, unchecked_origin, the changed code itself: the path read as the server behind may read it, the headers that name another path or method taken off, sixteen methods, the relay's stages inside its endpoint. Base: the same route and handler without the word, which it does not have. The answers are alike. Its count is over the budget, +5.5% (kind 6). Margin only: no reduction is claimed. Class ordinary-shuffled: one short request at a time on a kept connection, no deliberate wait, no pipelining, no compression.",
+      "request": {
+        "path": "/left/account/orders",
+        "headers": [
+          "Cookie: session=1"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122731,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
