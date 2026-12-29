@@ -4093,12 +4093,14 @@ async fn shutdown_holds_a_connection_to_the_deadline_of_an_area_with_middleware(
     }));
     // A client that reads the answer's first bytes, then no more.
     let mut stalled = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let began = std::time::Instant::now();
     stalled.write_all(b"GET /admin/slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     let mut head = [0u8; 12];
     stalled.read_exact(&mut head).await.unwrap();
     assert_eq!(&head, b"HTTP/1.1 200");
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(10), server).await.expect("shutdown ends at the area's deadline").unwrap().unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(500), "not cut at the grace: {:?}", began.elapsed());
 }
 
 /// At shutdown a connection whose request's head was still arriving has the grace, and the
