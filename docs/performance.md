@@ -1106,15 +1106,20 @@ A page keeps the request's credentials for the error page (two header lookups an
 count each); a failure rebuilds the request for the error page's extractors and runs them.
 
 An app with a layout read, or whose error page takes `ClientIp`, a `Caller` or an extractor of its
-own, also keeps what tells the visitor's address. Instructions a request, a two-byte answer through
-the default stages, in process, callgrind, Rust 1.101.0, `19391bac86` before and `3bb52d8741` after:
+own, also keeps what tells the visitor's address, on every page request. Instructions a request, for a
+two-byte answer through the default stages, in process, callgrind (1,200 requests less 200), Rust
+1.101.0, `146becd995` before and `5c6b880e6b` after:
 
 | The app's error page | Before | After |
 |---|---|---|
-| takes none of these | 10,245 | 10,288 |
-| takes none of these, behind a listed proxy | 11,290 | 11,337 |
-| takes `Option<ClientIp>` | 10,246 | 10,458 |
-| takes `Option<ClientIp>`, behind a listed proxy | 11,291 | 11,866 |
+| takes none of these | 10,245 | 10,291 |
+| takes none of these, behind a listed proxy | 11,106 | 11,145 |
+| takes `Option<ClientIp>` or an `Option<Caller<..>>` | 10,246 | 10,480 |
+| the same, behind a listed proxy | 11,107 | 11,684 |
+| takes `Option<ClientIp>`: a failed request | 20,381 | 21,115 |
+| the same, behind a listed proxy | 21,420 | 23,167 |
+
+The first two rows pay for a larger request future: 2,776 bytes, from 2,696, in a debug build.
 
 ### JSON held as bytes
 
