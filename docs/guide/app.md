@@ -1713,8 +1713,9 @@ an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrap
 close their copies of supplied listeners, and none of these APIs resizes a supplied listener's
 backlog. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
-On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
-progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. A tower service's calls
+and writes in progress get `shutdown_grace` to finish before the server drops their futures and
+sockets; those of an app or its router get their request's deadline where that is longer (below).
 Passing a custom `stop` future stops this server without starting process-wide drain.
 Give separately spawned work its own cancellation: for a tower service `Server`
 neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
@@ -1750,7 +1751,7 @@ since this server sets up no log of its own. It lets a request in progress have 
 deadline past the server's own grace, ends its live streams and its feeds' open streams at its
 stop, and commits a route's
 protocol switch, whose callback hears this server's stop. It offers no tunnel: a `CONNECT`
-gets the `501` of an app with no endpoint, and `App::connect`'s handler does not run. The
+is refused as a tower service's is, before a layer of the app's or `App::connect`'s handler sees it. The
 connection settings are the server's.
 
 A router is `Clone`, and each server it is given to keeps to its own: the work a handler
@@ -1812,11 +1813,10 @@ does):
 3. A request in progress at the stop has its route's deadline, and a live stream or a feed's
    open stream ends at the stop, where all had the server's grace.
 4. The work its handlers finish is told of the stop and waited for.
-5. A `CONNECT`, and a request with a missing or malformed `Host`, reach a tower layer of the
-   app's (`App::layer`), where the connection refused them before the service was called.
-   The app's middleware sees neither, and `App::connect`'s handler does not run.
-6. A missing or malformed `Host` gets the app's `400` with its headers, where it got an empty
-   one; a `CONNECT` gets `501`, also with a body or `Expect`, where those got `400` and `417`.
+5. A request with a missing or malformed `Host` reaches a tower layer of the app's
+   (`App::layer`), where the connection refused it before the service was called. The app's
+   middleware does not see it. It gets the app's `400` with its headers, where it got an empty
+   one.
 
 ## One event loop per core
 

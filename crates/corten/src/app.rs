@@ -729,7 +729,10 @@ impl Server {
         self
     }
 
-    /// How long in-progress connections may drain after shutdown begins: five seconds by default.
+    /// How long, once shutdown begins, a tower service's connections in progress may go on, and
+    /// an app's tasks and the work its handlers left behind ([`crate::Signal::finish`]): five
+    /// seconds by default. A connection answering a request of an app's or its router's has the
+    /// longer of this and that request's deadline, as [`App::shutdown_grace`] says.
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.0.drain = Drain { grace, most: grace, each: false };
         self
@@ -763,9 +766,10 @@ impl Server {
     /// only a complete, valid request head waits for Tower readiness. Like `App`, it polls the
     /// connection before observing shutdown, so it may answer a head arriving on the same wake.
     /// A complete head dispatches if the service is ready on that poll; once shutdown is observed,
-    /// a still-pending head gets `503` and a close without dispatching. In-progress calls
-    /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
-    /// and sockets.
+    /// a still-pending head gets `503` and a close without dispatching. A tower service's calls
+    /// and writes in progress have [`Server::shutdown_grace`] to finish, and those of an app or
+    /// its router the longer of that and their request's deadline; the server then drops their
+    /// futures and sockets.
     ///
     /// A custom `stop` future stops this server without starting process-wide drain.
     /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
@@ -778,6 +782,11 @@ impl Server {
     /// connection with its routes' deadlines at the drain, and uses neither the App's
     /// connection settings nor its tasks ([`App::router`]). Convert service errors to
     /// responses before serving.
+    ///
+    /// A process may have 32,767 of these servers given an app or a router at once, one that
+    /// has returned with a connection still open among them; one more returns an error as it
+    /// starts.
+    ///
     /// `Server::serve_tcp` keeps the backlog already chosen on each supplied TCP listener; it
     /// does not apply `serve`'s shared-listener sizing to an app-owned socket.
     ///
@@ -817,8 +826,7 @@ impl Server {
         }
         #[cfg(target_os = "linux")]
         if self.0.per_core {
-            self.run(listeners, plain, service, stop, prepare_owned_tcp).await;
-            return Ok(());
+            return self.run(listeners, plain, service, stop, prepare_owned_tcp).await;
         }
         self.serve_on(listeners, service, stop).await
     }
@@ -901,8 +909,7 @@ impl Server {
         if listeners.is_empty() {
             return Err(no_listeners("Server"));
         }
-        self.run(listeners, wrap, service, stop, prepare_supplied).await;
-        Ok(())
+        self.run(listeners, wrap, service, stop, prepare_supplied).await
     }
 
     async fn run<L, W, F, Io, E, D, S>(
@@ -912,7 +919,8 @@ impl Server {
         service: S,
         stop: impl Future<Output = ()>,
         prepare: PrepareWorkers<L>,
-    ) where
+    ) -> std::io::Result<()>
+    where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
         W: Fn(L::Io) -> F + Send + Sync + 'static,
@@ -921,7 +929,7 @@ impl Server {
         D: ConnectionData,
         S: Serve,
     {
-        serving::Sealed::serve(service, serving::On { server: self.0, listeners, wrap, prepare }, stop).await;
+        serving::Sealed::serve(service, serving::On { server: self.0, listeners, wrap, prepare }, stop).await
     }
 }
 
@@ -973,9 +981,13 @@ pub(crate) mod serving {
     }
 
     pub trait Sealed: Sized {
-        /// Serves it until `stop` resolves and its drain is over. Each kind has its own body, so
-        /// none is compiled with another's connection.
-        fn serve<L, W, F, Io, E, D>(self, on: On<L, W>, stop: impl Future<Output = ()>) -> impl Future<Output = ()>
+        /// Serves it until `stop` resolves and its drain is over; an error where it could not
+        /// start. Each kind has its own body, so none is compiled with another's connection.
+        fn serve<L, W, F, Io, E, D>(
+            self,
+            on: On<L, W>,
+            stop: impl Future<Output = ()>,
+        ) -> impl Future<Output = std::io::Result<()>>
         where
             L: Listener,
             L::Addr: std::fmt::Debug + 'static,
@@ -987,7 +999,7 @@ pub(crate) mod serving {
 }
 
 impl<S: HttpService> serving::Sealed for S {
-    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>)
+    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
     where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
@@ -997,11 +1009,12 @@ impl<S: HttpService> serving::Sealed for S {
         D: ConnectionData,
     {
         serve_service(on.listeners, on.wrap, Standalone(Some(self)), on.server, stop, on.prepare).await;
+        Ok(())
     }
 }
 
 impl<M: Middleware> serving::Sealed for App<M> {
-    async fn serve<L, W, F, Io, E, D>(mut self, on: serving::On<L, W>, stop: impl Future<Output = ()>)
+    async fn serve<L, W, F, Io, E, D>(mut self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
     where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
@@ -1013,12 +1026,12 @@ impl<M: Middleware> serving::Sealed for App<M> {
         #[cfg(feature = "log")]
         crate::log::init();
         self.under(on.server);
-        serve_started(on.listeners, on.wrap, self.start(), stop, on.prepare, |_, _| {}).await;
+        serve_started(on.listeners, on.wrap, self.start(), stop, on.prepare, |_, _| {}).await
     }
 }
 
 impl serving::Sealed for Router {
-    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>)
+    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
     where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
@@ -1028,7 +1041,7 @@ impl serving::Sealed for Router {
         D: ConnectionData,
     {
         let started = Started::bare(self, on.server);
-        serve_started(on.listeners, on.wrap, started, stop, on.prepare, |_, _| {}).await;
+        serve_started(on.listeners, on.wrap, started, stop, on.prepare, |_, _| {}).await
     }
 }
 
@@ -1058,7 +1071,8 @@ impl Started {
     /// A router taken out of its app, under `server`'s settings: the work its handlers finish is
     /// told of the stop and waited for, and a connection still answering has the longer of the
     /// server's grace and its request's deadline. The app's tasks are not here to run, and no
-    /// connection offers a tunnel, which is an app's setting ([`App::connect`]).
+    /// connection offers a tunnel, which is an app's setting ([`App::connect`]): each refuses a
+    /// `CONNECT` itself (`refuse_tunnel`).
     pub(crate) fn bare(router: Router, server: Connections) -> Started {
         let grace = server.drain.grace;
         let drain = match router.kept() {
@@ -1572,9 +1586,9 @@ impl<M: Middleware> App<M> {
     /// carrying that acceptance opens a tunnel; any other becomes a closing `501`.
     ///
     /// The tunnel is the app's: [`serve`] and a [`Server`] given the app offer it. A [`Server`]
-    /// given the app's router alone ([`App::router`]) does not, and answers a `CONNECT` as an
-    /// app with no handler does, without running this one, which may open its connection to
-    /// the target before it asks for the tunnel.
+    /// given the app's router alone ([`App::router`]) does not: its connection refuses a
+    /// `CONNECT` before the app's layers or this handler see it, since the handler may open its
+    /// connection to the target before it asks for the tunnel.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,
@@ -3204,13 +3218,13 @@ where
     M: Middleware,
     R: FnOnce(&[L], usize),
 {
-    serve_started(listeners, wrap, app.start(), stop, prepare, fallback).await;
-    Ok(())
+    serve_started(listeners, wrap, app.start(), stop, prepare, fallback).await
 }
 
 /// Serves what was started: its tasks run until `stop` resolves; then they and the work handlers
 /// finish are told to stop, each listener finishes its requests, and it waits for the tasks, then
-/// the work, up to the grace from when `stop` resolved.
+/// the work, up to the grace from when `stop` resolved. An error, with nothing started, where
+/// there is no number to give the server ([`Serving::begin`]).
 async fn serve_started<L, W, F, Io, E, D, R>(
     listeners: Vec<L>,
     wrap: W,
@@ -3218,7 +3232,8 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     stop: impl Future<Output = ()>,
     prepare: PrepareWorkers<L>,
     fallback: R,
-) where
+) -> std::io::Result<()>
+where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
     W: Fn(L::Io) -> F + Send + Sync + 'static,
@@ -3231,7 +3246,7 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     // Its connections carry its number from here until it returns, so what asks for the
     // server of a request finds this one's work and stop. A server whose stop is the
     // process's drain has none to give ([`Started::drains`]).
-    let serving = if drains { Serving::unnumbered() } else { Serving::begin(&finishing, alone) };
+    let serving = if drains { Serving::unnumbered() } else { Serving::begin(&finishing, alone)? };
     let connections = Connections { server: serving.number(), ..connections };
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
@@ -3242,10 +3257,16 @@ async fn serve_started<L, W, F, Io, E, D, R>(
     };
     // App's router already validates the target alongside its policy, and is always ready.
     serve_service_with_fallback(listeners, wrap, router, connections, stop, prepare, fallback).await;
-    let began = *stopped.get().expect("serving ends only after shutdown begins");
-    running.finish(began + grace, grace).await;
-    finishing.wait(began + grace, grace).await;
+    let until = after(*stopped.get().expect("serving ends only after shutdown begins"), grace);
+    running.finish(until, grace).await;
+    finishing.wait(until, grace).await;
     drop(serving);
+    Ok(())
+}
+
+/// `wait` after `began`. One too long to add is no bound: tokio's own far future, 30 years.
+fn after(began: tokio::time::Instant, wait: Duration) -> tokio::time::Instant {
+    began.checked_add(wait).unwrap_or_else(|| began + Duration::from_secs(86400 * 365 * 30))
 }
 
 /// The listeners for `host`:`port`; without a host, the IPv4 and IPv6 loopback addresses on one
@@ -3444,7 +3465,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 {
     use futures_util::future::join_all;
     // When shutdown begins: when it began, and how long connections may go on from then.
-    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let (stopped, watch) = Stop::channel(held.http.server);
     let wrap = Arc::new(wrap);
     let servers = listeners.into_iter().map(|listener| {
         serve_listener::<false, _, _, _, _, _, _, _>(
@@ -3459,7 +3480,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     });
     let stopping = async {
         stop.await;
-        let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
+        Stop::begin(&stopped, Closing { began: tokio::time::Instant::now(), drain });
     };
     let counts = beside(stopping, join_all(servers)).await;
     report_drain(drain, counts.into_iter().sum());
@@ -3587,7 +3608,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
-    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let (stopped, watch) = Stop::channel(held.http.server);
     let wrap = Arc::new(wrap);
     let WorkerPlan { listeners: ready, owned, siblings, watch, own } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
@@ -3793,7 +3814,7 @@ impl Drop for WorkerPool {
 }
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
-type ClosingWatch = tokio::sync::watch::Receiver<Option<Closing>>;
+pub(crate) type ClosingWatch = tokio::sync::watch::Receiver<Stop>;
 /// The last argument: each worker may accept from a queue of its own ([`worker_tcp`]).
 type PrepareWorkers<L> =
     fn(Vec<L>, &[tokio::runtime::Handle], ClosingWatch, bool) -> WorkerPlan<<L as Listener>::Io, <L as Listener>::Addr>;
@@ -3974,7 +3995,7 @@ impl<S: std::borrow::Borrow<tokio::net::TcpListener> + Send + Sync + 'static> Li
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        crate::listener::accept_tcp(self.socket.borrow(), || self.stop.has_changed().is_err() || self.stop.borrow().is_some())
+        crate::listener::accept_tcp(self.socket.borrow(), || self.stop.has_changed().is_err() || self.stop.borrow().is_begun())
             .await
     }
 
@@ -4097,7 +4118,7 @@ pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::
 }
 
 struct WorkerShutdown {
-    stopped: Option<tokio::sync::watch::Sender<Option<Closing>>>,
+    stopped: Option<tokio::sync::watch::Sender<Stop>>,
     owned: Vec<Arc<tokio::net::TcpListener>>,
     siblings: Vec<std::net::TcpListener>,
     /// Each worker has a queue of its own ([`WorkerPlan::own`]): the first's is an owned socket.
@@ -4113,7 +4134,7 @@ impl WorkerShutdown {
     /// `serve`'s, whose queue is reset as before.
     fn begin(&mut self, closing: Closing) -> Vec<Vec<(std::net::TcpStream, std::net::SocketAddr)>> {
         if let Some(stopped) = &self.stopped {
-            let _ = stopped.send(Some(closing));
+            Stop::begin(stopped, closing);
         }
         let (owned, siblings) = (std::mem::take(&mut self.owned), std::mem::take(&mut self.siblings));
         let mut emptied = Vec::with_capacity(siblings.len() + owned.len());
@@ -4189,7 +4210,7 @@ where
         })
         .collect();
     let (taken, all_taken) = tokio::sync::oneshot::channel();
-    let (stopped, stop) = tokio::sync::watch::channel(None);
+    let (stopped, stop) = Stop::channel(held.http.server);
     let listener = Emptied { connections, taken: Some(taken) };
     let held = Held { http: OwnHttp1 { closes: true, ..held.http }, ..held };
     // The same step and connection as any listener's, so the connection's code is not made
@@ -4197,15 +4218,15 @@ where
     // idle one does; told after its answer, it would have answered without `Connection: close`.
     // So the connections are told at the grace (`told`), and the accepts stop once every
     // connection is taken (`stopped`; a stop ends the accepts).
-    let (told, tell) = tokio::sync::watch::channel(None);
+    let (told, tell) = Stop::channel(held.http.server);
     let tell = move |_: &ClosingWatch| tell.clone();
     let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
     let close = async {
         let _ = all_taken.await;
-        let _ = stopped.send(Some(closing));
+        Stop::begin(&stopped, closing);
         if let Some(by) = closing.began.checked_add(closing.drain.grace) {
             tokio::time::sleep_until(by).await;
-            let _ = told.send(Some(closing));
+            Stop::begin(&told, closing);
         }
         std::future::pending::<()>().await
     };
@@ -4342,6 +4363,29 @@ pub(crate) struct Closing {
     pub(crate) drain: Drain,
 }
 
+/// What a server's connections and accept loops hear its stop on: nothing until shutdown
+/// begins, then its [`Closing`]. The channel also holds the server's number
+/// ([`crate::task::Holds`]): every connection has a receiver for as long as it can be polled,
+/// so while one is left that could lend the number, no other server is given it.
+pub(crate) struct Stop {
+    closing: Option<Closing>,
+    _number: Option<crate::task::Holds>,
+}
+
+impl Stop {
+    pub(crate) fn channel(server: Serves) -> (tokio::sync::watch::Sender<Stop>, ClosingWatch) {
+        tokio::sync::watch::channel(Stop { closing: None, _number: crate::task::hold(server) })
+    }
+
+    pub(crate) fn begin(stop: &tokio::sync::watch::Sender<Stop>, closing: Closing) {
+        stop.send_modify(|stop| stop.closing = Some(closing));
+    }
+
+    pub(crate) fn is_begun(&self) -> bool {
+        self.closing.is_some()
+    }
+}
+
 /// Tests can wait for a particular connection task to enter its graceful drain.
 #[cfg(test)]
 pub(crate) static DRAIN_WAITERS: std::sync::Mutex<Vec<(tokio::task::Id, tokio::sync::oneshot::Sender<()>)>> =
@@ -4365,8 +4409,7 @@ impl Closing {
             }
         }
         let drain = bound.map_or(self.drain.most, |bound| bound.drain(self.drain, settled));
-        // A deadline too long to add is none: tokio's own far future, 30 years.
-        self.began.checked_add(drain).unwrap_or_else(|| self.began + Duration::from_secs(86400 * 365 * 30))
+        after(self.began, drain)
     }
 }
 
@@ -4500,7 +4543,7 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     wrap: Arc<W>,
     service: S,
     held: Held,
-    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    stop: ClosingWatch,
     turn: usize,
     tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
@@ -4531,7 +4574,7 @@ where
     let mut hearing = Hearing(None);
     let mut shutdown = stop.clone();
     let mut stopping = std::pin::pin!(async move {
-        let _ = shutdown.wait_for(Option::is_some).await;
+        let _ = shutdown.wait_for(Stop::is_begun).await;
     });
     macro_rules! stopped {
         () => {
@@ -4699,7 +4742,7 @@ struct OwnConnection {
 /// cut at the drain's end is counted (`alive`). One value in the connection's task, which lends
 /// it to [`until_done`] as one pointer: lent one by one, they took a pointer each in the task.
 struct Ends {
-    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    stop: ClosingWatch,
     bound: Option<Arc<Bound>>,
     alive: tokio::sync::mpsc::Sender<()>,
 }
@@ -4762,7 +4805,7 @@ impl OwnConnection {
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
-                let mut stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+                let mut stopping = std::pin::pin!(ends.stop.wait_for(Stop::is_begun));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
@@ -4823,7 +4866,7 @@ where
 {
     async move {
         let closing = {
-            let stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+            let stopping = std::pin::pin!(ends.stop.wait_for(Stop::is_begun));
             match until_stopped(conn.as_mut(), stopping).await {
                 Ok(handed) => return handed,
                 Err(closing) => closing,
@@ -4853,7 +4896,7 @@ where
 
 /// `conn` polled until it ends (`Ok`) or shutdown begins (`Err`, with the closing, or `None` when
 /// the server is gone without a shutdown), which `stopping` waits for (a receiver's
-/// `wait_for(Option::is_some)`, pinned by the caller). The wait has a waker of its own ([`Heard`])
+/// `wait_for(Stop::is_begun)`, pinned by the caller). The wait has a waker of its own ([`Heard`])
 /// and is polled only when that waker has fired, and at first, so a wake of the task for the
 /// connection asks only whether it has. The task's waker is taken once, at the first poll: the
 /// caller is the task's own future, polled with the same waker for as long as it runs.
@@ -4868,7 +4911,7 @@ fn until_stopped<'a, C, W, R>(
 where
     C: Future,
     W: Future<Output = Result<R, tokio::sync::watch::error::RecvError>>,
-    R: std::ops::Deref<Target = Option<Closing>>,
+    R: std::ops::Deref<Target = Stop>,
 {
     use std::task::Poll;
     let mut heard = None;
@@ -4881,7 +4924,7 @@ where
             return Poll::Ready(Ok(done));
         }
         // A channel whose sender is gone is an error here, and ends the wait.
-        heard.poll(stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
+        heard.poll(stopping.as_mut()).map(|stop| Err(stop.ok().and_then(|stop| stop.closing)))
     })
 }
 
@@ -5072,9 +5115,25 @@ impl tower_service::Service<Request> for Connection<Router> {
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         let (watch, connect) = self.begin(&mut req);
+        if connect && self.peer.server.alone() {
+            return self.answer(refuse_tunnel(&req), watch, connect);
+        }
         // A concrete call hands the request to the router in place.
         self.answer(self.service.answer(req), watch, connect)
     }
+}
+
+/// The answer of a server given a router alone to a `CONNECT`, which it offers no tunnel: a
+/// tower service's ([`crate::security::transport_refusal`]). The connection makes it, before the
+/// router or a layer around it has the request: the endpoint's handler ([`App::connect`]) may
+/// open its connection to the target before it asks for the tunnel, and what says that none is
+/// offered must not be something a layer can take off the request or leave behind on its task.
+#[cold]
+#[inline(never)]
+fn refuse_tunnel(req: &Request) -> crate::router::RouterFuture {
+    use crate::response::IntoResponse;
+    let status = crate::security::transport_refusal(req).unwrap_or(http::StatusCode::NOT_IMPLEMENTED);
+    crate::router::RouterFuture::ready(cache::unshared(status.into_response()))
 }
 
 impl<S: HttpService> tower_service::Service<Request> for Connection<Standalone<S>> {

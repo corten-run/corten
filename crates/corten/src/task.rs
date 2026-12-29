@@ -88,8 +88,8 @@ impl Serves {
     /// drain, a test's call, a request on another task.
     pub(crate) const NONE: Serves = Serves([0; 2]);
 
-    /// The numbers there are: 32,767. A server that starts while that many serve has no
-    /// number, and its requests are as on another task.
+    /// The numbers there are: 32,767. A server that would start while each of them is held
+    /// does not ([`Serving::begin`]).
     const MOST: usize = (u16::MAX as usize - 1) / 2;
 
     fn of(at: usize, alone: bool) -> Serves {
@@ -101,76 +101,158 @@ impl Serves {
     }
 
     /// Its server was given a router alone, so the work its handlers finish is the server's.
-    fn alone(self) -> bool {
+    pub(crate) fn alone(self) -> bool {
         u16::from_ne_bytes(self.0) & 1 == 1
     }
 }
 
-/// The work of each server serving now that has a stop of its own, at its number (a server
-/// whose stop is the process's drain takes none, [`Serving::unnumbered`]). Locked to write as
-/// such a server starts and returns, and to read by what asks for its server; no request that
-/// asks for none comes here, and none under a server without a number.
-///
-/// A number is not given twice while one never given is left. A connection can be polled
-/// after its server is gone, still carrying the number: once more when the serving future
-/// is dropped (in a `select!`, say), and on a per-core worker that was blocked until after
-/// the server stopped waiting for it. Given to the next server, the number would count the
-/// work such a request finishes with a server that never accepted it, which would wait for
-/// it, and end its live stream at that server's stop. So a server that has returned leaves
-/// its place empty, where such a request finds no server and counts with its app, and the
-/// table grows by a place for each server started (eight bytes). Only a process that has
-/// started 32,767 servers gives a place again, the lowest that is free: from then on a
-/// request that outlived its server can be counted with a later one.
-static SERVERS: std::sync::RwLock<Vec<Option<std::sync::Arc<Finishing>>>> = std::sync::RwLock::new(Vec::new());
+/// Holds a number: no other server is given it while one of these is left. The server has one
+/// while it serves, and the channel its connections hear its stop on has one
+/// (`crate::app::Stop`), which lasts until the last of them has let the channel go.
+pub(crate) type Holds = std::sync::Arc<()>;
 
-/// A server while it serves: its number is its own until this is dropped.
-pub(crate) struct Serving(Serves);
+/// A number that was given: the work of the server it was given to, while that server serves,
+/// and whether anything holds it.
+struct Place {
+    work: Option<std::sync::Arc<Finishing>>,
+    held: std::sync::Weak<()>,
+}
+
+/// The servers with a stop of their own, each at its number (a server whose stop is the
+/// process's drain takes none, [`Serving::unnumbered`]). Locked to write as such a server
+/// starts and returns, and to read by what asks for its server; no request that asks for none
+/// comes here, and none under a server without a number.
+///
+/// A connection can be polled after its server is gone, still carrying the number: once more
+/// when the serving future is dropped (in a `select!`, say), and on a per-core worker that was
+/// blocked until after the server stopped waiting for it. Given to the next server by then, the
+/// number would count the work such a request finishes with a server that never accepted it,
+/// which would wait for it, and end its live stream at that server's stop. So a server that has
+/// returned leaves its place without work, where such a request finds no server and counts with
+/// its app, and the place is given again only once nothing holds the number ([`Holds`]). The
+/// table is as long as the most numbers that were ever held at once.
+struct Servers {
+    places: std::sync::RwLock<Vec<Place>>,
+    most: usize,
+}
+
+static SERVERS: Servers = Servers::new(Serves::MOST);
+
+#[cfg(test)]
+std::thread_local! {
+    /// A table of a test's own ([`SmallTable`]), in place of the process's.
+    static TABLE: std::cell::Cell<Option<&'static Servers>> = const { std::cell::Cell::new(None) };
+}
+
+/// Gives the thread it is made on a table of few numbers until it is dropped, so a test can
+/// have every number held. For a test whose servers and connections all run on its own thread.
+#[cfg(test)]
+pub(crate) struct SmallTable(());
+
+#[cfg(test)]
+impl SmallTable {
+    pub(crate) fn of(most: usize) -> SmallTable {
+        TABLE.set(Some(Box::leak(Box::new(Servers::new(most)))));
+        SmallTable(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for SmallTable {
+    fn drop(&mut self) {
+        TABLE.set(None);
+    }
+}
+
+impl Servers {
+    const fn new(most: usize) -> Servers {
+        Servers { places: std::sync::RwLock::new(Vec::new()), most }
+    }
+
+    /// The process's.
+    fn here() -> &'static Servers {
+        #[cfg(test)]
+        if let Some(table) = TABLE.get() {
+            return table;
+        }
+        &SERVERS
+    }
+
+    /// The lowest place nothing holds, for `work`: none while each of the most there may be is
+    /// held.
+    fn place(&self, work: &std::sync::Arc<Finishing>) -> Option<(usize, Holds)> {
+        let mut places = self.places.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let free = places.iter().position(|place| place.held.strong_count() == 0);
+        let at = free.or_else(|| (places.len() < self.most).then_some(places.len()))?;
+        let holds = Holds::default();
+        let place = Place { work: Some(work.clone()), held: std::sync::Arc::downgrade(&holds) };
+        match places.get_mut(at) {
+            Some(free) => *free = place,
+            None => places.push(place),
+        }
+        Some((at, holds))
+    }
+
+    /// What `read` finds at the place of the server with this number.
+    fn at<T>(&self, server: Serves, read: impl FnOnce(&Place) -> Option<T>) -> Option<T> {
+        let at = server.at()?;
+        read(self.places.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(at)?)
+    }
+}
+
+/// A server while it serves: what asks by its number finds its work until this is dropped.
+pub(crate) struct Serving {
+    number: Serves,
+    table: &'static Servers,
+    _holds: Option<Holds>,
+}
 
 impl Serving {
     /// Gives a starting server its number, for `work`: what it tells of its stop and waits for.
     /// `alone`: it was given a router without its app, which another server may serve as well,
-    /// so the work its handlers finish is counted here and not with the app's.
-    pub(crate) fn begin(work: &std::sync::Arc<Finishing>, alone: bool) -> Serving {
-        let mut servers = SERVERS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Serving(Self::place(&mut servers, work, Serves::MOST).map_or(Serves::NONE, |at| Serves::of(at, alone)))
-    }
-
-    /// A place for `work` in `table`: one never given while fewer than `most` were, then the
-    /// lowest that is free, and none while `most` serve.
-    fn place(table: &mut Vec<Option<std::sync::Arc<Finishing>>>, work: &std::sync::Arc<Finishing>, most: usize) -> Option<usize> {
-        if table.len() < most {
-            table.push(Some(work.clone()));
-            return Some(table.len() - 1);
-        }
-        let at = table.iter().position(Option::is_none)?;
-        table[at] = Some(work.clone());
-        Some(at)
+    /// so the work its handlers finish is counted here and not with the app's. An error while
+    /// every number is held: a server without one could not tell its requests of its stop.
+    pub(crate) fn begin(work: &std::sync::Arc<Finishing>, alone: bool) -> std::io::Result<Serving> {
+        let table = Servers::here();
+        let Some((at, holds)) = table.place(work) else {
+            return Err(std::io::Error::other(format!(
+                "corten: {} servers with a stop of their own serve in this process or still have a connection open, the most there may be",
+                table.most
+            )));
+        };
+        Ok(Serving { number: Serves::of(at, alone), table, _holds: Some(holds) })
     }
 
     /// A server that takes no number: its stop is the process's drain, which what would ask
     /// for its stop hears already (`crate::app::Started`, `drains`). Its requests ask as those
     /// of no server do, without the table.
     pub(crate) fn unnumbered() -> Serving {
-        Serving(Serves::NONE)
+        Serving { number: Serves::NONE, table: &SERVERS, _holds: None }
     }
 
     pub(crate) fn number(&self) -> Serves {
-        self.0
+        self.number
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        if let Some(at) = self.0.at() {
-            SERVERS.write().unwrap_or_else(std::sync::PoisonError::into_inner)[at] = None;
+        if let Some(at) = self.number.at() {
+            // The number is still held here, so the place is still this server's.
+            self.table.places.write().unwrap_or_else(std::sync::PoisonError::into_inner)[at].work = None;
         }
     }
 }
 
 /// The work of the server with this number, while it serves.
 fn serving(server: Serves) -> Option<std::sync::Arc<Finishing>> {
-    let at = server.at()?;
-    SERVERS.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(at)?.clone()
+    Servers::here().at(server, |place| place.work.clone())
+}
+
+/// Holds the number of a server that is serving, for what its connections have
+/// (`crate::app::Stop`): nothing where the server has no number.
+pub(crate) fn hold(server: Serves) -> Option<Holds> {
+    Servers::here().at(server, |place| place.held.upgrade())
 }
 
 impl Finishing {
@@ -214,7 +296,9 @@ impl Finishing {
     }
 
     /// Waits until no work is running, or `until`; work still running then is left to end with
-    /// the process, and logged.
+    /// the process, and logged. The bound is a thread's, made only where work is running: the
+    /// caller's runtime may have no clock (tokio's `enable_io()` alone), where making a timer
+    /// of tokio's panics.
     pub(crate) async fn wait(&self, until: tokio::time::Instant, grace: Duration) {
         let idle = async {
             loop {
@@ -227,9 +311,18 @@ impl Finishing {
                 notified.await;
             }
         };
-        if tokio::time::timeout_at(until, idle).await.is_err() {
-            let left = self.running.load(std::sync::atomic::Ordering::Acquire);
-            tracing::warn!("corten: {left} piece(s) of Signal::finish work still running {grace:?} after shutdown began");
+        let late = async {
+            let here = [tokio::runtime::Handle::current()];
+            crate::app::worker_drain_timeout(until.into_std(), &here, std::thread::Builder::spawn).await;
+        };
+        tokio::select! {
+            // Looked at first, so a server with no work running makes no thread.
+            biased;
+            () = idle => {}
+            () = late => {
+                let left = self.running.load(std::sync::atomic::Ordering::Acquire);
+                tracing::warn!("corten: {left} piece(s) of Signal::finish work still running {grace:?} after shutdown began");
+            }
         }
     }
 }
@@ -326,35 +419,28 @@ mod tests {
         assert!(!text.contains("\"refresh\""), "{text}");
     }
 
-    /// A server's number is not the next server's: a request that outlived its server finds
-    /// none by it, and is not counted with, or stopped by, a server that never accepted it.
+    /// A server's number is no other server's while something holds it: a connection that
+    /// outlived its server finds no work by it, and a server that would need it does not start.
+    /// Once the last holder is gone it is given again.
     #[test]
-    fn a_servers_number_is_not_given_to_the_server_after_it() {
-        let first = Serving::begin(&std::sync::Arc::default(), true);
+    fn a_servers_number_is_given_again_only_once_nothing_holds_it() {
+        let _table = SmallTable::of(2);
+        let work = std::sync::Arc::<Finishing>::default();
+        let first = Serving::begin(&std::sync::Arc::default(), true).unwrap();
         let number = first.number();
+        let connection = hold(number).expect("a serving server's number can be held");
         assert!(serving(number).is_some());
         drop(first);
-        let work = std::sync::Arc::<Finishing>::default();
-        let second = Serving::begin(&work, true);
-        assert_ne!(second.number(), number);
-        assert!(serving(number).is_none(), "the place of a server that returned stays empty");
+        assert!(serving(number).is_none(), "a server that returned has no work to count with");
+        let second = Serving::begin(&work, true).unwrap();
+        assert_ne!(second.number().at(), number.at());
         assert!(std::sync::Arc::ptr_eq(&serving(second.number()).unwrap(), &work));
-    }
-
-    /// Once every number was given, the lowest free place is given again, and none while all
-    /// serve.
-    #[test]
-    fn a_place_is_given_again_only_once_every_number_was_given() {
-        let work = std::sync::Arc::<Finishing>::default();
-        let mut servers = Vec::new();
-        let place = |servers: &mut Vec<_>| Serving::place(servers, &work, 3);
-        assert_eq!([place(&mut servers), place(&mut servers)], [Some(0), Some(1)]);
-        servers[0] = None;
-        assert_eq!(place(&mut servers), Some(2), "a place never given, before the free one");
-        assert_eq!(place(&mut servers), Some(0), "every number was given: the free place");
-        assert_eq!(place(&mut servers), None, "all serve");
-        servers[1] = None;
-        servers[2] = None;
-        assert_eq!(place(&mut servers), Some(1), "the lowest that is free");
+        let refused = Serving::begin(&work, true).err().expect("each number is held");
+        assert!(refused.to_string().contains("2 servers with a stop of their own"), "{refused}");
+        drop(connection);
+        let third = Serving::begin(&work, false).unwrap();
+        assert_eq!(third.number().at(), number.at());
+        assert!(std::sync::Arc::ptr_eq(&serving(third.number()).unwrap(), &work));
+        assert!(hold(Serves::NONE).is_none() && serving(Serves::NONE).is_none());
     }
 }

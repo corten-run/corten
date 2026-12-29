@@ -164,13 +164,14 @@ async fn check(signal: Signal, State(gate): State<Gate>, Params(at): Params<url:
 
 At shutdown the work's signal aborts with `Abort::Shutdown`, and `serve` waits for it, so a deploy
 does not cut a release off either. While its client is still there the handler awaits the work,
-and `serve` waits for that request as for any other, up to its deadline (with `deadline(None)`,
-for as long as it takes): a slow step that ignores the signal holds shutdown that long. Once the
+and `serve` waits for that request as for any other, up to the longer of `App::shutdown_grace` and
+its deadline (with `deadline(None)`, up to the longest the app sets anywhere, or the grace where it
+sets none): a slow step that ignores the signal holds shutdown that long. Once the
 handler is gone, `serve` waits for the work after the app's tasks, within the same
 `App::shutdown_grace`; past it the work is left to end with the process, and logged. A panic in
 the work is the handler's while the handler awaits it, and is logged once it is gone. A `Server`
 given the app does all of this at its own stop. Given the app's router, it does it for the
-work of the requests it accepted, within its own grace, so that a second server of the same
+requests it accepted, with its own grace in place of the app's, so that a second server of the same
 router is not told of the first one's stop. An app that
 serves its router another way (its own hyper loop around `App::router`, the router as a tower
 service) runs the work to its end, but it is not told of shutdown or waited for; neither is

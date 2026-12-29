@@ -1394,8 +1394,9 @@ server `serve` gives an app, and a router's error as a tower service is `RouterE
 with no value, so that the three cannot overlap. An `App` given to a `Server` is served as
 `serve` serves it, with a stop of the caller's own. A `Router` given to one is served on the
 app's connection, with its routes' deadlines kept, none of the app's tasks, and no tunnel
-offer: its `CONNECT` is the `501` of an app with no endpoint, before the endpoint's handler
-runs.
+offer: the connection refuses its `CONNECT` as it does a tower service's, before the router or
+a layer around it has the request. What says that no tunnel is offered is then nothing a layer
+can take off a request or leave behind on another task.
 
 A router is `Clone` and may be on two servers at once, or on one after another. So what a
 stop tells belongs to the server that accepted the request, not to the router: the work a
@@ -1412,13 +1413,12 @@ itself, so a stream under them looks at the two bytes, finds no server, and pays
 lookup and no wait of its own. A request a layer moved to
 another task has no number there and falls back to the app's work, which a router's server
 neither tells nor waits for. So does a request that outlives its server (its connection
-is polled once more after the serving future is dropped, in a `select!` say): a number is not given
-to a second server while one never given is left, so that request finds no server by its
-own and is not counted with, or stopped by, the next. There are 32,767 numbers, and the
-table of them grows by eight bytes for each server a process starts. A process that has
-started that many gives the lowest free number again, where such a request can then be
-counted with a later server; one that starts while 32,767 serve has no number, and its
-requests are as on another task.
+is polled once more after the serving future is dropped, in a `select!` say). The channel each
+connection hears its server's stop on holds the number, and a number is given to no second
+server while anything holds it, so that request finds no server by its own and is not counted
+with, or stopped by, the next. There are 32,767 numbers; the table of them takes 16 bytes for
+each of the most that were held at once. A server that would start while all are held returns
+an error from `serve_on` instead: without a number it could not tell its requests of its stop.
 
 What it takes from the steps above. Of step 2, one half of the first of its two breaking
 notes: a Corten router given to a `Server` now switches, since it is served on `App`'s

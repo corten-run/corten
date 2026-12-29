@@ -8261,7 +8261,13 @@ rules something out.
     or lays out its cell otherwise (it is read again at each Tokio release that changes
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
-    Last checked: 2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
+    Last checked: 2026-12-28, at `c1f7a226d8` against `main` at `118b343691`, the connection
+    service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
+    the service the Revisit-when names: optimized, an
+    app's connection task is 1,024 bytes as it was, a router's on a `Server` 1,024 where it was
+    1,232, since it is now the app's, and a tower service's 1,248 as it was, so none is larger
+    than it was;
+    2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
     how a stage is written are the same, and only a lint attribute and a test's spelling differ;
     2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
     once a step before HTTP takes turns ([Choice 92](#choice-handshake-turns), which changed where
@@ -18130,9 +18136,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
     `Server` is given as the app or as the router taken out of it (`corten::Serve`). A router
-    alone is offered no tunnel: its `CONNECT` is the `501` of an app with no endpoint, before
-    `App::connect`'s handler runs, since that handler may open its connection to the target
-    before it asks for the tunnel. A `Server` given a tower service refuses protocol switches,
+    alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
+    before the router or a layer around it has the request, since `App::connect`'s handler may
+    open its connection to the target before it asks for the tunnel. A `Server` given a tower
+    service refuses protocol switches,
     also where the service holds a Corten router,
     and HTTP/2's extended `CONNECT` is not supported. Handing off for such a service is designed
     ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its

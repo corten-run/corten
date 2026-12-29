@@ -351,18 +351,6 @@ pub(crate) enum TunnelRoute {
 #[derive(Clone)]
 struct TunnelNative(Native);
 
-/// Whether a `CONNECT` may reach the app's endpoint ([`App::connect`](crate::App::connect)): not
-/// one read from a connection that offers it no tunnel. One that came from no connection (a
-/// test's client, a handler that hands its request on) still reaches it, and [`tunnel`] refuses
-/// it there.
-pub(crate) fn may_tunnel(extensions: &http::Extensions) -> bool {
-    #[cfg(test)]
-    if extensions.get::<TunnelHyper>().is_some() {
-        return true;
-    }
-    extensions.get::<TunnelNative>().is_some() || extensions.get::<crate::access::WireConnect>().is_none()
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum TunnelRefusal {
     Content,

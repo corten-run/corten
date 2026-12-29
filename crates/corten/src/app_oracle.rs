@@ -20,7 +20,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
-    mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    mut stop: ClosingWatch,
 ) where
     Raw: Send + 'static,
     W: Fn(Raw) -> F + Send + Sync + 'static,
@@ -39,7 +39,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(wrap(io));
-            let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let mut stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             let stepped = std::future::poll_fn(|cx| {
                 if let std::task::Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                     return std::task::Poll::Ready(done);
@@ -68,7 +68,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         #[cfg(test)]
         HYPER_CONNECTIONS.set(HYPER_CONNECTIONS.get() + 1);
         let stopped = {
-            let stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             until_stopped(conn.as_mut(), stopping).await
         };
         let Err(closing) = stopped else { return };

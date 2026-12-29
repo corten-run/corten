@@ -1907,10 +1907,7 @@ impl Dispatch {
             Method::CONNECT
                 if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
             {
-                // A connection that offers no tunnel (a `Server` given this router alone) gets
-                // the answer of an app with no endpoint, before the endpoint's handler runs: it
-                // may open its connection to the target before it asks for the tunnel.
-                self.connect.as_ref().filter(|_| crate::upgrade::may_tunnel(req.extensions()))
+                self.connect.as_ref()
             }
             _ => None,
         };
@@ -2008,6 +2005,13 @@ impl Fix {
 pub struct RouterFuture {
     answering: Answering,
     fix: Option<Fix>,
+}
+
+impl RouterFuture {
+    /// An answer made without the router.
+    pub(crate) fn ready(answer: Response) -> RouterFuture {
+        RouterFuture { answering: Box::pin(std::future::ready(answer)), fix: None }
+    }
 }
 
 impl Future for RouterFuture {
