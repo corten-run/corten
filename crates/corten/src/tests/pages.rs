@@ -289,7 +289,7 @@ async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
 
 /// Corten's own error page reads nothing of the language a request asked for in an app without
 /// messages or layout reads, which is why its request keeps no `Accept-Language` there
-/// (`Shared::error_page_language`): drawn with each of these lines and with none, its answer is
+/// (`Shared::error_page_reads`): drawn with each of these lines and with none, its answer is
 /// the same, headers and body. Given the app's locales it reads the line, and the same comparison
 /// tells the answers apart, so a reader added to that page would fail this test.
 #[tokio::test]

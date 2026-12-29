@@ -1809,6 +1809,8 @@ pub(crate) struct Asked<'a> {
     nonce: Option<&'a NonceSlot>,
     signal: &'a crate::Signal,
     credentials: Credentials,
+    /// What tells the visitor's address, where anything at the error page can read it.
+    via: Option<crate::client::Via>,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
@@ -1820,14 +1822,16 @@ impl<'a> Asked<'a> {
         let (mode, fetched) = page.mode;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
+        let via = shared.error_page_reads.then(|| crate::client::Via::of(req.extensions(), req.headers(), &shared.proxies));
         Asked {
             target: &page.target,
             mode,
             fetched,
-            accept_language: if shared.error_page_language { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
+            accept_language: if shared.error_page_reads { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
             nonce: page.nonce.as_ref(),
             signal,
             credentials: std::mem::take(&mut page.credentials),
+            via,
             here,
         }
     }
@@ -1846,6 +1850,7 @@ impl<'a> Asked<'a> {
             nonce,
             signal,
             credentials: Credentials { cookie, authorization },
+            via,
             here,
         } = self;
         let (mut parts, ()) = Request::new(()).into_parts();
@@ -1876,6 +1881,9 @@ impl<'a> Asked<'a> {
         if let Some(value) = authorization {
             parts.headers.insert(header::AUTHORIZATION, value);
         }
+        if let Some(via) = via {
+            via.give(&mut parts);
+        }
         if let Some(nonce) = nonce {
             parts.extensions.insert(nonce.clone());
         }
@@ -1893,8 +1901,10 @@ impl<'a> Asked<'a> {
 /// Everything a request needs from the app: the error page, where scripts live.
 pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
-    /// A custom error page, a layout read or the app's locales can use the original language.
-    pub error_page_language: bool,
+    /// The app has an error page of its own, a layout read or locales, any of which can read the
+    /// language the request asked for, and the first two the visitor's address. Corten's own error
+    /// page reads neither.
+    pub error_page_reads: bool,
     pub assets: Option<Arc<Assets>>,
     /// Each build of the runtime's URL and the directory of the scripts linked to it, indexed by
     /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
@@ -2216,7 +2226,7 @@ impl Shared {
         });
         Shared {
             error_page,
-            error_page_language: true,
+            error_page_reads: true,
             finishing: Arc::default(),
             assets,
             runtimes,

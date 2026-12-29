@@ -634,6 +634,65 @@ async fn an_address_another_app_looked_up_still_makes_the_answer_private() {
     assert!(headers["x-inner"].to_str().unwrap().contains("private"), "{headers:?}");
 }
 
+/// The error page's `ClientIp` is the one a handler of the same request finds, through the app's
+/// proxies and with an address the request was given, whoever read it before or if no one did
+/// (#3813).
+#[tokio::test]
+async fn the_error_page_finds_the_client_address_the_handler_does() {
+    let page = |_: Failure, req: Req, ip: Option<crate::ClientIp>| async move {
+        let ip = ip.map_or("none".to_string(), |crate::ClientIp(ip)| ip.to_string());
+        req.test_page("Failed", html! { <p>"address "{ip}</p> })
+    };
+    let app = |policy| {
+        let routes = Table::new()
+            .route("/ip", get(|ip: Option<crate::ClientIp>| async move { ip.map_or("none".to_string(), |ip| ip.0.to_string()) }))
+            .route("/unread", get(|| async { Err::<String, _>(Error::not_found()) }))
+            .route("/read", get(|_: Option<crate::ClientIp>| async { Err::<String, _>(Error::not_found()) }))
+            .route("/write", crate::router::post(|| async { "written" }));
+        App::new(Routes::from(routes)).policy(policy).error_page(page, ()).router()
+    };
+    let proxied = || crate::security::Policy::new().proxy("10.0.0.0/8");
+    let unreadable = HeaderValue::from_bytes(b"198.51.100.1, \xff").unwrap();
+    let line = HeaderValue::from_static;
+    let cases = [
+        ("no proxy listed", crate::security::Policy::new(), Some("10.0.0.9:1"), vec![line("198.51.100.7")], "10.0.0.9"),
+        ("no address", crate::security::Policy::new(), None, vec![], "none"),
+        ("a proxy", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1, 198.51.100.7")], "198.51.100.7"),
+        ("lines", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1"), line("198.51.100.7"), line("10.0.0.2")], "198.51.100.7"),
+        ("nothing forwarded", proxied(), Some("10.0.0.9:1"), vec![], "10.0.0.9"),
+        ("not from the proxy", proxied(), Some("203.0.113.8:1"), vec![line("198.51.100.7")], "203.0.113.8"),
+        ("not text", proxied(), Some("10.0.0.9:1"), vec![line("1.1.1.1"), unreadable, line("10.0.0.2")], "10.0.0.2"),
+    ];
+    for (name, policy, peer, lines, want) in cases {
+        let router = app(policy);
+        let ask = async |method: &str, path: &str, site: &str| {
+            let mut req =
+                Request::builder().method(method).uri(path).header("accept", "text/html").header("sec-fetch-site", site);
+            for line in &lines {
+                req = req.header("x-forwarded-for", line);
+            }
+            let mut req = req.body(Body::empty()).unwrap();
+            if let Some(peer) = peer {
+                req.extensions_mut().insert(crate::PeerAddr(peer.parse().unwrap()));
+            }
+            let res = router.clone().oneshot(req).await.unwrap();
+            let status = res.status();
+            (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        };
+        assert_eq!(ask("GET", "/ip", "same-origin").await, (StatusCode::OK, want.to_string()), "{name}: the handler");
+        for (method, path, site, status) in [
+            ("GET", "/unread", "same-origin", StatusCode::NOT_FOUND),
+            ("GET", "/read", "same-origin", StatusCode::NOT_FOUND),
+            ("GET", "/nowhere", "same-origin", StatusCode::NOT_FOUND),
+            ("POST", "/write", "cross-site", StatusCode::FORBIDDEN),
+        ] {
+            let (answered, body) = ask(method, path, site).await;
+            assert_eq!(answered, status, "{name} {path}");
+            assert!(body.contains(&format!("<p>address {want}</p>")), "{name} {path}: {want}: {body}");
+        }
+    }
+}
+
 #[cfg(feature = "log")]
 #[test]
 fn client_ip_logs_missing_context_even_when_the_error_is_discarded() {

@@ -5918,7 +5918,9 @@ Problem Details document instead
 (`application/problem+json`, `{"title","status","detail"}`).
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them. When the
+count each). An app with an error page of its own keeps the `Accept-Language` line and what
+`ClientIp` is found by (`X-Forwarded-For` where it lists a proxy, or a `PeerAddr`), so `ClientIp`
+is the handler's address there too; any other header is not kept. A failure rebuilds the request for the error page's extractors and runs them. When the
 error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
 instructions, and a small page from 21,100 to 21,201.
 [Performance](../performance.md#the-error-page) has both counts, and those of a request through
