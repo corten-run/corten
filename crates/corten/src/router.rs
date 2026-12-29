@@ -2833,6 +2833,57 @@ mod tests {
         }
     }
 
+    #[crate::routes(area = Room)]
+    mod room {
+        #[route("/room")]
+        pub struct Room;
+
+        #[route("/room/one", get = one)]
+        pub struct One;
+    }
+
+    async fn one() -> &'static str {
+        "one"
+    }
+
+    /// Holds `N` bytes while the rest of the request runs.
+    struct Holds<const N: usize>;
+
+    impl<const N: usize> crate::Middleware for Holds<N> {
+        async fn call(&self, req: http::Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let held = [1u8; N];
+            let res = next.run(req).await;
+            std::hint::black_box(&held);
+            res
+        }
+    }
+
+    /// The size of the stage future of a route in an area of `app`.
+    fn stage_size<M: crate::Middleware>(app: App<M>) -> usize {
+        let router = app.router();
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected a router with no outer layer") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/room/one").unwrap().value];
+        let request = http::Request::builder().uri("/room/one").body(Body::empty()).unwrap();
+        let stage = entry.stages.as_ref().unwrap().clone().run(request, entry.pick(&Method::GET, dispatch));
+        std::mem::size_of_val(stage.as_ref().get_ref())
+    }
+
+    /// An area's first middleware runs in the stages' own future where the app has none: what it
+    /// holds across the rest makes that future larger, and no box is made for it. One after it,
+    /// and an area's in an app with its own, are in a box, so the stages stay as they were.
+    #[test]
+    fn an_areas_first_middleware_is_in_the_stages_future() {
+        const HELD: usize = 16 << 10;
+        let app = || App::new(pages::router());
+        let small = stage_size(app().area(|on| room::area(on).middleware(Holds::<1>)));
+        let first = stage_size(app().area(|on| room::area(on).middleware(Holds::<HELD>)));
+        let second = stage_size(app().area(|on| room::area(on).middleware(Holds::<1>).middleware(Holds::<HELD>)));
+        let under = stage_size(app().area(|on| room::area(on).middleware(Holds::<HELD>)).middleware(Holds::<1>));
+        assert!(first > small + HELD / 2, "the first: {first} bytes, and {small} for one that holds a byte");
+        assert!(second < small + HELD / 2, "one after it: {second} bytes");
+        assert!(under < small + HELD / 2, "an area's in an app with its own: {under} bytes");
+    }
+
     #[test]
     fn a_scope_s_layout() {
         // A scope keeps what its lines say of an answer's tag (`beside_a_tag`, the Choice at

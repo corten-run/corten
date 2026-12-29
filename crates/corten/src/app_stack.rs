@@ -10,6 +10,8 @@
 //! slots allow. A route that names words (`without(..)`, [`crate::stage`]) empties the slots of
 //! the deadline, error pages, compression or allowed origins layers, which the stage future then
 //! skips: no route keeps some of the other three and not the rest, since none of them has a word.
+//! In an app with no middleware of its own, an area or API that has some gets a stage future typed
+//! by its first ([`Steps::around`]), which then needs no box of its own.
 //! Which of a stack's shapes one route takes is still decided where its handler is bound (`staged` in `app.rs`, by the route's path,
 //! and `crate::router::Endpoint::bind_read` and `bind_write`, by its handler's types).
 //!
@@ -275,6 +277,20 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
         if without.has(crate::stage::Words::SAME_ORIGIN) {
             return (Arc::new(super::FromAnySite(Arc::new(At { layer, scope, wire, without }))), None);
+        }
+        let around = super::Around {
+            shared: &layer.shared,
+            bounds: layer.bounds,
+            policy: &layer.policy,
+            scopes: &layer.scopes,
+            scope: self.of.scope,
+            wire: wire.clone(),
+            without,
+        };
+        // An area's or API's first middleware in the stages' own future, where the app has none.
+        // Such a scope has no plan ([`Stack::plans`]).
+        if let Some(stages) = S::around(around) {
+            return (stages, None);
         }
         let plans = self.plans(wire.as_ref());
         (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)

@@ -4069,6 +4069,40 @@ async fn shutdown_holds_a_connection_to_its_own_requests_deadline() {
     tokio::time::timeout(Duration::from_secs(10), server).await.expect("shutdown ends").unwrap().unwrap();
 }
 
+/// The same for a request to an area whose own middleware runs in its stages (`Steps::around`):
+/// they tell its connection the area's deadline, which is shorter than the app's here.
+#[tokio::test]
+async fn shutdown_holds_a_connection_to_the_deadline_of_an_area_with_middleware() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 32 MiB, more than the socket buffers hold, so its writes wait on the reader.
+    let big = get(|| async { vec![b'x'; 32 << 20] });
+    let app = App::new(Routes::new())
+        .send_timeout(None)
+        .shutdown_grace(Duration::from_millis(100))
+        .deadline(Duration::from_secs(3600))
+        .area::<Admin>(|admin| {
+            let admin = admin.route::<AdminSlow>(crate::Methods::reads(big));
+            admin.deadline(Duration::from_millis(600)).middleware(Step("admin", false))
+        });
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    // A client that reads the answer's first bytes, then no more.
+    let mut stalled = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let began = std::time::Instant::now();
+    stalled.write_all(b"GET /admin/slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    let mut head = [0u8; 12];
+    stalled.read_exact(&mut head).await.unwrap();
+    assert_eq!(&head, b"HTTP/1.1 200");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server).await.expect("shutdown ends at the area's deadline").unwrap().unwrap();
+    assert!(began.elapsed() >= Duration::from_millis(500), "not cut at the grace: {:?}", began.elapsed());
+}
+
 /// At shutdown a connection whose request's head was still arriving has the grace, and the
 /// deadline of the request once it has arrived: one never finished is closed after the grace,
 /// one that finishes as a request to an area with an hour's deadline is answered (#887).
