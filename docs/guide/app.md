@@ -3825,7 +3825,10 @@ Under the prefix:
    so it needs no second derive (one beside it does not compile). Corten's reader takes the fields
    the type declares and skips the rest; on anything it does not follow (an escaped key, a missing
    or duplicate field) `serde_json` reads the text instead, so the value and every error are
-   `serde_json`'s. It reads `#[serde(...)]` as serde's derive does and refuses one it cannot follow
+   `serde_json`'s, except that both refuse a value read through more than 128 types inside one
+   another (an `Option` holding a value, a newtype), or past 8 levels with more than 1 MiB of stack
+   ([design Limit 35](../design.md#limit-form-nesting)). It reads `#[serde(...)]` as serde's
+   derive does and refuses one it cannot follow
    (`flatten`, `deserialize_with`); a field of a type with only `Deserialize` is read by
    `serde_json`, and an empty `impl corten::FromJson for T {}` lets such a type be read alone. A
    `#[derive(Fields)]` form input or a `#[derive(UrlValue)]` enum is a `FromJson` already (with
@@ -3834,7 +3837,10 @@ Under the prefix:
    serde_json rather than Corten's reader, and a `UrlValue` enum with a `#[serde(other)]` variant
    reads any other word as that variant (its schema is any string). A form input whose fields borrow
    from the input (`&'a str`, `#[serde(borrow)]`) cannot be a `FromJson`, which reads owned values;
-   give it owned fields (`String`) to read it from JSON.
+   give it owned fields (`String`) to read it from JSON. A type serde reads with `tag`,
+   `untagged` or `flatten` keeps a copy of the value and reads it again outside those
+   bounds, so an app that reads one that can hold itself from a request bounds its depth itself
+   ([design Limit 35](../design.md#limit-form-nesting)).
 
 Each route is a `#[derive(Route)]` struct, and the API's prefix is one too (`ApiRoot` above), so
 the router and the links name the same URL, and a route outside the prefix (`/apis/items`
