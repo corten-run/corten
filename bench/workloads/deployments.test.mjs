@@ -44,7 +44,7 @@ test("the Fullstack Laravel recipe rebuilds the Livewire release its lock instal
 
 test("Live Rails uses the reviewed Ruby image", () => {
   const recipe = readFileSync(new URL("../live/apps/rails/Dockerfile", import.meta.url), "utf8");
-  assert.ok(recipe.includes("ruby:4.0.10-slim@sha256:"));
+  assert.ok(recipe.includes("ruby:4.1.0-slim@sha256:"));
 });
 
 test("both Phoenix recipes pin the images for the advertised OTP patch and release OS", () => {
