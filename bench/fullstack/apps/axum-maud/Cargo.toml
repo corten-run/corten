@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 # A router and a template macro, nothing else: the hand-written Rust baseline.
 axum = "=0.8.9"
-maud = { version = "=0.27.0", features = ["axum"] }
+maud = { version = "=0.28.0", features = ["axum"] }
 # The matched tier's layers (PROFILE=matched) are tower-http's own: headers, compression, a
 # deadline and a body limit.
 tower-http = { version = "=0.7.1", features = ["fs", "set-header", "compression-br", "compression-gzip", "timeout", "limit"] }
