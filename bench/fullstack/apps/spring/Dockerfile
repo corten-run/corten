@@ -11,10 +11,10 @@ COPY pom.xml ./
 COPY .mvn ./.mvn
 RUN timeout --verbose --kill-after=10s 15m mvn -B dependency:go-offline
 COPY src ./src
-ADD --checksum=sha256:a0abb04f2f45a1f89d1d4844023245537e5e6014c87b144553e0607b4cc32130 https://unpkg.com/htmx.org@4.0.1/dist/htmx.min.js src/main/resources/static/htmx.min.js
+ADD --checksum=sha256:fd25ba3fe5e44768756f23862a6daa4f928192199a121e825e882e719bc8aabd https://unpkg.com/htmx.org@4.0.2/dist/htmx.min.js src/main/resources/static/htmx.min.js
 RUN timeout --verbose --kill-after=10s 3m mvn -B package -DskipTests
 
-FROM eclipse-temurin:27-jre@sha256:3c6bf5a5c6d9365435904811c1909a6e34a6a10e9244a77443eebc9291d4f0c7
+FROM eclipse-temurin:27-jre@sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d
 WORKDIR /app
 COPY --from=build /src/target/app.jar ./
 EXPOSE 8080

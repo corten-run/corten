@@ -248,3 +248,22 @@ three-day wait when it was taken.
 
 Like the 11.0.1 move, this changes build and runtime inputs for future results only. Earlier
 results keep the images they recorded, and nothing here measures a performance effect.
+
+## .NET 11.0.1 image rebuild (2026-12-21)
+
+Microsoft rebuilt the same three tags on 2026-12-21T20:35Z, again with no change to .NET 11.0.1 or
+SDK 11.0.101. The pins move from the 2026-12-15 digests above, past the three-day wait:
+
+| Image | After (2026-12-21) |
+|---|---|
+| `mcr.microsoft.com/dotnet/sdk:11.0.101` | `sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831` |
+| `mcr.microsoft.com/dotnet/aspnet:11.0.1` | `sha256:7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9` |
+| `mcr.microsoft.com/dotnet/runtime-deps:11.0.1` | `sha256:df0ffe61a018c67f82a4e12b9cf7197aa163ec5395e6ed8ecd9d4d6ac3dc3257` |
+
+`dpkg-query -W` in the old and new images differs only in Ubuntu security updates. All three take
+`passwd` and `login.defs` 1:4.17.4-2ubuntu3.2 ([USN-9867-1](https://ubuntu.com/security/notices/USN-9867-1)),
+`dpkg` 1.23.7ubuntu1.1 ([USN-9815-1](https://ubuntu.com/security/notices/USN-9815-1)) and
+`perl-base` 5.40.1-7ubuntu0.7 ([USN-9884-1](https://ubuntu.com/security/notices/USN-9884-1)). The SDK
+also takes curl 8.18.0-1ubuntu2.9 ([USN-9886-1](https://ubuntu.com/security/notices/USN-9886-1)),
+Kerberos 1.22.1-2ubuntu4.4 ([USN-9887-1](https://ubuntu.com/security/notices/USN-9887-1)) and
+`wget` 1.25.0-2ubuntu4.5. The 2026-12-19 limits on what this changes apply here too.
