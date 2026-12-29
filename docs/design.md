@@ -1977,7 +1977,17 @@ rules something out.
     calls it so. `Server` opens the other side of that seam: it serves an infallible tower
     `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
     its always-ready, policy-aware router to the same listener and connection code, without
-    the standalone service's transport-only check. These are not competing HTTP implementations
+    the standalone service's transport-only check, and a `Server` given an `App` or its
+    `Router` does the same (`corten::Serve`, sealed, is what a `Server` takes). So that the
+    three cannot be confused, the router's error as a `Service` is a type of its own with no
+    value, `RouterError`, not `Infallible`: a router is then never also "an infallible tower
+    service", and one inside a service of the app's own is that service. A consumer that asks
+    for `Infallible` maps it (`map_err(Infallible::from)`), as does a tower layer of the app's
+    own whose service asks it of the service inside. A router is `Clone`, so what a server's
+    stop tells (work a handler finishes, a kept page made again, a live or feed stream) is found by
+    the number of the server that accepted the request, lent to the connection beside its
+    peer's address, and not kept in the router
+    ([Router layers](router-layers.md#built-beside-the-steps)). These are not competing HTTP implementations
     or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
     No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
@@ -8374,6 +8384,12 @@ rules something out.
 
     Last checked: 2026-12-29, a page's key with and without a read of the address
     (`tests::caller::the_client_address_is_not_in_the_page_key`, which fails at `83e6b8d5f5`);
+    2026-12-28, at `fd811164eb` against `main` at `1970c8c130`, the connection
+    service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
+    the service the Revisit-when names: optimized, an
+    app's connection task is 1,024 bytes as it was, a router's on a `Server` 1,024 where it was
+    1,232, since it is now the app's, and a tower service's 1,248 as it was, so none is larger
+    than it was;
     2026-12-23, Tokio 1.55.0's `runtime/task/core.rs` against 1.54.2's: the cell and
     how a stage is written are the same, and only a lint attribute and a test's spelling differ;
     2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
@@ -13935,7 +13951,9 @@ rules something out.
     applies, and the ordinary length, date and close rules. A response outside the eligible shape
     uses the ordinary encoder. App and standalone services share framing, request-target and
     transport checks, but standalone has no App host allowlist, same-origin policy, response
-    policy or deadline. Readiness is required before dispatch. While readiness is pending, a
+    policy or deadline. Standalone here is a tower service on a `Server`: an `App` or its
+    `Router` given to a `Server` is served as `serve` serves an app, on the app's side of every
+    sentence below. Readiness is required before dispatch. While readiness is pending, a
     finished answer may flush; at shutdown or idle expiry a still-pending readiness sends empty
     503 with private no-store and closes. A complete head that is ready on the boundary may
     dispatch. Corten drops response trailers and uses standard reason phrases. It never changes a
@@ -14388,7 +14406,8 @@ rules something out.
     connections; Linux refuses one without it or of another user, and `serve`'s own sockets
     bind before they set it, so a second copy of the app is still refused the port.
     During shutdown the caller allows the accept loops the greater of
-    App's grace and longest request deadline, or just the standalone server's grace, plus
+    App's grace and longest request deadline (for a `Router` on a `Server`, that server's grace
+    and the router's longest deadline), or just the standalone server's grace, plus
     100 ms to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
     be incomplete. The timer normally runs independently of the caller and workers. If its
@@ -18245,8 +18264,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
-    and HTTP/2's extended `CONNECT` is not supported. Handing off on a `Server` is designed
+    relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
+    `Server` is given as the app or as the router taken out of it (`corten::Serve`). A router
+    alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
+    before the router or a layer around it has the request, since `App::connect`'s handler may
+    open its connection to the target before it asks for the tunnel. A `Server` given a tower
+    service refuses protocol switches,
+    also where the service holds a Corten router,
+    and HTTP/2's extended `CONNECT` is not supported. Handing off for such a service is designed
     ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
     first step, the stop a callback's `Signal` hears of (below), is built, and until another
     lands the rest of this Limit stands as written. On

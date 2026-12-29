@@ -4,7 +4,9 @@
 // `error-pages` configuration is only on a commit with them. A write names them since step 6: the
 // commits between, whose `stage.rs` holds every word to a read, keep every stage on `words-write`.
 // And whether it has `Server`, which serves a tower service with no `App`: the `server-*`
-// configurations are only on a commit with it (src/server.rs). And whether a relay takes a
+// configurations are only on a commit with it (src/server.rs). And whether an app gives the server
+// it is served by (`App::server`): `server-app` then serves the app on it, and on a commit
+// without it with `serve_on`, which is the same server. And whether a relay takes a
 // `RelayRequest`, and may say `unchecked_origin`, which src/relay.rs does where it can.
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest directory");
@@ -13,6 +15,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(corten_words)");
     println!("cargo::rustc-check-cfg=cfg(corten_write_words)");
     println!("cargo::rustc-check-cfg=cfg(corten_server)");
+    println!("cargo::rustc-check-cfg=cfg(corten_app_server)");
     println!("cargo::rustc-check-cfg=cfg(corten_relay_request)");
     println!("cargo::rustc-check-cfg=cfg(corten_unchecked_origin)");
     println!("cargo::rerun-if-changed={}", stage.display());
@@ -27,8 +30,12 @@ fn main() {
             println!("cargo::rustc-cfg=corten_unchecked_origin");
         }
     }
-    if std::fs::read_to_string(&app).is_ok_and(|app| app.contains("pub struct Server(")) {
+    let app = std::fs::read_to_string(&app).unwrap_or_default();
+    if app.contains("pub struct Server(") {
         println!("cargo::rustc-cfg=corten_server");
+    }
+    if app.contains("pub fn server(&self) -> Server") {
+        println!("cargo::rustc-cfg=corten_app_server");
     }
     if std::fs::read_to_string(&relay).is_ok_and(|relay| relay.contains("pub struct RelayRequest")) {
         println!("cargo::rustc-cfg=corten_relay_request");

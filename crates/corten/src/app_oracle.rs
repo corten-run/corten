@@ -20,14 +20,14 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
-    mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    mut stop: ClosingWatch,
 ) where
     Raw: Send + 'static,
     W: Fn(Raw) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.max_header_size(head);
@@ -39,7 +39,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(wrap(io));
-            let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let mut stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             let stepped = std::future::poll_fn(|cx| {
                 if let std::task::Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                     return std::task::Poll::Ready(done);
@@ -68,7 +68,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         #[cfg(test)]
         HYPER_CONNECTIONS.set(HYPER_CONNECTIONS.get() + 1);
         let stopped = {
-            let stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             until_stopped(conn.as_mut(), stopping).await
         };
         let Err(closing) = stopped else { return };
@@ -147,13 +147,13 @@ where
     }
 }
 
-impl<S: HttpService> Connection<S> {
+impl<S: TransportService> Connection<S> {
     pub(super) fn hyper_answer(
         mut self,
         req: hyper::Request<hyper::body::Incoming>,
         tunnels: bool,
         stop: ServerStop,
-    ) -> ReferenceAnswer<crate::client::WithPeer<S::Future>> {
+    ) -> ReferenceAnswer<crate::client::WithPeer<S::Reference>> {
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
@@ -173,7 +173,7 @@ impl<S: HttpService> Connection<S> {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.service.call(req);
+        let call = self.service.reference(req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound, call);
         ReferenceAnswer { inner, watch, connect, offer, version, stop: Some(stop) }
     }

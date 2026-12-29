@@ -1209,7 +1209,7 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
-    use crate::app::{prepare_supplied, serve_per_core, Closing, Connections, WorkerPlan, WorkerPool};
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPlan, WorkerPool};
     use std::{
         future::pending,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1252,7 +1252,7 @@ async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
     fn plan<const OWN: bool>(
         listeners: Vec<ReadyListener>,
         workers: &[tokio::runtime::Handle],
-        watch: tokio::sync::watch::Receiver<Option<Closing>>,
+        watch: crate::app::ClosingWatch,
         queues: bool,
     ) -> WorkerPlan<DuplexStream, ()> {
         WorkerPlan { own: OWN, ..prepare_supplied(listeners, workers, watch, queues) }
@@ -1463,6 +1463,29 @@ fn per_core_drain_timer_spawn_failure_does_not_signal_expiry() {
         Err(std::io::ErrorKind::WouldBlock.into())
     }));
     assert!(timer.poll(&mut Context::from_waker(Waker::noop())).is_pending());
+}
+
+/// With no thread to be had and no clock on the runtime, nothing can time the drain: what it
+/// bounds goes on to its own end, neither cut at once nor ended by the timer's panic.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drain_timer_with_neither_a_thread_nor_a_clock_leaves_the_drain_to_end() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    runtime.block_on(async {
+        let here = [tokio::runtime::Handle::current()];
+        let drain = async {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = crate::app::worker_drain_timeout(std::time::Instant::now(), &here, |_, _| {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }) => panic!("nothing timed the drain"),
+            () = drain => {}
+        }
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -1797,14 +1820,14 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
 #[cfg(all(target_os = "linux", any(feature = "log", feature = "agent", not(debug_assertions))))]
 #[tokio::test]
 async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
-    use crate::app::{prepare_owned_tcp, prepare_owned_tcp_with, stop_worker_sockets, Closing, Connections};
+    use crate::app::{prepare_owned_tcp, prepare_owned_tcp_with, stop_worker_sockets, Closing, Connections, Stop};
 
     for fallback in [false, true] {
         for (notify, cancel) in [(false, false), (true, false), (false, true)] {
             let logs = Lines(Arc::default());
             let _logging = log_to(&logs);
             let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let (stop, stopped) = tokio::sync::watch::channel(None);
+            let (stop, stopped) = crate::app::Stop::channel(crate::task::Serves::NONE);
             let workers = [tokio::runtime::Handle::current()];
             let mut plan = if fallback {
                 prepare_owned_tcp_with(vec![socket], &workers, stopped, |_, _| None)
@@ -1813,12 +1836,12 @@ async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
             };
             // Poll after closing the socket, as if the worker had just checked for shutdown.
             if notify {
-                stop.send(Some(Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain })).unwrap();
+                Stop::begin(&stop, Closing { began: tokio::time::Instant::now(), drain: Connections::default().drain });
             }
             if cancel {
                 drop(stop);
             }
-            assert_eq!(plan.watch.borrow().is_some(), notify);
+            assert_eq!(plan.watch.borrow().is_begun(), notify);
             assert_eq!(plan.watch.has_changed().is_err(), cancel);
             stop_worker_sockets(&plan.owned);
             let error = tokio::time::timeout(PER_CORE_WAIT, plan.owned[0].accept()).await.unwrap().unwrap_err();
@@ -2554,7 +2577,7 @@ async fn per_core_owned_tcp_shared_preparation_raises_the_listener() {
     }
     let listener = small_tcp_listener(BIND_DEPTH).unwrap();
     let workers = vec![tokio::runtime::Handle::current(); crate::app::cores().min(31).saturating_add(1)];
-    let (_, stopped) = tokio::sync::watch::channel(None);
+    let (_, stopped) = crate::app::Stop::channel(crate::task::Serves::NONE);
     let mut plan = crate::app::prepare_owned_tcp_for_serve(vec![listener], &workers, stopped, false);
     assert!(!plan.own);
     assert!(plan.siblings.is_empty());
@@ -4765,8 +4788,23 @@ mod own_stop {
         drop(stream);
     }
 
+    /// How a test's app is served.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub(super) enum By {
+        /// As `serve` does, with a stop of the test's own (`app::run`).
+        Run,
+        /// The public way to the same: `app.server().serve_on(listeners, app, stop)`.
+        Server,
+        /// Its router taken out of it, on a `Server` with the app's grace.
+        Bare,
+    }
+
     /// With `hold`, a handler waits for a permit of `Served::answer` before it answers.
     pub(super) async fn serve(per_core: bool, hold: bool, settings: impl FnOnce(App) -> App) -> Served {
+        serve_by(By::Run, per_core, hold, settings).await
+    }
+
+    pub(super) async fn serve_by(by: By, per_core: bool, hold: bool, settings: impl FnOnce(App) -> App) -> Served {
         let (started, starts) = mpsc::unbounded_channel();
         let (ended, ends) = mpsc::unbounded_channel();
         let (holding, held) = mpsc::unbounded_channel();
@@ -4805,9 +4843,18 @@ mod own_stop {
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let stopped = async {
             let _ = stopped.await;
-        }));
+        };
+        let server = match by {
+            By::Run => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
+            By::Server => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+            By::Bare => {
+                let server = crate::Server::default().shutdown_grace(GRACE);
+                let server = if per_core { server.per_core() } else { server };
+                tokio::spawn(server.serve_on(listeners, app.router(), stopped))
+            }
+        };
         Served { addr, stop: Some(stop), server, started: starts, ended: ends, answer, held }
     }
 
@@ -8001,4 +8048,1275 @@ async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     }
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// The public way to serve an app with a stop of its own, `app.server().serve_on(listeners, app,
+/// stop)`, is the server `serve` gives it: its switch and its tunnel are handed off, and their
+/// work is told when that server stops, while a second server's is left alone.
+#[tokio::test]
+async fn an_app_on_its_own_server_tells_the_work_it_handed_off() {
+    use own_stop::*;
+    let (mut first, mut second) =
+        (serve_by(By::Server, false, false, |app| app).await, serve_by(By::Server, false, false, |app| app).await);
+    let (work, others) = (open(&mut first).await, open(&mut second).await);
+    untold(&mut first, &work, "before the stop");
+    first.stop();
+    tokio::time::timeout(WAIT, &mut first.server).await.expect("the server returns without its callbacks").unwrap().unwrap();
+    told(&mut first, &work, "the stopped server").await;
+    untold(&mut second, &others, "the server that has not stopped");
+    closes_when_dropped(work, "after the server returned").await;
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+    told(&mut second, &others, "the second server").await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_an_app_on_its_own_server_tells_the_work_it_handed_off() {
+    use own_stop::*;
+    let mut served = serve_by(By::Server, true, false, |app| app).await;
+    let work = open(&mut served).await;
+    untold(&mut served, &work, "before the stop");
+    served.stop();
+    tokio::time::timeout(WAIT, &mut served.server).await.expect("the server returns without its callbacks").unwrap().unwrap();
+    told(&mut served, &work, "the stopped server").await;
+}
+
+/// A router taken out of its app and given to a `Server` is served on Corten's own connection:
+/// its route that takes `Upgrade` switches, and the work is told when that server stops, from
+/// the first day it can switch there. It offers no tunnel, which is an app's setting: its
+/// `CONNECT` is the `501` a tower service's is, and the endpoint's handler, which may open its
+/// connection to the target before it asks for the tunnel, does not run.
+#[tokio::test]
+async fn a_bare_router_on_a_server_switches_tells_its_work_and_offers_no_tunnel() {
+    a_bare_router_switches(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_a_bare_router_on_a_server_switches_tells_its_work_and_offers_no_tunnel() {
+    a_bare_router_switches(true).await;
+}
+
+async fn a_bare_router_switches(per_core: bool) {
+    use own_stop::*;
+    use tokio::io::AsyncReadExt;
+    let (mut first, mut second) =
+        (serve_by(By::Bare, per_core, false, |app| app).await, serve_by(By::Bare, per_core, false, |app| app).await);
+    let mut open = Vec::new();
+    for served in [&mut first, &mut second] {
+        let mut tunnel = send(served.addr, CONNECT).await;
+        head(&mut tunnel, b"HTTP/1.1 501").await;
+        let mut rest = Vec::new();
+        tokio::time::timeout(WAIT, tunnel.read_to_end(&mut rest)).await.expect("a refused CONNECT closes").unwrap();
+        assert!(served.held.try_recv().is_err(), "the endpoint's handler does not run");
+        assert!(served.started.try_recv().is_err(), "a refused tunnel starts nothing");
+        let mut ws = send(served.addr, WS).await;
+        head(&mut ws, b"HTTP/1.1 101").await;
+        let switch = tokio::time::timeout(WAIT, served.started.recv()).await.expect("the switch's callback").unwrap();
+        open.push([(ws, switch)]);
+    }
+    let (others, work) = (open.pop().unwrap(), open.pop().unwrap());
+    untold(&mut first, &work, "before the stop");
+    first.stop();
+    tokio::time::timeout(WAIT, &mut first.server).await.expect("the server returns without its callback").unwrap().unwrap();
+    for (_, started) in &work {
+        let ended = tokio::time::timeout(WAIT, first.ended.recv()).await.expect("the callback is told");
+        assert_eq!(ended, Some(crate::Abort::Shutdown));
+        assert_eq!((started.kept.reason(), started.kept.is_aborted()), (Some(crate::Abort::Shutdown), true));
+    }
+    untold(&mut second, &others, "the server that has not stopped");
+    second.stop();
+    tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
+}
+
+/// Nothing a layer does to a request gives a bare router's `CONNECT` to the endpoint: this one
+/// takes every extension off it and calls the router on a task of its own, where neither the
+/// request nor the thread says what the connection offers. The connection has refused it by
+/// then, by its framing as a tower service's is. The same app given to its own server runs the
+/// handler, so the layer is one the endpoint can be reached through.
+#[tokio::test]
+async fn no_layer_gives_a_bare_routers_connect_to_its_endpoint() {
+    use own_stop::{head, send, WAIT};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ran = Arc::new(AtomicUsize::new(0));
+    let app = || {
+        let ran = ran.clone();
+        App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+            .connect(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                async { StatusCode::FORBIDDEN }
+            })
+            .layer(tower::layer::layer_fn(|inner: crate::Router| {
+                tower::service_fn(move |mut req: Request<Body>| {
+                    let inner = inner.clone();
+                    async move {
+                        req.extensions_mut().clear();
+                        tokio::spawn(tower::ServiceExt::oneshot(inner, req)).await.unwrap()
+                    }
+                })
+            }))
+    };
+    for given_app in [false, true] {
+        let app = app();
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = match given_app {
+            true => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+            false => tokio::spawn(crate::Server::default().serve_on(listeners, app.router(), stopped)),
+        };
+        assert!(raw_get(addr, "/", "").await.ends_with("hi"), "the layer passes requests on");
+        let cases = [("", 501), ("content-length: 4\r\n", 400), ("expect: 100-continue\r\n", 417)];
+        for (fields, refused) in cases {
+            let mut client =
+                send(addr, format!("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n{fields}\r\n").as_bytes()).await;
+            let status = if given_app && fields.is_empty() { 403 } else { refused };
+            head(&mut client, format!("HTTP/1.1 {status}").as_bytes()).await;
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), usize::from(given_app), "given the app: {given_app}");
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+    }
+}
+
+/// The same router as a tower service (its error mapped, as another server needs it) is not
+/// Corten's own on a `Server`: its route that takes `Upgrade` is refused and nothing starts.
+#[tokio::test]
+async fn a_router_as_a_tower_service_on_a_server_does_not_switch() {
+    use own_stop::*;
+    use tower::ServiceExt;
+    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Table::new().route(
+        "/ws",
+        get(move |upgrade: crate::upgrade::Upgrade| {
+            let started = started.clone();
+            async move {
+                upgrade.websocket(move |_stream, _signal| async move {
+                    let _ = started.send(());
+                })
+            }
+        }),
+    );
+    let service = App::new(Routes::from(routes)).router().map_err(std::convert::Infallible::from);
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::Server::default().serve_on(listeners, service, async {
+        let _ = stopped.await;
+    }));
+    let mut ws = send(addr, WS).await;
+    head(&mut ws, b"HTTP/1.1 400").await;
+    assert!(starts.try_recv().is_err());
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.expect("the server returns").unwrap().unwrap();
+}
+
+/// An app given to a server whose settings differ from one the app named is refused as the
+/// server starts, by the name of the setting; one written out with its default value counts as
+/// named. A setting the app did not name is the server's to set.
+#[tokio::test]
+async fn an_app_given_to_a_server_with_another_setting_is_refused_as_it_starts() {
+    use own_stop::WAIT;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))));
+    /// The panic's message when the server refuses the app, and `None` when it served a request.
+    async fn refused(app: App, server: crate::Server) -> Option<String> {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut serving = tokio::spawn(server.serve_on(listeners, app, async {
+            let _ = stopped.await;
+        }));
+        tokio::select! {
+            ended = &mut serving => {
+                let panic = ended.expect_err("a server that ends before its stop was refused").into_panic();
+                Some(panic.downcast_ref::<String>().cloned().unwrap_or_else(|| panic.downcast_ref::<&str>().unwrap().to_string()))
+            }
+            // A refused server's listener is gone before its task is seen to end: a request that
+            // fails waits for that.
+            answer = async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let asked = async {
+                    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+                    stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await?;
+                    let mut answer = String::new();
+                    stream.read_to_string(&mut answer).await?;
+                    std::io::Result::Ok(answer)
+                };
+                match asked.await {
+                    Ok(answer) if !answer.is_empty() => answer,
+                    _ => std::future::pending().await,
+                }
+            } => {
+                assert!(answer.ends_with("hi"), "{answer}");
+                stop.send(()).unwrap();
+                tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+                None
+            }
+        }
+    }
+    let default = crate::Server::default;
+    let says = |refusal: Option<String>, name: &str| {
+        let refusal = refusal.unwrap_or_else(|| panic!("{name}: served"));
+        assert!(refusal.contains(&format!("the App sets {name},")) && refusal.contains("app.server()"), "{refusal}");
+    };
+    says(refused(app().max_connections(5), default()).await, "max_connections");
+    says(refused(app().header_timeout(Duration::from_secs(30)), default().header_timeout(None)).await, "header_timeout");
+    says(refused(app().send_timeout(None), default()).await, "send_timeout");
+    says(refused(app().max_request_head(1024), default()).await, "max_request_head");
+    says(refused(app().shutdown_grace(Duration::from_secs(1)), default()).await, "shutdown_grace");
+    says(refused(app().strict_pipelining(true), default()).await, "strict_pipelining");
+    says(refused(app().per_core(), default()).await, "per_core");
+    says(refused(app().per_core_sockets(false), default().per_core_sockets(true)).await, "per_core_sockets");
+    // Named and the same, unnamed and different, and the app's own server with one more setting.
+    assert_eq!(
+        refused(app().shutdown_grace(Duration::from_secs(1)), default().shutdown_grace(Duration::from_secs(1))).await,
+        None
+    );
+    assert_eq!(
+        refused(app(), default().header_timeout(None).max_connections(3).shutdown_grace(Duration::from_secs(1))).await,
+        None
+    );
+    let named = app().max_connections(5).send_timeout(None);
+    let server = named.server().header_timeout(Duration::from_secs(9));
+    assert_eq!(refused(named, server).await, None);
+}
+
+/// A server given the app runs its tasks and stops them at its stop. Given the app's router it
+/// runs none, and says so once as it starts, naming both ways; a router whose app has no task
+/// says nothing.
+#[tokio::test]
+async fn a_server_runs_an_apps_tasks_and_says_that_a_bare_routers_do_not_run() {
+    use own_stop::WAIT;
+    let app = |ran: tokio::sync::mpsc::UnboundedSender<Option<crate::Abort>>| {
+        App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))).task("ticks", move |signal: Signal| async move {
+            let _ = ran.send(None);
+            let _ = ran.send(Some(signal.aborted().await));
+        })
+    };
+    for given_app in [true, false] {
+        let (ran, mut runs) = tokio::sync::mpsc::unbounded_channel();
+        let app = app(ran);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = if given_app {
+            tokio::spawn(app.server().serve_on(listeners, app, stopped))
+        } else {
+            tokio::spawn(crate::Server::default().serve_on(listeners, app.router(), stopped))
+        };
+        assert!(raw_get(addr, "/", "").await.ends_with("hi"));
+        if given_app {
+            assert_eq!(tokio::time::timeout(WAIT, runs.recv()).await.expect("the task starts"), Some(None));
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+        let rest: Vec<_> = std::iter::from_fn(|| runs.try_recv().ok()).collect();
+        assert_eq!(rest, if given_app { vec![Some(crate::Abort::Shutdown)] } else { vec![] }, "given the app: {given_app}");
+    }
+    #[cfg(feature = "log")]
+    {
+        let (ran, _runs) = tokio::sync::mpsc::unbounded_channel();
+        let lines = Lines(Arc::default());
+        {
+            let _logging = log_to(&lines);
+            let _ = crate::app::Started::bare(app(ran.clone()).router(), crate::Server::default().0);
+            let _ = crate::app::Started::bare(App::new(Routes::new()).router(), crate::Server::default().0);
+            // Inside a layer of the app's, and behind its access log, the router still says it.
+            let layered = app(ran.clone()).layer(tower_layer::Identity::new()).router();
+            let _ = crate::app::Started::bare(layered, crate::Server::default().0);
+            let _ = crate::app::Started::bare(app(ran.clone()).access_log(true).router(), crate::Server::default().0);
+            // Both: the route's name is recorded inside the layer, by one more router around it.
+            let both = app(ran).access_log(true).layer(tower_layer::Identity::new()).router();
+            let _ = crate::app::Started::bare(both, crate::Server::default().0);
+        }
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.matches("which do not run here").count(), 4, "{text}");
+        assert!(
+            text.contains("Give this Server the App itself") && text.contains("a second listener of an app served elsewhere"),
+            "{text}"
+        );
+    }
+}
+
+/// A router taken out of its app keeps its requests' deadline on a `Server`: a request in
+/// progress when the server stops is answered past the server's grace, as `serve` lets it. The
+/// same router as a tower service has the grace alone, and its request is cut.
+#[tokio::test]
+async fn a_bare_router_on_a_server_drains_to_its_requests_deadline() {
+    use own_stop::{send, WAIT};
+    use tokio::io::AsyncReadExt;
+    use tower::ServiceExt;
+    for bare in [true, false] {
+        let (entered, mut enters) = tokio::sync::mpsc::unbounded_channel();
+        let routes = Table::new().route(
+            "/slow",
+            get(move || {
+                let entered = entered.clone();
+                async move {
+                    let _ = entered.send(());
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    "done"
+                }
+            }),
+        );
+        let router = App::new(Routes::from(routes)).router();
+        let server = crate::Server::default().shutdown_grace(Duration::from_millis(50));
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = if bare {
+            tokio::spawn(server.serve_on(listeners, router, stopped))
+        } else {
+            tokio::spawn(server.serve_on(listeners, router.map_err(std::convert::Infallible::from), stopped))
+        };
+        let mut socket = send(addr, b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+        tokio::time::timeout(WAIT, enters.recv()).await.expect("the handler runs").unwrap();
+        stop.send(()).unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(WAIT, socket.read_to_end(&mut answer)).await.expect("the connection closes");
+        let answer = String::from_utf8_lossy(&answer);
+        if bare {
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("done"), "{answer}");
+        } else {
+            assert!(!answer.contains("done"), "a tower service has the server's grace alone: {answer}");
+        }
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+    }
+}
+
+/// `Server::serve_tcp` takes an app as it takes a tower service.
+#[tokio::test]
+async fn serve_tcp_serves_an_app() {
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(app.server().serve_tcp(listeners, app, async {
+        let _ = stopped.await;
+    }));
+    assert!(raw_get(addr, "/", "").await.ends_with("hi"));
+    stop.send(()).unwrap();
+    tokio::time::timeout(own_stop::WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+}
+
+/// A relay is given the same request, and its answer reaches the client the same, whatever
+/// serves the app: `serve`'s own start, the app on its own server, its router on a server, and
+/// that router as a tower service on a server. The lines said to the connection, the lines a
+/// client writes about itself, the visitor's address and the body are read the same on each.
+#[tokio::test]
+async fn a_relay_reads_the_same_request_however_its_app_is_served() {
+    use http_body_util::BodyExt;
+    use own_stop::WAIT;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tower::ServiceExt;
+    const REQUEST: &[u8] =
+        b"POST /old/path?q=1 HTTP/1.1\r\nhost: localhost\r\nconnection: close, x-named\r\nx-named: 1\r\nte: trailers\r\n\
+        x-forwarded-for: 203.0.113.9\r\nx-forwarded-host: other.example\r\ncookie: a=b\r\nauthorization: Bearer t\r\n\
+        content-type: text/plain\r\ncontent-length: 5\r\n\r\nhello";
+    let mut seen = Vec::new();
+    for kind in 0..4 {
+        let (gave, mut given) = tokio::sync::mpsc::unbounded_channel();
+        let relay = move |request: crate::RelayRequest| {
+            let gave = gave.clone();
+            async move {
+                let crate::RelayRequest { method, uri, host, client, headers, body, .. } = request;
+                let mut lines: Vec<String> = headers.iter().map(|(name, value)| format!("{name}: {value:?}")).collect();
+                lines.sort_unstable();
+                let body = body.collect().await.map(|body| body.to_bytes()).map_err(|_| "unread");
+                let _ = gave.send(format!("{method} {uri} {host:?} {client:?} {lines:?} {body:?}"));
+                let mut headers = http::HeaderMap::new();
+                headers.insert("x-upstream", HeaderValue::from_static("1"));
+                crate::Relay::new(StatusCode::CREATED, headers, Body::from("the upstream's"))
+            }
+        };
+        let routes = Table::new().route("/{*rest}", crate::router::any(relay));
+        let app = App::new(Routes::from(routes)).policy(crate::security::Policy::new().any_host());
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = async {
+            let _ = stopped.await;
+        };
+        let serving = match kind {
+            0 => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
+            1 => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+            2 => tokio::spawn(crate::Server::default().serve_on(listeners, app.router(), stopped)),
+            _ => tokio::spawn(crate::Server::default().serve_on(
+                listeners,
+                app.router().map_err(std::convert::Infallible::from),
+                stopped,
+            )),
+        };
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(REQUEST).await.unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(WAIT, stream.read_to_string(&mut answer)).await.expect("the answer").unwrap();
+        let answer: Vec<&str> = answer.split("\r\n").filter(|line| !line.starts_with("date:")).collect();
+        assert!(answer[0].starts_with("HTTP/1.1 201") && answer.last() == Some(&"the upstream's"), "{kind}: {answer:?}");
+        let given = given.try_recv().expect("the relay ran");
+        assert!(given.starts_with("POST /old/path?q=1 Some(\"localhost\") Some(127.0.0.1) "), "{kind}: {given}");
+        assert!(
+            given.contains("cookie") && given.contains("authorization") && given.ends_with("Ok(b\"hello\")"),
+            "{kind}: {given}"
+        );
+        for out in ["x-named", "\"te\"", "te:", "x-forwarded", "connection"] {
+            assert!(!given.contains(out), "{kind}: {out} in {given}");
+        }
+        seen.push((given, answer.join("\n")));
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+    }
+    for (kind, other) in seen.iter().enumerate().skip(1) {
+        assert_eq!(&seen[0], other, "served the {kind}th way");
+    }
+}
+
+/// What a `Server` given an app or a router alone keeps for each of them, where a router is
+/// `Clone` and may be on several servers.
+mod composed {
+    use super::own_stop::{send, WAIT};
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::{mpsc, oneshot};
+
+    type Serving = (std::net::SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<std::io::Result<()>>);
+
+    async fn router_on(router: crate::Router, server: crate::Server) -> Serving {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let serving = tokio::spawn(server.serve_on(listeners, router, async {
+            let _ = stopped.await;
+        }));
+        (addr, stop, serving)
+    }
+
+    /// `/finish` says it began, then answers what its finishing work ended with: done after
+    /// `ms`, or the abort it was told.
+    fn finishing(ms: u64, began: mpsc::UnboundedSender<()>) -> App {
+        App::new(Routes::from(Table::new().route(
+            "/finish",
+            get(move |signal: Signal| {
+                let began = began.clone();
+                async move {
+                    signal
+                        .finish(move |signal| async move {
+                            let _ = began.send(());
+                            tokio::select! {
+                                biased;
+                                why = signal.aborted() => format!("told {why:?}"),
+                                _ = tokio::time::sleep(Duration::from_millis(ms)) => "done".to_owned(),
+                            }
+                        })
+                        .await
+                }
+            }),
+        )))
+    }
+
+    async fn finished(addr: std::net::SocketAddr) -> String {
+        raw_get(addr, "/finish", "").await.rsplit("\r\n").next().unwrap().to_owned()
+    }
+
+    /// Clones of one router on two servers: the stop of one does not tell the work of the
+    /// other's requests, and the same router served again after a stop begins afresh.
+    #[tokio::test]
+    async fn the_work_a_routers_handlers_finish_is_told_of_its_own_servers_stop_alone() {
+        let (began, _begun) = mpsc::unbounded_channel();
+        let router = finishing(50, began).router();
+        let (a, stop_a, serving_a) = router_on(router.clone(), crate::Server::default()).await;
+        let (b, stop_b, serving_b) = router_on(router.clone(), crate::Server::default()).await;
+        assert_eq!((finished(a).await, finished(b).await), ("done".to_owned(), "done".to_owned()));
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
+        assert_eq!(finished(b).await, "done", "a has stopped, b has not");
+        stop_b.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_b).await.expect("b returns").unwrap().unwrap();
+        let (c, stop_c, serving_c) = router_on(router, crate::Server::default()).await;
+        assert_eq!(finished(c).await, "done", "served again after both stopped");
+        stop_c.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_c).await.expect("c returns").unwrap().unwrap();
+    }
+
+    /// A kept page follows the same rule: a router served again after a stop makes a page it
+    /// kept again apart from the request, which a stop that stayed with the router would refuse.
+    #[tokio::test]
+    async fn a_router_served_again_after_a_stop_makes_its_kept_pages_again() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let page = {
+            let runs = runs.clone();
+            move |req: Req| {
+                let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                async move {
+                    let page = req.test_page_for("Made", html! { <p>{format!("made {run}")}</p> });
+                    crate::Public::new(Duration::from_secs(1), page).stale_while_revalidate(Duration::from_secs(60))
+                }
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
+        let (a, stop_a, serving_a) = router_on(router.clone(), crate::Server::default()).await;
+        assert!(raw_get(a, "/", "").await.contains("made 1"));
+        let kept = raw_get(a, "/", "").await;
+        assert!(kept.contains("made 1") && kept.contains("\r\nage: 0\r\n"), "kept: {kept}");
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let (b, stop_b, serving_b) = router_on(router, crate::Server::default()).await;
+        let stale = raw_get(b, "/", "").await;
+        assert!(stale.contains("made 1"), "given past its lifetime: {stale}");
+        let made_again = async {
+            while !raw_get(b, "/", "").await.contains("made 2") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, made_again).await.expect("made again on the second server");
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+        stop_b.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_b).await.expect("b returns").unwrap().unwrap();
+    }
+
+    /// An idle server returns at its stop while another server of the same router has work
+    /// under way, which goes on untold; that work is told when its own server stops, which
+    /// waits for the request that awaits it.
+    #[tokio::test]
+    async fn a_server_tells_and_waits_for_the_work_of_its_own_requests_alone() {
+        let (began, mut begun) = mpsc::unbounded_channel();
+        let router = finishing(3000, began).router();
+        let (_a, stop_a, serving_a) = router_on(router.clone(), crate::Server::default()).await;
+        let (b, stop_b, serving_b) = router_on(router, crate::Server::default()).await;
+        let asked = tokio::spawn(finished(b));
+        tokio::time::timeout(WAIT, begun.recv()).await.expect("the work begins").unwrap();
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(Duration::from_millis(700), serving_a)
+            .await
+            .expect("an idle server does not wait")
+            .unwrap()
+            .unwrap();
+        assert!(!asked.is_finished(), "b's work goes on untold");
+        stop_b.send(()).unwrap();
+        assert_eq!(tokio::time::timeout(WAIT, asked).await.expect("b's work is told").unwrap(), "told Shutdown");
+        tokio::time::timeout(WAIT, serving_b).await.expect("b returns").unwrap().unwrap();
+    }
+
+    /// A request that outlives its server is not the next server's. Here the serving future is
+    /// dropped, as in a `select!`, with a request under way, and the next server starts before
+    /// that request's connection is polled for the last time; the work the request finishes
+    /// in that poll is not counted with the next server, which does not wait for it at its
+    /// stop. (The work is told that its client left as the connection closes, so a stop after
+    /// that tells it nothing either way.)
+    ///
+    /// There are two numbers here: that connection holds the first until it ends, so the next
+    /// server has the second, and one more does not start until the connection has ended.
+    #[tokio::test]
+    async fn a_request_that_outlives_its_server_is_not_counted_with_the_next() {
+        let _table = crate::task::SmallTable::of(2);
+        let (arrived, mut arrives) = mpsc::unbounded_channel();
+        let (ended, mut ends) = mpsc::unbounded_channel();
+        let go = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let router = {
+            let go = go.clone();
+            App::new(Routes::from(Table::new().route(
+                "/finish",
+                get(move |signal: Signal| {
+                    let (arrived, ended, go) = (arrived.clone(), ended.clone(), go.clone());
+                    async move {
+                        let _ = arrived.send(());
+                        // Ready at the first poll after `go`, with no wake of its own: the poll
+                        // a connection gets as its server is gone.
+                        std::future::poll_fn(|_| match go.load(std::sync::atomic::Ordering::SeqCst) {
+                            true => std::task::Poll::Ready(()),
+                            false => std::task::Poll::Pending,
+                        })
+                        .await;
+                        signal
+                            .finish(move |_| async move {
+                                tokio::time::sleep(Duration::from_millis(1500)).await;
+                                let _ = ended.send(());
+                            })
+                            .await;
+                        "finished"
+                    }
+                }),
+            )))
+            .router()
+        };
+        let serve = |router: crate::Router, listeners, stopped: oneshot::Receiver<()>| {
+            Box::pin(crate::Server::default().serve_on(listeners, router, async {
+                let _ = stopped.await;
+            }))
+        };
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let a = listeners[0].local_addr().unwrap();
+        let (_stop_a, stopped_a) = oneshot::channel();
+        let mut serving_a = serve(router.clone(), listeners, stopped_a);
+        let asked = tokio::spawn(finished(a));
+        tokio::select! {
+            _ = &mut serving_a => panic!("a returns"),
+            arrived = tokio::time::timeout(WAIT, arrives.recv()) => arrived.expect("the request arrives").unwrap(),
+        }
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let (stop_b, stopped_b) = oneshot::channel();
+        let mut serving_b = serve(router.clone(), listeners, stopped_b);
+        let mut more = Vec::new();
+        for _ in 0..2 {
+            more.push(crate::app::bind(Some("127.0.0.1"), 0).await.unwrap());
+        }
+        // No await between these, so the request's connection is polled after b began.
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(serving_a);
+        tokio::select! {
+            biased;
+            _ = &mut serving_b => panic!("b returns"),
+            () = std::future::ready(()) => {}
+        }
+        // Refused in its first poll, so this waits for nothing either.
+        let mut refused = serve(router.clone(), more.pop().unwrap(), oneshot::channel().1);
+        let refused = tokio::time::timeout(WAIT, &mut refused).await.expect("refused, or stopped as it starts");
+        let refused = refused.expect_err("each number is held").to_string();
+        assert!(refused.contains("servers with a stop of their own"), "{refused}");
+        let _ = tokio::time::timeout(WAIT, asked).await.expect("the connection of a server that is gone closes");
+        let mut serving_c = serve(router, more.pop().unwrap(), oneshot::channel().1);
+        let started = tokio::time::timeout(WAIT, &mut serving_c).await.expect("c's stop is a sender that is gone");
+        started.expect("the connection has ended, so its number is free");
+        stop_b.send(()).unwrap();
+        tokio::time::timeout(Duration::from_millis(700), serving_b)
+            .await
+            .expect("b does not wait for the work of a request it never accepted")
+            .unwrap();
+        assert!(ends.try_recv().is_err(), "the work goes on");
+        tokio::time::timeout(WAIT, ends.recv()).await.expect("the work ends").unwrap();
+    }
+
+    /// `/leave` starts finishing work and answers without it, so its handler is gone while the
+    /// work waits for a permit of `gate`, whatever it is told; then it says that it ended.
+    fn leaving(gate: Arc<tokio::sync::Semaphore>, ended: mpsc::UnboundedSender<()>) -> App {
+        let leave = move |signal: Signal| {
+            let (gate, ended) = (gate.clone(), ended.clone());
+            async move {
+                let mut work = Box::pin(signal.finish(move |_| async move {
+                    gate.acquire().await.unwrap().forget();
+                    let _ = ended.send(());
+                }));
+                // Its first poll starts the work.
+                let begun = std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(work.as_mut(), cx)));
+                assert!(begun.await.is_pending());
+                "left"
+            }
+        };
+        App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })).route("/leave", get(leave)))).deadline(None)
+    }
+
+    /// A server given a router waits for the work a handler of its own left behind, with no
+    /// request and no connection left to wait for, and another server of the same router does
+    /// not.
+    #[tokio::test]
+    async fn a_routers_server_waits_for_work_whose_handler_is_gone() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let (ended, mut ends) = mpsc::unbounded_channel();
+        let router = leaving(gate.clone(), ended).router();
+        let server = || crate::Server::default().shutdown_grace(Duration::from_secs(60));
+        let (_a, stop_a, serving_a) = router_on(router.clone(), server()).await;
+        let (b, stop_b, mut serving_b) = router_on(router, server()).await;
+        assert!(raw_get(b, "/leave", "").await.ends_with("left"));
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_a).await.expect("a left no work").unwrap().unwrap();
+        stop_b.send(()).unwrap();
+        let returned = tokio::time::timeout(Duration::from_millis(500), &mut serving_b).await;
+        assert!(returned.is_err() && ends.try_recv().is_err(), "b waits for the work");
+        gate.add_permits(1);
+        tokio::time::timeout(WAIT, serving_b).await.expect("b returns once the work has ended").unwrap().unwrap();
+        assert_eq!(ends.try_recv(), Ok(()));
+    }
+
+    /// A stop needs neither a clock (a runtime with `enable_io()` alone) nor a grace that can be
+    /// added to the time it began, and on such a runtime the grace still bounds the wait for
+    /// work a handler left behind.
+    #[test]
+    fn a_routers_server_stops_with_no_clock_and_with_no_bound() {
+        let short = Duration::from_millis(300);
+        for (clock, grace, path) in [
+            (false, WAIT, "/"),
+            (true, Duration::MAX, "/"),
+            (false, Duration::MAX, "/"),
+            (true, short, "/leave"),
+            (false, short, "/leave"),
+        ] {
+            let (done, returned) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                runtime.enable_io();
+                if clock {
+                    runtime.enable_time();
+                }
+                let took = runtime.build().unwrap().block_on(async {
+                    let app = leaving(Arc::new(tokio::sync::Semaphore::new(0)), mpsc::unbounded_channel().0);
+                    let server = crate::Server::default().shutdown_grace(grace);
+                    let (addr, stop, serving) = router_on(app.router(), server).await;
+                    let ask = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+                    let mut answer = String::new();
+                    send(addr, ask.as_bytes()).await.read_to_string(&mut answer).await.unwrap();
+                    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+                    let began = std::time::Instant::now();
+                    stop.send(()).unwrap();
+                    serving.await.unwrap().unwrap();
+                    began.elapsed()
+                });
+                let _ = done.send(took);
+            });
+            let case = format!("clock: {clock}, grace: {grace:?}, {path}");
+            let took = returned.recv_timeout(2 * WAIT).unwrap_or_else(|_| panic!("{case}: the server returns"));
+            assert!(if path == "/leave" { took >= short } else { took < WAIT }, "{case}: {took:?}");
+        }
+    }
+
+    /// A live stream ends at the stop of the server that accepted its connection, as it ends
+    /// when the process drains: for an app with a stop of its caller's own, on its own server,
+    /// and for its router alone on a server. The stream ends without its `end` event, so the
+    /// browser reconnects, and the server returns well inside its grace and the deadline.
+    async fn a_live_stream_ends_at_the_stop(per_core: bool) {
+        let app = || {
+            App::new(Routes::from(Table::new().route(
+                "/live",
+                get(|| async {
+                    crate::live(futures_util::StreamExt::chain(
+                        futures_util::stream::iter([String::from(r#"<p id="n">first</p>"#)]),
+                        futures_util::stream::pending(),
+                    ))
+                }),
+            )))
+        };
+        a_stream_ends_at_the_stop(per_core, app, "first").await;
+    }
+
+    /// `/live` of `app`, read until `first`, ends at the stop of each kind of server (`run`
+    /// with a stop, the app on its own server, its router alone on a server), without an `end`
+    /// event, and the server returns well inside its grace and the request's deadline.
+    async fn a_stream_ends_at_the_stop(per_core: bool, app: impl Fn() -> App, first: &str) {
+        for kind in 0..3 {
+            let app = app();
+            let app = if per_core && kind != 2 { app.per_core() } else { app };
+            let server = if per_core { crate::Server::default().per_core() } else { crate::Server::default() };
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            let addr = listeners[0].local_addr().unwrap();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let stopped = async {
+                let _ = stopped.await;
+            };
+            let serving = match kind {
+                0 => tokio::spawn(crate::app::run(listeners, crate::app::plain, app, stopped)),
+                1 => tokio::spawn(app.server().serve_on(listeners, app, stopped)),
+                _ => tokio::spawn(server.serve_on(listeners, app.router(), stopped)),
+            };
+            let mut stream = send(addr, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+            let mut got = Vec::new();
+            while !String::from_utf8_lossy(&got).contains(first) {
+                assert!(stream.read_buf(&mut got).await.unwrap() > 0, "kind {kind}");
+            }
+            stop.send(()).unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut got)).await;
+            ended.unwrap_or_else(|_| panic!("kind {kind}: the stream ends at the stop")).unwrap();
+            let got = String::from_utf8_lossy(&got);
+            assert!(got.ends_with("0\r\n\r\n") && !got.contains("event: end"), "kind {kind}: {got}");
+            tokio::time::timeout(Duration::from_secs(2), serving).await.expect("the server returns").unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_live_stream_ends_at_the_stop(false).await;
+    }
+
+    #[tokio::test]
+    async fn per_core_a_live_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_live_stream_ends_at_the_stop(true).await;
+    }
+
+    /// An app whose `/live` is a feed's open stream, which has sent its first lines and then
+    /// waits for a change that does not come.
+    #[cfg(feature = "feed")]
+    fn following() -> App {
+        let feed = Followed::feed();
+        App::new(Routes::from(Table::new().route("/live", get(move || std::future::ready(Followed::open(&feed))))))
+    }
+
+    #[cfg(feature = "feed")]
+    #[derive(Clone, serde::Serialize)]
+    struct Followed;
+
+    #[cfg(feature = "feed")]
+    impl corten_feed::Row for Followed {
+        fn id(&self) -> &str {
+            "test"
+        }
+    }
+
+    #[cfg(feature = "feed")]
+    impl Followed {
+        /// A feed nothing is written to. Its streams stay open while it is held.
+        fn feed() -> corten_feed::Feed<Followed> {
+            corten_feed::Feed::follow("test", 0, std::iter::empty::<Followed>())
+        }
+
+        fn open(feed: &corten_feed::Feed<Followed>) -> corten_feed::FeedResponse<Followed> {
+            feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0))))
+        }
+    }
+
+    /// A server whose stop is the process's drain gives a request no stop to ask for, since a
+    /// stream hears the drain by itself, and so the stream pays for no wait; a server with a
+    /// stop of its own gives one. `serve` and `serve_on` say which an app is, as this does.
+    #[tokio::test]
+    async fn only_a_server_with_a_stop_of_its_own_gives_a_stream_one() {
+        for drains in [true, false] {
+            let (asked, mut answers) = mpsc::unbounded_channel();
+            let app = App::new(Routes::from(Table::new().route(
+                "/",
+                get(move || {
+                    let _ = asked.send(crate::task::Finishing::stop_here().is_some());
+                    std::future::ready("ok")
+                }),
+            )));
+            let app = app.test_drains(drains);
+            let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+            let addr = listeners[0].local_addr().unwrap();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let serving = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+                let _ = stopped.await;
+            }));
+            assert!(raw_get(addr, "/", "").await.contains("ok"));
+            assert_eq!(answers.recv().await, Some(!drains), "drains: {drains}");
+            stop.send(()).unwrap();
+            tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
+        }
+    }
+
+    /// Each of the four functions that serve an app until the process is asked to stop, in a
+    /// process of its own, since the drain is the process's: a request finds no stop of a
+    /// server's to ask for (the function says its stop is the drain), and at `corten::shutdown()`
+    /// an open live stream and a feed's open stream, which were open until then, end whole and
+    /// without an `end` event, and the function returns.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_four_ways_to_serve_an_app_give_no_stop_and_end_streams_at_the_drain() {
+        const CHILD: &str = "CORTEN_TEST_DRAINS_CHILD";
+        if let Ok(way) = std::env::var(CHILD) {
+            return serve_until_the_drain(&way).await;
+        }
+        for way in ["serve", "serve_per_core", "serve_on", "serve_on_per_core", "serve_wrapped", "serve_wrapped_with"] {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::server::composed::the_four_ways_to_serve_an_app_give_no_stop_and_end_streams_at_the_drain",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .envs([(CHILD, way), ("HOST", "127.0.0.1"), ("PORT", "0")])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut stderr = child.stderr.take().unwrap();
+            let stderr = tokio::spawn(async move {
+                let mut said = String::new();
+                let _ = stderr.read_to_string(&mut said).await;
+                said
+            });
+            let mut said = String::new();
+            let asked = ask_until_the_drain(way, &mut child, &mut said).await;
+            // Kills and reaps a child that is still running, and is a no-op for one that was waited for.
+            child.kill().await.expect("could not kill and reap the child");
+            let shown = format!("{way}: {asked:?}\n{said}{}", stderr.await.unwrap());
+            assert!(asked.is_ok_and(|status| status.success()) && said.contains("1 passed"), "{shown}");
+        }
+    }
+
+    /// `step` within the time a step has, or which one did not end.
+    #[cfg(target_os = "linux")]
+    async fn within<T>(what: &str, step: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T, String> {
+        match tokio::time::timeout(2 * WAIT, step).await {
+            Ok(ended) => ended.map_err(|error| format!("{what}: {error}")),
+            Err(_) => Err(format!("{what}: did not end")),
+        }
+    }
+
+    /// The parent's half: the client of the server the child says the address of. Gives how the
+    /// child ended, with what it printed in `said`.
+    #[cfg(target_os = "linux")]
+    async fn ask_until_the_drain(
+        way: &str,
+        child: &mut tokio::process::Child,
+        said: &mut String,
+    ) -> Result<std::process::ExitStatus, String> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let holds = |held: bool, what: String| if held { Ok(()) } else { Err(what) };
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let addr = loop {
+            let from = said.len();
+            holds(within("the address", stdout.read_line(said)).await? > 0, "ended before it said its address".into())?;
+            if let Some((_, addr)) = said[from..].split_once("corten: listening on http://") {
+                break addr.trim().parse::<std::net::SocketAddr>().map_err(|error| format!("{addr}: {error}"))?;
+            }
+        };
+        let get = |path: &'static str| async move {
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            stream.write_all(format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n").as_bytes()).await?;
+            std::io::Result::Ok(stream)
+        };
+        let whole = |path: &'static str| async move {
+            let mut answer = Vec::new();
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            let ask = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+            stream.write_all(ask.as_bytes()).await?;
+            stream.read_to_end(&mut answer).await?;
+            std::io::Result::Ok(String::from_utf8_lossy(&answer).into_owned())
+        };
+        let answer = within("/stop", whole("/stop")).await?;
+        let (stop, thread) = answer.rsplit("\r\n").next().and_then(|said| said.split_once(' ')).unwrap_or_default();
+        holds(stop == "false", format!("its stop is the drain, so it gives none: {answer}"))?;
+        holds(thread.starts_with("corten-core-") == way.ends_with("per_core"), format!("served on another thread: {answer}"))?;
+        let mut streams = Vec::new();
+        for (path, first) in [("/live", r#"<p id="n">first</p>"#), ("/feed", "retry:")] {
+            if path == "/feed" && !cfg!(feature = "feed") {
+                continue;
+            }
+            let mut stream = within(path, get(path)).await?;
+            let mut got = Vec::new();
+            while !String::from_utf8_lossy(&got).contains(first) {
+                let read = within(path, stream.read_buf(&mut got)).await?;
+                holds(read > 0, format!("{path} ended before its first event: {}", String::from_utf8_lossy(&got)))?;
+            }
+            streams.push((path, stream, got));
+        }
+        for (path, stream, got) in &mut streams {
+            // What was still on its way of the first events, and then nothing.
+            while let Ok(read) = tokio::time::timeout(Duration::from_millis(100), stream.read_buf(got)).await {
+                holds(read.is_ok_and(|n| n > 0), format!("{path} ended before the drain"))?;
+            }
+        }
+        let answer = within("/shutdown", whole("/shutdown")).await?;
+        holds(answer.ends_with("down"), format!("/shutdown: {answer}"))?;
+        for (path, mut stream, mut got) in streams {
+            within(path, stream.read_to_end(&mut got)).await?;
+            let got = String::from_utf8_lossy(&got);
+            let ended = got.starts_with("HTTP/1.1 200 ") && got.ends_with("\r\n0\r\n\r\n") && !got.contains("event: end");
+            holds(ended, format!("{path} did not end whole and without an `end` event: {got}"))?;
+        }
+        within("what it prints", stdout.read_to_string(said)).await?;
+        within("the child", child.wait()).await
+    }
+
+    /// The child's half: serves by `way` until `/shutdown` asks the process to stop.
+    #[cfg(target_os = "linux")]
+    async fn serve_until_the_drain(way: &str) {
+        let routes = Table::new()
+            .route(
+                "/live",
+                get(|| async {
+                    crate::live(futures_util::StreamExt::chain(
+                        futures_util::stream::iter([String::from(r#"<p id="n">first</p>"#)]),
+                        futures_util::stream::pending(),
+                    ))
+                }),
+            )
+            .route(
+                "/stop",
+                get(|| async {
+                    let stop = crate::task::Finishing::stop_here().is_some();
+                    format!("{stop} {}", std::thread::current().name().unwrap_or("unnamed"))
+                }),
+            )
+            .route(
+                "/shutdown",
+                get(|| async {
+                    crate::shutdown();
+                    "down"
+                }),
+            );
+        #[cfg(feature = "feed")]
+        let routes = {
+            let feed = Followed::feed();
+            routes.route("/feed", get(move || std::future::ready(Followed::open(&feed))))
+        };
+        let app = App::new(Routes::from(routes));
+        let app = if way.ends_with("per_core") { app.per_core() } else { app };
+        let serving = if way.starts_with("serve_on") || way.starts_with("serve_wrapped") {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            println!("corten: listening on http://{}", listener.local_addr().unwrap());
+            match way {
+                "serve_wrapped" => {
+                    tokio::spawn(crate::serve_wrapped(vec![listener], |tcp| async { Ok::<_, std::io::Error>(tcp) }, app))
+                }
+                "serve_wrapped_with" => {
+                    let step = |tcp| async { Ok::<_, std::io::Error>((tcp, ())) };
+                    tokio::spawn(crate::serve_wrapped_with(vec![listener], step, app))
+                }
+                _ => tokio::spawn(crate::serve_on(vec![listener], app)),
+            }
+        } else {
+            tokio::spawn(crate::serve(app))
+        };
+        tokio::time::timeout(6 * WAIT, serving).await.expect("the function returns").unwrap().unwrap();
+    }
+
+    /// An app served as `serve_on` serves it beside a server with a stop of its own, in one
+    /// process: the second server's stop ends its own stream and leaves the app's open, and
+    /// the app's stream is the drain's to end, not its server's stop, which in `serve_on` comes
+    /// only after the drain.
+    #[tokio::test]
+    async fn an_app_under_serve_and_a_server_with_its_own_stop_each_keep_to_their_own() {
+        let app = || {
+            App::new(Routes::from(Table::new().route(
+                "/live",
+                get(|| async {
+                    crate::live(futures_util::StreamExt::chain(
+                        futures_util::stream::iter([String::from(r#"<p id="n">first</p>"#)]),
+                        futures_util::stream::pending(),
+                    ))
+                }),
+            )))
+        };
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let a = listeners[0].local_addr().unwrap();
+        let (stop_a, stopped_a) = oneshot::channel::<()>();
+        let serving_a = tokio::spawn(crate::app::run(listeners, crate::app::plain, app().test_drains(true), async {
+            let _ = stopped_a.await;
+        }));
+        let (b, stop_b, serving_b) = router_on(app().router(), crate::Server::default()).await;
+        let mut streams = Vec::new();
+        for addr in [a, b] {
+            let mut stream = send(addr, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+            let mut got = Vec::new();
+            while !String::from_utf8_lossy(&got).contains("first") {
+                assert!(stream.read_buf(&mut got).await.unwrap() > 0);
+            }
+            streams.push((stream, got));
+        }
+        let (mut on_b, mut got_b) = streams.pop().unwrap();
+        let (mut on_a, mut got_a) = streams.pop().unwrap();
+        stop_b.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), on_b.read_to_end(&mut got_b)).await;
+        ended.expect("the second server's stream ends at its stop").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), serving_b).await.expect("the second server returns").unwrap().unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), on_a.read_buf(&mut got_a)).await;
+        assert!(more.is_err(), "the app's stream goes on: {more:?}");
+        stop_a.send(()).unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), on_a.read_buf(&mut got_a)).await;
+        assert!(more.is_err(), "the app's stream is the drain's to end: {more:?}");
+        serving_a.abort();
+    }
+
+    /// The stream's wait for its server's stop is what ends it when the connection is not what
+    /// polls it: an app that forwards its feed through a channel, say. Here the handler polls
+    /// the stream first, with a waker that wakes nothing, and a task of its own polls it from
+    /// then on, so the wait has to be made and has to follow the stream to the second waker.
+    /// The connection's own poll at the stop looks at a channel and learns nothing from it.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_polled_by_another_task_ends_at_its_servers_stop() {
+        type Failed = Box<dyn std::error::Error + Send + Sync>;
+        let app = || {
+            let feed = Followed::feed();
+            App::new(Routes::from(Table::new().route(
+                "/live",
+                get(move || {
+                    let opened = Followed::open(&feed);
+                    async move {
+                        let mut body = crate::body::Body::wrap_feed(opened.into_body(), std::convert::identity);
+                        let mut nobody = std::task::Context::from_waker(std::task::Waker::noop());
+                        let mut first = Vec::new();
+                        while let std::task::Poll::Ready(Some(Ok(frame))) =
+                            http_body::Body::poll_frame(std::pin::Pin::new(&mut body), &mut nobody)
+                        {
+                            first.push(Ok::<_, Failed>(frame.into_data().unwrap()));
+                        }
+                        let (frames, mut forwarded) = mpsc::unbounded_channel();
+                        tokio::spawn(async move {
+                            while let Some(frame) =
+                                std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)).await
+                            {
+                                let _ = frames.send(frame.map(|frame| frame.into_data().unwrap()));
+                            }
+                        });
+                        let rest = futures_util::stream::poll_fn(move |cx| forwarded.poll_recv(cx));
+                        let mut res = crate::http::Response::new(crate::body::Body::from_stream(futures_util::StreamExt::chain(
+                            futures_util::stream::iter(first),
+                            rest,
+                        )));
+                        res.headers_mut().insert("content-type", crate::http::HeaderValue::from_static("text/event-stream"));
+                        res
+                    }
+                }),
+            )))
+        };
+        a_stream_ends_at_the_stop(false, app, "retry").await;
+    }
+
+    /// A feed's open stream ends at the stop of the server that accepted its connection, as a
+    /// live stream does: the feed itself watches the process's drain alone, which a stop of a
+    /// server's own never is, so the server would wait out the request's deadline.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_stream_ends_at_the_stop(false, following, "retry").await;
+    }
+
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn per_core_a_feed_stream_ends_at_the_stop_of_the_server_that_accepted_it() {
+        a_stream_ends_at_the_stop(true, following, "retry").await;
+    }
+
+    /// The stop of one server of a router leaves a feed stream on another server of the same
+    /// router open; that stream ends at its own server's stop.
+    #[cfg(feature = "feed")]
+    #[tokio::test]
+    async fn a_feed_stream_on_another_server_of_the_same_router_goes_on() {
+        let router = following().router();
+        let (_a, stop_a, serving_a) = router_on(router.clone(), crate::Server::default()).await;
+        let (b, stop_b, serving_b) = router_on(router, crate::Server::default()).await;
+        let mut stream = send(b, b"GET /live HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+        let mut got = Vec::new();
+        while !String::from_utf8_lossy(&got).contains("retry") {
+            assert!(stream.read_buf(&mut got).await.unwrap() > 0);
+        }
+        stop_a.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
+        let more = tokio::time::timeout(Duration::from_millis(400), stream.read_buf(&mut got)).await;
+        assert!(more.is_err(), "b's stream goes on: {:?} {}", more, String::from_utf8_lossy(&got));
+        stop_b.send(()).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut got)).await;
+        ended.expect("b's stream ends at b's stop").unwrap();
+        assert!(String::from_utf8_lossy(&got).ends_with("0\r\n\r\n"));
+        tokio::time::timeout(Duration::from_secs(2), serving_b).await.expect("b returns").unwrap().unwrap();
+    }
+
+    /// A kept page made again apart from its request is counted with the work of the server
+    /// that accepted the request, and ends at that server's stop, where a run counted with the
+    /// router's app would go on untold to its deadline.
+    #[tokio::test]
+    async fn a_kept_page_made_again_ends_at_its_servers_stop() {
+        /// Says when the run that holds it is over, dropped or returned.
+        struct Over(mpsc::UnboundedSender<&'static str>);
+
+        impl Drop for Over {
+            fn drop(&mut self) {
+                let _ = self.0.send("over");
+            }
+        }
+
+        let (told, mut tells) = mpsc::unbounded_channel();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let page = move |req: Req| {
+            let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let told = told.clone();
+            async move {
+                if run == 2 {
+                    let _ = told.send("began");
+                    let _over = Over(told);
+                    req.signal().aborted().await;
+                }
+                let page = req.test_page_for("Made", html! { <p>{format!("made {run}")}</p> });
+                crate::Public::new(Duration::from_secs(1), page).stale_while_revalidate(Duration::from_secs(60))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
+        let (a, stop_a, serving_a) = router_on(router, crate::Server::default()).await;
+        assert!(raw_get(a, "/", "").await.contains("made 1"));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(raw_get(a, "/", "").await.contains("made 1"), "given past its lifetime, and made again apart");
+        assert_eq!(tokio::time::timeout(WAIT, tells.recv()).await.expect("the second run begins").unwrap(), "began");
+        stop_a.send(()).unwrap();
+        let over = tokio::time::timeout(Duration::from_secs(2), tells.recv()).await;
+        assert_eq!(over.expect("the run ends at its server's stop").unwrap(), "over");
+        tokio::time::timeout(WAIT, serving_a).await.expect("a returns").unwrap().unwrap();
+    }
+
+    /// The line about tasks that do not run is logged where the program set a subscriber, and
+    /// written to standard error where it set none: a server given a router alone sets up no
+    /// log of its own.
+    #[test]
+    fn a_warning_that_has_to_be_seen_goes_to_standard_error_without_a_subscriber() {
+        let mut written = Vec::new();
+        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
+            crate::app::warn_seen(crate::app::TASKS_NOT_RUN, |line| written.push(line.to_owned()));
+        });
+        assert_eq!(written, [crate::app::TASKS_NOT_RUN]);
+        #[cfg(feature = "log")]
+        {
+            let lines = Lines(Arc::default());
+            let mut written = Vec::new();
+            {
+                let _logging = log_to(&lines);
+                crate::app::warn_seen(crate::app::TASKS_NOT_RUN, |line| written.push(line.to_owned()));
+            }
+            let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            assert!(written.is_empty() && text.contains("which do not run here"), "{written:?} {text}");
+        }
+    }
+
+    /// A server's settings and grace are those of an app that names none: its limit on a
+    /// request's head refuses a larger one, and its grace ends a task that does not stop.
+    #[tokio::test]
+    async fn a_servers_settings_and_grace_reach_an_app_that_names_none() {
+        let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+            .task("slow to stop", |_signal: Signal| async { tokio::time::sleep(Duration::from_secs(4)).await });
+        let server = crate::Server::default().max_request_head(512).shutdown_grace(Duration::from_millis(100));
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let serving = tokio::spawn(server.serve_on(listeners, app, async {
+            let _ = stopped.await;
+        }));
+        assert!(raw_get(addr, "/", "").await.starts_with("HTTP/1.1 200"));
+        let long = format!("x-long: {}\r\n", "a".repeat(1000));
+        assert!(raw_get(addr, "/", &long).await.starts_with("HTTP/1.1 431"), "the server's limit on the head");
+        let at = std::time::Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the server's grace, not the app's default")
+            .unwrap()
+            .unwrap();
+        assert!(at.elapsed() >= Duration::from_millis(100), "{:?}", at.elapsed());
+    }
+
+    /// A router alone keeps that its areas have deadlines of their own: at its server's stop a
+    /// connection has the deadline of the request it is answering, not the grace and not the
+    /// longest deadline of the app.
+    #[tokio::test]
+    async fn a_bare_router_on_a_server_holds_a_connection_to_its_own_requests_deadline() {
+        use tokio::io::AsyncWriteExt;
+        // More than the socket buffers hold, so its writes wait on the reader.
+        const BIG: usize = 32 << 20;
+        let routes = Table::new().route("/big", get(|| async { vec![b'x'; BIG] }));
+        let router = App::new(Routes::from(routes))
+            .send_timeout(None)
+            .deadline(Duration::from_millis(600))
+            .area::<Admin>(|admin| {
+                admin.route::<AdminSlow>(crate::Methods::reads(get(|| async { "slow" }))).deadline(Duration::from_secs(3600))
+            })
+            .router();
+        let server = crate::Server::default().send_timeout(None).shutdown_grace(Duration::from_millis(100));
+        let (addr, stop, serving) = router_on(router, server).await;
+        let mut stalled = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stalled.write_all(b"GET /big HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let mut head = [0u8; 12];
+        stalled.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+        let at = std::time::Instant::now();
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, serving).await.expect("not the area's hour").unwrap().unwrap();
+        assert!(at.elapsed() >= Duration::from_millis(500), "not the grace alone: {:?}", at.elapsed());
+    }
 }

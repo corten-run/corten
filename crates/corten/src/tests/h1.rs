@@ -17,7 +17,7 @@ use tokio::net::TcpStream;
 /// How long a client waits for a server that should answer, or close, at once.
 pub(super) const SOON: Duration = Duration::from_secs(5);
 
-const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD, closes: false };
+const HTTP: OwnHttp1 = OwnHttp1 { head: 32 * 1024, clock: true, ahead: AHEAD, closes: false, server: crate::task::Serves::NONE };
 
 /// hyper's connection, then Corten's own.
 pub(super) const BOTH: [bool; 2] = [false, true];

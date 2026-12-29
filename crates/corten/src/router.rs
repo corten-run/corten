@@ -1398,6 +1398,20 @@ struct Dispatch {
     /// [`Table::logging_calls`].
     #[cfg(feature = "agent")]
     logs_calls: Option<Arc<crate::app::Scopes>>,
+    /// What a server needs of the app these routes were made from ([`Kept`]); read as a server
+    /// starts and never by a request.
+    kept: Option<Arc<Kept>>,
+}
+
+/// What a [`crate::Server`] given a bare [`Router`] keeps of the app it was made from
+/// ([`crate::App::router`]): how long its requests may take, which bounds the drain past the
+/// server's grace, and whether the app had tasks, which the server does not run. The work its
+/// handlers finish is not here: a router is `Clone`, and each server that serves it tells and
+/// waits for the work of its own connections' requests (`crate::task::Serving`).
+pub(crate) struct Kept {
+    /// The app's drain with no grace of its own: the longest deadline, and whether routes differ.
+    pub(crate) drain: crate::app::Drain,
+    pub(crate) tasks: bool,
 }
 
 /// A path's handlers, ready to answer.
@@ -1664,6 +1678,7 @@ impl Router {
             plans,
             #[cfg(feature = "agent")]
             logs_calls: table.logs_calls,
+            kept: None,
         };
         #[cfg(feature = "agent")]
         let (dispatch, route_tools) = dispatch.bind_route_tools();
@@ -1693,6 +1708,23 @@ impl Router {
                 router
             }
             Inner::Layered(_) => self.clone(),
+        }
+    }
+
+    /// Gives these routes, as they are made and before any layer goes around them, what a server
+    /// keeps of their app ([`Kept`]).
+    pub(crate) fn keep(mut self, kept: Arc<Kept>) -> Self {
+        let Inner::Routes(dispatch) = &mut self.inner else { unreachable!("called before app layers") };
+        Arc::get_mut(dispatch).expect("the routes were just made").kept = Some(kept);
+        self
+    }
+
+    /// What a server keeps of the app these routes were made from, through every layer around
+    /// them; none for routes made without an app.
+    pub(crate) fn kept(&self) -> Option<&Arc<Kept>> {
+        match &self.inner {
+            Inner::Routes(dispatch) => dispatch.kept.as_ref(),
+            Inner::Layered(outer) => outer.kept(),
         }
     }
 
@@ -1753,8 +1785,9 @@ impl Router {
         <L::Service as tower_service::Service<Request>>::Error: Into<Infallible> + 'static,
         <L::Service as tower_service::Service<Request>>::Future: Send + 'static,
     {
+        let kept = self.kept().cloned();
         #[cfg_attr(not(feature = "agent"), allow(unused_mut))]
-        let mut layered = self.around(true, |inside| Arc::new(Around(layer.layer(inside))));
+        let mut layered = self.around(true, |inside| Arc::new(Around(layer.layer(inside), kept)));
         // The layer is the app's own code, which may answer from another router with such a tool.
         #[cfg(feature = "agent")]
         {
@@ -1905,6 +1938,7 @@ impl Dispatch {
             plans: self.plans,
             #[cfg(feature = "agent")]
             logs_calls: self.logs_calls.clone(),
+            kept: self.kept.clone(),
         }
     }
 
@@ -2107,6 +2141,13 @@ pub struct RouterFuture {
     fix: Option<Fix>,
 }
 
+impl RouterFuture {
+    /// An answer made without the router.
+    pub(crate) fn ready(answer: Response) -> RouterFuture {
+        RouterFuture { answering: Box::pin(std::future::ready(answer)), fix: None }
+    }
+}
+
 impl Future for RouterFuture {
     type Output = Result<Response, Infallible>;
 
@@ -2126,19 +2167,101 @@ impl Future for RouterFuture {
     }
 }
 
+/// The error of [`Router`] as a tower service. It has no value: a router always answers. It is a
+/// type of its own, not [`Infallible`], so that a [`crate::Server`] can tell a router from any
+/// other tower service and serve it as Corten's own ([`crate::Serve`]).
+///
+/// Code written for a router whose error was `Infallible` meets it in three places, each
+/// with a change of one line (`map_err` is `tower::ServiceExt`'s and `tower::ServiceBuilder`'s):
+///
+/// 1. A consumer that asks for `Error = Infallible` (another server, a tower utility) takes
+///    `router.map_err(std::convert::Infallible::from)`.
+/// 2. A tower layer of the app's own given to [`crate::App::layer`], whose service asks the
+///    service inside it for `Error = Infallible`, is given the router with its error mapped:
+///    `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`. Or the layer
+///    is written for any inner error that has no value (`S::Error: Into<Infallible>`).
+/// 3. A service around a router given to a [`crate::Server`]
+///    (`server.serve_on(listeners, around(app.router()), stop)`) is no longer taken, as its
+///    error is the router's: `around(app.router().map_err(Infallible::from))` is a tower
+///    service as before, which switches nothing; or the layer goes on the app
+///    ([`crate::App::layer`]) and the server is given the app.
+///
+/// ```
+/// use corten::{http::Request, App, RouterError, Routes, Server};
+/// use std::convert::Infallible;
+/// use tower::{ServiceBuilder, ServiceExt};
+/// # #[derive(Clone)]
+/// # struct Own;
+/// # #[derive(Clone)]
+/// # struct Owned<S>(S);
+/// # impl<S> tower::Layer<S> for Own {
+/// #     type Service = Owned<S>;
+/// #     fn layer(&self, inner: S) -> Owned<S> { Owned(inner) }
+/// # }
+/// # impl<S: tower::Service<Request, Error = Infallible>> tower::Service<Request> for Owned<S> {
+/// #     type Response = S::Response;
+/// #     type Error = Infallible;
+/// #     type Future = S::Future;
+/// #     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> { self.0.poll_ready(cx) }
+/// #     fn call(&mut self, req: Request) -> S::Future { self.0.call(req) }
+/// # }
+///
+/// // 1. A consumer that asks for `Infallible`.
+/// fn infallible<S: tower::Service<Request, Error = Infallible>>(_: S) {}
+/// infallible(App::new(Routes::new()).router().map_err(Infallible::from));
+/// let _: fn(RouterError) -> Infallible = Infallible::from;
+///
+/// // 2. `Own`'s service asks the service inside it for `Error = Infallible`.
+/// let _app = App::new(Routes::new()).layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from));
+///
+/// // 3. A service around a router, given to a `Server` as a tower service.
+/// let around = ServiceBuilder::new().layer(Own).service(App::new(Routes::new()).router().map_err(Infallible::from));
+/// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+/// let _serve = Server::default().serve_on(listeners, around, std::future::pending());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouterError {}
+
+impl std::fmt::Display for RouterError {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for RouterError {}
+
+impl From<RouterError> for Infallible {
+    fn from(never: RouterError) -> Infallible {
+        match never {}
+    }
+}
+
+/// [`Router`]'s answer as a tower service: [`RouterFuture`] with the router's own error type.
+pub struct Routed(RouterFuture);
+
+impl Future for Routed {
+    type Output = Result<Response, RouterError>;
+
+    #[inline(always)]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let Ok(res) = std::task::ready!(Pin::new(&mut self.get_mut().0).poll(cx));
+        Poll::Ready(Ok(res))
+    }
+}
+
 impl tower_service::Service<Request> for Router {
     type Response = Response;
-    type Error = Infallible;
-    type Future = RouterFuture;
+    type Error = RouterError;
+    type Future = Routed;
 
     #[inline]
-    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), RouterError>> {
         Poll::Ready(Ok(()))
     }
 
     #[inline]
-    fn call(&mut self, req: Request) -> RouterFuture {
-        self.answer(req)
+    fn call(&mut self, req: Request) -> Routed {
+        Routed(self.answer(req))
     }
 }
 
@@ -2205,6 +2328,10 @@ impl Outer for Recording {
             res
         })
     }
+
+    fn kept(&self) -> Option<&Arc<Kept>> {
+        self.inner.kept()
+    }
 }
 
 /// Logging alone, without cloning a service or retaining a URI for each request.
@@ -2222,14 +2349,26 @@ impl Outer for AccessRouter {
             |req| self.inner.answer(req),
         )
     }
+
+    fn kept(&self) -> Option<&Arc<Kept>> {
+        self.inner.kept()
+    }
 }
 
 /// A layer's service, called as the router is: by reference, cloned for each request.
 trait Outer: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
+
+    /// [`Router::kept`] of the router inside.
+    fn kept(&self) -> Option<&Arc<Kept>>;
 }
 
-struct Around<T>(T);
+/// The app's layer around its router, with what the router inside kept: the layer's service
+/// took that router, so it cannot be asked. In this order by `repr(C)`: a request reads the
+/// service, which stays where it was before the second field, and a server reads that field
+/// once as it starts.
+#[repr(C)]
+struct Around<T>(T, Option<Arc<Kept>>);
 
 impl<T> Outer for Around<T>
 where
@@ -2247,6 +2386,10 @@ where
             let Ok(res) = answered;
             res.into_response()
         })
+    }
+
+    fn kept(&self) -> Option<&Arc<Kept>> {
+        self.1.as_ref()
     }
 }
 
