@@ -679,10 +679,12 @@ async fn an_error_page_that_reads_the_kept_address_is_private() {
     let page = |_: Failure, req: Req, ip: Option<crate::ClientIp>| async move {
         req.test_page("Failed", html! { <p>{ip.map_or("none".to_string(), |ip| ip.0.to_string())}</p> })
     };
-    let app = App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
+    // A handler's own failure: the page for a refusal or an unknown URL is never shared anyway.
+    let routes = Table::new().route("/fails", get(|| async { Err::<String, _>(Error::not_found()) }));
+    let app = App::new(Routes::from(routes)).policy(crate::security::Policy::new().proxy("10.0.0.0/8"));
     let router = app.error_page(page, ()).middleware(Cached).router();
     for (peer, drawn, shared) in [(Some("10.0.0.9:1"), "198.51.100.7", false), (None, "none", true)] {
-        let mut req = Request::get("/nowhere").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
+        let mut req = Request::get("/fails").header("accept", "text/html").header("x-forwarded-for", "198.51.100.7");
         if let Some(peer) = peer {
             req.extensions_mut().unwrap().insert(crate::PeerAddr(peer.parse().unwrap()));
         }

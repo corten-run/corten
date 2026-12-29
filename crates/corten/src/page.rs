@@ -1583,8 +1583,8 @@ pub(crate) type ErrorPage = dyn Fn(Failure, Parts) -> Pin<Box<dyn Future<Output 
 /// the request's URL, `Cookie` and `Authorization` (so a caller is found as for the handler; for
 /// [`Failure::Offline`], which no one is asking for, neither is there), `Accept-Language` and its
 /// mode, and [`crate::ClientIp`] finds the visitor's address, as it was before any middleware (which
-/// may correct one the client wrote, so do not limit, log or identify by it there); not its other headers or
-/// its body. An extractor's rejection
+/// may correct one the client wrote, so do not limit, log or identify by it there); not its other
+/// headers or its body. An extractor's rejection
 /// is sent in the page's place, and is never shared, as a handler's extractor's is not:
 ///
 /// ```

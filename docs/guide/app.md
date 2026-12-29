@@ -5890,8 +5890,8 @@ request comes in, so a middleware that changes `X-Forwarded-For` or gives a `Pee
 the handler reads and not this. If your proxy passes on an `X-Forwarded-For` the client wrote and a
 middleware corrects it, the address here is still the one the client wrote: do not limit, block or
 log by it, nor identify a `Caller` by it (`identify` runs for the error page too, and a layout read
-there finds the same address). Have the proxy, or a layer outside the app (`App::layer`), set the header right instead.
-The caller is looked up only when the error
+there finds the same address). Have the proxy, or a layer outside the app (`App::layer`), set the
+header right instead. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
