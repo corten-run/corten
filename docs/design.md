@@ -8504,14 +8504,14 @@ rules something out.
     `App::access_log(true)` emits an `INFO` event with target `corten::access`, with method,
     path without the query, the route that answered when one did, final status, final body's known size
     (or `"stream"`) and elapsed time until the response is ready. A final informational status
-    replaced by an empty `500` is logged as `500` with zero bytes. This includes a `101` to an
-    ordinary HTTP/1.0 request on Corten's connection. For any other `101`, or an answer
+    replaced by an empty `500` is logged as `500` with zero bytes. For a `101`, or an answer
     that would open a `CONNECT` tunnel, the own connection can still replace the status. The
     router leaves the event in the answer's extensions until the connection knows the final status
-    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes. Where no
-    connection of Corten's sends that answer (a tower service around the router replaced it, or
-    another server has it), the event is written as the answer's last copy drops, with the
-    router's own status, which is what the line of any other answer has there. A response
+    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes, in the tracing
+    span the router answered in. Where no connection of Corten's settles that answer (a tower
+    service around the router replaced it or edited its status, another server has it, or its
+    connection failed before writing the head), the event is written as the answer's last copy
+    drops, with the router's own status, which is what the line of any other answer has there. A response
     future dropped before it is ready writes nothing; a ready response's line is not changed by a later
     disconnect. It sees the host check's
     `421` and `400`, cross-site refusals, error-page replacements, conditional `304`s, compression and
@@ -8520,8 +8520,7 @@ rules something out.
     a `1xx`, a `2xx` to `CONNECT`) counts zero. The existing subscriber still owns formatting,
     escaping and routing, including a filter on the line's fields: the check before a request
     names them. No access-log format or dependency is added. With logging off, the wrapper is
-    absent: it reads no clock and keeps no route. Corten's own HTTP/1.0 requests carry a marker
-    so an enabled wrapper can distinguish their status rule from hyper's.
+    absent: it reads no clock and keeps no route.
     Ordinary enabled requests keep the route beside the answer's future, without a response
     extension, second wrapper or URI clone; the route's name is the router's own `Arc<str>`,
     counted, not copied. Only an app with tower layers
@@ -8607,11 +8606,13 @@ rules something out.
     1.100.0 and Callgrind 3.24.0 (no allocator preload). Three 1,200-minus-200 pairs per route and
     subscriber setting alternated commit order. `0a90cf296` is the request-bodies merge base,
     `3996135e7` is the immediate parent of `c4bc4b1cd`, and `d170f412a` changes the access check.
-    The GET skips the second method comparison, and only native offers and CONNECT requests
-    marked by the own connection need the response-status check for deferral. An ordinary GET
-    still looks for its marker before the extractor could take it. Neither measured route has
-    a native marker. These figures are instructions per request, median [min, max], not socket
-    or output costs, and are compared within this run, not against the older toolchain:
+    At `d170f412a` the GET skipped the second method comparison, and only native offers and
+    CONNECT requests marked by the own connection needed the response-status check for deferral;
+    an ordinary GET looked for its marker before the extractor could take it, and neither measured
+    route had one. Since 2026-12-29 no request is asked for a marker but a `CONNECT`: the event of
+    every `101` waits for the connection. These figures are instructions per request, median
+    [min, max], not socket or output costs, and are compared within this run, not against the
+    older toolchain:
 
     | Route | Access event | `0a90cf296` | `3996135e7` | `c4bc4b1cd` | `d170f412a` |
     | --- | --- | ---: | ---: | ---: | ---: |
@@ -8676,7 +8677,8 @@ rules something out.
     `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again);
     2026-12-29, one event for each `101` of a router inside a tower service, where the service
     keeps, replaces, edits or copies the answer, calls the router on another task or rebuilds the
-    request, by `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
+    request, each in the service's span, by
+    `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
     (the costs were not taken again: the event waits for a `101` or a `CONNECT` alone).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
@@ -14175,7 +14177,9 @@ rules something out.
     channel's sender is dropped, where the type of a `corten::live` stream does not say whether
     it ends);
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
-    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 7.8: a server
+    must not switch to a protocol the client did not offer, and ignores `Upgrade` in an HTTP/1.0
+    request); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
     `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
     9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
@@ -14298,7 +14302,8 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-26, the two always-inlined reads at `b955dc5a11`, each attribute alone,
+    Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`; 2026-12-26, the
+    two always-inlined reads at `b955dc5a11`, each attribute alone,
     the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
     outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at

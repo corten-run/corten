@@ -1154,7 +1154,7 @@ to the issue that stays open for them.
    so that one answer there has no `Cache-Control` line where it had one. The access event of
    every `101` travels with the answer to the connection, which writes it with the status it
    sends, and is written with the router's own status if a service around the router drops it.
-   The switch cases of `tests/h1_switch.rs` run a second time with the app's
+   37 of the switch tests in `tests/h1_switch.rs` run a second time with the app's
    router a tower service on a `Server` (`behind_a_service`).
 
    Reading: counted, `733793ce7e` against `eaa42406a7`, instructions a request.

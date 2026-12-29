@@ -776,7 +776,7 @@ impl Server {
     /// A custom `stop` future stops this server without starting process-wide drain.
     /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
     /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`]. The server's
-    /// own stop tells the callbacks of the switches it committed too, whatever it serves. Given
+    /// own stop tells the callbacks it handed a socket to as well, whatever it serves. Given
     /// an [`App`] or its router, it also ends the live streams it accepted ([`crate::live`]),
     /// and the work its handlers finish ([`crate::Signal::finish`]) is told and waited for.
     /// For a tower service, other work spawned apart from the call is not cancelled or waited

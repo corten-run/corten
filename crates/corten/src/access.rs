@@ -5,8 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::h1::head::{final_status, OwnHttp10};
-use crate::http::{Method, Request, Version};
+use crate::h1::head::final_status;
+use crate::http::{Method, Request};
 use http::{Response, StatusCode};
 
 pub(crate) struct Access {
@@ -18,30 +18,48 @@ pub(crate) struct Access {
 /// The event of an answer the HTTP connection can still replace (a `101`, a `2xx` to `CONNECT`),
 /// in that answer's extensions. It is written once, whatever becomes of the answer: by the
 /// connection, with the status it sends, or as its last copy drops, with the status the router
-/// gave, where a service around the router replaced the answer or no connection of Corten's
-/// had it.
+/// gave. The second is for an answer no connection of Corten's commits or refuses: a service
+/// around the router replaced it or changed its status, another server has it, or its connection
+/// failed before writing its head.
 #[derive(Clone)]
 pub(crate) struct Deferred(Arc<Held>);
 
 struct Held {
-    event: Mutex<Option<(Access, Option<Arc<str>>, Duration)>>,
+    event: Mutex<Option<Event>>,
     status: StatusCode,
 }
 
-impl Deferred {
+/// What the line needs but the status. It is written in the span the router answered in, as the
+/// line of any other answer is: a span of a service around the router is not entered where the
+/// connection writes, or where a copy drops.
+struct Event {
+    access: Access,
+    matched: Option<Arc<str>>,
+    duration: Duration,
+    span: tracing::Span,
+}
+
+impl Event {
     /// None of these answers has content, nor has what the connection sends in place of one.
+    fn write(self, status: StatusCode) {
+        let Event { access, matched, duration, span } = self;
+        span.in_scope(|| access.line(matched, status, Some(0), duration));
+    }
+}
+
+impl Deferred {
     pub(crate) fn write(self, status: StatusCode) {
         let event = self.0.event.lock().unwrap().take();
-        if let Some((access, matched, duration)) = event {
-            access.line(matched, status, Some(0), duration);
+        if let Some(event) = event {
+            event.write(status);
         }
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if let Ok(Some((access, matched, duration))) = self.event.get_mut().map(Option::take) {
-            access.line(matched, self.status, Some(0), duration);
+        if let Ok(Some(event)) = self.event.get_mut().map(Option::take) {
+            event.write(self.status);
         }
     }
 }
@@ -92,7 +110,6 @@ pub(crate) fn answer(
         });
     }
     let access = Access::start(&req);
-    let sends_101 = req.version() != Version::HTTP_10 || req.extensions().get::<OwnHttp10>().is_none();
     let wire_connect = req.method() == Method::CONNECT && req.extensions().get::<WireConnect>().is_some();
     let matched = matched(&req);
     let route = shared.then(|| {
@@ -107,17 +124,15 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        // The connection sends no 101 but a committed switch, and writes the event of any other
-        // with the status it sends instead. An HTTP/1.0 101 goes straight to the encoder for its
-        // empty 500 even with a foreign marker, unless CONNECT already decides the status.
+        // The connection sends no 101 but a committed switch, and no 2xx to CONNECT but an admitted
+        // tunnel's. It writes the event of any other with the status it sends instead.
         let status = res.status();
-        let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-        if (wire_connect && (switching || status.is_success())) || (switching && sends_101) {
+        if status == StatusCode::SWITCHING_PROTOCOLS || wire_connect && status.is_success() {
             let duration = access.started.elapsed();
-            let event = Mutex::new(Some((access, matched, duration)));
+            let event = Mutex::new(Some(Event { access, matched, duration, span: tracing::Span::current() }));
             res.extensions_mut().insert(Deferred(Arc::new(Held { event, status })));
         } else {
-            access.write(&res, matched, sends_101);
+            access.write(&res, matched);
         }
         res
     })
@@ -195,7 +210,7 @@ impl Access {
         Self { started: Instant::now(), method: req.method().clone(), path: req.uri().path().to_owned() }
     }
 
-    fn write(self, res: &Response<impl http_body::Body>, matched: Option<Arc<str>>, sends_101: bool) {
+    fn write(self, res: &Response<impl http_body::Body>, matched: Option<Arc<str>>) {
         let duration = self.started.elapsed();
         // HTTP has no content for these statuses, even if an app layer left a body on them; the
         // `500` sent in place of another `1xx` has none either, and a `2xx` to `CONNECT` opens a
@@ -208,7 +223,8 @@ impl Access {
         } else {
             http_body::Body::size_hint(res.body()).exact().or_else(|| (self.method == Method::HEAD).then_some(0))
         };
-        self.line(matched, final_status(res.status(), sends_101), size, duration);
+        // Never a `101`, which waits for the connection ([`Deferred`]).
+        self.line(matched, final_status(res.status(), true), size, duration);
     }
 
     /// The event itself. A size of `None` is a body whose length is not known.

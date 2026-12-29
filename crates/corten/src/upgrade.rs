@@ -496,8 +496,9 @@ pub(crate) struct TunnelCommit(Registered);
 /// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
 /// them starts nothing. A 101 with a helper's marker (Corten's, or in tests that of hyper's
 /// reference connection) that does not commit its own request's switch starts nothing and is
-/// replaced with a refusal. One that carries its own connection's valid marker and also a marker of the other connection's kind
-/// commits by its own; the foreign marker authorizes nothing and starts nothing.
+/// replaced with a refusal. One that carries its own connection's valid marker and also a marker
+/// of the other connection's kind commits by its own; the foreign marker authorizes nothing and
+/// starts nothing.
 #[derive(Clone)]
 struct Commit(Native, Selection, Subprotocol);
 
