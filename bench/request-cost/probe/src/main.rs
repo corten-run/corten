@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -373,6 +373,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
         // The same app inside a tower layer that does nothing (`App::layer`).
         Some("api-layer") => App::new(Routes::new()).api(url::api).layer(tower_layer::Identity::new()),
+        // The same app, whose API has one middleware that passes each request on (`Api::middleware`).
+        Some("api-middleware") => App::new(Routes::new()).api(|routes| url::api(routes).middleware(Pass)),
         // The same app, whose policy says it is served only over HTTPS.
         Some("api-hsts") => App::new(Routes::new()).api(url::api).policy(corten::security::Policy::new().hsts()),
         Some("planned-json") => App::new(Routes::new()).api(planned_json::api),

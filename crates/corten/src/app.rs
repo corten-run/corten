@@ -5482,7 +5482,8 @@ struct At<S, const PLANNED: bool> {
     wire: Option<crate::security::Deferral>,
     /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
     /// and for one whose request finds its scope by its path. One future reads them for every
-    /// stack, each where its stage is: a future of its own for stacks that name words was one
+    /// stack of the same steps ([`Steps`]: the app's, or a scope's first middleware, [`First`]),
+    /// each where its stage is: a future of its own for stacks that name words was one
     /// more copy of the whole future for every app type, which took the release build of Corten's
     /// own tests past what a hosted runner holds. The byte takes the value from 64 bytes to 72 in
     /// a release build: in the scope's padding instead, it cost each staged request more to read
@@ -6585,6 +6586,12 @@ pub(crate) trait Steps: Send + Sync + 'static {
         ends: &'a crate::middleware::Ends<'a>,
         scope: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a;
+
+    /// The stages of one area or API with its first middleware in their future, where it has
+    /// one and that one runs first.
+    fn around(_: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
+        None
+    }
 }
 
 /// The app's middleware alone: no area or API has any.
@@ -6652,6 +6659,70 @@ impl<M: Middleware> Steps for Scoped<M> {
             [] => Either::Left(self.0.call(req, crate::middleware::Handle(ends))),
             stack => Either::Right(self.0.call(req, crate::middleware::Rest { stack, ends })),
         }
+    }
+
+    /// Only for an app with no middleware of its own: the app's would run before the scope's,
+    /// and the place that knows the scope's type ([`crate::middleware::Erased::around`]) does
+    /// not know the app's.
+    fn around(around: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
+        if Plain::<M>::has_middleware(&()) {
+            return None;
+        }
+        Some(around.scope.middleware.first()?.clone().around(around))
+    }
+}
+
+/// The first middleware of one area or API, typed, then the rest of the scope's.
+struct First<N>(Arc<N>);
+
+impl<N: Middleware> Steps for First<N> {
+    type Scope<'a> = &'a [Arc<dyn crate::middleware::Erased>];
+
+    #[inline]
+    fn scope<'a>(&'a self, scope: &'a Scope) -> Self::Scope<'a> {
+        scope.middleware.get(1..).unwrap_or_default()
+    }
+
+    fn has_middleware(_: &Self::Scope<'_>) -> bool {
+        true
+    }
+
+    fn names(stack: &Self::Scope<'_>) -> Vec<&'static str> {
+        std::iter::once(std::any::type_name::<N>()).chain(stack.iter().map(|step| step.name())).collect()
+    }
+
+    #[inline]
+    fn run<'a>(
+        &'a self,
+        req: Request,
+        ends: &'a crate::middleware::Ends<'a>,
+        stack: Self::Scope<'a>,
+    ) -> impl Future<Output = Response> + Send + 'a {
+        self.0.call(req, crate::middleware::Rest { stack, ends })
+    }
+}
+
+/// What the stages of one scope are made of, but for their steps.
+pub(crate) struct Around<'a> {
+    shared: &'a Arc<Shared>,
+    bounds: bool,
+    policy: &'a Applied,
+    scopes: &'a Arc<Scopes>,
+    scope: &'a Arc<Scope>,
+    wire: Option<crate::security::Deferral>,
+    without: crate::stage::Words,
+}
+
+impl Around<'_> {
+    pub(crate) fn first<N: Middleware>(self, first: Arc<N>) -> Arc<dyn crate::router::Stages> {
+        let layer = Arc::new(Layer {
+            shared: self.shared.clone(),
+            bounds: self.bounds,
+            policy: self.policy.clone(),
+            scopes: self.scopes.clone(),
+            steps: First(first),
+        });
+        Arc::new(At::<First<N>, false> { layer, scope: Some(self.scope.clone()), wire: self.wire, without: self.without })
     }
 }
 
