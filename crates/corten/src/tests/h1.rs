@@ -3632,7 +3632,8 @@ async fn http_1_final_informational_answer_logs_its_wire_status() {
             let wire = served.closed(format!("GET {path} {version}\r\n{HOST}{extra}connection: close\r\n\r\n")).await;
             assert_eq!(statuses(&wire), [expected], "own: {own}, {path} {version}: {wire}");
             let logs = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
-            let line = logs.lines().find(|line| line.contains("corten::access:")).expect(&logs);
+            let events: Vec<_> = logs.lines().filter(|line| line.contains("corten::access:")).collect();
+            let [line] = events[..] else { panic!("own: {own}, {path} {version}: {logs}") };
             assert!(
                 line.contains(&format!("path=\"{path}\"")) && line.contains(&format!("status={expected} bytes=0")),
                 "own: {own}, {path} {version}: {line}"

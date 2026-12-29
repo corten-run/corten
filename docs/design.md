@@ -8505,10 +8505,13 @@ rules something out.
     path without the query, the route that answered when one did, final status, final body's known size
     (or `"stream"`) and elapsed time until the response is ready. A final informational status
     replaced by an empty `500` is logged as `500` with zero bytes. This includes a `101` to an
-    ordinary HTTP/1.0 request on Corten's connection. For a `101` to a switch request or an answer
+    ordinary HTTP/1.0 request on Corten's connection. For any other `101`, or an answer
     that would open a `CONNECT` tunnel, the own connection can still replace the status. The
-    router defers the event until the connection knows the final status
-    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes. A response
+    router leaves the event in the answer's extensions until the connection knows the final status
+    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes. Where no
+    connection of Corten's sends that answer (a tower service around the router replaced it, or
+    another server has it), the event is written as the answer's last copy drops, with the
+    router's own status, which is what the line of any other answer has there. A response
     future dropped before it is ready writes nothing; a ready response's line is not changed by a later
     disconnect. It sees the host check's
     `421` and `400`, cross-site refusals, error-page replacements, conditional `304`s, compression and
@@ -8670,7 +8673,11 @@ rules something out.
     route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
     API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
     `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
-    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again).
+    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again);
+    2026-12-29, one event for each `101` of a router inside a tower service, where the service
+    keeps, replaces, edits or copies the answer, calls the router on another task or rebuilds the
+    request, by `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
+    (the costs were not taken again: the event waits for a `101` or a `CONNECT` alone).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -18265,14 +18272,16 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
-    `Server` is given as the app, as the router taken out of it (`corten::Serve`) or as a tower
+    relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
+    `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
     service that holds such a router. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
     open its connection to the target before it asks for the tunnel. A tower service with no
     Corten router switches nothing: the extractor it may call answers `500` for want of the
-    stages that hold a switch to the app's origins. HTTP/2's extended `CONNECT` is not
+    stages that hold a switch to the app's origins. That guards against a mistake, not against a
+    service that puts an `App`'s `Signal` in the request on purpose, which is then held to that
+    app's origins. HTTP/2's extended `CONNECT` is not
     supported. Tunnels for a `Server`'s service or router are designed
     ahead of their code in [Router layers](router-layers.md#protocol-handoff-without-app). On
     Corten's connection a helper's work starts only for the final 101 the connection sends after

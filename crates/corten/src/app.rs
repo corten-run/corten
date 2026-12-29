@@ -662,7 +662,8 @@ impl Default for Connections {
 /// policy, error handling, and any request deadline. The server enforces HTTP framing and
 /// checks the request target and authority without restricting which hosts are allowed. It
 /// refuses CONNECT. A Corten router inside the service switches protocols as it does under
-/// [`serve`] ([`crate::upgrade::Upgrade`]); any other `101` is an empty `500` and a close.
+/// [`serve`] ([`crate::upgrade::Upgrade`]). The server sends no other `101`: it answers an empty
+/// error and closes, `400` for a switch whose request had not all arrived and `500` for the rest.
 /// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
 /// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
@@ -774,12 +775,12 @@ impl Server {
     ///
     /// A custom `stop` future stops this server without starting process-wide drain.
     /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
-    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`]. Given an
-    /// [`App`] or its router, the server's own stop does the same for what it accepted: its
-    /// live streams ([`crate::live`]) end, its callbacks are told, and the work its handlers
-    /// finish ([`crate::Signal::finish`]) is told and waited for.
-    /// For a tower service, separately spawned work is not cancelled or waited for by `Server`;
-    /// give it its own stop signal. Passing `app.router()` serves that router on the app's
+    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`]. The server's
+    /// own stop tells the callbacks of the switches it committed too, whatever it serves. Given
+    /// an [`App`] or its router, it also ends the live streams it accepted ([`crate::live`]),
+    /// and the work its handlers finish ([`crate::Signal::finish`]) is told and waited for.
+    /// For a tower service, other work spawned apart from the call is not cancelled or waited
+    /// for by `Server`; give it its own stop signal. Passing `app.router()` serves that router on the app's
     /// connection with its routes' deadlines at the drain, and uses neither the App's
     /// connection settings nor its tasks ([`App::router`]). Convert service errors to
     /// responses before serving.

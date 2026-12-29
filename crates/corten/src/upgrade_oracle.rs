@@ -102,7 +102,7 @@ pub(crate) fn finish_hyper<B>(
     let commit = res.extensions_mut().remove::<HyperCommit>();
     if commit.is_none() && res.extensions().get::<Commit>().is_none() {
         if let Some(access) = res.extensions_mut().remove::<crate::access::Deferred>() {
-            access.write(res);
+            access.write(res.status());
         }
         return;
     }
@@ -134,7 +134,7 @@ pub(crate) fn finish_hyper<B>(
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn finish_hyper_connect(
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
     switched
 }

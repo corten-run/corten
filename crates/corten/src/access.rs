@@ -2,27 +2,47 @@
 
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::h1::head::{final_status, OwnHttp10};
 use crate::http::{Method, Request, Version};
-use http::Response;
+use http::{Response, StatusCode};
 
-#[derive(Clone)]
 pub(crate) struct Access {
     started: Instant,
     method: Method,
     path: String,
 }
 
-/// A response the HTTP connection can still replace. Taken before its head is written.
+/// The event of an answer the HTTP connection can still replace (a `101`, a `2xx` to `CONNECT`),
+/// in that answer's extensions. It is written once, whatever becomes of the answer: by the
+/// connection, with the status it sends, or as its last copy drops, with the status the router
+/// gave, where a service around the router replaced the answer or no connection of Corten's
+/// had it.
 #[derive(Clone)]
-pub(crate) struct Deferred(Access, Option<Arc<str>>);
+pub(crate) struct Deferred(Arc<Held>);
+
+struct Held {
+    event: Mutex<Option<(Access, Option<Arc<str>>, Duration)>>,
+    status: StatusCode,
+}
 
 impl Deferred {
-    pub(crate) fn write(self, res: &Response<impl http_body::Body>) {
-        self.0.write(res, self.1, true);
+    /// None of these answers has content, nor has what the connection sends in place of one.
+    pub(crate) fn write(self, status: StatusCode) {
+        let event = self.0.event.lock().unwrap().take();
+        if let Some((access, matched, duration)) = event {
+            access.line(matched, status, Some(0), duration);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Ok(Some((access, matched, duration))) = self.event.get_mut().map(Option::take) {
+            access.line(matched, self.status, Some(0), duration);
+        }
     }
 }
 
@@ -73,11 +93,7 @@ pub(crate) fn answer(
     }
     let access = Access::start(&req);
     let sends_101 = req.version() != Version::HTTP_10 || req.extensions().get::<OwnHttp10>().is_none();
-    let (native_offer, wire_connect) = if req.method() == Method::GET {
-        (req.extensions().get::<crate::upgrade::Native>().is_some(), false)
-    } else {
-        (false, req.method() == Method::CONNECT && req.extensions().get::<WireConnect>().is_some())
-    };
+    let wire_connect = req.method() == Method::CONNECT && req.extensions().get::<WireConnect>().is_some();
     let matched = matched(&req);
     let route = shared.then(|| {
         let route = Shared::default();
@@ -91,16 +107,15 @@ pub(crate) fn answer(
             Some(route) => route.take(),
             None => matched,
         };
-        // The switch check writes deferred events, and sends no 101 but a committed switch. An
-        // HTTP/1.0 101 goes straight to the encoder for its empty 500 even with a foreign marker,
-        // unless CONNECT already decides the status. A bare 101 is deferred where a connection of
-        // Corten's polls this; one a layer has answered on another task is logged as the app's,
-        // and the connection's warning gives both statuses.
-        let switching = res.status() == http::StatusCode::SWITCHING_PROTOCOLS;
-        if (wire_connect && (switching || res.status().is_success()))
-            || (switching && sends_101 && (native_offer || crate::upgrade::has_commit(&res) || crate::client::connected()))
-        {
-            res.extensions_mut().insert(Deferred(access, matched));
+        // The connection sends no 101 but a committed switch, and writes the event of any other
+        // with the status it sends instead. An HTTP/1.0 101 goes straight to the encoder for its
+        // empty 500 even with a foreign marker, unless CONNECT already decides the status.
+        let status = res.status();
+        let switching = status == StatusCode::SWITCHING_PROTOCOLS;
+        if (wire_connect && (switching || status.is_success())) || (switching && sends_101) {
+            let duration = access.started.elapsed();
+            let event = Mutex::new(Some((access, matched, duration)));
+            res.extensions_mut().insert(Deferred(Arc::new(Held { event, status })));
         } else {
             access.write(&res, matched, sends_101);
         }
@@ -181,9 +196,25 @@ impl Access {
     }
 
     fn write(self, res: &Response<impl http_body::Body>, matched: Option<Arc<str>>, sends_101: bool) {
-        let route = matched.as_deref();
         let duration = self.started.elapsed();
-        let status = final_status(res.status(), sends_101).as_u16();
+        // HTTP has no content for these statuses, even if an app layer left a body on them; the
+        // `500` sent in place of another `1xx` has none either, and a `2xx` to `CONNECT` opens a
+        // tunnel instead of sending its body.
+        let size = if res.status().is_informational()
+            || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+            || (self.method == Method::CONNECT && res.status().is_success())
+        {
+            Some(0)
+        } else {
+            http_body::Body::size_hint(res.body()).exact().or_else(|| (self.method == Method::HEAD).then_some(0))
+        };
+        self.line(matched, final_status(res.status(), sends_101), size, duration);
+    }
+
+    /// The event itself. A size of `None` is a body whose length is not known.
+    fn line(self, matched: Option<Arc<str>>, status: StatusCode, size: Option<u64>, duration: Duration) {
+        let route = matched.as_deref();
+        let status = status.as_u16();
         macro_rules! line {
             ($bytes:expr) => {
                 tracing::info!(
@@ -198,17 +229,6 @@ impl Access {
                 )
             };
         }
-        // HTTP has no content for these statuses, even if an app layer left a body on them; the
-        // `500` sent in place of another `1xx` has none either, and a `2xx` to `CONNECT` opens a
-        // tunnel instead of sending its body.
-        let size = if res.status().is_informational()
-            || matches!(res.status(), http::StatusCode::NO_CONTENT | http::StatusCode::NOT_MODIFIED)
-            || (self.method == Method::CONNECT && res.status().is_success())
-        {
-            Some(0)
-        } else {
-            http_body::Body::size_hint(res.body()).exact().or_else(|| (self.method == Method::HEAD).then_some(0))
-        };
         match size {
             Some(bytes) => line!(bytes),
             None => line!("stream"),

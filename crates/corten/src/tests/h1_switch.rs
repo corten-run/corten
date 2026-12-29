@@ -2341,9 +2341,8 @@ async fn access_logging_counts_an_http_1_0_101_with_a_foreign_marker_as_a_500() 
     }
 }
 
-/// A bare `101` waits for a connection's word on its status only where one of Corten's polls the
-/// request. A router called by anything else (another server, a test) has no such connection, so
-/// its access event is written with the answer, as the app gave it.
+/// A `101` whose answer no connection of Corten's sends (another server's, a test's call) is
+/// logged as the app gave it, once, when that answer is dropped.
 #[cfg(feature = "log")]
 #[tokio::test]
 async fn access_logging_counts_a_bare_101_no_connection_of_cortens_sends() {
@@ -2354,10 +2353,89 @@ async fn access_logging_counts_a_bare_101_no_connection_of_cortens_sends() {
     let request = Request::get("/bare").header(header::HOST, "localhost").body(Body::empty()).unwrap();
     let answer = tower::ServiceExt::oneshot(router, request).await.unwrap();
     assert_eq!(answer.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let copy = answer.extensions().clone();
+    drop(answer);
+    assert!(!String::from_utf8_lossy(&lines.0.lock().unwrap()).contains("corten::access:"), "a copy still holds the event");
+    drop(copy);
     let log = String::from_utf8_lossy(&lines.0.lock().unwrap()).into_owned();
     let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
     assert_eq!(events.len(), 1, "{log}");
     assert!(events[0].contains("path=\"/bare\"") && events[0].contains("status=101 bytes=0"), "{log}");
+}
+
+/// One access event for each `101` of a router inside a tower service, whatever that service
+/// does with the request or the answer: with the status sent in its place where the connection
+/// still gets the router's answer, and with the router's own where the service replaced it.
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn access_logging_counts_a_101_once_whatever_a_service_around_the_router_does() {
+    let lines = Lines(Arc::new(Mutex::new(Vec::new())));
+    let _logging = log_to(&lines);
+    let switch = || get(|upgrade: Upgrade| async move { upgrade.switch(HeaderMap::new(), |_, _| async {}) });
+    let bare = || get(|| async { StatusCode::SWITCHING_PROTOCOLS });
+    let table = Table::new()
+        .route("/kept", switch())
+        .route("/replaced", switch())
+        .route("/edited", switch())
+        .route("/copied", bare())
+        .route("/spawned", bare())
+        .route("/rebuilt", bare());
+    let router = routes(table).access_log(true).router();
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let service = tower::service_fn({
+        let copies = copies.clone();
+        move |mut req: Request<Body>| {
+            let (router, copies) = (router.clone(), copies.clone());
+            async move {
+                let path = req.uri().path().to_owned();
+                if path == "/rebuilt" {
+                    // Without the connection's extensions, one of which says that it sends no
+                    // `101` to HTTP/1.0.
+                    *req.extensions_mut() = ::http::Extensions::new();
+                }
+                let call = tower::ServiceExt::oneshot(router, req);
+                let mut res = if path == "/spawned" { tokio::spawn(call).await.unwrap() } else { call.await }.unwrap();
+                match path.as_str() {
+                    "/replaced" => res = StatusCode::FORBIDDEN.into_response(),
+                    "/edited" => *res.status_mut() = StatusCode::FORBIDDEN,
+                    "/copied" => copies.lock().unwrap().push(res.extensions().clone()),
+                    _ => {}
+                }
+                Ok::<_, std::convert::Infallible>(res)
+            }
+        }
+    });
+    let (connect, accepted) = mpsc::unbounded_channel();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![Piped(accepted)], service, async {
+        let _ = stopped.await;
+    }));
+    let plain = |path: &str, version| format!("GET {path} HTTP/{version}\r\nHost: localhost\r\n\r\n");
+    for (path, request, sent, logged) in [
+        ("/kept", ask("/kept", "echo", ""), 101, 101),
+        ("/replaced", ask("/replaced", "echo", ""), 403, 101),
+        ("/edited", ask("/edited", "echo", ""), 403, 101),
+        ("/copied", plain("/copied", "1.1"), 500, 500),
+        ("/copied", ask("/copied", "echo", ""), 500, 500),
+        ("/spawned", plain("/spawned", "1.1"), 500, 500),
+        ("/spawned", ask("/spawned", "echo", ""), 500, 500),
+        ("/rebuilt", plain("/rebuilt", "1.0"), 500, 500),
+    ] {
+        let (mut client, io) = tokio::io::duplex(8192);
+        connect.send(io).unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let answer = head(&mut client).await;
+        assert!(answer.split(' ').nth(1) == Some(sent.to_string().as_str()), "{path}: {answer}");
+        copies.lock().unwrap().clear();
+        let log = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+        let events: Vec<_> = log.lines().filter(|line| line.contains("corten::access:")).collect();
+        assert_eq!(events.len(), 1, "{path}: {log}");
+        let (field, status) = (format!("path=\"{path}\""), format!("status={logged} bytes=0"));
+        assert!(events[0].contains(&field) && events[0].contains(&status), "{path}: {log}");
+        assert!(!log.contains("wire_status="), "{path}: the access event already has the status sent: {log}");
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
 }
 
 #[tokio::test]

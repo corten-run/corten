@@ -2183,8 +2183,10 @@ impl Future for RouterFuture {
 /// 3. A service around a router given to a [`crate::Server`]
 ///    (`server.serve_on(listeners, around(app.router()), stop)`) is no longer taken, as its
 ///    error is the router's: `around(app.router().map_err(Infallible::from))` is a tower
-///    service as before, which switches nothing; or the layer goes on the app
-///    ([`crate::App::layer`]) and the server is given the app.
+///    service as before. Its routes switch protocols ([`crate::upgrade::Upgrade`]), and at the
+///    stop it has the server's grace: no longer deadline of a route, and no wait for the work
+///    its handlers finish. Or the layer goes on the app ([`crate::App::layer`]) and the server
+///    is given the app, which has both.
 ///
 /// ```
 /// use corten::{http::Request, App, RouterError, Routes, Server};

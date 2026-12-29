@@ -2246,6 +2246,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     // a task still holds, and that task's read fails.
                     self.feed = None;
                     self.ends = true;
+                    if let Some(access) = answer.extensions_mut().remove::<crate::access::Deferred>() {
+                        access.write(StatusCode::INTERNAL_SERVER_ERROR);
+                    }
                 }
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn, policy)));
@@ -2470,7 +2473,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                         // HTTP without closing the transport, so do not add a `close` option.
                         asked.keep_alive = true;
                         if let Some(access) = access {
-                            access.write(answer);
+                            access.write(answer.status());
                         }
                         return Ok(());
                     }
@@ -2486,7 +2489,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.ends = true;
         self.unkept = true;
         if let Some(access) = access {
-            access.write(answer);
+            access.write(answer.status());
         } else if let Some(warning) = warning {
             tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = answer.status().as_u16(), "{warning}");
         }

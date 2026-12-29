@@ -557,9 +557,10 @@ An informational status that the HTTP/1 server replaces with an empty `500` is l
 `500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
 ordinary HTTP/1.0 request. For any other `101` and for a would-be `CONNECT` tunnel, the
 connection writes the same access event once it knows the wire status, with zero body bytes: a
-committed switch is logged as `101`, and any other `101` as the `500` sent in its place. A bare
-`101` the router gave on another task, under a layer of the app's that spawns the call, is logged
-as `101`, and a `corten::h1` warning gives both statuses.
+committed switch is logged as `101`, and any other `101` with the status sent in its place
+(`500`, or the `400` or `501` of [a refused switch](#websockets-and-relays)). Where a tower
+service around the router replaces such an answer, or another server sends it, the event has the
+router's own status, as it has for every other answer.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -1731,7 +1732,9 @@ as `serve` does, for a Corten router inside the service: a route that takes
 hears this server's stop. The server returns without the callback, whose socket counts against
 this server's `max_connections` until the callback drops it. A service with no Corten router
 switches nothing: an offer, `h2c` too, is an ordinary request, and a `101` the service writes
-itself is an empty `500` and a close.
+itself is an empty `500` and a close. For a listener on which no route may switch, take the
+request's `Upgrade` header off in a layer of the app's: `Upgrade` then refuses the request with a
+`400`.
 
 #### An app or its router on a `Server`
 
@@ -1826,7 +1829,9 @@ does):
    middleware does not see it. It gets the app's `400` with its headers, where it got an empty
    one.
 
-A route that takes `Upgrade` switches on a `Server` either way, where both answered `400`.
+A route that takes `Upgrade` switches on a `Server` either way, where both answered `400`, so
+`map_err` does not bring that `400` back. The socket counts against the server's
+`max_connections`, of which a `Server` has none unless it is set.
 
 ## One event loop per core
 

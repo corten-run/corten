@@ -1377,7 +1377,7 @@ pub(crate) fn write(
         }
         last = true;
     } else if status == StatusCode::SWITCHING_PROTOCOLS {
-        // A final 101 ends HTTP, with or without a committed switch.
+        // A final 101 ends HTTP. The connection sends one for a committed switch alone.
         last = true;
     }
     let replaced = sent != status;

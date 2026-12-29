@@ -4911,7 +4911,7 @@ mod own_stop {
     }
 
     /// The callbacks still hold their sockets, and each closes once its callback drops it.
-    pub(super) async fn closes_when_dropped(work: [(tokio::net::TcpStream, Started); 2], who: &str) {
+    pub(super) async fn closes_when_dropped<const N: usize>(work: [(tokio::net::TcpStream, Started); N], who: &str) {
         for (mut socket, started) in work {
             let open = tokio::time::timeout(Duration::from_millis(100), socket.read(&mut [0])).await;
             assert!(open.is_err(), "{who}: the callback holds its socket: {open:?}");
@@ -8149,6 +8149,7 @@ async fn a_router_on_a_server_switches(by: own_stop::By, per_core: bool) {
         assert_eq!(ended, Some(crate::Abort::Shutdown));
         assert_eq!((started.kept.reason(), started.kept.is_aborted()), (Some(crate::Abort::Shutdown), true));
     }
+    closes_when_dropped(work, "after the server returned").await;
     untold(&mut second, &others, "the server that has not stopped");
     second.stop();
     tokio::time::timeout(WAIT, &mut second.server).await.expect("the second server returns").unwrap().unwrap();
@@ -8189,14 +8190,16 @@ async fn a_router_behind_a_service_tells_its_work_of_a_dropped_server_and_of_the
 
 /// What a tower service holds for a call ends with the answer, not with the socket: with one
 /// permit for all connections, a switch waits for it as any request does, and once its `101` is
-/// out the next connection's request is answered while the switched socket stays open.
+/// out the next connection's request is answered while the switched socket stays open. What the
+/// client sent behind its head while it waited is the switched stream's, and nothing else is.
 #[tokio::test]
 async fn a_switch_waits_for_a_services_permit_and_gives_it_back_with_its_socket_open() {
     use own_stop::{head, send, work, WAIT, WS};
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
     let (ended, _ends) = tokio::sync::mpsc::unbounded_channel();
     let (holding, mut held) = tokio::sync::mpsc::unbounded_channel();
+    let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let go = Arc::new(tokio::sync::Semaphore::new(0));
     let slow = {
         let go = go.clone();
@@ -8210,8 +8213,15 @@ async fn a_switch_waits_for_a_services_permit_and_gives_it_back_with_its_socket_
         })
     };
     let ws = get(move |upgrade: crate::upgrade::Upgrade| {
-        let (started, ended) = (started.clone(), ended.clone());
-        async move { upgrade.websocket(move |stream, signal| work(stream, signal, started, ended)) }
+        let (started, ended, read) = (started.clone(), ended.clone(), read.clone());
+        async move {
+            upgrade.websocket(move |mut stream, signal| async move {
+                let mut early = [0; 16];
+                let len = stream.read(&mut early).await.unwrap();
+                read.send(early[..len].to_vec()).unwrap();
+                work(stream, signal, started, ended).await;
+            })
+        }
     });
     let router =
         App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })).route("/slow", slow).route("/ws", ws))).router();
@@ -8224,14 +8234,17 @@ async fn a_switch_waits_for_a_services_permit_and_gives_it_back_with_its_socket_
     }));
     let mut first = send(addr, b"GET /slow HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await;
     tokio::time::timeout(WAIT, held.recv()).await.expect("the first request holds the permit").unwrap();
-    // Its bytes past the head are read while it waits, and are the switched stream's.
     let mut switched = send(addr, WS).await;
     let early = tokio::time::timeout(Duration::from_millis(100), switched.read(&mut [0])).await;
     assert!(early.is_err() && starts.try_recv().is_err(), "the switch waits for the permit: {early:?}");
+    switched.write_all(b"\0early").await.unwrap();
+    let early = tokio::time::timeout(Duration::from_millis(100), switched.read(&mut [0])).await;
+    assert!(early.is_err() && reads.try_recv().is_err(), "bytes behind the head do not end the wait: {early:?}");
     go.add_permits(1);
     head(&mut first, b"HTTP/1.1 200").await;
     head(&mut switched, b"HTTP/1.1 101").await;
     let work = tokio::time::timeout(WAIT, starts.recv()).await.expect("the switch's callback").unwrap();
+    assert_eq!(reads.try_recv().unwrap(), b"\0early");
     let answer = tokio::time::timeout(WAIT, raw_get(addr, "/", "")).await.expect("the switched socket holds no permit");
     assert!(answer.ends_with("hi"), "{answer}");
     let open = tokio::time::timeout(Duration::from_millis(100), switched.read(&mut [0])).await;
@@ -8241,10 +8254,10 @@ async fn a_switch_waits_for_a_services_permit_and_gives_it_back_with_its_socket_
     tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
 }
 
-/// A head that offers a switch and is still waiting for its service at the stop is the `503` any
-/// waiting head is, and the service is never asked, so nothing starts.
+/// A head that offers a switch and is still waiting for its service at the stop, or when its idle
+/// time is up, is the `503` any waiting head is, and the service is never asked, so nothing starts.
 #[tokio::test]
-async fn an_offer_still_waiting_for_its_service_at_the_stop_is_a_503() {
+async fn an_offer_still_waiting_for_its_service_at_the_stop_or_its_idle_expiry_is_a_503() {
     use own_stop::{send, WAIT, WS};
     use tokio::io::AsyncReadExt;
     #[derive(Clone)]
@@ -8261,21 +8274,32 @@ async fn an_offer_still_waiting_for_its_service_at_the_stop_is_a_503() {
             panic!("a service that is not ready is not called")
         }
     }
-    let asked = Arc::new(tokio::sync::Notify::new());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], Never(asked.clone()), async {
-        let _ = stopped.await;
-    }));
-    let mut client = send(addr, WS).await;
-    tokio::time::timeout(WAIT, asked.notified()).await.expect("the head waits for the service");
-    stop.send(()).unwrap();
-    let (head, body) = tokio::time::timeout(WAIT, read_answer(&mut client)).await.unwrap();
-    assert!(head.starts_with("http/1.1 503 ") && head.contains("cache-control: private, no-store\r\n"), "{head}");
-    assert!(body.is_empty(), "{body}");
-    assert_eq!(tokio::time::timeout(WAIT, client.read(&mut [0])).await.unwrap().unwrap(), 0);
-    tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
+    for expires in [false, true] {
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = crate::Server::default().header_timeout(if expires { Duration::from_millis(200) } else { WAIT * 4 });
+        let server = tokio::spawn(server.serve_on(vec![listener], Never(asked.clone()), async {
+            let _ = stopped.await;
+        }));
+        let mut client = send(addr, WS).await;
+        tokio::time::timeout(WAIT, asked.notified()).await.expect("the head waits for the service");
+        let stop = if expires {
+            Some(stop)
+        } else {
+            stop.send(()).unwrap();
+            None
+        };
+        let (head, body) = tokio::time::timeout(WAIT, read_answer(&mut client)).await.unwrap();
+        assert!(head.starts_with("http/1.1 503 ") && head.contains("cache-control: private, no-store\r\n"), "{expires}: {head}");
+        assert!(body.is_empty(), "{expires}: {body}");
+        assert_eq!(tokio::time::timeout(WAIT, client.read(&mut [0])).await.unwrap().unwrap(), 0, "{expires}");
+        if let Some(stop) = stop {
+            stop.send(()).unwrap();
+        }
+        tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
+    }
 }
 
 /// A service with no Corten router takes no socket. The `Upgrade` extractor it may call answers
@@ -8374,38 +8398,6 @@ async fn no_layer_gives_a_bare_routers_connect_to_its_endpoint() {
         stop.send(()).unwrap();
         tokio::time::timeout(WAIT, serving).await.expect("the server returns").unwrap().unwrap();
     }
-}
-
-/// The same router as a tower service (its error mapped, as another server needs it) is not
-/// Corten's own on a `Server`: its route that takes `Upgrade` is refused and nothing starts.
-#[tokio::test]
-async fn a_router_as_a_tower_service_on_a_server_does_not_switch() {
-    use own_stop::*;
-    use tower::ServiceExt;
-    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-    let routes = Table::new().route(
-        "/ws",
-        get(move |upgrade: crate::upgrade::Upgrade| {
-            let started = started.clone();
-            async move {
-                upgrade.websocket(move |_stream, _signal| async move {
-                    let _ = started.send(());
-                })
-            }
-        }),
-    );
-    let service = App::new(Routes::from(routes)).router().map_err(std::convert::Infallible::from);
-    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-    let addr = listeners[0].local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::Server::default().serve_on(listeners, service, async {
-        let _ = stopped.await;
-    }));
-    let mut ws = send(addr, WS).await;
-    head(&mut ws, b"HTTP/1.1 400").await;
-    assert!(starts.try_recv().is_err());
-    stop.send(()).unwrap();
-    tokio::time::timeout(WAIT, server).await.expect("the server returns").unwrap().unwrap();
 }
 
 /// An app given to a server whose settings differ from one the app named is refused as the
