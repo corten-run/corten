@@ -5,6 +5,46 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Comparison apps, 2026-12-28
+
+Comparison apps take new releases without the 72-hour wait
+([rule](../../CONTRIBUTING.md#comparison-apps)), so this batch brings them to the releases current
+on the day. The pull request lists every locked package that moved, with its publish time.
+
+These reach a request, by reading each release's notes or source:
+
+- **Astro** 7.5.3 to [7.5.4](https://github.com/withastro/astro/releases/tag/astro%407.5.4), with
+  `@astrojs/node` 11.2.3: escaping in hydrated islands, HEAD cancellation and absolute-form
+  request targets.
+- **FastAPI** 0.168.5 to [0.170.1](https://pypi.org/project/fastapi/0.170.1/): a GET route now
+  answers HEAD by itself, so the app no longer lists HEAD on its JSON routes. In the default
+  profile, which did not list it, HEAD used to get a 405.
+- **axum + Maud**: Maud 0.27.0 to [0.28.0](https://github.com/lambda-fairy/maud/blob/main/CHANGELOG.md),
+  whose API and rendering code were rewritten, and hyper 1.12.0 to 1.13.1. The app names Maud's page
+  type `Html`, as `Markup` is deprecated.
+  [Design Choice 1](../../docs/design.md#choice-markup-macro) has its new instruction count.
+- **Ntex**: ntex-server 4.10.1, ntex-io 4.11.1, ntex-h2 4.11.0, ntex-dispatcher 4.7.0 and ntex-util
+  4.12.2, which change how a full write buffer and a graceful stop are handled.
+- **Laravel** (both apps): Guzzle 8.9.1 and promises 3.3.0, which make the upstream call, and
+  CommonMark 2.12.0, `nette/utils` 4.1.7, email-validator 4.0.7 and portable-ascii 2.1.2.
+- **Phoenix**: Mint 1.12.2 (Fullstack) reads the upstream's headers more strictly and no longer
+  allocates by a hostile `Content-Length`; Bandit 1.16.0 (Live) is the server itself.
+- **Rails** (both apps): json 3.3.2, nokogiri 1.20.0, msgpack 1.8.8 and bigdecimal 4.1.4. json 3.2
+  changes what `script_safe` escapes; neither app nor Active Support's encoder uses that option.
+
+Live Leptos moves to 0.8.23, Proa to comrak 1.5.0, React Router to isbot 5.2.10 and Fullstack Phoenix
+to ex_cldr_numbers 2.38.6 and lazy_html 0.1.17 (tests only). The Rust locks also take tokio 1.55.1,
+flate2 1.2.0 and other patches. flate2 1.2.0 adds two names to the locks, `sirocco` and
+`adler32furious`; they are optional, and no app here compiles them.
+
+Not taken: TypeScript 7 and PHPUnit 13 (new majors), tower-http 0.7 for Leptos and base64 0.23 for
+Live Topcoat (outside what the app asks for), and Nuxt's tar 7 and minimatch 10, which wait on
+Nuxt's own packages. Next.js, Express and both ASP.NET apps keep the 72-hour wait.
+
+These are inputs to future builds: do not read a change in one of these rows across this date as
+Corten's or the runner's. Saved results keep their measured inputs, and this makes no performance
+claim.
+
 ## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-28
 
 Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
