@@ -5,6 +5,34 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
+
+Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
+(2026-12-25), on `ruby:4.1.0-slim`, index
+`sha256:3f3a5326879d9881702b780805a42d9b2865ba103564f66a60c7eb8adcfeac6a` (pushed
+2026-12-27T19:59Z, still Debian 13). The interpreter runs every line of both apps. Both locks were
+resolved again on that image with the Bundler it carries, 4.1.4, so Live no longer installs its own.
+
+Besides Ruby, these gems reach a request, by reading each release's notes: erb 6.1.0, whose
+`html_escape` now uses SIMD, and nio4r 2.8.1, which fixes crashes and a leak in Puma's selector.
+twitter_cldr's normalizer, camertron-eprun, moves from 2.0.0 to 3.0.0 (Fullstack). The locks also
+take action_text-trix 2.1.21, connection_pool 3.0.3, crass 1.0.10
+([an advisory](https://github.com/rgrove/crass/security/advisories/GHSA-r354-rvfx-wqvc) for CSS
+sanitizers), date 3.7.1, globalid 1.5.0, io-console 0.9.6, net-imap 0.7.0, prism 2.3.0, uri 1.1.4,
+zeitwerk 2.8.4 and the debugger's and test packages (debug 1.13.3, drb 2.3.2, irb 1.19.0, minitest
+6.1.0, rbs 4.4.1, rdoc 8.2.0, reline 0.8.0). Bundler also lists nokogiri's source gem and
+mini_portile2; both images install the precompiled nokogiri 1.20.0, as before.
+
+Do not read a change in Rails' rows across this date as Corten's or the runner's.
+
+Nuxt's lock moves node-forge from 1.4.5 to
+[1.6.0](https://www.npmjs.com/package/node-forge/v/1.6.0) (2026-12-29T00:21Z), past seven advisories
+of 2026-12-28. Only Nitro's development server asks for it,
+and the built image does not contain it. It brings no dependency and no install
+script, and nothing else in that lock moves.
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
 ## htmx 4.0.2 and Spring's runtime image, 2026-12-29
 
 The eight htmx apps (ASP.NET, axum + Maud, Django, Drogon, Express, FastAPI, Gin and Spring) move from
