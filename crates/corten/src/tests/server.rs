@@ -9145,7 +9145,7 @@ mod composed {
                             while let Some(frame) =
                                 std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)).await
                             {
-                                let _ = frames.send(frame.map(|frame| frame.into_data().unwrap()).map_err(Failed::from));
+                                let _ = frames.send(frame.map(|frame| frame.into_data().unwrap()));
                             }
                         });
                         let rest = futures_util::stream::poll_fn(move |cx| forwarded.poll_recv(cx));
