@@ -268,8 +268,9 @@ binding when the limit is reached. The body is not pre-read ahead of the native
 cross-site guard. `MAX_CONNECTIONS` (default 1000) configures the native
 `netutil.LimitListener`; this uses the already pinned `golang.org/x/net` module,
 not a new dependency. Native SSE refreshes its write deadline before each batch
-and removes its subscriber on disconnect. Other profiles retain `gin.Default()`
-and `r.Run` without this production configuration.
+and removes its subscriber on disconnect. Other profiles do without this production
+configuration: the default keeps `gin.Default()` and `r.Run`, and Catalog's lean one takes
+`gin.New()` with recovery and a server without timers.
 
 The app-local functional driver runs the bounded marketplace production
 qualification against a real image, with separate fixture/API source receipts:

@@ -219,7 +219,7 @@ GEM
     turbo-rails (2.0.23)
       actionpack (>= 7.1.0)
       railties (>= 7.1.0)
-    twitter_cldr (6.15.0)
+    twitter_cldr (6.15.2)
       base64
       bigdecimal
       camertron-eprun
@@ -255,7 +255,7 @@ DEPENDENCIES
   rails (~> 8.1.4, >= 8.1.4.1)
   stimulus-rails
   turbo-rails
-  twitter_cldr (= 6.15.0)
+  twitter_cldr (= 6.15.2)
   tzinfo-data
 
 BUNDLED WITH
