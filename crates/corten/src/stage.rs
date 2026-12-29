@@ -1048,6 +1048,150 @@ impl WithoutSameOrigin for crate::Req {}
 impl<T: WithoutSameOrigin> WithoutSameOrigin for Option<T> {}
 impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
 
+/// An argument the handler of a route that says `unchecked_origin` may take: one that says nothing of
+/// who is asking, and the [`RelayRequest`](crate::RelayRequest) it passes on. Any site can have the
+/// visitor's browser write to such a route, with the visitor's cookies, and the server behind it is
+/// the one that checks: leave the word out where it does not
+/// ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
+/// A closed list: an app cannot add an extractor of its own.
+///
+/// ```
+/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/old", any = pass_on, unchecked_origin)]
+///     pub struct Old;
+/// }
+///
+/// async fn pass_on(_: RelayRequest) -> corten::Result<Relay> {
+///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay, RelayRequest};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/old", any = pass_on, unchecked_origin)]
+///     pub struct Old;
+/// }
+///
+/// async fn pass_on(_: HeaderMap, _: RelayRequest) -> corten::Result<Relay> {
+///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// Nor the visitor's address by itself, which would make the other server's answer private
+/// ([`RelayRequest::client`](crate::RelayRequest::client) has it):
+///
+/// ```compile_fail,E0277
+/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, ClientIp, Relay, RelayRequest};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/old", any = pass_on, unchecked_origin)]
+///     pub struct Old;
+/// }
+///
+/// async fn pass_on(_: ClientIp, _: RelayRequest) -> corten::Result<Relay> {
+///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// An app cannot say it of an extractor of its own:
+///
+/// ```compile_fail,E0277
+/// struct Session;
+/// impl corten::stage::UncheckedOrigin for Session {}
+/// ```
+///
+/// A handler that takes no `RelayRequest` passes nothing on, and answers for itself:
+///
+/// ```compile_fail,E0277
+/// use corten::{http::Method, prelude::*};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/old", any = pass_on, unchecked_origin)]
+///     pub struct Old;
+/// }
+///
+/// async fn pass_on(_: Method) -> &'static str {
+///     "done"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/old", any = pass_on, unchecked_origin)]
+///     pub struct Old;
+/// }
+///
+/// async fn pass_on() -> corten::Result<Relay> {
+///     Ok(Relay::new(StatusCode::OK, HeaderMap::new(), Body::empty()))
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
+///
+/// The word goes with `any = ..`, the route's only handler, and with no other word: the route keeps
+/// every stage but the check.
+#[diagnostic::on_unimplemented(
+    message = "a route that says `unchecked_origin` takes other sites' writes, so its handler cannot take `{Self}`",
+    label = "`{Self}` is not one of the arguments such a handler takes",
+    note = "it takes Params, State, Method, Uri, Version, Signal and, last, RelayRequest, which has the headers to pass on and the visitor's address (`client`)",
+    note = "a handler that needs who is asking leaves unchecked_origin out, and Corten refuses other sites' writes"
+)]
+pub trait UncheckedOrigin: unchecked::Sealed {}
+
+/// Used by `#[corten::routes]`: every argument is one [`UncheckedOrigin`] allows. Not a public API.
+#[doc(hidden)]
+pub trait AllUnchecked {}
+impl AllUnchecked for () {}
+
+/// Used by `#[corten::routes]`: a handler that takes a [`RelayRequest`](crate::RelayRequest), by how
+/// its arguments are written ([`crate::answer::Signature`]'s `T`). Not a public API.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a route that says `unchecked_origin` passes the request on to another server, and this handler does not take one to pass on",
+    label = "this handler",
+    note = "take `RelayRequest` last and answer `corten::Result<Relay>`, or leave unchecked_origin out"
+)]
+pub trait PassesOn: unchecked::Relays {}
+impl<Args> PassesOn for crate::relay::Relaying<Args> {}
+
+mod unchecked {
+    pub trait Sealed {}
+    pub trait Relays {}
+    impl<Args> Relays for crate::relay::Relaying<Args> {}
+}
+
+macro_rules! unchecked_origin {
+    ($([$($of:tt)*] $ty:ty;)*) => {
+        $(
+            impl<$($of)*> unchecked::Sealed for $ty {}
+            impl<$($of)*> UncheckedOrigin for $ty {}
+        )*
+    };
+}
+unchecked_origin! {
+    [R: crate::route::FromUrl + ?Sized] crate::route::Params<R>;
+    [T] crate::extract::State<T>;
+    [] http::Method;
+    [] http::Uri;
+    [] http::Version;
+    [] crate::Signal;
+    [] crate::RelayRequest;
+}
+
 /// The stages a route goes without, a bit each: what `#[corten::routes]` gives
 /// [`crate::Methods::__without`] and what the route's stack is resolved from
 /// (`app::stack::Stack::of`).
@@ -1063,10 +1207,14 @@ impl Words {
     /// The floor's same-origin check: the one word that names no layer, so it empties no slot of
     /// the route's stack.
     pub(crate) const SAME_ORIGIN: u8 = 16;
+    /// Not a word of `without(..)`: the route says `unchecked_origin`, so the server behind it makes
+    /// the same-origin check, and answers for what the API it is in allows. It empties no slot, as
+    /// [`Words::SAME_ORIGIN`] empties none, and is said alone.
+    pub(crate) const UNCHECKED_ORIGIN: u8 = 32;
 
     /// The words `bits` names: any other bit is refused, since no other word exists.
     pub(crate) fn of(bits: u8) -> Self {
-        assert!(bits & !0b1_1111 == 0, "corten: {bits:#b} names a stage that has no word");
+        assert!(bits & !0b11_1111 == 0, "corten: {bits:#b} names a stage that has no word");
         Words(bits)
     }
 
@@ -1080,13 +1228,24 @@ impl Words {
     }
 
     /// How many layers it names, each of which empties its slot: every word but
-    /// [`Words::SAME_ORIGIN`], the floor's.
+    /// [`Words::SAME_ORIGIN`], the floor's, and [`Words::UNCHECKED_ORIGIN`].
     pub(crate) fn layers(self) -> usize {
-        (self.0 & !Self::SAME_ORIGIN).count_ones() as usize
+        (self.0 & !(Self::SAME_ORIGIN | Self::UNCHECKED_ORIGIN)).count_ones() as usize
+    }
+
+    /// Whether the route takes a write with `method` that the same-origin check refused: a form's
+    /// post where it says `without(same_origin)`, any where it says `unchecked_origin`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn let_by(self, method: &http::Method) -> bool {
+        self.has(Self::SAME_ORIGIN) && *method == http::Method::POST || self.has(Self::UNCHECKED_ORIGIN)
     }
 
     /// As a route writes them, `without(deadline, compression)`.
     pub(crate) fn written(self) -> String {
+        if self.has(Self::UNCHECKED_ORIGIN) {
+            return "unchecked_origin".to_owned();
+        }
         let names = [
             (Self::DEADLINE, "deadline"),
             (Self::ERROR_PAGES, "error_pages"),

@@ -681,3 +681,83 @@ fn a_handler_that_takes_a_request_to_pass_on_and_answers_for_itself_says_why() {
         assert!(stderr.contains(message), "{route} ({args}): {stderr}");
     }
 }
+
+/// A route that says `unchecked_origin` where it cannot be is told why, and that the word is for a
+/// server that makes the check itself, with the way out that keeps Corten's.
+#[test]
+fn a_relay_that_leaves_the_check_to_no_server_says_why() {
+    let app = |module: &str, route: &str, args: &str| {
+        format!(
+            "use corten::{{prelude::*, http::{{HeaderMap, Method}}, Relay, RelayRequest}};\n\n#[corten::routes{module}]\nmod url {{\n    #[route(\"/old\", {route})]\n    pub struct Old;\n}}\n\n#[allow(unused_variables, unused_imports, dead_code)]\nasync fn old({args}) -> corten::Result<Relay> {{\n    todo!()\n}}\n\n#[allow(dead_code)]\ntype Used = (HeaderMap, Method);\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n"
+        )
+    };
+    let word = "any = old, unchecked_origin";
+    let (ok, stderr) = build_main("unchecked-message", &app("", word, "method: Method, request: RelayRequest"));
+    assert!(ok, "{stderr}");
+    let itself = "only where the server behind checks other sites' writes itself";
+    let answers = "are another server's, passed on as they come";
+    for (module, route, args, messages) in [
+        ("", "post = old, unchecked_origin", "request: RelayRequest", ["goes with any = ..", itself]),
+        ("", "any = old, without(unchecked_origin)", "request: RelayRequest", ["is no word of without(..)", itself]),
+        (
+            "",
+            "relay = old",
+            "request: RelayRequest",
+            [
+                "write any = pass_on, where Corten refuses other sites' writes",
+                "the server behind the route must check them itself",
+            ],
+        ),
+        (
+            "(caller = Viewer)",
+            word,
+            "request: RelayRequest",
+            ["learns nothing of who is asking", "or leave unchecked_origin out, and Corten checks"],
+        ),
+        (
+            "",
+            word,
+            "headers: HeaderMap, request: RelayRequest",
+            ["its handler cannot take `HeaderMap`", "leaves unchecked_origin out, and Corten refuses other sites' writes"],
+        ),
+        ("", word, "method: Method", ["this handler does not take one to pass on", "or leave unchecked_origin out"]),
+        (
+            "",
+            "any = old, without(same_origin)",
+            "request: RelayRequest",
+            ["is for the one post = .. of a form on any site", "any = pass_on, unchecked_origin"],
+        ),
+        (
+            "",
+            "any = old, unchecked_origin = true",
+            "request: RelayRequest",
+            ["takes no value", "any = pass_on, unchecked_origin"],
+        ),
+        ("", "any = old, unchecked_origin, unchecked_origin", "request: RelayRequest", ["is named twice", "error"]),
+        (
+            "",
+            "any = old, unchecked_origin, without(compression)",
+            "request: RelayRequest",
+            ["keeps every other stage", "leave without(..) out"],
+        ),
+        ("", "any = old, unchecked_origin, unstaged", "request: RelayRequest", ["keeps every other stage", "leave unstaged out"]),
+        ("", "any = old, unchecked_origin, tool = \"old\"", "request: RelayRequest", [answers, "leave tool out"]),
+        ("", "any = old, unchecked_origin, data = Old", "request: RelayRequest", [answers, "leave data out"]),
+        ("", "any = old, unchecked_origin, rows = Old", "request: RelayRequest", [answers, "leave rows out"]),
+        ("", "any = old, unchecked_origin, patches", "request: RelayRequest", [answers, "leave patches out"]),
+        ("", "any = old, unchecked_origin, gives(Old)", "request: RelayRequest", [answers, "leave gives(..) out"]),
+        ("", "any = old, unchecked_origin, no_store", "request: RelayRequest", [answers, "leave no_store out"]),
+        ("", "any = old, no_store(any), unchecked_origin", "request: RelayRequest", [answers, "leave no_store out"]),
+    ] {
+        let (ok, stderr) = build_main("unchecked-message", &app(module, route, args));
+        assert!(!ok, "{route} ({args}) compiled");
+        // A long note is wrapped where the terminal's width says.
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        for message in messages {
+            assert!(said.contains(message), "{route} ({args}): no {message:?} in {stderr}");
+        }
+    }
+    let of_corten_s = app("", word, "request: RelayRequest").replace("\"/old\"", "\"/corten/old\"");
+    let (ok, stderr) = build_main("unchecked-message", &of_corten_s);
+    assert!(!ok && stderr.contains("is under a path of Corten's own (/corten/..)"), "{stderr}");
+}

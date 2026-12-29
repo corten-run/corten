@@ -5,7 +5,7 @@
 Missing stage context fails with its reason, fixed text reads can use a startup plan, an
 `unstaged` answer carries `Strict-Transport-Security` under `hsts`, `App` builds each
 route's stack as one value, a route, a read or a write, names the stages it goes without, of
-four, and a route whose one handler is a `post` may name one check of the floor
+four, and a route whose one handler is a `post`, or a relay, may name one check of the floor
 ([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
@@ -31,15 +31,16 @@ is [its own section](#protocol-handoff-without-app) with its own steps.
 
 ## The floor
 
-What every route keeps is not a stage, and no word removes it, but for the one post item 2
-names:
+What every route keeps is not a stage, and no word removes it, but for the one post and the relay
+item 2 names:
 
 1. The host check: a name the server does not answer to gets `421`, a request HTTP does not
    allow `400`.
 2. The same-origin check on a write: every method but `GET`, `HEAD` and `OPTIONS`, so `TRACE`
    and a method Corten does not name as well. Its word, `same_origin`, is for one `POST` that a
    form on any site may send, and is refused on every other route
-   ([below](#a-post-from-any-site)). An API's allowed origins widen the check, by name or to any
+   ([below](#a-post-from-any-site)). A relay that says `unchecked_origin` leaves the check to the
+   server behind it ([below](#a-relay-that-leaves-the-check-to-the-server-behind-it)). An API's allowed origins widen the check, by name or to any
    origin (`Api::allow_any_origin`), except on a route that names `allowed_origins`; nothing
    replaces it.
 3. A panic logged and answered `500`.
@@ -89,7 +90,7 @@ handler's argument and answer types, its scope's settings), and what is left for
 | Layer | Resolved at startup | Left for a request |
 |---|---|---|
 | Host check (the floor) | The names the server answers to | The `Host` line or the target's authority |
-| Same-origin check (the floor) | Nothing to run for a method that changes no state; what takes a post's credentials off, on a route that names `same_origin` | `Sec-Fetch-Site`, then `Origin`, on a write |
+| Same-origin check (the floor) | Nothing to run for a method that changes no state; what takes the credentials off, on a route that names `same_origin` or says `unchecked_origin` | `Sec-Fetch-Site`, then `Origin`, on a write |
 | Deadline and signal | The scope's deadline and body limit; whether a reader takes the body or a `Signal`, or the answer can stream | The connection's timer once the handler is pending ([design Choice 77](design.md#choice-deadline-timer)); a `Signal` only where one is read or the answer streams |
 | Middleware | Whether the app's tuple and that of every area and API around the route are all empty | The steps |
 | Error pages | The scope's page or JSON shape | A failure, when there is one |
@@ -131,6 +132,8 @@ site ([below](#a-post-from-any-site)).
    it in an API's module, as it refuses `host`, the other of the floor's checks.
    `allowed_origins` is a word in an API's module only, the one scope that has the setting, and
    `same_origin` outside one only: an API allows other sites itself, by name or every one.
+   `unchecked_origin` is no word of `without(..)`: it says who makes the check in Corten's place, goes with
+   no other word, and is said in any scope's module.
 4. `unstaged` stays, with the meaning it has, and is defined by stages, not by words: the
    stack that keeps no stage, on a route that answers reads only. Since three stages have no
    word, no `without(..)` can leave none, and the empty stack keeps one spelling. `without()`
@@ -185,6 +188,39 @@ a header, the address or certificate a middleware reads from the connection, a t
 around the app, which runs before the lines are taken off, and an app that can be reached only
 from a network the visitor is on.
 
+### A relay that leaves the check to the server behind it
+
+A server behind a relay may take other sites' writes on purpose and check them itself.
+`#[route("/auth/{*rest}", any = pass_on, unchecked_origin)]` passes every request on to it, whichever
+site sent it, with the visitor's `Cookie` and `Authorization`, and a preflight too
+([#3700 An `any = relay` route answers a write from another site with 403 before the server behind it is asked, and no route can leave that check to that server](https://github.com/corten-run/corten/issues/3700)).
+What it does, and why each part is there:
+
+1. The route's one handler is `any = ..`: that server's check covers every method it serves.
+   `relay = ..` is the macro's error, which names the form with the word and the one without.
+2. The handler takes `RelayRequest`, and beside it only what the table's `Relay` column says. The list
+   is closed (`stage::UncheckedOrigin` is sealed): an app's extractor would read who is asking, and
+   an answer of the app's own made from it is the forgery the check stops.
+3. `Cookie` and `Authorization` are off a write before the middleware runs, held in its extensions
+   under a type no app can name, and given back to the handler alone. A line of either name that is
+   there by then is the app's and stays. Without what was held the answer is a `500`, logged. A read
+   keeps the two, as on every route, and is marked as one.
+4. It answers its own scope's paths and no others, since an area's middleware is what guards the area,
+   and no path that a reading finds another route of the app's for (`router::AsRead`).
+   Every request is checked, whatever the pattern, on the path as sent and as the server behind may read
+   it, and a path that servers read in more ways than one reading holds is a `404`
+   ([the guide](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it) has the list). `Scopes::instead_of` decides it, in front
+   of the stages, so a path left to a `404` is an unknown URL: the ordinary stages, no matched route,
+   and another site's write there refused.
+5. The headers that name another path or method than the request line's are taken off, and it serves
+   sixteen methods, `TRACE` and `CONNECT` not among them.
+6. It takes no planned write, and its stages are its endpoint's (`router::Staged::Endpoint`), so its
+   requests count one set of them, as any route's do.
+
+What it rests on is not Corten's to hold: that the server behind refuses the writes it does not want.
+The guide says so first, and what else is not covered
+([A relay that leaves the same-origin check to the server behind it](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
+
 ## What the type system holds
 
 Each guarantee is a bound the route macro's checks carry, as `unstaged`'s are
@@ -212,34 +248,35 @@ Of the four traits designed, `WithoutCacheRule` and `WithoutSecurityHeaders` wer
 their words did not pass, and every named stack keeps those stages.
 
 A router served alone has a list of its own, `stage::Standalone`, an allow list as well: the
-table's third column. An app implements it for an extractor of its own that needs nothing an
+table's "Served alone" column. An app implements it for an extractor of its own that needs nothing an
 `App` makes (step 7, not built).
 
 Every reader Corten implements (`FromRequest`, `FromRequestParts` and
 `OptionalFromRequestParts`, and `RelayRequest`, which is none of them), the stages a route that takes it keeps, and whether a
 `standalone` module may take it. "Both" is `deadline` and `error_pages`; in an
 API, where `error_pages` is no word, it is `deadline` alone. "Asker" says whether the reader may
-tell who is asking, so that its route keeps the same-origin check too:
+tell who is asking, so that its route keeps the same-origin check too, and "Relay" whether the handler
+of a relay that says `unchecked_origin` takes it (`stage::UncheckedOrigin`):
 
-| Reader | Keeps | Asker | Served alone | Why |
-|---|---|---|---|---|
-| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | No | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
-| `HeaderMap` | Nothing | Yes | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule; and an identity a proxy adds |
-| `Signal` | `deadline` | No | Yes | The stage makes it. What a middleware provides on it was found without the credentials ([above](#a-post-from-any-site), item 3) |
-| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | No | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)), so a route without `deadline` takes none (guarantee 2) |
-| `Violations` | `deadline` | No | No | A body; the reports are a page's policy's |
-| `Request` | Both | Yes | Yes | The whole request: its body, its headers and every extension a stage put there |
-| `RelayRequest` | Both | Yes | No | The whole request but its extensions, for a handler that answers a `Relay` or a `Result` of one: it reads the body limit and the trusted proxies from the signal, and marks no caller. It implements no reader trait, so a handler that answers anything else, and an extractor of the app's, cannot read it |
-| `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
-| `ConnectionInfo<T>` | Nothing | Yes | No, until step 7 decides it | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
-| `ClientIp` | `deadline` | Yes | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
-| `ClientZone` (optional only) | `deadline` | Yes | No | `App::client_zone`, read from the signal |
-| `Nonce` | `deadline` | No | No | The stage that makes the signal makes the nonce's slot |
-| `Req` | Both | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
-| `Upgrade` | Both | Yes | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
-| `LiveSince`, `feed::Since` | Both | Yes | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
-| `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | As `T` | |
-| An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
+| Reader | Keeps | Asker | Relay | Served alone | Why |
+|---|---|---|---|---|---|
+| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | No | Yes | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
+| `HeaderMap` | Nothing | Yes | No | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule; and an identity a proxy adds |
+| `Signal` | `deadline` | No | Yes | Yes | The stage makes it. What a middleware provides on it was found without the credentials ([above](#a-post-from-any-site), item 3) |
+| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | No | No | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)), so a route without `deadline` takes none (guarantee 2) |
+| `Violations` | `deadline` | No | No | No | A body; the reports are a page's policy's |
+| `Request` | Both | Yes | No | Yes | The whole request: its body, its headers and every extension a stage put there |
+| `RelayRequest` | Both | Yes | Yes, last | No | The whole request but its extensions, for a handler that answers a `Relay` or a `Result` of one: it reads the body limit and the trusted proxies from the signal, and marks no caller. It implements no reader trait, so a handler that answers anything else, and an extractor of the app's, cannot read it |
+| `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | No | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
+| `ConnectionInfo<T>` | Nothing | Yes | No | No, until step 7 decides it | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
+| `ClientIp` | `deadline` | Yes | No | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
+| `ClientZone` (optional only) | `deadline` | Yes | No | No | `App::client_zone`, read from the signal |
+| `Nonce` | `deadline` | No | No | No | The stage that makes the signal makes the nonce's slot |
+| `Req` | Both | No | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
+| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
+| `LiveSince`, `feed::Since` | Both | Yes | No | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
+| `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | No | As `T` | |
+| An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
 
 The rows that said `cache_rule` and `security_headers` before step 5 (`HeaderMap`, `Form<T>`,
 `Upload<T>`, `Caller<T>`, `ConnectionInfo<T>`, `ClientIp`, `ClientZone`, `Nonce`) lost those
@@ -278,8 +315,13 @@ row fails `cargo test`.
 
 ### The guarantees
 
-1. A write meets the same-origin check, or its handler cannot tell whose browser sent it. The
-   check is the floor's, and `same_origin`, its word, goes with one `post` outside an API
+1. A write meets the same-origin check, or its handler cannot tell whose browser sent it, or its
+   handler passes it on to a server that makes the check. The third arm is the first that the
+   compiler cannot hold: it holds the handler to `RelayRequest`, to a `Relay` and to the `Relay`
+   column's "Yes" rows, `Methods::__unchecked_origin` asserts the one `any`, and that the server
+   refuses other sites' writes is the app's to know ([A relay that leaves the check to the server
+   behind it](#a-relay-that-leaves-the-check-to-the-server-behind-it)). The check is the floor's,
+   and `same_origin`, its word, goes with one `post` outside an API
    whose readers are all
    in the `Asker` column's "No" rows ([A post from any site](#a-post-from-any-site)); every other
    route, with any method, names words and keeps the check. `Methods::__without` asserts the one
@@ -327,7 +369,8 @@ row fails `cargo test`.
    [design Choice 28](design.md#choice-fixed-stages) rules out: the security headers have no
    word, and `deadline` and `error_pages` are refused for a document by `KEEPS_STAGES`. A page
    may go without `compression`, which changes its bytes and not its policy.
-8. The floor has one word, `same_origin`, held as guarantee 1 says. `without(host)`, a word not in
+8. The floor has one word, `same_origin`, held as guarantee 1 says, and one route, a relay that says
+   `unchecked_origin`, beside `without(..)` and never in it or with it. `without(host)`, a word not in
    the list (the three that did not pass their gate among them, each with the reason), a word twice,
    a word its scope does not have, or `without()` with none, is the macro's error. When the app
    starts, the layers a route keeps are counted against the words that name one, which `same_origin`
@@ -340,11 +383,13 @@ row fails `cargo test`.
    another area's or API's prefix, its path is routed by no other module and does not meet
    Corten's own. Otherwise `/{slug}` in the app's routes with `without(error_pages)` would
    answer `/shop` and skip that area's error page. The checks are the ones `unstaged` has,
-   read for the named routes as well, each message naming the words.
+   read for the named routes as well, each message naming the words. A relay that says
+   `unchecked_origin` is held to them but one: its parameter or catch-all may reach another prefix,
+   as `/{*rest}` before an old server does, and each request is held to its scope instead.
 10. A router without `App` serves only what needs no app, by an allow list: a routes module
     that says `standalone` (an API's: a page needs the app's nonce, error pages, runtime and
-    assets) requires `stage::Standalone` of every handler's arguments, the table's third
-    column, and an answer the answer table gives no app-made stage (not a document, a live
+    assets) requires `stage::Standalone` of every handler's arguments, the table's "Served
+    alone" column, and an answer the answer table gives no app-made stage (not a document, a live
     stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings).
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
@@ -368,7 +413,9 @@ outside an API (guarantee 6); each reader the two traits refuse that a handler c
 `same_origin` on a `get`, a `get` with a `post`, a `put`, an `any`, a tool, in an API's module and in
 one with a caller, and with `Option<Caller<T>>`, `HeaderMap`, the whole `Request` and an app's own
 extractor,
-beside one that compiles.
+beside one that compiles. In `corten::stage::UncheckedOrigin`, `unchecked_origin` with a `HeaderMap`, a
+`ClientIp`, an extractor of the app's own, no `RelayRequest`, a `post`, a `without(..)`, and
+`relay = ..`, beside one that compiles.
 Guarantee 10's are
 step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
@@ -1681,6 +1728,16 @@ Smallest first, each pull request reviewable and readable alone.
    reads, writes, preflights and switches. A route that names nothing runs what it ran: the word
    is read only of a write the check has already refused, and what takes the credentials off is a
    wrapper `staged` gives a route that names it.
+
+   Another, for
+   [#3700 An `any = relay` route answers a write from another site with 403 before the server behind it is asked, and no route can leave that check to that server](https://github.com/corten-run/corten/issues/3700):
+   `unchecked_origin`
+   ([A relay that leaves the check to the server behind it](#a-relay-that-leaves-the-check-to-the-server-behind-it)).
+   Tests: in `tests::relay`, what reaches the server behind of nine kinds of request at a relay of the
+   app, of an area and of an API, each with and without the word; every path left to a `404`, by
+   spelling and by a model of the ways servers read one; what middleware and the error page find; the
+   headers and methods; in `tests::words`, the `Relay` column; the doctests; and the messages in
+   `tests/handler_message.rs`.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for
@@ -1726,8 +1783,9 @@ Smallest first, each pull request reviewable and readable alone.
    wrong: a sign-in provider's form comes from another site, one an app cannot always name. For
    it, not chosen: the word in an API's module, for which no case is known; the word on a
    write that knows its visitor, which is the forgery the check
-   stops; an allowed origin taken from what was posted, which is read after the check and is the
-   sender's to write; the check left on with the credentials taken off for every cross-site
+   stops, but for a relay, whose handler acts for nobody; an allowed origin taken from what was
+   posted, which is read after the check and is the sender's to write; the check left on with the
+   credentials taken off for every cross-site
    write, which would let any site post to every route of every app; and taking off the cookies
    alone, or only on another site's post.
 6. A setting on a route.
@@ -1739,6 +1797,8 @@ Smallest first, each pull request reviewable and readable alone.
    reader nobody listed would then be allowed.
 10. Sealed word traits: `answer::Unstaged` is public and apps implement it, and a word that
     an app's own extractor could never go without would send it back to `unstaged`.
+    `stage::UncheckedOrigin` is sealed: a relay's handler passes a request on and has nothing to
+    extract.
 11. Requiring a word beside `without(deadline)` in the macro for a scope with middleware: the
     macro cannot see a scope's middleware, and a route in a scope with none would have to name
     something that saves it nothing. As designed that word was `middleware`, which has none now.
@@ -1784,7 +1844,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    an API needs `Caller<T>` and not the app's health paths; an app that implements a word's
    trait for its extractor keeps the obligation the trait documents, as with
    `answer::Unstaged`; and an app that names `same_origin` makes the three checks the guide shows
-   of what is posted, which nothing here can see it do.
+   of what is posted, and one that says `unchecked_origin` has a server behind the route that
+   refuses the writes it does not want, which nothing here can see it do.
 7. Value: Values 6 (higher-level features built from the pieces an app can use directly);
    Values 7 (the default stays production-ready); Values 4 (each combination the defaults
    prevent fails to compile, or at startup where the compiler cannot see it); and correctness
@@ -1809,7 +1870,9 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 7. An app's extractor that implements a word's trait is found reading what the stage
    protects, which says the documented obligation is not enough and the traits should close.
 8. A route needs another site's post and the visitor in one request (a provider whose answer can
-   be read only once, with no store to keep it in), which `same_origin` refuses; an API has a post
+   be read only once, with no store to keep it in), which `same_origin` refuses, other than to pass
+   it on (`unchecked_origin`); a server behind such a relay is found reading a path that was passed
+   on as another scope's or as a route's that Corten checks; an API has a post
    only a form on a site not known in advance can send; an app that names
    `same_origin` is found acting for the visitor by a way the page does not list; or browsers stop
    sending `Sec-Fetch-Site` or start sending a `Lax` cookie on a cross-site post.
@@ -1872,3 +1935,11 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     draft-ietf-httpbis-rfc6265bis-20 (5.6.7: not on a cross-site `POST`, sent on the top-level
     `GET` a redirect makes of it), OpenID Connect Core 1.0 (3.2.2.11, 15.5.2) and RFC 9700 (2.1,
     4.4.2), read; SAML's POST binding not read, and no browser or provider run.
+13. 2026-12-27, `unchecked_origin`, at `d131bf62bc`: what a relay passes on and what it leaves to a `404`, by
+    `tests::relay`; the readers held to the `Relay` column by `tests::words`; the path the `url`
+    crate 2.5.9 makes of the model's paths, compared with the model's; no other server run.
+    Read: Tomcat's
+    [`CoyoteAdapter`](https://github.com/apache/tomcat/blob/11.0.x/java/org/apache/catalina/connector/CoyoteAdapter.java),
+    which cuts path parameters, then decodes, then resolves dot segments; and Microsoft's
+    [File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#trim-characters),
+    by which a segment loses one last dot and a path all the dots and spaces it ends in.
