@@ -29,7 +29,7 @@ error: could not compile `corten-site` (lib) due to 1 previous error
     class={Input}
     required
 "#,
-        verdict: r#"error[E0609]: no field `nmae` on type `StrikeFormFields`
+        verdict: r#"error[E0609]: no field `nmae` on type `__CortenStrikeFormFields`
    --> examples/corten-site/src/seam.rs:191:33
     |
 191 |                         name={f.nmae}

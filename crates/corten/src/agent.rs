@@ -448,10 +448,13 @@ impl From<serde_json::Error> for ToolError {
 /// the client, and the status's reason for the rest. Any other status is `Internal`: logged, and the
 /// agent only sees "internal error".
 ///
-/// A route's own tool ([`Tools::from_route`]) fails by the same statuses, except that its 401 can be
-/// the endpoint's own 401, with the challenge that tells a client where to get a token. Here a 401 is
-/// always `Forbidden`, a result of the tool like any other. A tool that needs a caller takes a
-/// [`crate::Caller`], and the endpoint then answers the 401 before the tool runs.
+/// A route's own tool ([`Tools::from_route`]) fails by the same statuses, except that a redirect it
+/// answers is `Invalid`, where a 3xx given to an error here is `Internal`; that its 403 with a
+/// `Bearer` challenge that says `error="insufficient_scope"` is the endpoint's own 403 for that
+/// scope; and that its 401 can be the endpoint's own 401, with the challenge that tells a client
+/// where to get a token. Here a 401 or a 403 is always `Forbidden`, a result of the tool like any
+/// other ([`ToolError::InsufficientScope`] is the failure that names a scope). A tool that needs a
+/// caller takes a [`crate::Caller`], and the endpoint then answers the 401 before the tool runs.
 ///
 /// ```
 /// use corten::{agent::{ToolError, Tools}, http::StatusCode, prelude::*, Error};
