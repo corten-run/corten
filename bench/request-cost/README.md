@@ -113,6 +113,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `idle-feed-own` | `idle-feed`, Corten's native HTTP/1 connection | HTTP/1.1 `GET /feed`, then FIN after the opening chunk of an idle subscription | Chunked `200 text/event-stream`, exactly one `retry: 1000` frame and clean EOF without a terminating chunk |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
+| `tunnel-own` | `tunnel`: an app with `App::connect`, on Corten's native HTTP/1 connection | `CONNECT localhost:<port>`, once per connection | 200 with no framing and no `Connection` field, `open` from the tunnel's own work, then EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
 | `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
@@ -406,6 +407,13 @@ the handler returns `ok`. The client waits for server EOF in both cases; the pla
 controls for connection turnover without a protocol switch. Each adds one answer capture, three
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
+
+`tunnel-own` is the same reading of an accepted `CONNECT`, where `connect-tunnel` and
+`connect-portless` read refusals: the endpoint admits the request, the handler accepts it without
+looking at the target, and the tunnel's work writes four bytes and drops the stream. The bytes
+prove the work was given the socket, not just that a `200` was sent. The client sends nothing
+behind its head and waits for EOF. It adds one answer capture, three depth-one instruction
+windows and one allocation window per build to the hosted job, and no depth-16 or idle run.
 
 The three `error-page` cases count a page route's failure and the small error page the app draws in
 its place, in an app with one middleware. They differ in what the failure says of caching, which
@@ -1435,7 +1443,8 @@ order, each checked against its request. An abandoned-upload capture keeps the e
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
-the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
+the complete saved bytes with the case oracle. `tunnel-own` is read and checked so too, its 200
+without framing and the four bytes behind it. The unsendable head capture also bypasses the
 length parser: it must exist and hold exactly zero bytes. The `idle-feed-own` capture also
 bypasses it: it must hold exactly the opening SSE chunk and then clean EOF after the client's
 FIN. Anything else is no figure or no answer, and a

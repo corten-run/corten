@@ -136,7 +136,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own|tunnel-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -144,7 +144,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own", "tunnel-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -351,6 +351,19 @@ test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
     assert.match(String(unexpected(name, answer("different", "Connection: close\r\n", "501 Not Implemented"))), /not the body/);
   }
+});
+
+test("an open tunnel is a 200 with no framing, its own bytes behind it", () => {
+  const sent = (/** @type {string} */ fields = "", status = "200 OK", bytes = "open") => Buffer.from(`HTTP/1.1 ${status}\r\n${fields}date: today\r\n\r\n${bytes}`);
+  const masks = Buffer.from("HTTP/1.1 200 OK\r\ndate: -\r\n\r\nopen");
+  assert.deepEqual(recorded("tunnel-own", sent()), { bytes: masks, why: null });
+  assert.match(String(recorded("tunnel-own", sent("Content-Length: 4\r\n")).why), /cannot frame/);
+  assert.match(String(recorded("tunnel-own", sent("Transfer-Encoding: chunked\r\n")).why), /cannot frame/);
+  assert.match(String(recorded("tunnel-own", sent("Connection: close\r\n")).why), /unexpected Connection/);
+  assert.match(String(recorded("tunnel-own", sent("", "501 Not Implemented")).why), /not a 200/);
+  // The head alone does not show that the tunnel's work was given the stream.
+  assert.match(String(recorded("tunnel-own", sent("", "200 OK", "")).why), /not the body/);
+  assert.match(String(recorded("tunnel-own", sent("", "200 OK", "open?")).why), /not the body/);
 });
 
 test("masking replaces the date and the tag and nothing else", () => {
@@ -600,6 +613,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
+    "tunnel-own": ["tunnel", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`, "tunnel", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
     "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
