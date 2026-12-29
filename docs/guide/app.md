@@ -5981,9 +5981,9 @@ whoever a middleware found before, and no layout read is drawn. One that must ha
 be drawn there: after a refusal the worker is installed without an offline page. After one with
 `429`, or a lookup that failed (`503`), it is not installed, on any load until that is mended, and
 an earlier worker that is active stays. Take `Option<Caller<..>>`. The request still passes the
-app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`, so do
-not draw a visitor's name or address from either on that page. A route of your own at the page's path is drawn as any
-page is. Behind a login proxy, or a bot check
+app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`
+(behind a proxy too), so do not draw a visitor's name or address from either on that page. A route of
+your own at the page's path is drawn as any page is. Behind a login proxy, or a bot check
 that answers a request without cookies with a `403`, let the page's path through: where a request
 without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
 without a client certificate, or the network fails the new connection the request needs while the
@@ -6117,7 +6117,13 @@ Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offlin
 neither), `Accept-Language` and mode, not its body (a body extractor does not compile). A
 `HeaderMap` compiles there and holds those headers alone: any other, one the client sent (`Host`) or
 one a layer or a middleware added to the request (`X-Request-Id`), is missing from it, and nothing
-says so. The caller is looked up only when the error
+says so. `ClientIp` there is the visitor's address behind a listed proxy too. It is found as the
+request comes in, so a middleware that changes `X-Forwarded-For` or gives a `PeerAddr` changes what
+the handler reads and not this. If your proxy passes on an `X-Forwarded-For` the client wrote and a
+middleware corrects it, the address here is still the one the client wrote: do not limit, block or
+log by it, nor identify a `Caller` by it (`identify` runs for the error page too, and a layout read
+there finds the same address). Have the proxy, or a layer outside the app (`App::layer`), set the
+header right instead. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
@@ -6150,7 +6156,9 @@ Problem Details document instead
 (`application/problem+json`, `{"title","status","detail"}`).
 
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them. When the
+count each); in an app with a layout read, or whose error page takes `ClientIp`, a `Caller` or an
+extractor of its own, it also keeps what tells the visitor's address, behind a listed proxy the
+`X-Forwarded-For`. A failure rebuilds the request for the error page's extractors and runs them. When the
 error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
 instructions, and a small page from 21,100 to 21,201.
 [Performance](../performance.md#the-error-page) has both counts, and those of a request through

@@ -221,7 +221,7 @@ async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_head
         let mut page = crate::page::RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
         assert_eq!(page.mode.0, crate::Mode::Document, "a page request, not a data client's");
         assert_eq!(req.headers()["accept-language"], "fr");
-        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, signal).parts();
+        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, signal).parts(signal.shared().unwrap());
         assert!(!parts.headers.contains_key("accept-language"));
         "ok"
     });
@@ -340,7 +340,7 @@ fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
     *req.method_mut() = http::Method::GET;
     req.extensions_mut().insert(NonceSlot::default());
     drop(req);
-    let parts = asked.parts();
+    let parts = asked.parts(&shared);
     assert_eq!(parts.uri, "/original?part=two");
     assert_eq!(parts.method, http::Method::HEAD);
     assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
@@ -357,7 +357,7 @@ fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter()
     let receiving = app();
     let signal = crate::Signal::for_app(receiving.clone(), crate::extract::BODY_LIMIT);
     let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
-    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts();
+    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts(&receiving);
     assert!(parts.extensions.get::<StartHere>().is_none());
 }
 
