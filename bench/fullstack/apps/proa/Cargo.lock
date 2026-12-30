@@ -148,7 +148,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tower-http 0.7.1",
+ "tower-http",
 ]
 
 [[package]]
@@ -701,9 +701,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.22"
+version = "0.1.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
+checksum = "3ed6bc133d1596e01ed1c7cffec4c4e3cf6de9ff0e22bd3e805c89977614a2a7"
 dependencies = [
  "base64",
  "bytes",
@@ -1683,9 +1683,9 @@ dependencies = [
 
 [[package]]
 name = "proa"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f534d6eb6979966d0b0adf1d603ec1cc603b9e8a18067e866e97c4aced3af939"
+checksum = "7869a434ffa467de5676ba5e186c6278aa4e11c6f138ba984f6c14b38afce293"
 dependencies = [
  "proa_core",
  "proa_ir",
@@ -1708,9 +1708,9 @@ dependencies = [
 
 [[package]]
 name = "proa_core"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "399364522581818ea21ee96a51bd0f90383e39a92711da0846447dc44122653b"
+checksum = "f305f4c59c7974c17265a6d25628080d0c78fa7f573228876be27e6b2ae4f7ff"
 dependencies = [
  "bytes",
  "dashmap",
@@ -1718,6 +1718,7 @@ dependencies = [
  "http",
  "itoa_lut",
  "memchr",
+ "percent-encoding",
  "pin-project-lite",
  "proa_html_policy",
  "proa_ir",
@@ -1747,9 +1748,9 @@ dependencies = [
 
 [[package]]
 name = "proa_framework_axum"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a9e381bb58b3f310d1e2ca9e8d626f1dbcf2b85af526d3dc481cbf55a260e1f"
+checksum = "469ced4106445a0f4b7c19f8ec0c6582bf65fbf520ce80f2ba31d735e4959774"
 dependencies = [
  "anyhow",
  "axum",
@@ -1790,18 +1791,19 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tower",
- "tower-http 0.7.1",
+ "tower-http",
  "tracing",
  "url",
 ]
 
 [[package]]
 name = "proa_framework_core"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76df5ba306ff6f9eebf0efa35ec1795ad4b9712c6c972ada24f26ad2f41c9617"
+checksum = "afe2bf046b572bce55846cebdeba1395b2c00146e18b32a02ed6bce3cd33b858"
 dependencies = [
  "async-stream",
+ "base16ct",
  "bytes",
  "futures",
  "http",
@@ -1812,6 +1814,7 @@ dependencies = [
  "rsjs",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",
@@ -1838,9 +1841,9 @@ dependencies = [
 
 [[package]]
 name = "proa_macros"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7eb9c2d152d90d32c0c7b35f5f14f2f274635eaa5fd0fefd4ec303544acf50c"
+checksum = "4706e47ed24603e67f84a5869dc0f80e674397fd28e34a2188db86e4f3ac8ca7"
 dependencies = [
  "proa_dsl",
  "proc-macro2",
@@ -1850,9 +1853,9 @@ dependencies = [
 
 [[package]]
 name = "proa_stream"
-version = "0.4.5"
+version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44a6ccd1d2a916af864c9601f3315e2fc2f7c8f1cb18d2bfefd3f91ea647b0f4"
+checksum = "fb5f5f7e77e8f621fff974f8d0a2545bd3b29a8b05d9d211ed54db68fa605513"
 dependencies = [
  "base64",
  "bytes",
@@ -1972,9 +1975,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reqwest"
-version = "0.13.5"
+version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+checksum = "0e0653e9e1f72c9407e6ce9b60f1b71b1a8a1d73ad6ba82a8060205ac785ebe6"
 dependencies = [
  "base64",
  "bytes",
@@ -1993,7 +1996,7 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tower",
- "tower-http 0.6.11",
+ "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -2003,9 +2006,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89524368e54c11a67ebad06e21ced28ebf7b0934b16624151b6d27298dccce0a"
+checksum = "52ee1ce2e2a07f163c38b38cebec1a004a808e5d2b80d633ea633a3f07986a0b"
 dependencies = [
  "base64",
  "linkme",
@@ -2017,13 +2020,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "zmij",
 ]
 
 [[package]]
 name = "rsjs_ir"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b65e61d2e7d3d77e0f7e9500b40d8de276560293f5e8617f5e4bec962d6a321"
+checksum = "f95e81a12c90626090442fc7ab1c37a7fc498774b1f6db0355dbf4e58b5fa814"
 dependencies = [
  "rsjs_web",
  "serde",
@@ -2033,9 +2037,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_macros"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69613313a2380bb89ad50df76a652ff07dd45476439ba8a202efc2a09191a95c"
+checksum = "99e15a8d402643256b1caee6c6d06a8b61a6fd28c268caac08334ebcad813a71"
 dependencies = [
  "proa_dsl",
  "proc-macro2",
@@ -2049,9 +2053,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_transport"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e791ee4f423b587e162d9df4e3141dcbd1be1dd6a5b03687b82078ad228f8a"
+checksum = "934fc0914359a075a314d1af1bceb011f8f552a5112705e17cd9344a3020b492"
 dependencies = [
  "serde_json",
  "sha2",
@@ -2059,9 +2063,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_web"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76633786a38ce84bc994f506c61d4660c6918781480b953e11ebd4b05d277a1d"
+checksum = "ea9f06f61125aa9c00234488e24a323694b9601c81bfb2317c7c082fc898e049"
 
 [[package]]
 name = "rustc-hash"
@@ -2131,9 +2135,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -2427,24 +2431,6 @@ dependencies = [
 
 [[package]]
 name = "tower-http"
-version = "0.6.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
-dependencies = [
- "bitflags",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "pin-project-lite",
- "tower",
- "tower-layer",
- "tower-service",
- "url",
-]
-
-[[package]]
-name = "tower-http"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
@@ -2464,9 +2450,11 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
+ "tower",
  "tower-layer",
  "tower-service",
  "tracing",
+ "url",
 ]
 
 [[package]]

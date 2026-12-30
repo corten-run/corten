@@ -17,9 +17,9 @@ COPY --from=composer:2.11.4@sha256:872f2298b722b665f5f3e6d8589d77fdc37f509da946e
 FROM node:26.15.1-trixie@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS livewire-assets
 WORKDIR /livewire
 RUN git init -q \
-  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git d51410aeccd61d16cf00ec584ca474ceb87195a9 \
+  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git bc405ddd36eea5f08a60113ea79d3030ba3b9911 \
   && git checkout --detach FETCH_HEAD \
-  && test "$(git rev-parse HEAD)" = d51410aeccd61d16cf00ec584ca474ceb87195a9 \
+  && test "$(git rev-parse HEAD)" = bc405ddd36eea5f08a60113ea79d3030ba3b9911 \
   && npm ci --ignore-scripts --no-audit --no-fund
 COPY livewire-retirement.patch alpine-focus-retirement.patch /tmp/
 RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a83c78dd \
