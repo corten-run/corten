@@ -5,6 +5,19 @@ use crate::compress::repeated::held;
 use crate::security::Policy;
 use crate::NoStore;
 
+#[crate::routes(api = Prices, standalone)]
+mod prices {
+    #[route("/v1")]
+    pub struct Prices;
+
+    #[route("/v1/list", get = price_list)]
+    pub struct List;
+}
+
+async fn price_list(headers: http::HeaderMap) -> String {
+    format!("{:?} {}", headers.get("cookie"), "a price ".repeat(200))
+}
+
 /// A page that says who asked, and pages that do not.
 fn routes() -> Table {
     let page = |who: String| crate::Media::new("text/html", format!("<p>{who}</p>{}", "a row of the page ".repeat(200)));
@@ -114,4 +127,18 @@ async fn apps_on_one_thread_share_what_it_holds_and_not_their_bounds() {
     let all = held();
     assert!(gunzip(&ask(&none, "/mine", "gzip", "session=ann").await.1).contains("ann"));
     assert_eq!(held(), all);
+}
+
+/// An API's answers have no tag of Corten's, so none is held, with an app or without one.
+#[tokio::test]
+async fn an_apis_answers_are_not_held() {
+    let alone = Router::of(Policy::new().any_host()).api(prices::api).router();
+    for router in [alone, app().api(prices::api).router()] {
+        for _ in 0..3 {
+            let (headers, body) = ask(&router, "/v1/list", "gzip", "session=ann").await;
+            assert!(gunzip(&body).contains("session=ann"));
+            assert!(!headers.contains_key("etag"));
+        }
+        assert_eq!(held(), 0);
+    }
 }
