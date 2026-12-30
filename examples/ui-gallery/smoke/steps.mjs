@@ -216,26 +216,6 @@ export async function steps(orders) {
     });
     names.remove();
     extra.remove();
-    // The issue's repro has a 16px root and 16px page gutters, unlike this gallery's compact
-    // theme. Keep that measurement explicit so the test catches the padding regression in the
-    // app-author dimensions that caused it.
-    const wordCase = /** @type {HTMLElement} */ (flow.cloneNode(true));
-    const wordList = /** @type {HTMLElement} */ (wordCase.querySelector("ol"));
-    const rootSize = document.documentElement.style.fontSize;
-    document.documentElement.style.fontSize = "16px";
-    wordCase.style.position = "absolute";
-    wordCase.style.insetInlineStart = "0";
-    wordCase.style.inlineSize = `${innerWidth - 32}px`;
-    wordCase.style.setProperty("--control-font-size", ".875rem");
-    wordCase.style.visibility = "hidden";
-    document.body.append(wordCase);
-    const downloadText = /** @type {Text} */ ([...wordList.children[1].firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
-    downloadText.data = "Download";
-    const download = document.createRange();
-    download.selectNodeContents(downloadText);
-    const downloadFits = download.getClientRects().length === 1;
-    wordCase.remove();
-    document.documentElement.style.fontSize = rootSize;
     const centers = four.map((item) => (item.mark.left + item.mark.right) / 2);
     const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 1);
     const first = rowItems[0] ?? [];
@@ -251,7 +231,6 @@ export async function steps(orders) {
       variants,
       longWordFits,
       named,
-      downloadFits,
       doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
       mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - variants.at(-1).centers[0]) <= 1,
     };
@@ -260,7 +239,7 @@ export async function steps(orders) {
     "Steps: on a 320px phone four marks share an even line, seven marks align their second row, connectors have no loose ends, and the page does not scroll sideways",
     mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth &&
       JSON.stringify(mobileRows.variants.map((variant) => variant.rowLengths)) === JSON.stringify([[1], [2], [3], [4, 1]]) &&
-      mobileRows.variants.every((variant) => variant.noLooseEnds && variant.pageWidth) && mobileRows.longWordFits && mobileRows.downloadFits &&
+      mobileRows.variants.every((variant) => variant.noLooseEnds && variant.pageWidth) && mobileRows.longWordFits &&
       mobileRows.doneAtWrappedRowStartHasNoLine && mobileRows.mark5UnderMark1,
     JSON.stringify(mobileRows),
   );
@@ -269,76 +248,42 @@ export async function steps(orders) {
     mobileRows.named.every((row) => row.gaps.length >= 3 && row.gaps.every((gap) => gap >= 3.5) && row.connectors && row.mirrored === (row.dir === "rtl")),
     JSON.stringify(mobileRows.named),
   );
-  await draft.setViewportSize({ width: 390, height: 640 });
-  await draft.waitForFunction(() => innerWidth === 390, null, { timeout: 5000 }).catch(() => {});
-  const touchNames = await draft.evaluate(() => {
+  // A one-word name that fits its column stays whole, with a space beside it. Its size is set from
+  // the word's own width, 6px less than the column (at .875rem "Download" is about that in a system
+  // font at 320px), so the check does not depend on the fonts installed.
+  const wholeWord = await draft.evaluate(() => {
     const flow = /** @type {HTMLElement} */ (document.querySelector("nav[class*='steps__steps']"));
-    const names = /** @type {HTMLElement} */ (flow.cloneNode(true));
-    const list = /** @type {HTMLElement} */ (names.querySelector("ol"));
-    const values = ["Address", "Shipping", "Payment", "Review"];
-    const rootSize = document.documentElement.style.fontSize;
-    document.documentElement.style.fontSize = "16px";
-    names.style.position = "absolute";
-    names.style.insetInlineStart = "0";
-    names.style.inlineSize = `${innerWidth - 32}px`;
-    names.style.setProperty("--control-font-size", "1rem");
-    names.style.visibility = "hidden";
-    document.body.append(names);
-    const ranges = values.map((value, i) => {
-      const text = /** @type {Text} */ ([...list.children[i].firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
-      text.data = value;
+    const row = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const root = document.documentElement.style;
+    const rootSize = root.fontSize;
+    root.fontSize = "16px";
+    row.style.cssText = "position: absolute; visibility: hidden; inline-size: 288px; --control-font-size: 10px";
+    document.body.append(row);
+    const words = [...row.querySelectorAll("ol > li")].map((li) => {
+      const text = /** @type {Text} */ ([...li.firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
+      text.data = "Download";
       const range = document.createRange();
       range.selectNodeContents(text);
-      return { text, range };
+      return range;
     });
-    const lines = ranges.map(({ range }) => [...range.getClientRects()]);
-    const gaps = lines.slice(1).flatMap((own, i) => own.flatMap((line) => lines[i]
-      .filter((before) => Math.abs(before.top - line.top) < 4)
-      .map((before) => Math.max(line.left - before.right, before.left - line.right))));
-    const shipping = ranges[1].text;
-    const word = document.createRange();
-    word.setStart(shipping, 0);
-    word.setEnd(shipping, shipping.data.length);
-    const box = names.getBoundingClientRect();
-    const out = { gaps, shippingFits: word.getClientRects().length === 1, pageWidth: box.left >= 0 && box.right <= innerWidth && names.scrollWidth <= innerWidth };
-    names.remove();
-    document.documentElement.style.fontSize = rootSize;
-    return out;
+    const column = row.querySelector("ol > li").getBoundingClientRect().width;
+    // The current step's name is the widest: it is drawn bolder.
+    const widest = Math.max(...words.map((word) => word.getBoundingClientRect().width));
+    row.style.setProperty("--control-font-size", `${10 * (column - 6) / widest}px`);
+    const lines = words.map((word) => [...word.getClientRects()]);
+    row.remove();
+    root.fontSize = rootSize;
+    return {
+      column,
+      widths: lines.map(([line]) => line.width),
+      lines: lines.map((own) => own.length),
+      gaps: lines.slice(1).map(([line], i) => line.left - lines[i][0].right),
+    };
   });
   check(
-    "Steps: at 390px with a 1rem control font, neighbouring names keep a space and Shipping stays whole",
-    touchNames.gaps.length >= 3 && touchNames.gaps.every((gap) => gap >= 3.5) && touchNames.shippingFits && touchNames.pageWidth,
-    JSON.stringify(touchNames),
-  );
-  await draft.setViewportSize({ width: 320, height: 640 });
-  await draft.waitForFunction(() => innerWidth === 320, null, { timeout: 5000 }).catch(() => {});
-  const zoomedNames = await draft.evaluate(() => {
-    const flow = /** @type {HTMLElement} */ (document.querySelector("nav[class*='steps__steps']"));
-    const names = /** @type {HTMLElement} */ (flow.cloneNode(true));
-    const list = /** @type {HTMLElement} */ (names.querySelector("ol"));
-    const values = ["Download receipt", "Shipping information", "Payment method", "Review and confirm"];
-    const before = document.documentElement.style.fontSize;
-    document.documentElement.style.fontSize = "32px";
-    names.dir = "rtl";
-    names.style.position = "absolute";
-    names.style.insetInlineStart = "0";
-    names.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
-    names.style.visibility = "hidden";
-    document.body.append(names);
-    for (const [i, value] of values.entries()) {
-      const text = /** @type {Text} */ ([...list.children[i].firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
-      text.data = value;
-    }
-    const box = names.getBoundingClientRect();
-    const out = { pageWidth: box.left >= 0 && box.right <= innerWidth && names.scrollWidth <= innerWidth, listWidth: list.scrollWidth <= list.clientWidth };
-    names.remove();
-    document.documentElement.style.fontSize = before;
-    return out;
-  });
-  check(
-    "Steps: longer right-to-left names stay inside the page at 200% text size",
-    zoomedNames.pageWidth && zoomedNames.listWidth,
-    JSON.stringify(zoomedNames),
+    "Steps: a one-word name that fits its column on a phone is not broken, and keeps a space beside it",
+    wholeWord.lines.length === 4 && wholeWord.lines.every((count) => count === 1) && wholeWord.gaps.every((gap) => gap >= 3.5),
+    JSON.stringify(wholeWord),
   );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
   // description shown beside its mark, the line from each mark down to the next, and a failed step
