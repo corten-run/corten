@@ -5748,8 +5748,11 @@ impl PlannedRead {
                     // A planned failure is Corten's own newly buffered answer, not a
                     // stored or streamed representation. Only the winning coding can be used, and
                     // none on a route without compression, whose failure names no coding either.
-                    let res =
-                        if code { crate::compress::finish(res, crate::compress::Accepts::only(_offer), None, None, 0) } else { res };
+                    let res = if code {
+                        crate::compress::finish(res, crate::compress::Accepts::only(_offer), None, None, 0)
+                    } else {
+                        res
+                    };
                     res
                 }) as crate::router::Answering
             })

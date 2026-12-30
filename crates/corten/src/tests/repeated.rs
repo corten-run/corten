@@ -11,10 +11,7 @@ fn routes() -> Table {
     Table::new()
         .route("/same", get(move || async move { page("everyone".into()) }))
         .route("/no-store", get(move || async move { NoStore(page("everyone".into())) }))
-        .route(
-            "/mine",
-            get(move |headers: http::HeaderMap| async move { page(format!("{:?}", headers.get("cookie"))) }),
-        )
+        .route("/mine", get(move |headers: http::HeaderMap| async move { page(format!("{:?}", headers.get("cookie"))) }))
 }
 
 fn app() -> App {
