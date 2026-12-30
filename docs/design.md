@@ -18007,11 +18007,13 @@ rules something out.
 
      Stands on: bet (enough requests for pages that are not `Public` get the bytes a thread sent
      lately: reloads, and pages the same for everyone that do not say so); measured (Request Cost's
-     cases by callgrind, one count a build: `page-browser`, one page again and again, 190,987
-     instructions before and 55,349 after, and 17 allocations and 15; `page-new-browser`, a page no
-     request had before, 191,132 and 191,830; eleven others within 6. The second time an answer is
-     sent it is copied, which the kit has no case of: on the prototype about 1.3% more instructions
-     by `perf stat`, the median of 10 runs a build on a host others shared); measured (zstd's
+     cases by callgrind, the median of three counts a build: `page-browser`, one page again and
+     again, 190,987 instructions before and 55,100 after, and 17 allocations and 15;
+     `page-caller-browser`, the same for a page that reads its visitor, 194,347 and 58,477, and 22
+     and 20; `page-new-browser`, a page no request had before, 191,132 and 191,543;
+     `page-304-browser` 55,744 and 55,842; nine others within 13. The second time an answer is sent
+     it is copied, which the kit has no case of: on the prototype about 1.3% more instructions by
+     `perf stat`, the median of 10 runs a build on a host others shared); measured (zstd's
      settings by `perf stat`, the least of seven batches a page); reasoned (who is sent what, and
      what a collision costs, by reading the module); value (Value 1, and Value 6: no lock, no
      dependency).
@@ -18021,7 +18023,7 @@ rules something out.
      share between threads; or browsers send a dictionary for a page's compression
      (RFC 9842) and pages are compressed against their last form.
 
-     Last checked: 2026-12-30, the counts at `0c5e21989a` against `823437e39d` with zstd 1.5.7, and
+     Last checked: 2026-12-30, the counts at `5b0bd4a470` against `823437e39d` with zstd 1.5.7, and
      zstd's settings on 1.6.0 at `42292a84c1`.
 
 ## Rules
