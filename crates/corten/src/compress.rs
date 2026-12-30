@@ -34,7 +34,7 @@
 //! about 194 ms (one run on Windows), too long for a value that changes while the app runs.
 //!
 //! A tagged answer that comes out the same as one the thread sent lately is not compressed again
-//! ([`repeated`]).
+//! (`compress/repeated.rs`).
 //!
 //! Event streams ([`crate::live`], feeds) are compressed as one stream per connection, flushed
 //! after every event so it arrives at once, with the context kept between events: a redraw that
