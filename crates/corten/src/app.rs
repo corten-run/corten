@@ -658,8 +658,9 @@ impl Default for Connections {
 }
 
 /// Corten's HTTP/1 server and connection limits. It serves what [`Serve`] names: an infallible
-/// tower service, an [`App`] or the [`Router`] taken out of one. An app is served as [`serve`]
-/// serves it ([`App::server`]), and its router as [`App::router`] says.
+/// tower service, an [`App`], the [`Router`] taken out of one, or an API with no app ([`Alone`]).
+/// An app is served as [`serve`] serves it ([`App::server`]), an API with no app the same way, and
+/// a router as [`App::router`] says.
 ///
 /// For a tower service it drives the service on each connection, without an [`App`]. No
 /// application policy is added: the service owns origin checks, response security, cache
@@ -947,14 +948,15 @@ impl Server {
 /// What a [`Server`] serves: an [`App`], with everything [`serve`] gives it, at a stop of the
 /// caller's own; a [`Router`] taken out of its app ([`App::router`]), on the same connection,
 /// with its routes' deadlines kept, the work its own requests' handlers finish told and waited
-/// for, and its tasks not run; or any infallible tower service
+/// for, and its tasks not run; an API with no app ([`Alone`], what [`Router::of`] makes), as an
+/// app is; or any infallible tower service
 /// (`Service<Request, Response = Response, Error = Infallible>`, `Clone + Send`, its future
 /// `Send`), a clone for each connection, with no application policy added.
 ///
 /// Sealed: what a connection needs of what it serves is not an interface an app implements. A
 /// service with another error type is not one, nor is a [`Router`] inside a tower layer of the
 /// app's own, whose error is the router's: [`crate::RouterError`] gives the two ways on, the
-/// layer on the app ([`App::layer`]) or the router's error mapped.
+/// layer on the app ([`App::layer`], [`Alone::layer`]) or the router's error mapped.
 ///
 /// ```compile_fail
 /// use corten::{App, Routes, Server};
@@ -973,7 +975,7 @@ impl Server {
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not something a `corten::Server` serves",
-    label = "not an `App`, a `Router` or an infallible tower service",
+    label = "not an `App`, a `Router`, an `Alone` or an infallible tower service",
     note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future"
 )]
 pub trait Serve: serving::Sealed {}

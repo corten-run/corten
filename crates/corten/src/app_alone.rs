@@ -5,7 +5,7 @@
 //! one path to keep safe. What it leaves out is what an app adds beside its routes: Corten's own
 //! paths, pages and what they need, and what it reads from the environment.
 
-use super::{serving, warn_seen, Api, App, ConnectionData, Duration, Future, Listener, Prefix, Router};
+use super::{serving, warn_seen, Api, App, ConnectionData, Duration, Future, Infallible, Listener, Prefix, Request, Router};
 use crate::security::Policy;
 
 /// A router that serves only APIs, with no [`App`]: what [`Router::of`] makes. Give it to a
@@ -35,9 +35,14 @@ use crate::security::Policy;
 /// ```
 ///
 /// Each request meets what it meets under [`App::api`]: the host check (`421`, and `400` for what
-/// HTTP does not allow), the same-origin check on writes, a deadline, a body limit, the API's JSON
-/// for every failure, a panic's included, and the caching and security headers. The same module in
-/// an app with the same [`Policy`] answers the same bytes.
+/// HTTP does not allow, both plain text), the same-origin check on writes, a deadline, a body limit,
+/// the API's JSON for every other failure, a panic's included, and the caching and security headers.
+/// The same module in an app with the same [`Policy`] answers the same bytes.
+///
+/// It keeps [`crate::Public`] answers to give them again, in 32 MiB, as an app does
+/// ([`App::kept_answers`] says which and for how long). A write to an answer's path drops it. A
+/// program that has to clear what is kept from elsewhere ([`crate::KeptAnswers`]) or to size it, or
+/// that sets `App::compressed_streams`, has an [`App`].
 ///
 /// What it has not:
 ///
@@ -47,10 +52,11 @@ use crate::security::Policy;
 ///    answers to and which proxies it trusts, and one that names none answers to `localhost` and IP
 ///    addresses alone. [`Policy::from_env`] reads the first two. Where `PROXIES` is set and the
 ///    policy names no proxy, it says so once, as its router is built.
-/// 3. No page, error page, live stream, feed, relay or protocol switch, no access log, tasks or
-///    tower layers. A module it takes says `standalone`, which holds its handlers to
-///    [`crate::stage::Standalone`] when the crate compiles. A program that needs one of these has
-///    an [`App`], and mounts the same module in it.
+/// 3. No page, error page, live stream, feed or relay, no access log and no tasks. A module it takes
+///    says `standalone`, which holds its handlers to [`crate::stage::Standalone`] when the crate
+///    compiles: none can take an [`Upgrade`](crate::upgrade::Upgrade) or answer a
+///    [`Switch`](crate::upgrade::Switch). An API's middleware ([`Api::middleware`]) is not held to
+///    it. A program that needs one of these has an [`App`], and mounts the same module in it.
 ///
 /// Its failures are logged as an app's are: with the feature `log`, a server given it prints them
 /// where the program has set no `tracing` subscriber.
@@ -88,6 +94,20 @@ impl Alone {
     /// the answer is the JSON `413`.
     pub fn body_limit(self, bytes: usize) -> Self {
         Alone(self.0.body_limit(bytes))
+    }
+
+    /// A tower layer around the whole router, outside its checks and every stage, as [`App::layer`]
+    /// says of an app's. A [`Server`](crate::Server) serves it with the drain it has without one,
+    /// which a layer put around [`Alone::router`] loses.
+    pub fn layer<L>(self, layer: L) -> Self
+    where
+        L: tower_layer::Layer<Router> + Send + 'static,
+        L::Service: tower_service::Service<Request> + Clone + Send + Sync + 'static,
+        <L::Service as tower_service::Service<Request>>::Response: crate::response::IntoResponse + 'static,
+        <L::Service as tower_service::Service<Request>>::Error: Into<Infallible> + 'static,
+        <L::Service as tower_service::Service<Request>>::Future: Send + 'static,
+    {
+        Alone(self.0.layer(layer))
     }
 
     /// The finished router, for a test that sends it requests in process, or for a connection loop

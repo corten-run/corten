@@ -37,6 +37,16 @@ mod lone {
 
     #[route("/v1/fixed", get = lone_text, unstaged)]
     pub struct Fixed;
+
+    #[route("/v1/public", get = lone_public, post = lone_text)]
+    pub struct Public;
+}
+
+static PUBLIC_RAN: AtomicUsize = AtomicUsize::new(0);
+
+async fn lone_public() -> crate::Public<String> {
+    PUBLIC_RAN.fetch_add(1, Ordering::SeqCst);
+    crate::Public::new(Duration::from_secs(60), "a price list ".repeat(100))
 }
 
 async fn lone_text() -> &'static str {
@@ -510,4 +520,75 @@ async fn a_router_alone_runs_its_apis_middleware_inside_its_stages() {
         assert!(is(&get_of(addr, "/v1/fixed", &format!("\r\nx-step: {step}")).await, 200), "an unstaged route meets none");
     }
     assert!(is_problem(&get_of(addr, "/none", "\r\nx-step: refuse").await, 404), "nor does a path outside the API");
+}
+
+/// A tower layer is around the checks, as an app's is, and the server still knows each request's
+/// deadline: one in progress at the stop has it, and not the server's grace alone.
+#[tokio::test]
+async fn a_router_alone_in_a_tower_layer_keeps_its_checks_and_its_drain() {
+    static BEGUN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    static HELD: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+    #[crate::routes(api = Layered, standalone)]
+    mod layered {
+        #[route("/v1")]
+        pub struct Layered;
+
+        #[route("/v1/held", get = lone_layered, post = lone_text)]
+        pub struct Wait;
+    }
+
+    async fn lone_layered() -> &'static str {
+        BEGUN.notify_one();
+        HELD.notified().await;
+        "done"
+    }
+
+    let marks = tower::util::MapResponseLayer::new(|mut answer: Response| {
+        answer.headers_mut().insert("x-layer", HeaderValue::from_static("1"));
+        answer
+    });
+    let alone = Router::of(Policy::new()).api(layered::api).layer(marks);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = Server::default().shutdown_grace(Duration::from_millis(50));
+    let server = tokio::spawn(server.serve_on(vec![listener], alone, async move { stopped.await.unwrap() }));
+
+    let host = answer(addr, "GET /v1/held HTTP/1.1\r\nhost: rebound.example", "").await;
+    let post = "POST /v1/held HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0\r\norigin:";
+    let cross = answer(addr, &format!("{post} https://evil.example"), "").await;
+    let own = answer(addr, &format!("{post} http://localhost"), "").await;
+    assert!(is(&host, 421) && is_problem(&cross, 403) && is(&own, 200), "{host}\n{cross}\n{own}");
+    for answered in [&host, &cross, &own] {
+        assert_eq!(line(answered, "x-layer"), Some("1"), "{answered}");
+    }
+
+    let asked = tokio::spawn(async move { get_of(addr, "/v1/held", "").await });
+    BEGUN.notified().await;
+    stop.send(()).unwrap();
+    // Well past the server's grace, and within the request's 30 seconds.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!server.is_finished(), "it waits for the request in progress");
+    HELD.notify_one();
+    let answered = asked.await.unwrap();
+    assert!(is(&answered, 200) && answered.ends_with("\r\n\r\ndone"), "{answered}");
+    tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends").unwrap().unwrap();
+}
+
+/// A `Public` answer is kept and given again in the handler's place, as in an app, until a write to
+/// its path.
+#[tokio::test]
+async fn a_router_alone_keeps_a_public_answer() {
+    let Serving { addr, .. } = serving(Router::of(Policy::new()).api(lone::api)).await;
+    let first = get_of(addr, "/v1/public", "").await;
+    assert_eq!((is(&first, 200), line(&first, "age")), (true, None), "{first}");
+    let again = get_of(addr, "/v1/public", "").await;
+    assert!(is(&again, 200) && line(&again, "age").is_some(), "{again}");
+    assert_eq!(first.split("\r\n\r\n").nth(1), again.split("\r\n\r\n").nth(1));
+    assert_eq!(PUBLIC_RAN.load(Ordering::SeqCst), 1, "the handler ran once");
+    let write = "POST /v1/public HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0";
+    assert!(is(&answer(addr, write, "").await, 200));
+    get_of(addr, "/v1/public", "").await;
+    assert_eq!(PUBLIC_RAN.load(Ordering::SeqCst), 2, "a write dropped what was kept");
 }

@@ -60,15 +60,12 @@ use crate::{
     route::{Prefix, Route as TypedRoute},
 };
 
-/// Where an [`Api`] is served unless it says otherwise: in an app ([`crate::App::api`]), whose
-/// routes may take whatever an app gives a request.
-pub enum InApp {}
-
 /// Routes that answer only JSON, with their settings, under the prefix `P`: what
-/// [`crate::App::api`] gives its function to fill in. `K` says where they are served: in an app
-/// ([`InApp`]), or by a router with none ([`crate::Alone`], what [`crate::Router::of`] makes),
-/// which takes only modules that say `standalone` ([`crate::stage::Standalone`]).
-pub struct Api<P, K = InApp> {
+/// [`crate::App::api`] gives its function to fill in. `K` is what serves them: an [`crate::App`],
+/// whose routes may take whatever an app gives a request, or a router with none
+/// ([`crate::Alone`], what [`crate::Router::of`] makes), which takes only modules that say
+/// `standalone` ([`crate::stage::Standalone`]).
+pub struct Api<P, K = crate::App> {
     pub(crate) routes: crate::router::Table,
     /// Its routes' paths as written, for [`crate::route::assert_no_clash`].
     pub(crate) written: Vec<&'static str>,
