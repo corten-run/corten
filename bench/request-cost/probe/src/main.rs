@@ -361,9 +361,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     #[cfg(corten_server)]
-    if let Some(name @ ("server-tower" | "server-router" | "server-app" | "server-alone")) =
-        args.get(2).map(String::as_str)
-    {
+    if let Some(name @ ("server-tower" | "server-router" | "server-app" | "server-alone")) = args.get(2).map(String::as_str) {
         return server::serve(port, name).await;
     }
     #[cfg(corten_words)]
@@ -501,7 +499,7 @@ mod error_pages;
 mod relay;
 // server-tower, server-router: a tower service and a bare router on `Server`, with no `App`.
 // server-app: the `api` configuration's app on the server it gives (`App::server`).
-// server-alone: the `api` configuration's routes through `Router::of(Policy::new())`, without an `App`.
+// server-alone: its routes with no app (`Router::of`), or `server-app` on a commit without it.
 #[cfg(corten_server)]
 mod server;
 

@@ -63,7 +63,7 @@ import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { normalizedReleaseAnswer, releaseMarkers, sourceExpected } from "./release-differences.mjs";
-import { casesFor, OFFER_REPLIES, postReadBounds, recorded, SERVER_ALONE_REFUSAL } from "./requests.mjs";
+import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan, DISCARD_SEQUENCE, witnessedTask } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
@@ -328,9 +328,9 @@ export const over = (base, head) => (head - base) * 200 > base;
 const lines = (at) => (existsSync(at) ? readFileSync(at, "utf8").split("\n").map((line) => line.trim().replace(/^Error: /, "").slice(0, 300)).filter(Boolean) : []);
 
 /**
- * What the probe said when it could not run a case because the counted Corten lacks its
- * configuration, when a run's whole output is the JSON of the run asked for saying so: null for
- * anything else.
+ * What the probe said when it could not run a case with `App::own_http1` on, being built without
+ * that switch, when a run's whole output is the JSON of the run asked for saying so: null for
+ * anything else, and for a case with the switch off, which every build can run.
  * @param {string} text @param {Record<string, string | number>} expect @returns {string | null}
  */
 export function unsupported(text, expect) {
@@ -340,13 +340,11 @@ export function unsupported(text, expect) {
   } catch {
     return null;
   }
-  const scenario = casesFor(expect.connection === "native")[expect.case];
-  const expected = scenario?.own === true ? REFUSAL : scenario?.configuration === "server-alone" ? SERVER_ALONE_REFUSAL : null;
-  if (found === null || typeof found !== "object" || expected === null) return null;
+  if (found === null || typeof found !== "object" || casesFor(expect.connection === "native")[expect.case]?.own !== true) return null;
   const keys = [...Object.keys(expect), "unsupported"];
   if (Object.keys(found).length !== keys.length || keys.some((key) => !Object.hasOwn(found, key))) return null;
   if (Object.entries(expect).some(([key, value]) => found[key] !== value)) return null;
-  return found.unsupported === expected ? expected : null;
+  return found.unsupported === REFUSAL ? REFUSAL : null;
 }
 
 /**
@@ -397,10 +395,9 @@ function captured(directory, name, scenario, native) {
   const refusal = join(directory, "answers", `${name}.unsupported`);
   const present = existsSync(file);
   const bytes = present ? readFileSync(file) : Buffer.alloc(0);
-  const expected = scenario?.own === true ? REFUSAL : scenario?.configuration === "server-alone" ? SERVER_ALONE_REFUSAL : null;
-  if (expected !== null && existsSync(refusal)) {
+  if (scenario?.own && existsSync(refusal)) {
     if (present) return { bytes, why: "both a capture and a refusal" };
-    if (readFileSync(refusal, "utf8") === `${expected}\n`) return { bytes, why: expected, unsupported: expected };
+    if (readFileSync(refusal, "utf8") === `${REFUSAL}\n`) return { bytes, why: REFUSAL, unsupported: REFUSAL };
     return { bytes, why: "the refusal is not the probe's own line" };
   }
   try {
@@ -578,10 +575,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
   };
   // A missing capability excuses base's evidence, never head's. Decide whether to waive the
   // comparison only after the whole row's head evidence has been checked.
-  const baseCannotRun = (/** @type {string | number} */ name) => (cases[name]?.own === true &&
-    (cases[name]?.turnover ? builds.base?.withoutTurnover : builds.base?.withoutKept)) ||
-    (cases[name]?.configuration === "server-alone" && [...runs.filter(({ expect }) => expect.case === name)].every(({ file }) => builds.base?.figures.get(file)?.unsupported === SERVER_ALONE_REFUSAL) &&
-      builds.base?.answers.get(name)?.unsupported === SERVER_ALONE_REFUSAL);
+  const baseCannotRun = (/** @type {string | number} */ name) => cases[name]?.own === true &&
+    (cases[name]?.turnover ? builds.base?.withoutTurnover : builds.base?.withoutKept);
   const uncompared = new Set();
   let missingHead = false;
   const waiveComparison = (/** @type {string} */ name, /** @type {boolean} */ headValid) => {
@@ -761,7 +756,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
   const notCompared =
     uncompared.size === 0
       ? ""
-      : ` Not compared, so neither passed nor failed: ${[...uncompared].map(code).join(", ")}, which base's probe could not run (${code([...uncompared].some((name) => cases[name]?.configuration === "server-alone") ? SERVER_ALONE_REFUSAL : REFUSAL)})${missingHead ? ", only for rows and answers head completed" : ""}.`;
+      : ` Not compared, so neither passed nor failed: ${[...uncompared].map(code).join(", ")}, which base's probe could not run (${code(REFUSAL)})${missingHead ? ", only for rows and answers head completed" : ""}.`;
 
   const { way, lines: declaring } = declared(description);
   // What was read of the description, so that an author sees why a line did or did not count.

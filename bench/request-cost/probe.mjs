@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { instructions, requestedSnapshot, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone, keptWarm } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
-import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, SERVER_ALONE_REFUSAL, unexpected, unexpectedFileControl } from "./requests.mjs";
+import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
 
 /**
  * The allocator every reading runs with: jemalloc preloaded with the thread cache the image
@@ -92,9 +92,6 @@ function idleFrames(stdout) {
  * cannot run, which is not a failure of the run. `message` is the probe's own line.
  */
 export class WithoutOwnHttp1 extends Error {}
-
-/** A configuration not present in the Corten source this probe was built against. */
-export class WithoutConfiguration extends Error {}
 
 // The byte driver may die during startup or a synchronous dump. Bind both
 // commands to that driver before exec, without wrapping any other readings.
@@ -179,8 +176,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
     child.on("close", (status) => {
       clearTimeout(late);
       const refused = without && status === 1 && said.split("\n").includes(REFUSAL);
-      const unavailable = configuration === "server-alone" && status === 1 && said.split("\n").includes(SERVER_ALONE_REFUSAL);
-      reject(refused ? new WithoutOwnHttp1(REFUSAL) : unavailable ? new WithoutConfiguration(SERVER_ALONE_REFUSAL) : new Error(`the probe stopped before it was ready:\n${said}`));
+      reject(refused ? new WithoutOwnHttp1(REFUSAL) : new Error(`the probe stopped before it was ready:\n${said}`));
     });
   });
   try {

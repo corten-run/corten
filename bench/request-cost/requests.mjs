@@ -242,7 +242,6 @@ const LAYOUT_PAGE = new RegExp('^<!DOCTYPE html>.*<meta name="corten-callers" co
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
 const jsonWritten = { configuration: "json-read", type: "application/json", body: "27" };
 const browserEncoding = "gzip, deflate, br, zstd";
-export const SERVER_ALONE_REFUSAL = "NO server-alone: this probe was built against a Corten without Router::of";
 
 /** @type {Record<string, Case>} */
 const off = {
@@ -577,11 +576,11 @@ const historicalCases = {
   // `get`, the same routes served as an app. A `Server` has no `App::own_http1` to turn.
   "server-tower-get": { configuration: "server-tower", request: get("/pipeline"), body: "ok" },
   "server-router-get": { configuration: "server-router", request: get("/baseline11?a=1&b=2"), body: "3" },
-  // The same typed API through `Router::of(Policy::new())`, without an `App`, where the commit has it.
-  "server-alone-get": { configuration: "server-alone", request: get("/baseline11?a=1&b=2"), body: "3" },
   // The same app on the server it gives (`app.server().serve_on(listeners, app, stop)`), where the
   // commit's Corten has `App::server`, and on `serve_on` where it has not: counted against `get`.
   "server-app-get": { configuration: "server-app", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // The same routes with no app, `Router::of`; `server-app` again on a commit without it.
+  "server-alone-get": { configuration: "server-alone", request: get("/baseline11?a=1&b=2"), body: "3" },
   // The same app inside a tower layer that does nothing (`App::layer`): what the layer's place
   // around the router costs a request.
   "layer-get": { configuration: "api-layer", request: get("/baseline11?a=1&b=2"), body: "3" },
