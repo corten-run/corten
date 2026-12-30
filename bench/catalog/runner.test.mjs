@@ -240,7 +240,8 @@ test("the alert boundary test runs each JavaScript app's cases against its built
   const commands = /const commands = (\{[\s\S]*?\n\});/.exec(source)[1];
   assert.deepEqual(apps.toSorted(), Object.keys(Function(`return ${commands}`)()).sort(), "every app the test has cases for");
   // node --test passes when a name pattern matches nothing, so the titles must keep their app prefix.
-  assert.ok(source.includes('for (const app of Object.keys(commands)) test(app + ": '));
+  const titles = [...source.matchAll(/(?<![.\w])test\((.*)/g)].map((call) => call[1]);
+  assert.ok(titles.length > 0 && titles.every((title) => title.startsWith('app + ": ')), titles.join("\n"));
   assert.ok(run.includes('--test-name-pattern="^$APP:"'));
   assert.equal(shell, "bash", "pipefail: a failed image read fails the step");
   assert.equal(tolerated, undefined);
