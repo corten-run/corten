@@ -10,7 +10,7 @@ import { mkdtempSync, appendFileSync, existsSync, readFileSync, rmSync, statSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Connection, checkFileRepresentation, connect, feedReleases, send, sendEach, start } from "./probe.mjs";
+import { Connection, WithoutConfiguration, checkFileRepresentation, connect, feedReleases, send, sendEach, start } from "./probe.mjs";
 import { checkDiscardReads, discardTask, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
@@ -19,10 +19,22 @@ import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs"
 import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
-import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
+import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload, SERVER_ALONE_REFUSAL } from "./requests.mjs";
 import { blockedPoll, checkFeedClose, checkPostReads, checkRefusalClose, checkSplitReads, followFeeds, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 import { reportCase, syscallWindow } from "./syscalls.mjs";
+
+test("a missing server-alone configuration is an unavailable case", { skip: process.platform !== "linux" }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-server-alone-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const binary = join(directory, "probe");
+  writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${SERVER_ALONE_REFUSAL}' >&2\nexit 1\n`, { mode: 0o755 });
+  await assert.rejects(start(binary, "server-alone", { cpu: "0", port: 8123, deadline: AbortSignal.timeout(5000) }), (error) => {
+    assert.ok(error instanceof WithoutConfiguration);
+    assert.equal(error.message, SERVER_ALONE_REFUSAL);
+    return true;
+  });
+});
 
 test("native syscall totals subtract warm calls and count completed calls on all threads", async () => {
   const trace = [

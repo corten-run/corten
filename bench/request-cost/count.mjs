@@ -36,7 +36,7 @@ import { parseArgs } from "node:util";
 import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
-import { WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
+import { WithoutConfiguration, WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
 import { historicalExpected, sourceExpected } from "./release-differences.mjs";
 import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
@@ -113,7 +113,7 @@ async function count() {
     try {
       for (let rep = 0; rep < reps; rep += 1) windows.push(await counted(binary, name, { cpu, port, depth, strict, scratch, expected: historical.get(name) }));
     } catch (error) {
-      if (!(error instanceof WithoutOwnHttp1)) throw error;
+      if (!(error instanceof WithoutOwnHttp1 || error instanceof WithoutConfiguration)) throw error;
       unsupported("instructions", name, error);
       return;
     }
@@ -154,7 +154,7 @@ async function allocations() {
     try {
       window = await counted(binary, name, { cpu, port, depth, strict, scratch, allocations: true, expected: historical.get(name) });
     } catch (error) {
-      if (!(error instanceof WithoutOwnHttp1)) throw error;
+      if (!(error instanceof WithoutOwnHttp1 || error instanceof WithoutConfiguration)) throw error;
       unsupported("allocations", name, error);
       return;
     }
@@ -258,7 +258,7 @@ async function capture(directory, name) {
     writeAnswer(directory, `${caseName(name)}.http`, bytes);
   } catch (error) {
     if (deadline.aborted) throw new Error(`capture did not finish within ${CAPTURE_MS / 1000} s`);
-    if (!(error instanceof WithoutOwnHttp1)) throw error;
+    if (!(error instanceof WithoutOwnHttp1 || error instanceof WithoutConfiguration)) throw error;
     writeAnswer(directory, `${caseName(name)}.unsupported`, `${error.message}\n`);
   } finally {
     await probe?.stop();

@@ -236,12 +236,13 @@ const LAYOUT_PAGE = new RegExp('^<!DOCTYPE html>.*<meta name="corten-callers" co
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "server-alone" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
 const jsonWritten = { configuration: "json-read", type: "application/json", body: "27" };
 const browserEncoding = "gzip, deflate, br, zstd";
+export const SERVER_ALONE_REFUSAL = "NO server-alone: this probe was built against a Corten without Router::of";
 
 /** @type {Record<string, Case>} */
 const off = {
@@ -576,6 +577,8 @@ const historicalCases = {
   // `get`, the same routes served as an app. A `Server` has no `App::own_http1` to turn.
   "server-tower-get": { configuration: "server-tower", request: get("/pipeline"), body: "ok" },
   "server-router-get": { configuration: "server-router", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // The same typed API through `Router::of(Policy::new())`, without an `App`, where the commit has it.
+  "server-alone-get": { configuration: "server-alone", request: get("/baseline11?a=1&b=2"), body: "3" },
   // The same app on the server it gives (`app.server().serve_on(listeners, app, stop)`), where the
   // commit's Corten has `App::server`, and on `serve_on` where it has not: counted against `get`.
   "server-app-get": { configuration: "server-app", request: get("/baseline11?a=1&b=2"), body: "3" },

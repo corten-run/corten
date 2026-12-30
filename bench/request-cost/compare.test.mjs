@@ -18,7 +18,7 @@ import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, IMPORT_MAP_REMOVED, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
-import { HSTS, cases, casesFor, postReadBounds } from "./requests.mjs";
+import { HSTS, cases, casesFor, postReadBounds, SERVER_ALONE_REFUSAL } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 144 slots \(122 distinct configurations\)/);
+  assert.match(found.markdown, /all 145 slots \(123 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -1151,9 +1151,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 265 is the current larger part: 249 kept runs of its own plus 16 moved allocations. A larger
+  // 267 is the current larger part: 251 kept runs of its own plus 16 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 265);
+  assert.ok(Math.max(kept.length, turnover.length) <= 267);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -2471,6 +2471,20 @@ test("a base without the switch cannot hide a missing or invalid head reading or
     }
     assert.match(result.markdown, /^\| before any byte, own_http1 on \|.*\| no figure \|$/m);
   }
+});
+
+test("a base without Router::of leaves server-alone unavailable, not a comparison result", (t) => {
+  const { base, head } = builds(t);
+  for (const { file, expect: of } of readings().filter(({ expect: reading }) => reading.case === "server-alone-get")) {
+    writeFileSync(join(base, file), `${JSON.stringify({ ...of, unsupported: SERVER_ALONE_REFUSAL })}\n`);
+  }
+  rmSync(join(base, "answers", "server-alone-get.http"));
+  rmSync(join(base, "answers", "server-alone-get.http.connection"));
+  writeFileSync(join(base, "answers", "server-alone-get.unsupported"), `${SERVER_ALONE_REFUSAL}\n`);
+  const result = compare(base, head, { description: counting });
+  assert.deepEqual([result.status, result.holds], [0, true]);
+  assert.match(verdict(result.markdown), /Not compared, so neither passed nor failed: `server-alone-get`/);
+  assert.match(result.markdown, /^\| `server-alone-get` \|.*\| not compared \|$/m);
 });
 
 test("every switch-on row validates head's evidence the same way with or without a capable base", (t) => {

@@ -8,22 +8,27 @@
 // it is served by (`App::server`): `server-app` then serves the app on it, and on a commit
 // without it with `serve_on`, which is the same server. And whether a relay takes a
 // `RelayRequest`, and may say `unchecked_origin`, which src/relay.rs does where it can. And whether
-// a tunnel's handler is given its admission (`corten::upgrade::Connect`): on a commit without it the
+// the standalone router exists: `server-alone` is only present when `Router::of` exists. On a
+// commit without it, the probe reports that the case is unavailable. And whether a tunnel's handler
+// is given its admission (`corten::upgrade::Connect`): on a commit without it the
 // `tunnel` configuration takes the whole request and calls `corten::upgrade::tunnel`.
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest directory");
     let source = std::path::Path::new(&manifest).join("../work/crates/corten/src");
     let (stage, app, relay) = (source.join("stage.rs"), source.join("app.rs"), source.join("relay.rs"));
+    let alone = source.join("app_alone.rs");
     let upgrade = source.join("upgrade.rs");
     println!("cargo::rustc-check-cfg=cfg(corten_words)");
     println!("cargo::rustc-check-cfg=cfg(corten_write_words)");
     println!("cargo::rustc-check-cfg=cfg(corten_server)");
     println!("cargo::rustc-check-cfg=cfg(corten_app_server)");
+    println!("cargo::rustc-check-cfg=cfg(corten_router_of)");
     println!("cargo::rustc-check-cfg=cfg(corten_relay_request)");
     println!("cargo::rustc-check-cfg=cfg(corten_unchecked_origin)");
     println!("cargo::rustc-check-cfg=cfg(corten_connect)");
     println!("cargo::rerun-if-changed={}", stage.display());
     println!("cargo::rerun-if-changed={}", app.display());
+    println!("cargo::rerun-if-changed={}", alone.display());
     println!("cargo::rerun-if-changed={}", relay.display());
     println!("cargo::rerun-if-changed={}", upgrade.display());
     if let Ok(source) = std::fs::read_to_string(&stage) {
@@ -41,6 +46,9 @@ fn main() {
     }
     if app.contains("pub fn server(&self) -> Server") {
         println!("cargo::rustc-cfg=corten_app_server");
+    }
+    if std::fs::read_to_string(&alone).is_ok_and(|alone| alone.contains("pub fn of(policy: Policy) -> Alone")) {
+        println!("cargo::rustc-cfg=corten_router_of");
     }
     if std::fs::read_to_string(&relay).is_ok_and(|relay| relay.contains("pub struct RelayRequest")) {
         println!("cargo::rustc-cfg=corten_relay_request");

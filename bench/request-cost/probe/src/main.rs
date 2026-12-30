@@ -16,7 +16,8 @@ use corten::prelude::*;
 
 mod idle_memory;
 
-#[corten::routes(api = Root)]
+#[cfg_attr(corten_router_of, corten::routes(api = Root, standalone))]
+#[cfg_attr(not(corten_router_of), corten::routes(api = Root))]
 mod url {
     #[route("/")]
     pub struct Root;
@@ -341,7 +342,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware|tunnel>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|server-alone|api-layer|api-middleware|tunnel>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -360,7 +361,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     #[cfg(corten_server)]
-    if let Some(name @ ("server-tower" | "server-router" | "server-app")) = args.get(2).map(String::as_str) {
+    if let Some(name @ ("server-tower" | "server-router" | "server-app" | "server-alone")) = args.get(2).map(String::as_str) {
         return server::serve(port, name).await;
     }
     #[cfg(corten_words)]
@@ -498,6 +499,7 @@ mod error_pages;
 mod relay;
 // server-tower, server-router: a tower service and a bare router on `Server`, with no `App`.
 // server-app: the `api` configuration's app on the server it gives (`App::server`).
+// server-alone: the `api` configuration's routes through `Router::of(Policy::new()), without an `App`.
 #[cfg(corten_server)]
 mod server;
 

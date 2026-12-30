@@ -5,6 +5,7 @@
 //! `App::router`, so `GET /baseline11` is counted against the same routes served as an app.
 //! `server-app` is that app itself on the server it gives (`App::server`), where the commit's
 //! Corten has it, and on `serve_on` where it has not: the same routes, the same server.
+//! `server-alone` is the same typed API through `Router::of(Policy::new())`, without an `App`.
 use corten::http::{Request, Response};
 use std::convert::Infallible;
 use std::task::{Context, Poll};
@@ -27,11 +28,22 @@ impl tower_service::Service<Request> for Tower {
 }
 
 pub async fn serve(port: u16, configuration: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(corten_router_of))]
+    if configuration == "server-alone" {
+        let refusal = "NO server-alone: this probe was built against a Corten without Router::of";
+        eprintln!("{refusal}");
+        return Err(refusal.into());
+    }
     // A `Server` has no `App::own_http1` to turn: the probe's switch only says what this build
     // was asked for, and refuses what it would refuse of an app.
     let (_, own) = crate::switched(corten::App::new(corten::Routes::new()), crate::own_http1()?)?;
     let listener = crate::listen(port, configuration, own, false)?;
     let (server, stop) = (corten::Server::default(), corten::shutdown_signal());
+    #[cfg(corten_router_of)]
+    if configuration == "server-alone" {
+        let router = corten::Router::of(corten::security::Policy::new()).api(crate::url::api);
+        return Ok(server.serve_on(vec![listener], router, stop).await?);
+    }
     if configuration == "server-tower" {
         return Ok(server.serve_on(vec![listener], Tower, stop).await?);
     }
