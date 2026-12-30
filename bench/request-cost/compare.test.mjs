@@ -966,7 +966,7 @@ function markPages(paths, alter = (text) => text, mapped = ["base", "head"], wor
     const map = JSON.stringify({ imports: { corten: asset } });
     const hash = createHash("sha256").update(map).digest("base64");
     const withMap = mapped.includes(side);
-    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"]) {
+    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-new-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"]) {
       const shell = name.startsWith("page-caller-") ? keys[side] : name === "page-layout" ? layoutKeys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
       const file = join(paths[side], "answers", `${name}.http`);
@@ -975,7 +975,7 @@ function markPages(paths, alter = (text) => text, mapped = ["base", "head"], wor
       const raw = readFileSync(file);
       const end = raw.indexOf("\r\n\r\n");
       const head = raw.latin1Slice(0, end);
-      const coded = name.startsWith("page-browser") || name === "page-caller-browser";
+      const coded = name.startsWith("page-browser") || name === "page-new-browser" || name === "page-caller-browser";
       const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice()
         .replace(`content="${"0".repeat(16)}"`, () => `content="${callers(shell)}"`);
       const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
@@ -996,7 +996,7 @@ test("release comparisons normalize only build markers proved by each side's pag
   // imported Corten's modules by URL.
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"];
+  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-new-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"];
   assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), marked);
   assert.equal(report.importMap, undefined);
   // The same document but for the caller's key, and yet a different length on the wire.

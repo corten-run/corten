@@ -1,6 +1,6 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|caller-page|new-pages|cost-patch|cost-layout|relay|error-pages|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware|tunnel>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|new-pages|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware|tunnel>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -385,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("caller-page") => App::new(caller_pages::router()),
+        Some("new-pages") => App::new(new_pages::router()),
         Some("cost-patch") => App::new(cost_patch::router()),
         Some("cost-layout") => App::new(cost_layout::router()).layout_read(CostRead),
         Some("relay") => relay::app(),
@@ -868,5 +869,32 @@ async fn cost_layout_page(req: Req) -> HtmlResult {
                 <p>{description}</p>
             }
         </CostLayout>
+    })
+}
+
+// new-pages: GET /page renders about the pages' document, with a number in it that no earlier one had.
+#[corten::routes]
+mod new_pages {
+    #[route("/page", get = crate::new_page)]
+    pub struct Page;
+}
+
+async fn new_page(req: Req) -> HtmlResult {
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // As many digits in each, so every page is as long.
+    let number = 1_000_000 + MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    req.page(html! {
+        <Layout req={&req} title="Items">
+            <h1>"Items " {number}</h1>
+            <table>
+                for n in 0..120u32 {
+                    <tr>
+                        <td>{n}</td>
+                        <td>"A row of the page, about as long as a row of a listing is"</td>
+                        <td>{n * 7}</td>
+                    </tr>
+                }
+            </table>
+        </Layout>
     })
 }

@@ -223,11 +223,11 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-new-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
   "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
 // Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
 // the probe's error page and its layout that reads a count have layouts of their own.
-const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "page-layout", "error-page", "error-page-private", "error-page-relayed"]);
+const OWN_KEY = new Set(["page-new-browser", "page-caller-browser", "page-caller-cookie", "page-layout", "error-page", "error-page-private", "error-page-relayed"]);
 // The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
 const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
 const POLICY = new Set(["text", "text-browser", "relay-client", "relay-unchecked", "relay-unchecked-post", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
