@@ -22,6 +22,8 @@ partial headers lacked a deadline, and the native ASGI worker did not enforce it
 connection count. The default image now pins Gunicorn 27.0.1; these are findings
 from 26.2.0, not a retest of 27.0.1. The same qualification observed Uvicorn's
 immediate overload 503 rather than the qualifier's queued admission behavior.
+Granian 3 also answers 503, after a second in the queue, so this no longer tells the
+two apart; the header deadline below does.
 See [Gunicorn 26.2.0's worker source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
 and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v3.0.0/README.md).
 
@@ -45,8 +47,8 @@ connections. Granian 3 has no connection cap: the setting limits the requests
 queued for Python, a request past it waits up to `--backpressure-timeout`, and one
 still waiting then gets an empty `--backpressure-response`. Both stay at Granian's
 defaults, 1000 ms and 503. Corten, ASP.NET Core, Next.js, Express, Gin and FastAPI
-do limit connections in this profile; Topcoat, Leptos, Drogon and Spring do not, and
-the bounded qualification does not test it. The marketplace load opens at most 1000
+apply the 1000 limit to connections in this profile; Topcoat, Leptos, Drogon and
+Spring do not apply it, and the bounded qualification does not test it. The marketplace load opens at most 1000
 connections, with one request at a time on each, so only a phase whose requests are
 already timing out could reach the limit. Under ASGI the queue empties into the event
 loop, so the setting does not bound the async views' concurrent requests. HTTP/1 uses

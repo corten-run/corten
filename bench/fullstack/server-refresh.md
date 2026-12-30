@@ -1201,6 +1201,8 @@ The matched Django images, and the default Mixed ASGI image, take
 [Granian 3.0.0](https://github.com/emmett-framework/granian/releases/tag/v3.0.0),
 published 2026-12-29. The launch command is unchanged, but its `--backpressure 1000`
 now limits requests queued for Python instead of open connections
-([Django production notes](apps/django/production.md#deployment)). The WSGI and ASGI
+([Django production notes](apps/django/production.md#deployment)). The default Mixed
+ASGI image passes no `--backpressure`; its limit is Granian's default, 1024, with the
+same new meaning. The WSGI and ASGI
 apps and the default Gunicorn image are otherwise unchanged. Saved results keep
 Granian 2.8.10. No performance effect was measured.
