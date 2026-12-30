@@ -13,7 +13,6 @@
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
 use corten::prelude::*;
-
 mod idle_memory;
 
 #[cfg_attr(corten_router_of, corten::routes(api = Root, standalone))]
