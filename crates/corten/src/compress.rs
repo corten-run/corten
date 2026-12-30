@@ -33,6 +33,9 @@
 //! with zstd 1 (a Linux container on a busy desktop, five runs, medians). brotli 11 would take
 //! about 194 ms (one run on Windows), too long for a value that changes while the app runs.
 //!
+//! A tagged answer that comes out the same as one the thread sent lately is not compressed again
+//! ([`repeated`]).
+//!
 //! Event streams ([`crate::live`], feeds) are compressed as one stream per connection, flushed
 //! after every event so it arrives at once, with the context kept between events: a redraw that
 //! repeats the last one costs tens of bytes. A stream is zstd 1 (a 64 KiB window, about 470 KiB
