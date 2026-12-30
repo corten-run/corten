@@ -42,8 +42,8 @@ component, builds unchanged. These can stop yours from compiling, and the error 
   own that asks the same of the service inside it goes into `App::layer` as
   `tower::ServiceBuilder::new().layer(Own).map_err(std::convert::Infallible::from)`. A service around a
   router needs the first form before a `Server` takes it.
-- **`CONNECT` tunnels.** The handler is `Clone` and takes an `upgrade::Connect`, then readers of the
-  request, and `App::connect` takes their state. `connect(|mut req| async move { tunnel(&mut req, run) })` is
+- **`CONNECT` tunnels.** `corten::upgrade::tunnel` is gone. The handler is `Clone` and takes an
+  `upgrade::Connect`, then readers of the request, and `App::connect` takes their state. `connect(|mut req| async move { tunnel(&mut req, run) })` is
   `connect(|connect: Connect| async move { connect.tunnel(run) }, ())`.
 - **Component lifetimes.** `Label<'a>` for a component with two borrowed parameters is `Label<'a, 'a>`.
 - **`Params` of a route that owns its fields** is the route: remove an `impl From` between the two, and
