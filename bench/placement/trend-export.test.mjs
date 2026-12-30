@@ -218,6 +218,7 @@ test("a source tree cannot name the run's own directory in place of the build's 
   setup(t, {
     "run/aa-pilot/work/build-base.env": "CARGO_TARGET_DIR=/data/other/run/aa-pilot/target-base\n",
     "run/check-plain/build-base.env": "CARGO_TARGET_DIR=/data/operator/run/check-plain/target-base\n",
+    "run/check-plain/maps/base.map.gz": gzipSync("/data/operator/run/map\n"),
     "run/plain-pilot/results/report.md": "read in /data/operator/run\n",
   }).refuse(/unscreened machine-local path/);
 });
