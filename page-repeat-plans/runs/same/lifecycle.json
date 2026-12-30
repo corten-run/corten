@@ -1,0 +1,18 @@
+{
+ "workload": "same",
+ "size": "c-16",
+ "cap_hours": 4.75,
+ "draws": [
+  {
+   "id": 635626948,
+   "region": "sfo2",
+   "created": "2026-12-30T20:39:32+00:00",
+   "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+   "gone": "2026-12-30T22:13:22+00:00",
+   "hours": 1.564
+  }
+ ],
+ "go": "2026-12-30T20:41:08+00:00",
+ "end": "complete",
+ "archive_sha256": "f9a900bf69881e158c3c7a8f3c1ef329ad80a2ce21f204429400470ac7a14ee1"
+}

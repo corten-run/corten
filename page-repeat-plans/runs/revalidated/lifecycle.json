@@ -1,0 +1,18 @@
+{
+ "workload": "revalidated",
+ "size": "c-16",
+ "cap_hours": 4.75,
+ "draws": [
+  {
+   "id": 635626954,
+   "region": "sfo2",
+   "created": "2026-12-30T20:39:33+00:00",
+   "model": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz",
+   "gone": "2026-12-30T22:13:05+00:00",
+   "hours": 1.559
+  }
+ ],
+ "go": "2026-12-30T20:41:07+00:00",
+ "end": "complete",
+ "archive_sha256": "dd885257059f73864092a8df5279f258f0f2c681d63007e05e306112d8e33eeb"
+}

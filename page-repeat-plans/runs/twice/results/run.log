@@ -1,0 +1,318 @@
+answers: same
+turns: twice: handoff sha256 6aea5f5d25deabe5d0565d7caba2882f83ed703b2ccda372ae261cb8c6311a59
+twice: done, /root/first/results/aa-twice/p009/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 7baac770a7caa61be6c72ffe3a1d2a7b96bbdac877d25b1fcb8a336a33ec3e1e
+twice: done, /root/first/results/change-twice/p009/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fe693583081aff6d1d8c729cec5e1b70d7fc78f57b0f06be55edc82122876aa2
+twice: done, /root/first/results/change-twice/p015/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 13138de7694cc94ad7e8684618f1d3dbe729861988bc8ce04f486b241ca9a860
+twice: done, /root/first/results/aa-twice/p015/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 ce634715fc8812dea18caa753f3983cc267f99969d81e56fdb699ac229aaee6a
+twice: done, /root/first/results/aa-twice/p023/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 874ee04b301b7d3865e59ae8994bef6d4ac04e50c1d5a0794e9763a1988a2f08
+twice: done, /root/first/results/change-twice/p023/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 5b5f49c89190e015bc82eaa9cd9faf5faaddec80f8e2cdd556665af3fed5abfc
+twice: done, /root/first/results/change-twice/p027/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 a45988bdf158b4356f98485aedf500413363eb54d25ed1ed76d7372ae44983a1
+twice: done, /root/first/results/aa-twice/p027/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 dea7fd00e7631e38369250ff641fef643c7bca854298547c5fb7cf7b6ee7d945
+twice: done, /root/first/results/aa-twice/p048/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 51ab12d1600bbb7e5094ae409701cf9af81a2dc1d01eccf8978a35c29ed5c338
+twice: done, /root/first/results/change-twice/p048/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 aa7c46fda8d4ffcc00bb78ac74a7b637c5568a0df0b1b904c1d53e900a88436e
+twice: done, /root/first/results/change-twice/p050/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 1cab62583a23839b8baa3dc2465325ad85c86051f2a67953e191f528242bd4c6
+twice: done, /root/first/results/aa-twice/p050/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 97bbf95f9551c58a2af1ee883f3f8261488ac89dd345ec2e137614b05c22be06
+twice: done, /root/first/results/aa-twice/p007/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fe09c5cc5d58d3d1f148b21eae65bd245bae3fb72b4dce45350f4162f395a84c
+twice: done, /root/first/results/change-twice/p007/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 6ca1e79e729c079b499d02294a0b01dc01b6df866ca466794060cd3836d7b037
+twice: done, /root/first/results/change-twice/p029/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 4b02f69dfc1cafab20fbdefd7cd25f2c94f39812eeb3afd0eb41423a368bf698
+twice: done, /root/first/results/aa-twice/p029/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 156e0d5be6c2a9f986ef3f1641dc402a5b3afac42eb9530d919b4b0ee398bc94
+twice: done, /root/first/results/aa-twice/p052/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 17e2d7aa5b377895d71c9adaddc3a3b5b7786da4f0b6c79c15fe8a5c7c27fc96
+twice: done, /root/first/results/change-twice/p052/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 845d8a9f665322730029a205005ba038d164de018be316a06200ec87927dec19
+twice: done, /root/first/results/change-twice/p033/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 3e1f77bfb79a584c34fb2e898d41f71f1d5665ec3ec76bb77a6f6b972af1bf9e
+twice: done, /root/first/results/aa-twice/p033/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 e95a6471414658d6e5005b4e9403488fd4b6d6009f70379edfc832b4ab12d084
+twice: done, /root/first/results/aa-twice/p001/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 48c2185cf36ee32a5930e2c47f2167fd57731a4315bd9563f3bca3e505073b39
+twice: done, /root/first/results/change-twice/p001/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 7616b31c925892ff14b042b85c95b108102d67d53158b0394b4cebafaee2669f
+twice: done, /root/first/results/change-twice/p020/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 dfb3210dc87e1ac6ece6e57aa82e5a99d120c450588f73299a2c7bf70f6b450e
+twice: done, /root/first/results/aa-twice/p020/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 f8ea35f890cae9b4117d6f5865be807b3474f0b09db095df53cafa5ee0b2c327
+twice: done, /root/first/results/aa-twice/p008/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 37032ee26b65fb32663e0a64a0a40210973a5c941a5c5fc09fb7427f088a1edf
+twice: done, /root/first/results/change-twice/p008/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 29ed6302a2a5785ec6db64fd072d3288c8e785d5c867a36460375d1d452a6164
+twice: done, /root/first/results/change-twice/p010/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 210d82fecac5722211300b4b5e6546847713cd52416a66f561ad898074af89d4
+twice: done, /root/first/results/aa-twice/p010/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 74fa4182da9b06ba7a3eb3f4cdd60403ced6d88c6c549b7757e0028354c9b3c0
+twice: done, /root/first/results/aa-twice/p037/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 2667002c9e082a5ccf9ebeb20cb0d22886380b6a8e38aac04f4e132640526d86
+twice: done, /root/first/results/change-twice/p037/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 9ace526a3357ef8b21501c6d9b5bb3c29959308a6bebeb6e1a12b044206c2a99
+twice: done, /root/first/results/change-twice/p011/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 0d702f0e1a1c81ef5e841040577f8c370052ee7dcfd1345d624cd92475c4b6b8
+twice: done, /root/first/results/aa-twice/p011/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fbf99cd8bc798666684b606d3b1121c5f9bb8393186bfebd5e25ad065ce9a37b
+twice: done, /root/first/results/aa-twice/p030/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 4429ac410878ca502f069484768cea821fb4f072d88314d6f753dda48d573bfc
+twice: done, /root/first/results/change-twice/p030/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 2004578a776da749be2189e210bd7cb98d337397b31211a3310a3b45cddaad24
+twice: done, /root/first/results/change-twice/p039/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 15e4a730ff6c0074f70fbee1fff9d84298a0aa0954bec8632dfaa07bc6f355f6
+twice: done, /root/first/results/aa-twice/p039/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 1144c01fad32f94e0da171619ae4ac555d02ecf891fbd4fbf0fa739f0d252925
+twice: done, /root/first/results/aa-twice/p019/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 3a55f9b63c4f9f03df09bb7d98fa20d3b6da88c7e215359eb989ee1ff5e5ab4e
+twice: done, /root/first/results/change-twice/p019/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 cf207c0a8c29abb1d83d6f9bac2e3c0a4325d152fa352c6201f44c7972f0cb2c
+twice: done, /root/first/results/change-twice/p013/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 df3d11b279433415bf8f86e4a0f4b1d231c9f8e36a807304a26ca4a431e7e0df
+twice: done, /root/first/results/aa-twice/p013/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 48f80ad8e0f0a18d4deecbcabc3e57e658357c05a82de154f2e96b6a657d95d7
+twice: done, /root/first/results/aa-twice/p004/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fa0a55344033a935e619661fab7b357e51574d7ac396f53e361d4196bf638a4b
+twice: done, /root/first/results/change-twice/p004/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 437017245c99c2ab98ff2db173c1d2413308042538e691a9ef1fc489894a2ab6
+twice: done, /root/first/results/change-twice/p051/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 c3383bf158a2c2f4f764fd5d4ec413b6aee392be82b9ff090ef090c2d982dd7c
+twice: done, /root/first/results/aa-twice/p051/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 7aac1257030684cbaa67e1b8287c638625a5b2f89e0b6b24c763e9f79ff572ff
+twice: done, /root/first/results/aa-twice/p003/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 d26cc03f3586445a0f270b31f05c9162a18be56f39657d7da63683cdaff936ab
+twice: done, /root/first/results/change-twice/p003/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 3e8148268a814e6038feb06c3c7a95f654d4bdc708c62bcd5fde9b3809f0c466
+twice: done, /root/first/results/change-twice/p047/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 6d59224ef17f815f541933cf6ad9d0f83497f5ebab41bc20831c43db88f1a83a
+twice: done, /root/first/results/aa-twice/p047/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 ec769a9ee5da3480302276babed21595b26648142543cc55a20c3ffe2798629f
+twice: done, /root/first/results/aa-twice/p006/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 cb97cecac15e00b510002dec2891efd6eda3f52cd66d51bfc528149bcaf945b4
+twice: done, /root/first/results/change-twice/p006/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 6202ce1c24a1bfcbdf2c40fa1b799e579a5a0233fd26097c9db4e12eb1419447
+twice: done, /root/first/results/change-twice/p042/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 7c3edc6ea3f4d957299658e045b4a7c1ea8fd953c3ba1b6b5dbbc3a2f3168e04
+twice: done, /root/first/results/aa-twice/p042/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 19a8c7c943dc008d9302f529d433cac21a3360c9b144da9e22c845f167e9bbfc
+twice: done, /root/first/results/aa-twice/p018/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 d452147103142df79901c60951e42955b4e5382399f3d90a7d5ef7c7196b0dff
+twice: done, /root/first/results/change-twice/p018/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 4a0558517d10a146abf230e73636380a45060500dbe34851b4978f2f76865966
+twice: done, /root/first/results/change-twice/p053/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 b624a66ef6130955c8473a13d1f6fbad460b7b0034a2726e8fa8c965b5617a09
+twice: done, /root/first/results/aa-twice/p053/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 7eef312856096780436084545bcd30c3d7d8ebb4232b81943453faf9aadffeca
+twice: done, /root/first/results/aa-twice/p044/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fd8824ff3d4172e3c96d946b8db68e4780ae86a245f9dc7b4762163ed91e4de3
+twice: done, /root/first/results/change-twice/p044/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 5db7bd38e7bc68357d9bb8261cfa47eeacadfb928a12a696cb400cd10fe7e78a
+twice: done, /root/first/results/change-twice/p049/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 94fda3eef574106b3322df626d605b189746fd40ce38caaf90ee51a33d3c72a9
+twice: done, /root/first/results/aa-twice/p049/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 dd65038a49ec723f3e29491a7bb536dec4b9f19f91bd487c2ffd3ebb7f4effa0
+twice: done, /root/first/results/aa-twice/p002/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 83f2e578c5a0ca41da6f8cbd8689a97a3e25da52db392416818d2022f423c792
+twice: done, /root/first/results/change-twice/p002/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 6050a839d803ec42a091feef93d280b2fc1de49a0c634a0240610ecc8cc0e18e
+twice: done, /root/first/results/change-twice/p014/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 29f66c02aebc03eec38fc4451a1c835d6571333f4b28a8a33b618dee015b9f4a
+twice: done, /root/first/results/aa-twice/p014/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 e47c9fa9b89eeac71755ba916870ea1395d9d67294f8ac7e79fae718128cec07
+twice: done, /root/first/results/aa-twice/p022/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 493106dbca1cd22e8aae2ddfad3c575b0334095c85e5c9717b332c1b00cd08f5
+twice: done, /root/first/results/change-twice/p022/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 c045160ac9b4c7ace097ae6554c08c82513987ddce4b0a8ea061d28156a0867d
+twice: done, /root/first/results/change-twice/p026/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 fd3a49ac223c7831a28db68b88ec96119d4fe22c5d815fb963a596d3c9dfc515
+twice: done, /root/first/results/aa-twice/p026/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 28d2075065bc47b378845bd63e2e62c7995048efcea4468ee677acde429a074d
+twice: done, /root/first/results/aa-twice/p046/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 792618859c32be24fa9ffa767f2ea260adc252b7f12b44c660daf2f292b6d989
+twice: done, /root/first/results/change-twice/p046/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 1a2671c1a8dc2aa57be138d248818cf15bc03f278a9e1308ccb7b1f2e98d286e
+twice: done, /root/first/results/change-twice/p034/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 8b59d27b6cd16ee5ad01dee2c1086ffb85b754b6193c0fca878f5ca644405f84
+twice: done, /root/first/results/aa-twice/p034/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 c11cf541e1f1a5d003929f69f5b9239561abd6e8c120b0056ed21860f1d7b6d4
+twice: done, /root/first/results/aa-twice/p016/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 8eea545b075e4d6f978f5751828ed370fb476ff1b9c8e27b57d666198447432d
+twice: done, /root/first/results/change-twice/p016/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 60e87ae299afd50db43957a3f9c6a076f076bb3099bf36f9b2243931c23cfbe5
+twice: done, /root/first/results/change-twice/p038/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 1637fae88e3c8b6c01621bb00cf0f42e67cb48dfc97040acbf0ea35b33594f3d
+twice: done, /root/first/results/aa-twice/p038/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 59f88a51dc28dd2e5ea2723806f703488a5df1c3691a15d24e8e565b40740ed8
+twice: done, /root/first/results/aa-twice/p032/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 d881fbd6729e4d2147b8a4add6e216f87c2148a72f7dcfdacd06f62dae362a9e
+twice: done, /root/first/results/change-twice/p032/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 a0455329fc6e4a4d6980b363994c9042d659ee13b16f23f0ca566f11c0d6e528
+twice: done, /root/first/results/change-twice/p041/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 ccc3f15c308dba0de28f9ec32aea7bb7e8e987fbc1230b42131b678190ac4370
+twice: done, /root/first/results/aa-twice/p041/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 5f009ea02d9a2b3db1ae767dcaa93101b26fbd7a2a78252e85d933ef40e86c8d
+twice: done, /root/first/results/aa-twice/p028/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 b17120cc1665b1d23b67fc878a3cc1e5bf699f876d95dc9e6b91ce8966528902
+twice: done, /root/first/results/change-twice/p028/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 a96d4b57b6f790607a213085611c134c7e1d89360496a0a3592006b9028f73f5
+twice: done, /root/first/results/change-twice/p031/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 94cfe2081773b6316c0c977d69b473c56d565568e1342c13f5ae022d34549831
+twice: done, /root/first/results/aa-twice/p031/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 ea1d5f25c5baad2e05034e7a3611b7386a118c9365205c3a377f33569d8549eb
+twice: done, /root/first/results/aa-twice/p017/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 0ece515bdc8c134f09d78ed5c8c17e3c3a750a0ad70e22ee64d36a31a0b5ecb1
+twice: done, /root/first/results/change-twice/p017/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 9b90cb3cc43c9bf27740b54c330ecbe5d41e6ae7893a0c82eff8f121a6d94da3
+twice: done, /root/first/results/change-twice/p036/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 4838ee92c4ec245ca433469fd26e74641da5a55062ccae2420a45b765ca58d13
+twice: done, /root/first/results/aa-twice/p036/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 31920467274e99579689398e01a3027f1e524828c281e247d6c9a894e0e60164
+twice: done, /root/first/results/aa-twice/p024/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 219696d112930abdc314cab627297eeb01b4fc0b4d0dd8a3318fee56ad130f67
+twice: done, /root/first/results/change-twice/p024/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 cc4803d0ab3df75f8dbb46a5862e47288bd13e3414526fa9c22f49b37acc38f5
+twice: done, /root/first/results/change-twice/p035/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 c61d5485f461f91b0a5ab885a831160e29de7b609f24accb71bad5f74f4fc88b
+twice: done, /root/first/results/aa-twice/p035/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 bdbfa6028ae22d56d8e9abb09b77e9f8ef4feb2b1876f5c37c6446f1c9f835ae
+twice: done, /root/first/results/aa-twice/p045/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 c2b13c511761ae7e45b99bacff764cc1518834e13b52377e7b9f51811652848a
+twice: done, /root/first/results/change-twice/p045/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 707ae2acf91c1311898fa61b6b85fecf82b662472b1d928b87eeb1e51221be59
+twice: done, /root/first/results/change-twice/p012/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 9552a93d9756cb4a07c55f2c40d8ec41bae1afdad4b7366e38d7d7df60e6b910
+twice: done, /root/first/results/aa-twice/p012/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 b5ad7cbf3d1e015073754ae9ca18aa2f4cec482882a1796f663bf5d2cd8c3ab9
+twice: done, /root/first/results/aa-twice/p021/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 90835b7bbb997fee977cac7622a93d9f5a1047eecaf0dcfc077b0dec1623d74d
+twice: done, /root/first/results/change-twice/p021/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 1fecba7fb81617873acd7910506d3f2580d1133d8aa9d8bac44c22c410beecd6
+twice: done, /root/first/results/change-twice/p005/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 845efd37f091508bcc279cdd1f13c6358da0379e919ad2ef0bb3807bab08d373
+twice: done, /root/first/results/aa-twice/p005/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 98de12cefef4ebf001e38572b2b39d72f2f108513159b256439bee2cde80262c
+twice: done, /root/first/results/aa-twice/p043/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 a728af50ddab8b34728c079408704bc7313488d3e8987a18c909c57da0c2fdfc
+twice: done, /root/first/results/change-twice/p043/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 cd4db0562ae0c3afa2a6f48e1ec8a452e12e385c1a3664b09187780dc803df7b
+twice: done, /root/first/results/change-twice/p040/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 d35ecd3c019d708a90031bf3f00bc9d5bcb9f58bffcd4ea80ae42392c20dde92
+twice: done, /root/first/results/aa-twice/p040/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 146ae2a58c5bd176579cb7c092594ea03cc6e8f31a1c3efc39be74ed8096da26
+twice: done, /root/first/results/aa-twice/p025/counts-twice.csv
+answers: same
+turns: twice: handoff sha256 b476bc76edd42f98e4f511937c4a33339812e7ecb43f036b3706e037eb770d59
+twice: done, /root/first/results/change-twice/p025/counts-twice.csv
