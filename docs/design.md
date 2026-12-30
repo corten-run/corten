@@ -10733,8 +10733,13 @@ rules something out.
     both outside the declared 3% margin. After reducing the work per hit, the identity PNG
     against its handler still cost 1.3% more at 8,000 bytes and missed the 3% margin by
     0.02 points at 1,024 (five placements on each of the Xeon 8358 and 8280,
-    `evidence/cheaper-ask-1925`). Shorter bodies, handlers waiting for storage, cookie
-    traffic, and files competing with pages for space could change the tradeoff);
+    `evidence/cheaper-ask-1925`). The tag's hash read every byte then; it takes about half the
+    instructions since [Choice 101](#choice-page-tag), so reusing it saves about half as much, by
+    those counts: these runs were not taken again. The floor stays at 1,024: it was set to keep
+    cheap constants out, not at a crossover, no gain was resolved there before, and what a kept
+    body saves besides, its handler, writing and compression, has not changed. Shorter bodies,
+    handlers waiting for storage, cookie traffic, and files competing with pages for space could
+    change the tradeoff);
     measured (on a hit, reusing the cache mark and writing a small `Age` without allocating
     took the 8,000-byte PNG from 28 allocations to 25 and from 38,736 instructions to 37,412
     on one connection with browser headers, `0a2dc9b32` against `7794749ad`. Placement and
@@ -10788,7 +10793,9 @@ rules something out.
     what its middleware sets outside the request (a task-local), which such a run does not have; an app's handler for bodies under
     1,024 bytes waits on a
     database or another service, so keeping them would save more than asking costs and the
-    rule should be the route's to widen; an app's kept pictures or downloads turn its pages
+    rule should be the route's to widen; a kept body near 1,024 bytes whose handler makes nothing
+    is measured costing more than its handler, now that the hash it spares is halved, so the floor
+    should rise; an app's kept pictures or downloads turn its pages
     out of its store, or hold more memory than its handler's own copy of them is worth, so
     files should have a bound or a rule of their own; most requests for an app's kept files
     name no coding (a CDN or a client that asks for none), and a kept hit still costs more
@@ -17857,6 +17864,90 @@ rules something out.
      beside rustix 1.1.7's use of `prlimit64`; 2026-12-26, in the review of `6a81f4133f`, a C
      program that closes every file number up to its soft limit, one run at each limit.
 
+101. <a id="choice-page-tag"></a>**A long page is folded under a secret key before its tag's hash reads it.**
+     A browser's page is hashed for its `ETag` on every request ([Limit 21](#limit-etag)). A body of
+     1,024 bytes or more (the size Corten compresses from) is read in blocks of 1,024 bytes. Each is
+     folded to 32: NH on 64-bit words, twice, the second time with the key moved on two words, and
+     zeros in place of the bytes missing from its last 16. The keyed hash reads the body's length,
+     then the folds in the body's place, then the headers. The folds' key is 1,040 bytes from the
+     system, not one more `RandomState`: two made on one thread have related keys. It is drawn as the
+     router is built: the start fails where the system has no random source, and on Linux waits where
+     the kernel's is not ready yet. A shorter body, and any body where a word is 32 bits, is hashed as
+     it is. `TagKey` in `crates/corten/src/cache.rs` is all of it.
+
+     For two bodies chosen independently of the key and of any tag, the folds add at most 2^-128 to
+     the chance of a match; bodies of different lengths differ in what the hash reads first. The tag
+     stays 64 bits. Bodies chosen after seeing tags are outside that bound. Section 8.3 of UMAC's
+     paper has one for them, and warns against such a hash with no nonce, which a tag cannot have:
+     the chance that two bodies' folds match grows with the square of the tags seen, and a match then
+     tells something of the key. That is so of two passes as of one. One would take less again, and
+     grow from 2^-64 for each pair in place of 2^-128.
+
+     The paper's attacks apply to this construction's Option-1 shape (`f_k'(g_k(x))`) and to NH:
+     a client that can choose pages and use conditional requests has the verification oracle those
+     attacks require. They do not make this 64-bit implementation practical. Their NH attack needs
+     about 2^w verification requests to recover a key-word relation and about t * 2^w to recover
+     t words; here w is 64 and one block has 128 message words. The type-III symmetry class they
+     describe has about 128 opportunities in the two shifted passes, and the zero-word class has
+     about 130, each over 2^64 possible word values. Thus the attack is a security boundary, not a
+     reason to reject this optimization: a 32-bit NH would not be acceptable, but this 64-bit one
+     is. The tag is not an authentication credential, so recovering the fold key would not grant
+     authorization; it could only make chosen ETag collisions easier. The independent outer
+     `RandomState` key remains the existing assumption for the tag, and the fold key is fresh from
+     the system rather than derived from it.
+
+     The Request Cost probe's page, 12,077 bytes, with a header line:
+
+     | Read by | Instructions | Time |
+     | --- | ---: | ---: |
+     | the keyed hash alone, as before | 30,824 | 1.65 µs |
+     | **two passes over 1,024 bytes** | **15,908** | **0.72 µs** |
+     | one pass over 1,024 bytes | 9,785 | 0.42 µs |
+     | one pass over 256 bytes | 14,861 | 0.56 µs |
+     | one pass over 128 bytes | 20,551 | 0.71 µs |
+     | the standard library's hasher in two lanes, a word to each in turn | 66,758 | 2.06 µs |
+     | the same in four lanes | 88,402 | 2.66 µs |
+     | SipHash 1-3 written out in four lanes | 33,046 | 1.40 µs |
+     | the last page kept and compared | 1,573 | 0.11 µs |
+
+     The lanes are the smaller change, with no arithmetic of Corten's own, and are slower: each word
+     is a call that keeps a count and a tail. The body is one write already, so none wider is left.
+     A checksum compression makes as it reads the page is not keyed. A tag made from the compressed
+     bytes would compress a page to answer it `304`. Keeping the last page to compare with holds a
+     body for each URL and visitor; a `Public` page is kept already
+     ([Choice 70](#choice-kept-pages)) and hashed once.
+
+     Stands on: platform (Rust 1.100.1's `RandomState` keys a SipHash 1-3, and its documentation
+     promises resistance to chosen collisions and not the algorithm; SipHash's paper claims a
+     pseudorandom function from SipHash-2-4 up, and not for related keys); bet (an assumption, which
+     no source here proves: SipHash 1-3 behaves as a random function to those without its key. The
+     tag relied on it before. The key is related to the next `RandomState`s of the thread that builds
+     the router, the same `k1` and `k0` one apart, as before); measured (the table: instructions by
+     `perf stat`, from one log, and the median of 1,000 batches on one pinned thread of a Ryzen 9
+     9955HX that others shared, in three runs. Under 1,024 bytes the time is within 4 ns of before.
+     The probe's page to a browser took 204,072 instructions a request before and 189,069 after, its
+     `304` 70,090 and 55,121, and a two-byte text 19,063 and 19,101, in 24 rounds of 4,000 requests
+     to each build in turn. All of it is x86-64: aarch64 was not run); reasoned (NH's bounds, for one
+     length: Theorems 4.2 and 5.1 of
+     [UMAC's paper](https://web.cs.ucdavis.edu/~rogaway/papers/umac-full.pdf), its Proposition 6.1
+     for blocks, zeros and lengths, and its section 8.3 for a hash with no nonce); reasoned (Handschuh
+     and Preneel's [Key-Recovery Attacks on Universal Hash Function Based MAC Algorithms](https://iacr.org/archive/crypto2008/51570145/51570145.pdf), sections 2.3 and 3.1--3.2:
+     the attacks apply to Option 1 and NH, but their 2^w work is not practical at w = 64, as their
+     section 3.2 says); reasoned (the client can use `If-None-Match` as the equality oracle, but the
+     result is a cache collision rather than authentication, and the 64-bit word size keeps the
+     attack outside a practical budget); value (Value 1, and Value 6: one function, with no
+     dependency and no `unsafe`).
+
+     Revisit when: an analysis finds a practical chosen-page attack within 2^64 conditional requests,
+     or the tag is used as an authentication credential; the standard
+     library's hasher reads a 12 KB page in under one and a half times
+     the fold's instructions (1.9 now), or is no longer keyed; an analysis finds NH's bounds wrong or
+     tells SipHash 1-3 from a random function; the tag grows past 64 bits; or an app runs Corten
+     where a word is 32 bits, or on aarch64, and its pages' tags cost it time.
+
+     Last checked: 2026-12-30, the figures at `670931149a` with rustc 1.100.1, by the bench and logs
+     in `8d943943ca` (the tag `evidence/page-tag-folds-2`), and UMAC's and SipHash's papers.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
@@ -18397,14 +18488,21 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `corten-*` headers and whether a shared cache may hold it
     ([Choice 98](#choice-tag-says-who-holds-it)), made with the standard library's `RandomState`, keyed randomly when the
     process starts (SipHash 1-3 today; the standard library promises a keyed hash that resists
-    chosen collisions, not the algorithm), so nobody outside the process can make two bodies share a
-    tag and have a client keep a page that changed. A tag from another process does not match: after
+    chosen collisions, not the algorithm). Two pages chosen independently of the key and of any tag
+    share one, so that a client keeps the one that changed, with a probability of about 2^-64 if
+    SipHash 1-3 behaves as a random function. Among many such pages of one process the chance that
+    some two do grows with the square of their number: about 3 in 10^8 for a million, and 2 in 5 for
+    2^32. A body of 1,024 bytes or more is folded under a second secret key before the hash reads
+    it, which adds at most 2^-128 to the chance for each such pair. For pages chosen after seeing
+    tags, what the folds add grows with the square of the tags seen, and what a client could gain
+    by it has not been analyzed ([Choice 101](#choice-page-tag)). A tag from another process does not
+    match: after
     a restart, or behind a load balancer that sends a client to another instance, the page is sent
     whole, as it was before pages had tags. WebKit 27.2 sends no `If-None-Match` on a reload or a
     `fetch` (probed), so the runtime's navigations there always get the whole page. A `GET` that
     does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag:
-    for a client like `curl` or a benchmark, the hash would cost about a third of the render for
-    nothing. A CDN that fetches pages without asking for a coding gets no tag to revalidate them.
+    for a client like `curl` or a benchmark, the hash would be work for nothing. A CDN that fetches
+    pages without asking for a coding gets no tag to revalidate them.
     What counts is the header as it reaches the app: behind a proxy that takes `Accept-Encoding`
     off, a browser that holds no tag is never sent one (one that still holds a tag names it, and
     is answered when the proxy passes `If-None-Match` on too;
@@ -18502,9 +18600,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `Authorization`. Any other is hashed on each such request (a private file, one over an
     eighth of what the app keeps, one from an unstaged route, a kept one asked for with a
     cookie or by `HEAD`, one whose route left the store out or whose URL is new to a full
-    store), about 2.5 instructions a byte (a 1 MiB PNG
-    `Media` took 2,645,906 instructions a request on `f56bef59` where it took 20,824 on `cdce43c7`,
-    callgrind, release build, five runs, ranges under 0.01%), so a large file whose URL can name its
+    store), about 1.3 instructions a byte of a long one ([Choice 101](#choice-page-tag); 2.5 before it,
+    when a 1 MiB PNG `Media` took 2,645,906 instructions a request on `f56bef59` where it took 20,824
+    on `cdce43c7`, callgrind, release build, five runs, ranges under 0.01%), so a large file whose URL can name its
     content is better sent `Public::immutable`, which is never tagged. Other headers of the app's
     are not in the tag, so one that only some answers at a URL carry (`Content-Disposition`) stays
     on a cache's copy after a `304`. An app value drawn at random for each render (a token in the

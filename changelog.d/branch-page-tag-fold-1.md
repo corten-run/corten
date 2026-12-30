@@ -1,0 +1,1 @@
+- A page or other body of 1 KiB or more takes less work to tag, so a browser's request for it and its `304` cost less. Tags are still 64 bits and new for each process ([#3587 Fold a long page before its tag's hash reads it](https://github.com/corten-run/corten/pull/3587)).
