@@ -13854,7 +13854,7 @@ rules something out.
     same three that fail on variant t, because they assert that a connection's first wait makes
     its timer; rewritten for the second wait, all pass.
 
-    Stands on: platform (tokio 1.55.0, the version in `Cargo.lock`: the timer wheel of a runtime
+    Stands on: platform (tokio 1.55.1, the version in `Cargo.lock`: the timer wheel of a runtime
     has one lock, which `Sleep`'s first registration and its drop take, and `Sleep::reset` to a
     time not earlier than a timer still set is a compare-and-swap that takes none, the timer
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
@@ -13955,7 +13955,9 @@ rules something out.
     run at tokio 1.53 (the least the crate allows since [Choice 88](#choice-worker-timer); 1.47
     when this was written), or built without `tokio_unstable`, shows no gain where apps run.
 
-    Last checked: 2026-12-23, Tokio 1.55.0's `runtime/time` and `time/sleep.rs` against 1.54.2's:
+    Last checked: 2026-12-30, Tokio 1.55.1's `runtime/time` and `time/sleep.rs` against 1.55.0's: no
+    line differs;
+    2026-12-23, Tokio 1.55.0's `runtime/time` and `time/sleep.rs` against 1.54.2's:
     a timer's registration and its drop still take the wheel's one lock, and `Sleep::reset` to a
     later time is still the compare-and-swap that takes none. The driver now wakes a parked thread
     for an earlier timer after it lets go of that lock, and on a `current_thread` runtime only when
