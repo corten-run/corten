@@ -61,7 +61,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   // A replacement keeps no original digest that would confirm a guess at what was masked.
   assert.match(omissions, /\n-\t-\tsetup\.out\tprivacy: original replaced/);
   assert.ok(!omissions.includes(digest(Buffer.from("Hit:1 https://mirror.example.test/debian\n"))));
-  for (const path of ["drive.sh", "run/plain-pilot/results/run-id", "run/check-plain/work/README.md", "run/check-plain/probe/src/main.rs",
+  for (const path of ["drive.sh", "run/plain-pilot/results/run-id", "run/check-plain/work/", "run/check-plain/probe/src/main.rs",
     "run/check-plain/bin/base", "run/check-plain/target-base/"]) {
     assert.ok(omissions.includes("\t" + path + "\t"));
     assert.ok(!present("out/export/" + name + "/" + path));
@@ -78,14 +78,14 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/5.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/6.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
   assert.equal(archived("run/plain-pilot/results/raw-plain.log").toString(), "http://[address removed]:18080/\n");
   assert.equal(gunzipSync(archived("run/check-plain/maps/base.map.gz")).toString(), "[evidence directory]/run/map\n");
   const outside = get(git + "outside.tsv").trimEnd().split("\n").slice(1);
-  assert.equal(outside.length, 4);
+  assert.equal(outside.length, 3);
   for (const row of outside) {
     const [hash, size, path] = row.split("\t");
     assert.equal(digest(archived(path)), hash);
@@ -195,41 +195,37 @@ test("a wrapper withheld for a local path keeps no digest of it", t => {
   assert.match(get("out/git/" + name + "/omitted.tsv"), /\n-\t-\tdrive\.sh\toperator wrapper[^\n]*machine-local path\n/);
 });
 
-test("a source file's Rust path after a generic is not an address", t => {
-  const { run } = setup(t, { "run/check-plain/work/src/lib.rs": "fn f<T>() { Vec::<T>::new(); <T>::a(); }\n" });
+test("a Rust path after a generic in a log is not an address", t => {
+  const { run } = setup(t, { "run/plain-pilot/results/run.log": "at <T>::a and Vec::<T>::new\n" });
   const result = run();
   assert.equal(result.status, 0, result.stderr);
 });
 
-for (const source of ["crates/corten/src/tests/mcp_apps.rs", "crates/corten/src/tests/time.rs"]) {
-  test("a listed test that names a loopback address is withheld, not refused: " + source, t => {
-    const path = "run/check-plain/work/" + source, loopback = [127, 0, 0, 1].join(".");
-    const { dir, get, run } = setup(t, { [path]: `bind("${loopback}:0")\n` });
+for (const part of ["run/check-plain", "run/previous-head/plain-gated"]) {
+  test("a part's source tree is named and left out, with no digest of a file in it: " + part, t => {
+    const path = part + "/work/crates/corten/src/lib.rs", text = "    de::{Error}, 203.0.113.7, ada@example.com, /home/operator/\n";
+    const { dir, get, run } = setup(t, { [path]: text });
     const result = run();
     assert.equal(result.status, 0, result.stderr);
-    assert.ok(get("out/git/" + name + "/omitted.tsv").includes("\t" + path + "\tprivacy: source excluded by listed path\n"));
-    assert.ok(!existsSync(join(dir, "out/export/" + name + "/" + path)));
+    const omissions = get("out/git/" + name + "/omitted.tsv");
+    assert.ok(omissions.includes("\n-\t-\t" + part + "/work/\tsource tree: in Git at a measured commit\n"));
+    assert.ok(!omissions.includes("lib.rs") && !omissions.includes(digest(text)));
+    assert.ok(!existsSync(join(dir, "out/export/" + name + "/" + part + "/work")));
   });
 }
 
-test("an unlisted source file that serves on loopback is exported as it is", t => {
-  const path = "run/check-plain/work/crates/corten/tests/other.rs", text = `bind("${[127, 0, 0, 1].join(".")}:0")\n`;
-  const { get, run } = setup(t, { [path]: text });
-  const result = run();
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(get("out/export/" + name + "/" + path), text);
+test("a source tree cannot name the run's own directory in place of the build's receipt", t => {
+  setup(t, {
+    "run/aa-pilot/work/build-base.env": "CARGO_TARGET_DIR=/data/other/run/aa-pilot/target-base\n",
+    "run/check-plain/build-base.env": "CARGO_TARGET_DIR=/data/operator/run/check-plain/target-base\n",
+    "run/check-plain/maps/base.map.gz": gzipSync("/data/operator/run/map\n"),
+    "run/plain-pilot/results/report.md": "read in /data/operator/run\n",
+  }).refuse(/unscreened machine-local path/);
 });
 
-for (const [label, bytes, tail, reason] of [
-  ["another address", [203, 0, 113, 7], ":0", /unscreened address/],
-  ["another loopback address", [127, 0, 0, 2], ":0", /unscreened address/],
-  ["an address that starts as loopback does", [127, 0, 0, 10], ":0", /unscreened address/],
-  ["an address that ends as loopback does", [1127, 0, 0, 1], ":0", /unscreened address/],
-  ["a longer dotted number", [127, 0, 0, 1, 5], ":0", /unscreened address/],
-  ["a host account after loopback", [127, 0, 0, 1], "@mail.example.com", /unscreened account or host/],
-]) {
-  test(label + " in an unlisted source file still refuses", t => {
-    setup(t, { "run/check-plain/work/crates/corten/tests/other.rs": `bind("${bytes.join(".")}${tail}")\n` }).refuse(reason);
+for (const path of ["run/work/lib.rs", "run/log/work/lib.rs", "run/previous-head/work/lib.rs", "run/check-plain/results/work/lib.rs", "run/check-plain/works/lib.rs"]) {
+  test("only a part's own work directory is a source tree: " + path, t => {
+    setup(t, { [path]: "nothing private\n" }).refuse(/unexpected run file/);
   });
 }
 

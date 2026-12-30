@@ -69,6 +69,14 @@ had a lower bound above zero, and the largest upper bound was +0.82%, so still n
 rise a release can carry. Another count of rows would not either: revisit +2% when a release
 comparison first has a lower bound above zero.
 
+The 2026-12-30 row was the first with one: `plain` at +0.85% to +1.50% against v0.7.2. The
+review on that day kept +2%. The lower bound is just above the largest A/A bound of any release
+comparison (+0.84%), and the upper bound is under +2%. One pair does not establish the size of a
+rise: the two pairs of 2026-12-20 below read the same commits 1.3 points apart. Revisit when two
+releases in a row read a lower bound above zero on the same workload; an unread comparison
+neither counts nor starts the count again, and one row with such a bound is enough for its
+release.
+
 The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
 bound. For a run past the threshold the command drafts an issue with the pull requests merged
@@ -138,8 +146,9 @@ under the previous head's rule, not figures inferred from another row.
 2. Bring back **only as private input** `host.tar.gz` from the new transfer directory.
    It contains `host-manifest.tsv` and keeps the `bin/` text and JSON receipts, including
    `layout/*.txt`, but not executables, object files, static archives or `target-*` trees.
-   Do not exclude `bin/` yourself. Extract in an empty private directory. From the checkout
-   run the exporter with the extracted directory, a new output directory and the row's UTC date:
+   Each part's `work/` holds a measured commit's own files; the export names it and leaves
+   it out, since Git has them. Do not exclude `bin/` yourself.
+   Extract in an empty private directory. From the checkout run the exporter with the extracted directory, a new output directory and the row's UTC date:
 
    ```sh
    node bench/placement/trend-export.mjs /path/to/host /path/to/output --date YYYY-MM-DD
@@ -171,6 +180,7 @@ that predates a report format change. New trend runs accept only sealed-v2.
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-30 | v0.7.2 [`1c5427afa`](https://github.com/corten-run/corten/commit/1c5427afa28656eea06b7c5cfeeab6844b510a20) | [`60b9ea013`](https://github.com/corten-run/corten/commit/60b9ea013ff8eb736268950fcb4b6776ce5aeced) | `plain` +0.85% to +1.50%, median +1.17%, K = 28, A/A resolved, answers differ as recorded; `unstaged` not read: the pilot did not size K for the gated part<br>Previous head (2026-12-23, [`d7ba133c9`](https://github.com/corten-run/corten/commit/d7ba133c9f929ec71b6db745e5b92b47db789505)): `plain` -0.11% to +0.71%, median +0.18%, K = 42, A/A resolved, answers differ as recorded; `unstaged` -0.50% to +0.39%, median -0.25%, K = 26, A/A resolved | Release: not read: `unstaged`<br>Previous head: no rise above +0.50% shown |
 | 2026-12-23 | v0.6.0 [`7ac04ffbc`](https://github.com/corten-run/corten/commit/7ac04ffbc3d53ccda1479daab908396d757c1ee6) | [`d7ba133c9`](https://github.com/corten-run/corten/commit/d7ba133c9f929ec71b6db745e5b92b47db789505) | `plain` -0.89% to -0.39%, median -0.64%, K = 11, A/A resolved, answers differ as recorded; `unstaged` -0.69% to +0.32%, median +0.02%, K = 11, A/A resolved<br>Previous head (2026-12-22, [`6f9c562ea`](https://github.com/corten-run/corten/commit/6f9c562ea181e8c0319b916b88441c8e40febd91)): `plain` -0.82% to +0.49%, median +0.06%, K = 13, A/A resolved; `unstaged` -0.10% to +0.73%, median +0.32%, K = 8, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
 | 2026-12-22 | v0.6.0 [`7ac04ffbc`](https://github.com/corten-run/corten/commit/7ac04ffbc3d53ccda1479daab908396d757c1ee6) | [`6f9c562ea`](https://github.com/corten-run/corten/commit/6f9c562ea181e8c0319b916b88441c8e40febd91) | `plain` -0.59% to +0.09%, median -0.38%, K = 26, A/A resolved, answers differ as recorded; `unstaged` -0.02% to +0.82%, median +0.15%, K = 13, A/A resolved<br>Previous head (2026-12-20, [`7ac04ffbc`](https://github.com/corten-run/corten/commit/7ac04ffbc3d53ccda1479daab908396d757c1ee6)): previous head is the release commit; read from the release pair | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
 | 2026-12-20 | v0.5.0 [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe) | [`7ac04ffbc`](https://github.com/corten-run/corten/commit/7ac04ffbc3d53ccda1479daab908396d757c1ee6) | `plain` -2.69% to -1.99%, median -2.34%, K = 53, A/A resolved, answers differ as recorded; `unstaged` -1.95% to -0.87%, median -1.39%, K = 21, A/A resolved<br>Previous head (2026-12-15, [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe)): `plain` -4.35% to -2.82%, median -3.64%, K = 49, A/A resolved, answers differ as recorded; `unstaged` -1.87% to -1.15%, median -1.65%, K = 21, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
