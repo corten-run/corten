@@ -692,6 +692,8 @@ mod openapi;
 mod pages;
 mod patches;
 mod relay;
+#[cfg(feature = "compress-rust")]
+mod repeated;
 mod security;
 mod server;
 mod shared_copies;

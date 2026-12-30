@@ -1,0 +1,1 @@
+- A page or other tagged answer that comes out the same as before is sent with the bytes it was compressed to last time. Each thread holds up to 1 MiB of them in memory; `App::repeated_answers(bytes)` sets that, and `0` holds none. A `NoStore` answer is never held.

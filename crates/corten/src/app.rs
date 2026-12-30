@@ -529,6 +529,9 @@ pub struct App<M = ()> {
     /// `None` leaves the process's budget as it is.
     #[cfg(feature = "compress-rust")]
     compressed_streams: Option<usize>,
+    /// How many bytes of answers sent again a thread holds compressed ([`App::repeated_answers`]).
+    #[cfg(feature = "compress-rust")]
+    repeated: usize,
     /// It is what serves [`crate::Router::of`]: its APIs and nothing else that answers, and nothing
     /// read from the environment. Read while the router is built and never by a request.
     alone: bool,
@@ -1457,6 +1460,8 @@ impl App {
             invalidation: None,
             #[cfg(feature = "compress-rust")]
             compressed_streams: None,
+            #[cfg(feature = "compress-rust")]
+            repeated: crate::compress::repeated::BOUND,
             alone: false,
             middleware: (),
         }
@@ -1506,6 +1511,8 @@ impl App {
             invalidation: self.invalidation,
             #[cfg(feature = "compress-rust")]
             compressed_streams: self.compressed_streams,
+            #[cfg(feature = "compress-rust")]
+            repeated: self.repeated,
             alone: self.alone,
             middleware,
         }
@@ -1938,6 +1945,22 @@ impl<M: Middleware> App<M> {
     #[cfg(feature = "compress-rust")]
     pub fn compressed_streams(mut self, bytes: usize) -> Self {
         self.compressed_streams = Some(bytes);
+        self
+    }
+
+    /// How many bytes each thread that answers may hold of answers it sent more than once, to
+    /// send again without compressing them: 1 MiB unless set; `0` holds none. A page that is not
+    /// [`crate::Public`] is made for every request; when it comes out byte for byte as it did
+    /// before, its compressed form is sent again. The bytes counted are the body and its
+    /// compressed form.
+    ///
+    /// What is held stays in the server's memory after its answer is sent, one visitor's pages
+    /// among them, until another takes its place or the thread ends. It is sent only for a body
+    /// that is the same throughout, so nobody gets a page their own request did not make. An answer
+    /// that says [`crate::NoStore`] is never held, nor is one larger than an eighth of the bound.
+    #[cfg(feature = "compress-rust")]
+    pub fn repeated_answers(mut self, bytes: usize) -> Self {
+        self.repeated = bytes;
         self
     }
 
@@ -2922,6 +2945,10 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        #[cfg(feature = "compress-rust")]
+        {
+            shared.repeated = self.repeated;
+        }
         let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
         shared.untimed = saying(crate::stage::Words::DEADLINE);
         shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
@@ -5722,7 +5749,7 @@ impl PlannedRead {
                     // stored or streamed representation. Only the winning coding can be used, and
                     // none on a route without compression, whose failure names no coding either.
                     let res =
-                        if code { crate::compress::finish(res, crate::compress::Accepts::only(_offer), None, None) } else { res };
+                        if code { crate::compress::finish(res, crate::compress::Accepts::only(_offer), None, None, 0) } else { res };
                     res
                 }) as crate::router::Answering
             })
@@ -6407,7 +6434,7 @@ where
                 if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
                     res
                 } else {
-                    crate::compress::finish(res, coding, asset, given)
+                    crate::compress::finish(res, coding, asset, given, self.layer.shared.repeated)
                 }
             };
             #[cfg(not(feature = "compress-rust"))]

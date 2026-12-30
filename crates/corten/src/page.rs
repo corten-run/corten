@@ -1974,6 +1974,9 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
+    /// How many bytes of answers sent again a thread holds compressed ([`crate::App::repeated_answers`]).
+    #[cfg(feature = "compress-rust")]
+    pub repeated: usize,
     /// The routes that say `without(allowed_origins)`: a protocol switch's origin is checked where
     /// its handler takes it, after the stages, so it finds here that its API's origins are not its
     /// route's ([`crate::upgrade::Upgrade`]).
@@ -2263,6 +2266,8 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
+            #[cfg(feature = "compress-rust")]
+            repeated: 0,
             own_origin: Box::default(),
             untimed: Box::default(),
             text_after: Box::default(),

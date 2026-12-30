@@ -12883,7 +12883,7 @@ async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_he
     let res = Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
     let mut offer = HeaderMap::new();
     offer.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
+    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None, 0);
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert!(bytes.starts_with(&[0x1f, 0x8b]), "the empty gzip member is present");
@@ -13134,7 +13134,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts, None, None);
+        let answer = finish(res, accepts, None, None, 0);
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
