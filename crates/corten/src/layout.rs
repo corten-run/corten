@@ -698,8 +698,6 @@ impl StartHere {
             state: State::Waiting,
             reads: Reads::default(),
             kept: None,
-            #[cfg(feature = "compress-rust")]
-            repeated: 0,
             error_waits: false,
             gives: &[],
             given: Vec::new(),

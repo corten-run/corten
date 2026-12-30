@@ -1689,8 +1689,6 @@ impl Router {
             #[cfg(feature = "agent")]
             logs_calls: table.logs_calls,
             kept: None,
-            #[cfg(feature = "compress-rust")]
-            repeated: 0,
         };
         #[cfg(feature = "agent")]
         let (dispatch, route_tools) = dispatch.bind_route_tools();
