@@ -1671,8 +1671,9 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
-What follows, down to [An app or its router on a `Server`](#an-app-or-its-router-on-a-server),
-is about a tower service; a `Server` given an `App` or its router serves them as `serve` does.
+What follows, down to [An API with no app](#an-api-with-no-app), is about a tower service, which
+owns its policy. An API written as a routes module keeps Corten's checks without an app: that
+section has it. A `Server` given an `App` or its router serves them as `serve` does.
 The server checks HTTP framing, request-target and authority syntax, including the
 [Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
 authority wins; the original `Host` value still reaches the service unchanged. An authority-form
@@ -1736,6 +1737,92 @@ switches nothing: an offer, `h2c` too, is an ordinary request, and a `101` the s
 itself is an empty `500` and a close. For a listener on which no route may switch, take the
 request's `Upgrade` header off in a layer of the app's: `Upgrade` then refuses the request with a
 `400`.
+
+#### An API with no app
+
+A program that answers JSON and no page needs none of what an `App` adds for pages. Its API is a
+routes module that says `standalone`, and `Router::of(policy)` serves it:
+
+```rust,no_run
+use corten::{http::StatusCode, prelude::*, security::Policy, ClientIp, Router, Server};
+
+#[derive(Clone)]
+struct Shop(std::sync::Arc<Vec<u32>>);
+
+#[corten::routes(api = Prices, standalone, state = Shop)]
+mod prices {
+    #[route("/v1")]
+    pub struct Prices;
+
+    #[route("/v1/prices/{id}", get = price, put = set_price)]
+    pub struct Price {
+        pub id: usize,
+    }
+
+    #[route("/v1/health", get = health, unstaged)]
+    pub struct Health;
+}
+
+async fn price(State(shop): State<Shop>, price: Params<prices::Price>) -> JsonResult<u32> {
+    match shop.0.get(price.id) {
+        Some(cents) => Ok(Json(*cents)),
+        None => Err(corten::Error::new("no such item").with_status(StatusCode::NOT_FOUND).into()),
+    }
+}
+
+async fn set_price(ClientIp(who): ClientIp, price: Params<prices::Price>, Json(cents): Json<u32>) -> String {
+    format!("{who} set {} to {cents}", price.id)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let shop = Shop(vec![50, 1200].into());
+    let router = Router::of(Policy::from_env().hsts())
+        .deadline(std::time::Duration::from_secs(5))
+        .body_limit(64 << 10)
+        .api(|api| prices::api(api, shop).allow_origin("https://partner.example"));
+    Server::default().serve_on(corten::listeners(3000).await?, router, corten::shutdown_signal()).await
+}
+```
+
+A request meets what it meets under [`App::api`](#json-only-routes), and the same module mounted in
+an `App` with the same policy answers the same bytes:
+
+1. The host check: `421` for a name the policy does not list, `400` for a request HTTP does not
+   allow.
+2. The same-origin check on writes, but for the API's `allow_origin` sites.
+3. A deadline of 30 seconds and a body limit of 2 MiB unless set, on the router or on an API.
+4. A panic logged and answered `500`, and every failure as the API's JSON, an unknown URL's `404`
+   too, wherever it is.
+5. Compression, `private` caching unless the handler says otherwise and always for an answer that
+   sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
+
+What it has not, and what to do about it:
+
+| Not there | Instead |
+|---|---|
+| `/health/live`, `/health/ready` and everything under `/corten/` | A route of the API's, as `Health` above. A probe that asks a host by its IP address passes the host check |
+| The environment: `HOSTS`, `PROXIES` and `CORTEN_DEV` are not read | `Policy::from_env()` reads the first two; `.host("prices.example")` and `.proxy("10.0.0.0/8")` name them in the program. A policy that names no host answers to `localhost` and IP addresses alone. Where `PROXIES` is set and the policy names no proxy, one line says so as the router is built. `corten::listeners` still reads `HOST` and `PORT` |
+| An access log (`App::access_log`) | An `App`, or an `Api::middleware` that writes a line for each request that reaches the API. It sees no refusal made before it, such as the host check's |
+| Error pages, and pages at all | Every failure is JSON. A program that draws a page has an `App` |
+| Live streams, feeds, relays and protocol switches | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
+| Tasks (`App::task`) and tower layers (`App::layer`) | Spawn the work beside the server, with a stop of its own. A step in each request is an `Api::middleware`; a tower layer goes around `.router()` |
+
+The module's word is checked when the crate compiles. Its handlers take only what a request has without
+an app (`corten::stage::Standalone` lists them: `Params`, `State`, the head, `Signal`, `Caller`,
+`ClientIp`, `ConnectionInfo` and a body's readers), and answer text, JSON, a status or a file. An
+extractor of the app's own says that it needs nothing an app makes with
+`impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
+or stream with `const KEEPS_STAGES: bool = false`. A module that does not say `standalone`, or a
+route added by hand (`Api::route`), is refused by `Router::of(policy).api(..)` for the same reason.
+
+With the `log` feature the server prints the log as `serve` does, unless the program has set a
+`tracing` subscriber. In a test, `Router::of(policy).api(prices::api).router()` is a `Router` that takes
+a request in process (`tower::ServiceExt::oneshot`).
 
 #### An app or its router on a `Server`
 

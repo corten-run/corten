@@ -1977,8 +1977,9 @@ rules something out.
     calls it so. `Server` opens the other side of that seam: it serves an infallible tower
     `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
     its always-ready, policy-aware router to the same listener and connection code, without
-    the standalone service's transport-only check, and a `Server` given an `App` or its
-    `Router` does the same (`corten::Serve`, sealed, is what a `Server` takes). So that the
+    the standalone service's transport-only check, and a `Server` given an `App`, its
+    `Router` or an API with no `App` (`Router::of`, [Choice 28](#choice-fixed-stages)) does the
+    same (`corten::Serve`, sealed, is what a `Server` takes). So that the
     three cannot be confused, the router's error as a `Service` is a type of its own with no
     value, `RouterError`, not `Infallible`: a router is then never also "an infallible tower
     service", and one inside a service of the app's own is that service. A consumer that asks
@@ -2935,7 +2936,8 @@ rules something out.
     without, or use `unstaged`; one `post` outside an API may also go without the same-origin
     check, and a relay may leave that check to the server behind it.** The stages
     are `corten::middleware`'s and are resolved at compile time. `Server` does not choose or reorder
-    `App` stages ([Choice 25](#choice-axum-router)). The page-tag stage may skip a `GET` hash, but
+    `App` stages ([Choice 25](#choice-axum-router)), and a router served with no `App` has the same
+    ones (`Router::of`, below). The page-tag stage may skip a `GET` hash, but
     not an otherwise taggable `HEAD`, because a same-length older page must not be freshened
     ([Limit 21](#limit-etag)).
 
@@ -3048,6 +3050,23 @@ rules something out.
     the pattern reaches another prefix, which would leave no `/{*rest}` before an old server; holding
     the credentials of reads too, which hides nothing that a read of any other route does not show;
     and comparing a path with some of the app's routes and not all.
+
+    `Router::of(policy)` serves an API with no `App`
+    ([#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)).
+    It is an `App` that holds nothing but its APIs, marked while its router is built: every route
+    takes the stack, the stage future and the connection it takes in an app, the deadline and the
+    body limit start from an app's defaults, and no request reads the mark. It has none of Corten's own
+    paths, answers an unknown URL as an API does, and reads neither `HOSTS`, `PROXIES` nor
+    `CORTEN_DEV`, so the `Policy` it cannot be made without is all that says which hosts and proxies it
+    knows (`Policy::from_env` reads the two a deploy sets). It takes only modules that say
+    `standalone`, held when the crate compiles: each handler's arguments are on an allow list of what a
+    request has without an app (`stage::Standalone`), its answer is no document, live stream, feed,
+    relay or switch, and the type of the `Api` says where it is served, so neither a module without
+    the word nor a route added by hand fits. Not chosen: a second builder with stages of its own, which
+    would be a second path to keep safe; the word on a route, since a router takes a module whole; a
+    router that takes any API and refuses at startup what needs an app, which a type can say
+    earlier; and the environment read as an app reads it, since a library that serves an API inside
+    another program would then answer to hosts its caller never named.
 
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox
@@ -3884,7 +3903,9 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-28, the paths of `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
+    Last checked: 2026-12-30, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
+    `tests::words` and the doctests of `corten::stage`, on `5c7be87bad`; 2026-12-28, the paths of
+    `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate
     2.5.9, with no browser run;
@@ -8223,6 +8244,8 @@ rules something out.
     value is not required to be hashable or to identify a layout. An app groups several facts
     in one struct and uses `Arc` for a value expensive to clone. The wrapper prevents a value
     of a framework extension's type from replacing that extension.
+    A router served with no `App` ([Choice 28](#choice-fixed-stages)) has it too: `Server` puts the
+    value there, not the app.
     `ClientIp` marks its answer the same way: private, and not in the
     [page's key](#choice-app-owns-document). A write often passes the address on (to an API with a
     limit per client) where the page its form is on never read it. When the address was in the key,
@@ -8382,7 +8405,8 @@ rules something out.
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by; or an
     app's layout has to follow the visitor's address where an element marked `page` cannot.
 
-    Last checked: 2026-12-29, a page's key with and without a read of the address
+    Last checked: 2026-12-30, the value and the address read by a router with no `App`, over a socket,
+    by `tests::alone` on `5c7be87bad`; 2026-12-29, a page's key with and without a read of the address
     (`tests::caller::the_client_address_is_not_in_the_page_key`, which fails at `83e6b8d5f5`);
     2026-12-28, at `fd811164eb` against `main` at `1970c8c130`, the connection
     service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
@@ -13961,9 +13985,9 @@ rules something out.
     applies, and the ordinary length, date and close rules. A response outside the eligible shape
     uses the ordinary encoder. App and standalone services share framing, request-target and
     transport checks, but standalone has no App host allowlist, same-origin policy, response
-    policy or deadline. Standalone here is a tower service on a `Server`: an `App` or its
-    `Router` given to a `Server` is served as `serve` serves an app, on the app's side of every
-    sentence below. Readiness is required before dispatch. While readiness is pending, a
+    policy or deadline. Standalone here is a tower service on a `Server`: an `App`, its
+    `Router` or an API with no `App` (`Router::of`) given to a `Server` is served as `serve` serves an
+    app, on the app's side of every sentence below. Readiness is required before dispatch. While readiness is pending, a
     finished answer may flush; at shutdown or idle expiry a still-pending readiness sends empty
     503 with private no-store and closes. A complete head that is ready on the boundary may
     dispatch. Corten drops response trailers and uses standard reason phrases. It never changes a
@@ -18279,11 +18303,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     has) or 404 (the API's JSON under an
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
-    This limit is on routes served by `App`.
+    A router served with no `App` (`Router::of`) has the same stages in the same order, and its routes
+    the same words. It has no tower layer of its own, and a program that needs one puts it around
+    the router.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
     `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
-    service that holds such a router. A router
+    service that holds such a router. An API served with no app (`Router::of`) switches nothing: its
+    module says `standalone`, whose handlers can take no `Upgrade`. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
     open its connection to the target before it asks for the tunnel. A tower service with no
