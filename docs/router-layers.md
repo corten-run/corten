@@ -399,9 +399,10 @@ row fails `cargo test`.
     alone" column, and an answer the answer table gives no app-made stage (not a document, a live
     stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings). Where an
-    API is served is in its type, `Api<P, K = InApp>`: only a `standalone` module's `api` function
+    API is served is in its type, `Api<P, K = App>`: only a `standalone` module's `api` function
     is generic over `K`, and `Router::of` gives an `Api<P, Alone>`, so a module without the word
     does not compile there, nor a route added by hand (`Api::route`), which nothing has checked.
+    An API's middleware is not held to the list: it is given the whole request, after the checks.
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
     reads the state, not the app. An `App` mounts a `standalone` module as any other. A
     router served alone has none of the app's own paths (`/health`, `/corten`, `/favicon.ico`), and
@@ -1902,8 +1903,8 @@ Smallest first, each pull request reviewable and readable alone.
 
    As built (2026-12-30):
 
-   1. `Router::of(policy)` is an `Alone`, which has `.api`, `.deadline`, `.body_limit` and
-      `.router()`, and which a `Server` takes as it takes an `App` (`corten::Serve`). It holds an
+   1. `Router::of(policy)` is an `Alone`, which has `.api`, `.deadline`, `.body_limit`, `.layer`
+      and `.router()`, and which a `Server` takes as it takes an `App` (`corten::Serve`). It holds an
       `App` with no routes, marked as alone. The mark is read while the router is built and at no
       request: it leaves out Corten's own paths and the environment, and adds an empty API at `/`
       where the program has none there, whose JSON answers an unknown URL. So the stack, the stage
@@ -1911,31 +1912,35 @@ Smallest first, each pull request reviewable and readable alone.
       `App`'s, and neither point step 4 left for this step needed a change: `Base` still takes its
       parts from the policy and how the router is served, and `Stack::of` its halves from a `Layer`.
    2. The word is the module's, `#[corten::routes(api = Prices, standalone)]`, and checks each
-      handler at its name. `Api<P, K = InApp>` carries where it is served (guarantee 10). A marker
-      type of its own for a router alone was not needed: `K` is `Alone` there.
+      handler at its name. `Api<P, K = App>` carries what serves it (guarantee 10): `K` is
+      `App` or `Alone`, so neither needed a marker type.
    3. `ClientIp` and `ConnectionInfo<T>` are "Yes": over a socket, `ClientIp` is the peer, and the
       client a proxy of the policy's names, and never what the header says where the peer is no
       proxy; and `ConnectionInfo<T>` is the value `serve_wrapped_with` gave that connection.
    4. `Policy::from_env()` is new, the default policy with `HOSTS` and `PROXIES` as an `App` reads
       them. Where `PROXIES` is set and the policy names no proxy, the router says so once as it is
       built, in the log, or on standard error where the program has no subscriber.
-   5. Left out: `.task` and `.layer`. Nothing above asks for either and no program is known to
-      need one. Work beside the server is spawned beside it with its own stop, a step in each
-      request is `Api::middleware`, and a tower layer goes around `.router()`. Each can be added
-      without a change to what is here.
-   6. With the feature `log`, a server given an `Alone` prints the log where the program set no
+   5. `.layer` is `App::layer`. A `Server` refuses a layer around `.router()`, and serves it with
+      the error mapped as a tower service, which has not its requests' deadlines at the drain.
+      `.task` is left out: nothing above asks for it and no program is known to need it. Work beside
+      the server is spawned beside it with its own stop.
+   6. `Public` answers are kept as in an app, in an app's default of 32 MiB. There is no setting for it
+      and no `KeptAnswers`: a program that needs either has an `App`.
+   7. With the feature `log`, a server given an `Alone` prints the log where the program set no
       subscriber, as one given an `App` does and one given a bare `Router` does not: the program that
       wrote `Router::of` has nothing else that would show it a failure.
 
    Tests: in `tests::alone`, over a socket through `Server`, the floor (421, 400, a cross-site
    write, a panic, a cookie, `Strict-Transport-Security`), the default deadline and body limit, the
-   two readers above, missing context, the paths it has not, an API's middleware and a graceful
-   stop; in `tests/alone.rs`, one list of requests answered byte for byte as in an `App`, the
+   two readers above, missing context, the paths it has not, an API's middleware, a tower layer, a
+   kept `Public` answer and a graceful stop; in `tests/alone.rs`, one list of requests answered byte for byte as in an `App`, the
    router alone in an environment made to open what reads it, and the startup line and its absence;
    the `Served alone` column in `tests::words`; and the doctests in `corten::stage::Standalone`. The
    HTTP/1 differential suite is not run again through an `Alone`: a `Server` serves it by the code
    that serves an `App`. Reading: counted: a route served alone costs no more than the same stack in
-   an `App`, within the budget. The pull request records it.
+   an `App`, within the budget. Counted at `15114391e6` under callgrind, in process, the same module in
+   both, in instructions a request: a `GET` 9,524 in an `App` and 9,473 alone, a `POST` 13,104 and
+   13,110, an unknown path 9,285 and 9,160.
 8. The guide's section for an API behind a gateway (`docs/guide/app.md`,
    `docs/guide/deploy.md`), HttpArena asked whether the composition is Standard, and the entry
    moved to it only if it is. Tests: HttpArena's validation and the entry's captured answers.
@@ -2119,6 +2124,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     which cuts path parameters, then decodes, then resolves dot segments; and Microsoft's
     [File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#trim-characters),
     by which a segment loses one last dot and a path all the dots and spaces it ends in.
-14. 2026-12-30, step 7, on `5c7be87bad`: what `App::build_router` takes from the environment and adds
+14. 2026-12-30, step 7, at `409b423f95`: what `App::build_router` takes from the environment and adds
     beside an app's routes read, and what a router alone does without each tested by `tests::alone`
     and `tests/alone.rs`; every reader's and answer's row held to the tables by `tests::words`.

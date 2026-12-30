@@ -1793,13 +1793,19 @@ A request meets what it meets under [`App::api`](#json-only-routes), and the sam
 an `App` with the same policy answers the same bytes:
 
 1. The host check: `421` for a name the policy does not list, `400` for a request HTTP does not
-   allow.
+   allow, both plain text.
 2. The same-origin check on writes, but for the API's `allow_origin` sites.
 3. A deadline of 30 seconds and a body limit of 2 MiB unless set, on the router or on an API.
-4. A panic logged and answered `500`, and every failure as the API's JSON, an unknown URL's `404`
-   too, wherever it is.
+4. A panic logged and answered `500`, and every failure but the host check's as the API's JSON, an
+   unknown URL's `404` too, wherever it is.
 5. Compression, `private` caching unless the handler says otherwise and always for an answer that
    sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
+6. `Public` answers kept in 32 MiB and given again in the handler's place, as an app keeps them
+   (`App::kept_answers`). A write to an answer's path drops it.
+
+`.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. A
+`Server` does not take a layer put around `.router()`, whose error is the router's, and with that
+error mapped it serves a tower service, which has not the router's deadlines at the drain.
 
 What it has not, and what to do about it:
 
@@ -1808,9 +1814,10 @@ What it has not, and what to do about it:
 | `/health/live`, `/health/ready` and everything under `/corten/` | A route of the API's, as `Health` above. A probe that asks a host by its IP address passes the host check |
 | The environment: `HOSTS`, `PROXIES` and `CORTEN_DEV` are not read | `Policy::from_env()` reads the first two; `.host("prices.example")` and `.proxy("10.0.0.0/8")` name them in the program. A policy that names no host answers to `localhost` and IP addresses alone. Where `PROXIES` is set and the policy names no proxy, one line says so as the router is built. `corten::listeners` still reads `HOST` and `PORT` |
 | An access log (`App::access_log`) | An `App`, or an `Api::middleware` that writes a line for each request that reaches the API. It sees no refusal made before it, such as the host check's |
-| Error pages, and pages at all | Every failure is JSON. A program that draws a page has an `App` |
-| Live streams, feeds, relays and protocol switches | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
-| Tasks (`App::task`) and tower layers (`App::layer`) | Spawn the work beside the server, with a stop of its own. A step in each request is an `Api::middleware`; a tower layer goes around `.router()` |
+| Error pages, and pages at all | A failure is JSON, or the host check's plain text. A program that draws a page has an `App` |
+| Live streams, feeds and relays, and a handler that takes `Upgrade` or answers a `Switch` | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
+| A way to clear (`KeptAnswers`) or size (`App::kept_answers`) the kept `Public` answers, and `App::compressed_streams` | An `App` |
+| Tasks (`App::task`) | Spawn the work beside the server, with a stop of its own |
 
 The module's word is checked when the crate compiles. Its handlers take only what a request has without
 an app (`corten::stage::Standalone` lists them: `Params`, `State`, the head, `Signal`, `Caller`,
@@ -1819,6 +1826,7 @@ extractor of the app's own says that it needs nothing an app makes with
 `impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
 or stream with `const KEEPS_STAGES: bool = false`. A module that does not say `standalone`, or a
 route added by hand (`Api::route`), is refused by `Router::of(policy).api(..)` for the same reason.
+An `Api::middleware` is not held to that list: it is given the whole request, after the checks.
 
 With the `log` feature the server prints the log as `serve` does, unless the program has set a
 `tracing` subscriber. In a test, `Router::of(policy).api(prices::api).router()` is a `Router` that takes

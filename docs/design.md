@@ -3062,7 +3062,8 @@ rules something out.
     `standalone`, held when the crate compiles: each handler's arguments are on an allow list of what a
     request has without an app (`stage::Standalone`), its answer is no document, live stream, feed,
     relay or switch, and the type of the `Api` says where it is served, so neither a module without
-    the word nor a route added by hand fits. Not chosen: a second builder with stages of its own, which
+    the word nor a route added by hand fits. An API's middleware is not held to the list: it runs after
+    the checks, as in an app. Not chosen: a second builder with stages of its own, which
     would be a second path to keep safe; the word on a route, since a router takes a module whole; a
     router that takes any API and refuses at startup what needs an app, which a type can say
     earlier; and the environment read as an app reads it, since a library that serves an API inside
@@ -3904,7 +3905,7 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-30, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
-    `tests::words` and the doctests of `corten::stage`, on `5c7be87bad`; 2026-12-28, the paths of
+    `tests::words` and the doctests of `corten::stage`, at `409b423f95`; 2026-12-28, the paths of
     `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate
@@ -8406,7 +8407,7 @@ rules something out.
     app's layout has to follow the visitor's address where an element marked `page` cannot.
 
     Last checked: 2026-12-30, the value and the address read by a router with no `App`, over a socket,
-    by `tests::alone` on `5c7be87bad`; 2026-12-29, a page's key with and without a read of the address
+    by `tests::alone` at `409b423f95`; 2026-12-29, a page's key with and without a read of the address
     (`tests::caller::the_client_address_is_not_in_the_page_key`, which fails at `83e6b8d5f5`);
     2026-12-28, at `fd811164eb` against `main` at `1970c8c130`, the connection
     service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
@@ -18304,13 +18305,14 @@ by design; where it is known, a limit says what would lift it or why it is so.
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
     A router served with no `App` (`Router::of`) has the same stages in the same order, and its routes
-    the same words. It has no tower layer of its own, and a program that needs one puts it around
-    the router.
+    the same words. A tower layer goes around it as around an app (`Alone::layer`).
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
     `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
-    service that holds such a router. An API served with no app (`Router::of`) switches nothing: its
-    module says `standalone`, whose handlers can take no `Upgrade`. A router
+    service that holds such a router. In an API served with no app (`Router::of`) no handler can take
+    `Upgrade` or answer a `Switch`, since its module says `standalone`. Its middleware is not held to
+    that, and a handler may take the whole `Request` and answer a type of the app's own: a switch
+    made either way is held to the checks one in an app is. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
     open its connection to the target before it asks for the tunnel. A tower service with no
