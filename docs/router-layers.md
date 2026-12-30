@@ -1622,6 +1622,12 @@ gives the counts and the cycles.
    one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
    panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
    again. No cycles were read.
+9. 2026-12-30, step 4 as built, but for `.connect`: by test, eighteen requests for a switch (another
+   site's, a partner's with and without cookies, a name the policy does not list and offers a WebSocket
+   cannot take among them) answered with the same bytes by a router alone, by the router taken out of
+   it and in an `App`, and a router alone's switched work past the API's deadline and at its server's
+   stop; guarantee 10's doctests; and the readers' and answers' rows by `tests::words`. No cycles
+   were read, since no code a request runs changed.
 
 ## The order it is built in
 
