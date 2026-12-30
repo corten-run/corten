@@ -1586,7 +1586,9 @@ gives the counts and the cycles.
    37 of the switch tests of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
    serving future dropped and during its drain, the socket's close when the callback drops it
    after the server has returned, an offer that waits for the service (its later bytes, the stop,
-   the idle expiry), and one access event for each `101`. No cycles were read.
+   the idle expiry), and one access event for each `101`. The cycles of a tower service's request,
+   plain and with an offer that nothing takes, are on
+   [#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821).
 8. 2026-12-29, step 5 as built: the counts of the step's record; and, by test, a handler with its
    caller and state through `app.router()` and through a connection (its `407`, `403` and `501`),
    one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
