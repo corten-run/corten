@@ -18040,8 +18040,13 @@ rules something out.
      and 20; `page-new-browser`, a page no request had before, 191,132 and 191,543;
      `page-304-browser` 55,744 and 55,842; nine others within 13. The second time an answer is sent
      it is copied, which the kit has no case of: on the prototype about 1.3% more instructions by
-     `perf stat`, the median of 10 runs a build on a host others shared); measured (zstd's
-     settings by `perf stat`, the least of seven batches a page); reasoned (who is sent what, and
+     `perf stat`, the median of 10 runs a build on a host others shared); measured (cycles across
+     53 placements, each case on a dedicated host, the median and its upper bound, under
+     [`evidence/page-repeat-runs`](https://github.com/corten-run/corten/tree/evidence/page-repeat-runs/page-repeat-plans/runs):
+     a page of 11 KB sent again and again -39.93% and -39.57%, the page answered `304` -0.75% and
+     +0.26%, a two-byte text +0.04% and +0.22%, and pages that are each sent twice and never again,
+     where every answer held is a copy for nothing, +1.52% and +2.09%, which misses the margin of
+     +2%); measured (zstd's settings by `perf stat`, the least of seven batches a page); reasoned (who is sent what, and
      what a collision costs, by reading the module); value (Value 1, and Value 6: no lock, no
      dependency).
 
@@ -18050,8 +18055,8 @@ rules something out.
      share between threads; or browsers send a dictionary for a page's compression
      (RFC 9842) and pages are compressed against their last form.
 
-     Last checked: 2026-12-30, the counts at `5b0bd4a470` against `823437e39d` with zstd 1.5.7, and
-     zstd's settings on 1.6.0 at `42292a84c1`.
+     Last checked: 2026-12-30, the counts at `5b0bd4a470` against `823437e39d` with zstd 1.5.7, the
+     cycles at `26bd4f91eb` against `fed3278bad`, and zstd's settings on 1.6.0 at `42292a84c1`.
 
 ## Rules
 
