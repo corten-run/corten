@@ -1100,6 +1100,8 @@ impl crate::Answer for Switch {
     const FORMAT: crate::answer::Format = crate::answer::Format::Html;
     // Only a route that took Upgrade can answer one, and the stages hold its check.
     const KEEPS_STAGES: bool = true;
+    // A router with no App has those stages, and its connection makes the offer.
+    const STANDALONE: bool = true;
     type Inputs = crate::answer::AnyInputs;
     type Rows = crate::answer::NotAFeed;
     type Kind = crate::AnyAnswer;
@@ -1157,6 +1159,7 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
     const PAGE: bool = A::PAGE;
     // It may answer the switch, whatever A keeps.
     const KEEPS_STAGES: bool = true;
+    const STANDALONE: bool = A::STANDALONE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     // It may answer the switch instead.

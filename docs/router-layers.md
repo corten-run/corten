@@ -276,7 +276,7 @@ of a relay that says `unchecked_origin` takes it (`stage::UncheckedOrigin`):
 | `ClientZone` (optional only) | `deadline` | Yes | No | No | `App::client_zone`, read from the signal |
 | `Nonce` | `deadline` | No | No | No | The stage that makes the signal makes the nonce's slot |
 | `Req` | Both | No | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
-| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; it is offered on the standalone `Server` too (handoff step 2) |
+| `Upgrade` | Both | Yes | No | Yes | A protocol switch is held to what a write is, with the scope's origins, which are its `Policy`'s and its API's served alone too; it is offered on the standalone `Server` ([handoff](#handoff-steps) step 2) |
 | `LiveSince`, `feed::Since` | Both | Yes | No | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
 | `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | No | As `T` | |
 | An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
@@ -296,17 +296,19 @@ answer keeps is a `const` on `Answer`, `KEEPS_STAGES`, which is true unless the 
 otherwise (Corten's plain answers, text, a status, JSON and a file, say false, so a wrapper of an
 app's own that forwards `PAGE` alone keeps the stages rather than losing a relay's), forwarded by the types that wrap another (`Public<A>`, `NoStore<A>`,
 `Result<A, Error>`, `Result<A, JsonError>`, and an app's wrapper as it forwards `PAGE`). Only
-`deadline` and `error_pages` bound an answer, so one `const` holds both:
+`deadline` and `error_pages` bound an answer, so one `const` holds both. "Served alone" is whether a
+handler of a `standalone` module may answer it (guarantee 10), which is what keeps nothing, and a
+switch:
 
-| Answer | Keeps | Why |
-|---|---|---|
-| Text (`&'static str`, `String`), `StatusCode`, `Json<T>`, `JsonResult<T>`, `JsonResponse`, `Media`, `seo::File` | Nothing | The floor's: sent as made, sandboxed and not sniffed, as on `unstaged` |
-| `Public<A>`, `NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>` | What `A` keeps | `Public<A>` writes its own `Cache-Control`; the cache rule, which every named stack keeps, still settles it |
-| `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | A document: its error page, and a deadline around what it draws |
-| `LiveResponse`, `FeedResponse<T>` | Both | A stream ends with the signal, and a live fragment is drawn into a page |
-| `Relay` | Both | Another app's answer, as long as its upstream takes |
-| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` or the tunnel's handler can answer |
-| An app's own answer type | What it says; its `PAGE` if it says nothing | Sent as made, as on `unstaged` |
+| Answer | Keeps | Served alone | Why |
+|---|---|---|---|
+| Text (`&'static str`, `String`), `StatusCode`, `Json<T>`, `JsonResult<T>`, `JsonResponse`, `Media`, `seo::File` | Nothing | Yes | The floor's: sent as made, sandboxed and not sniffed, as on `unstaged` |
+| `Public<A>`, `NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>` | What `A` keeps | As `A` | `Public<A>` writes its own `Cache-Control`; the cache rule, which every named stack keeps, still settles it |
+| `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | No | A document: its error page, and a deadline around what it draws |
+| `LiveResponse`, `FeedResponse<T>` | Both | No | A stream ends with the signal, and a live fragment is drawn into a page |
+| `Relay` | Both | No | Another app's answer, as long as its upstream takes |
+| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | Yes, and `SwitchOr<A>` as `A` | A protocol switch, which only a route that took `Upgrade` or the tunnel's handler can answer |
+| An app's own answer type | What it says; its `PAGE` if it says nothing | Where it says it keeps nothing | Sent as made, as on `unstaged` |
 
 The route macro checks the stack against the answer in a `const` item of the routes module
 (`const _: () = route::__private::without::<..>(&handler)`), so unlike a `const` block in a
@@ -341,8 +343,8 @@ row fails `cargo test`.
    server or a test that skips its stages), the reader answers `500` and logs the stage that
    was missing. The runtime part is built ([Choice 28](design.md#choice-fixed-stages)); the
    reader bounds for a named stack came with step 5, and the standalone router's with step 7,
-   whose stage makes the `Signal` as an app's does, so `ClientIp` is on its list and the readers
-   of what only an `App` makes (`Req`, `Nonce`, `ClientZone`, `Upgrade`, `LiveSince`, `Since`,
+   whose stage makes the `Signal` as an app's does, so `ClientIp` and `Upgrade` are on its list and
+   the readers of what only an `App` makes (`Req`, `Nonce`, `ClientZone`, `LiveSince`, `Since`,
    `Violations`) are not.
 4. A reader of credentials keeps the cache rule. The cache rule has no word, so every named
    stack keeps it and there is nothing to bound.
@@ -396,8 +398,8 @@ row fails `cargo test`.
 10. A router without `App` serves only what needs no app, by an allow list: a routes module
     that says `standalone` (an API's: a page needs the app's nonce, error pages, runtime and
     assets) requires `stage::Standalone` of every handler's arguments, the table's "Served
-    alone" column, and an answer the answer table gives no app-made stage (not a document, a live
-    stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
+    alone" column, and an answer the answer table says is served alone (not a document, a live
+    stream, a feed or a relay). `Router::of(policy)` takes only such a module
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings). Where an
     API is served is in its type, `Api<P, K = App>`: only a `standalone` module's `api` function
     is generic over `K`, and `Router::of` gives an `Api<P, Alone>`, so a module without the word
@@ -431,9 +433,10 @@ beside one that compiles. In `corten::stage::UncheckedOrigin`, `unchecked_origin
 `relay = ..`, beside one that compiles.
 In `corten::stage::Standalone`,
 guarantee 10's: each reader off the list, an app's own extractor with and without the trait, and one on
-an `unstaged` route; a document, a live stream, a feed, a relay and a switch, each from a handler that
-takes nothing; a module without the word, a route added by hand and the word without `api =`; beside a
-module that both an `App` and a router alone take. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
+an `unstaged` route; a document, a live stream, a feed, a relay and a switch or a document, each from a
+handler that takes nothing; a module without the word, a route added by hand and the word without
+`api =`; beside two modules that both an `App` and a router alone take, one of them with routes that
+switch. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
 
 ## Typed or boxed
@@ -534,7 +537,8 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
 Like the rest of the page it is a design. Steps 1, 2 and 5, the stop path, switches and the
-tunnel's handler, are built ([Handoff steps](#handoff-steps)), and the standalone `Server`,
+tunnel's handler, and step 4's switches with no `App` are built
+([Handoff steps](#handoff-steps)), and the standalone `Server`,
 which is a `Server` given a tower service, still refuses `CONNECT`; "today" below is the commit
 named at the end of this paragraph. A `Server` given an `App` or
 the `Router` taken out of one is not standalone in this page's sense: it serves them on the
@@ -846,13 +850,11 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    and every tunnel would still be the closing `501` (`h1.rs:2009-2010`). Step 2 makes its
    switches work and step 3, with the offer every connection then makes, its tunnels, with
    no new name.
-4. With step 7, a `standalone` module may take `Upgrade` and answer `Switch` or
-   `SwitchOr<A>`: the `Upgrade` row of the reader table and guarantee 10's list of answers
-   change in the pull request that makes it true, with their doctests. The reader's check
-   needs the allowed origins and the HTTPS setting from the deadline stage's context
-   (`upgrade.rs:161-168`), the two the floor's check on a write reads from the `Policy`.
-   Step 7's router makes that context: its stages are an `App`'s, with its `Policy`'s origins and
-   HTTPS setting on the signal, so the step is the two rows, their doctests and its tests.
+4. A `standalone` module may take `Upgrade` and answer `Switch`, or `SwitchOr<A>` where `A` is
+   served alone. The reader's check needs the allowed origins and the HTTPS setting from the
+   deadline stage's context (`upgrade.rs:161-168`), the two the floor's check on a write reads from
+   the `Policy`. The page's step 7 makes that context: a router alone has an `App`'s stages, with
+   its `Policy`'s origins and HTTPS setting on the signal.
 5. One name, and only when an app needs it: `.connect(handler, state)` on
    `Router::of(policy)`, taking what `App::connect` takes by then (item 6), with
    `App::connect` built through it as [Naming a stack](#naming-a-stack), item 6, has `App`
@@ -960,8 +962,8 @@ When the crate compiles:
    a commit is checked against (`upgrade.rs:327-334`, `upgrade.rs:457-467`,
    `upgrade.rs:479-480`). Whether it is given an `Upgrade` is not the compiler's: that is the
    check at run time under [The rule](#the-rule).
-3. In a `standalone` module, `Upgrade` and `Switch` do not compile until handoff step 4, by
-   guarantee 10's doctests, which that step rewrites.
+3. In a `standalone` module, `Upgrade`, `Switch` and `SwitchOr<A>` compile, but for an `A` that is not
+   served alone (a page, a relay), by guarantee 10's doctests and `tests::words`.
 4. From step 5, a tunnel's claim is made only from a `Connect`, which has private fields,
    implements no extractor trait and is passed to one function, the handler `App::connect`
    registers. A route whose handler takes a `Connect` does not compile, since nothing can
@@ -1007,7 +1009,7 @@ For a request, in the order it meets them:
 Each is a pull request of its own, and steps 1 to 4 land in that order. Steps 1 and 2 need
 nothing from [the page's own order](#the-order-it-is-built-in) and are built now. Step 3,
 and the `.connect` of step 4, wait for an app that needs a tunnel with no `App`; the rest of
-step 4 lands with the page's step 7 or after. Step 5 changes `App`'s own tunnel API, needs
+step 4 is built, after the page's step 7. Step 5 changes `App`'s own tunnel API, needs
 none of the others and is built now, before step 3 and the `.connect` of step 4, so neither
 is built on the shape it replaces. A step whose changelog note is marked breaking starts it
 with `**Breaking:**` ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests)); what each
@@ -1234,6 +1236,15 @@ to the issue that stays open for them.
    module's WebSocket answering the same bytes mounted in an `App` and served alone; a
    cross-site switch refused alike in both. Reading: counted, as step 7's. It adds what did
    not compile before, so its note is not marked breaking.
+
+   Built (2026-12-30), but for item 5. `Upgrade` implements `stage::Standalone`, and what an answer
+   is served alone by is a hidden `const` of `Answer`, `STANDALONE`: what keeps no stage, unless the
+   type says otherwise, which `Switch` and `SwitchOr<A>` do and the wrappers forward.
+   `KEEPS_STAGES` could not say it, since a switch still keeps `deadline` and `error_pages` on a
+   route that names words. An answer type of the app's own that wraps a switch says
+   `KEEPS_STAGES = false` to be served alone, as any other of the app's own does. Nothing that runs
+   changed: the two are read when the crate compiles, and a router alone had the stage, the origins
+   and the connection's offer from the page's step 7.
 5. A tunnel's handler is given what the endpoint admitted: item 6 of
    [The smallest API](#the-smallest-api). `Connect` and its `tunnel` method,
    `App::connect(handler, state)`, and `upgrade::tunnel` removed. Its changelog note is

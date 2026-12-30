@@ -3060,8 +3060,8 @@ rules something out.
     `CORTEN_DEV`, so the `Policy` it cannot be made without is all that says which hosts and proxies it
     knows (`Policy::from_env` reads the two a deploy sets). It takes only modules that say
     `standalone`, held when the crate compiles: each handler's arguments are on an allow list of what a
-    request has without an app (`stage::Standalone`), its answer is no document, live stream, feed,
-    relay or switch, and the type of the `Api` says where it is served, so neither a module without
+    request has without an app (`stage::Standalone`), its answer is no document, live stream, feed
+    or relay, and the type of the `Api` says where it is served, so neither a module without
     the word nor a route added by hand fits. An API's middleware is not held to the list: it runs after
     the checks, as in an app. Not chosen: a second builder with stages of its own, which
     would be a second path to keep safe; the word on a route, since a router takes a module whole; a
@@ -18425,11 +18425,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     the same words. A tower layer goes around it as around an app (`Alone::layer`).
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
-    `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
-    service that holds such a router. In an API served with no app (`Router::of`) no handler can take
-    `Upgrade` or answer a `Switch`, since its module says `standalone`. Its middleware is not held to
-    that, and a handler may take the whole `Request` and answer a type of the app's own: a switch
-    made either way is held to the checks one in an app is. A router
+    `Server` given the app, the router taken out of it (`corten::Serve`), an API with no app
+    (`Router::of`) or a tower service that holds such a router. An API served with no app holds a
+    switch to its `Policy`'s origins, and its own, by the check one in an app meets. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
     open its connection to the target before it asks for the tunnel. A tower service with no

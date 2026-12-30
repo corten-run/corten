@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::security::Policy;
+use crate::upgrade::{Stream, Switch, SwitchOr, Upgrade};
 use crate::{Alone, ClientIp, ConnectionInfo, Server};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -591,4 +592,184 @@ async fn a_router_alone_keeps_a_public_answer() {
     assert!(is(&answer(addr, write, "").await, 200));
     get_of(addr, "/v1/public", "").await;
     assert_eq!(PUBLIC_RAN.load(Ordering::SeqCst), 2, "a write dropped what was kept");
+}
+
+/// What a client asks to switch to a WebSocket with. Its `close` ends a connection that is refused and
+/// does not stop a switch.
+const WEBSOCKET: &str = "connection: upgrade, close\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+
+/// All a connection sends for a `GET` of `path` but its `Date`: a refusal, or the `101` and what the
+/// switched work writes once the client has sent `hello` and closed its side.
+async fn exchange(addr: std::net::SocketAddr, host: &str, path: &str, fields: &str) -> String {
+    let all = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nhost: {host}\r\n{fields}\r\n").as_bytes()).await.unwrap();
+        let mut all = Vec::new();
+        while !all.ends_with(b"\r\n\r\n") {
+            all.push(stream.read_u8().await.unwrap());
+        }
+        if all.starts_with(b"HTTP/1.1 101 ") {
+            stream.write_all(b"hello").await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+        stream.read_to_end(&mut all).await.unwrap();
+        all
+    });
+    let all = String::from_utf8(all.await.expect("it answers and closes")).unwrap();
+    all.split_inclusive("\r\n").filter(|line| !line.to_ascii_lowercase().starts_with("date: ")).collect()
+}
+
+/// A `standalone` module's routes switch protocols alike served alone, by the router taken out of
+/// that, and in an app: the same bytes for each switch and for each refusal, another site's page's
+/// among them, whose work never starts.
+#[tokio::test]
+async fn a_router_alone_switches_protocols_as_an_app_does() {
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+    #[crate::routes(api = Switched, standalone)]
+    mod switched {
+        #[route("/v1")]
+        pub struct Switched;
+
+        #[route("/v1/socket", get = lone_socket)]
+        pub struct Socket;
+
+        #[route("/v1/either", get = lone_either)]
+        pub struct Either;
+
+        #[route("/v1/own", get = lone_own_protocol)]
+        pub struct Own;
+    }
+
+    async fn echo(mut stream: Stream, _: crate::Signal) {
+        STARTED.fetch_add(1, Ordering::SeqCst);
+        let mut sent = Vec::new();
+        stream.read_to_end(&mut sent).await.unwrap();
+        stream.write_all(&sent).await.unwrap();
+        stream.shutdown().await.unwrap();
+    }
+
+    async fn lone_socket(upgrade: Upgrade) -> crate::Result<Switch> {
+        upgrade.websocket(echo)
+    }
+
+    async fn lone_either(upgrade: Option<Upgrade>) -> crate::Result<SwitchOr<&'static str>> {
+        match upgrade {
+            Some(upgrade) => Ok(upgrade.websocket(echo)?.into()),
+            None => Ok(SwitchOr::Answer("no socket")),
+        }
+    }
+
+    async fn lone_own_protocol(upgrade: Upgrade) -> Switch {
+        upgrade.switch(HeaderMap::new(), echo)
+    }
+
+    macro_rules! served {
+        ($what:expr) => {{
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(Server::default().serve_on(vec![listener], $what, std::future::pending()));
+            addr
+        }};
+    }
+    let policy = || Policy::new().host("prices.example");
+    let alone = || Router::of(policy()).api(|api| switched::api(api).allow_origin("https://partner.example"));
+    let app = App::new(Routes::new())
+        .policy(policy())
+        .api(|api| switched::api(api).allow_origin("https://partner.example"));
+    let (alone, router, app) = (served!(alone()), served!(alone().router()), served!(app));
+
+    let with = |more: &str| format!("{WEBSOCKET}{more}\r\n");
+    let plain = "connection: close\r\n".to_string();
+    let own = "connection: upgrade, close\r\nupgrade: prices/1\r\n".to_string();
+    let mut switches = 0;
+    for (path, host, fields, status) in [
+        ("/v1/socket", "prices.example", WEBSOCKET.to_string(), 101),
+        ("/v1/socket", "prices.example", with("origin: https://prices.example"), 101),
+        ("/v1/socket", "prices.example", with("sec-fetch-site: same-origin"), 101),
+        ("/v1/socket", "prices.example", with("origin: https://partner.example"), 101),
+        ("/v1/either", "prices.example", WEBSOCKET.to_string(), 101),
+        ("/v1/own", "prices.example", own.clone(), 101),
+        // Another site's page, and the partner's with the visitor's cookies.
+        ("/v1/socket", "prices.example", with("origin: https://evil.example"), 403),
+        ("/v1/socket", "prices.example", with("origin: null"), 403),
+        ("/v1/socket", "prices.example", with("sec-fetch-site: cross-site"), 403),
+        ("/v1/socket", "prices.example", with("origin: https://partner.example\r\ncookie: session=1"), 403),
+        ("/v1/either", "prices.example", with("origin: https://evil.example"), 403),
+        ("/v1/own", "prices.example", format!("{own}origin: https://evil.example\r\n"), 403),
+        // A name the policy does not list.
+        ("/v1/socket", "rebound.example", WEBSOCKET.to_string(), 421),
+        // No offer, and offers a WebSocket cannot take.
+        ("/v1/socket", "prices.example", plain.clone(), 400),
+        ("/v1/either", "prices.example", plain, 200),
+        ("/v1/socket", "prices.example", own, 400),
+        ("/v1/socket", "prices.example", WEBSOCKET.replace("version: 13", "version: 12"), 426),
+        ("/v1/socket", "prices.example", WEBSOCKET.replace("dGhlIHNhbXBsZSBub25jZQ==", "short"), 400),
+    ] {
+        let answered = exchange(alone, host, path, &fields).await;
+        assert!(is(&answered, status), "{path} {host} {fields}: {answered}");
+        match status {
+            101 => {
+                assert!(answered.ends_with("\r\n\r\nhello"), "{path} {fields}: {answered}");
+                switches += 3;
+            }
+            200 => assert!(answered.ends_with("\r\n\r\nno socket"), "{answered}"),
+            421 => {}
+            _ => assert!(is_problem(&answered, status), "{path} {fields}: {answered}"),
+        }
+        for (who, addr) in [("its router", router), ("an app", app)] {
+            assert_eq!(exchange(addr, host, path, &fields).await, answered, "{who}: {path} {host} {fields}");
+        }
+    }
+    assert_eq!(STARTED.load(Ordering::SeqCst), switches, "work starts for a switch and for no refusal");
+}
+
+/// Work a router alone handed a socket to outlives the API's deadline, is told of its server's stop,
+/// and does not hold that stop up.
+#[tokio::test]
+async fn a_router_alone_tells_its_switched_work_of_its_servers_stop() {
+    #[derive(Clone)]
+    struct Work {
+        told: tokio::sync::mpsc::UnboundedSender<crate::Abort>,
+        release: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    #[crate::routes(api = Switched, standalone, state = Work)]
+    mod switched {
+        #[route("/v1")]
+        pub struct Switched;
+
+        #[route("/v1/socket", get = lone_waits)]
+        pub struct Socket;
+    }
+
+    async fn lone_waits(crate::extract::State(work): crate::extract::State<Work>, upgrade: Upgrade) -> crate::Result<Switch> {
+        upgrade.websocket(move |stream, signal| async move {
+            work.told.send(signal.aborted().await).unwrap();
+            work.release.notified().await;
+            drop(stream);
+        })
+    }
+
+    let (told, mut tells) = tokio::sync::mpsc::unbounded_channel();
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let work = Work { told, release: release.clone() };
+    let deadline = Duration::from_millis(50);
+    let Serving { addr, stop, server } =
+        serving(Router::of(Policy::new()).deadline(deadline).api(|api| switched::api(api, work))).await;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(format!("GET /v1/socket HTTP/1.1\r\nhost: localhost\r\n{WEBSOCKET}\r\n").as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(tokio::time::timeout(Duration::from_secs(5), stream.read_u8()).await.expect("it answers").unwrap());
+    }
+    assert!(head.starts_with(b"HTTP/1.1 101 "), "{}", String::from_utf8_lossy(&head));
+    assert!(tokio::time::timeout(deadline * 4, tells.recv()).await.is_err(), "the deadline does not end switched work");
+    stop.send(()).unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(5), tells.recv()).await.expect("the work is told");
+    assert_eq!(reason, Some(crate::Abort::Shutdown));
+    tokio::time::timeout(Duration::from_secs(5), server).await.expect("the server ends without the work").unwrap().unwrap();
+    release.notify_one();
+    let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut [0])).await.expect("the socket closes");
+    assert_eq!(closed.unwrap(), 0);
 }

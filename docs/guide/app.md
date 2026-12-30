@@ -1817,18 +1817,23 @@ What it has not, and what to do about it:
 | The environment: `HOSTS`, `PROXIES` and `CORTEN_DEV` are not read | `Policy::from_env()` reads the first two; `.host("prices.example")` and `.proxy("10.0.0.0/8")` name them in the program. A policy that names no host answers to `localhost` and IP addresses alone. Where `PROXIES` is set and the policy names no proxy, one line says so as the router is built. `corten::listeners` still reads `HOST` and `PORT` |
 | An access log (`App::access_log`) | An `App`, or an `Api::middleware` that writes a line for each request that reaches the API. It sees no refusal made before it, such as the host check's |
 | Error pages, and pages at all | A failure is JSON, or the host check's plain text. A program that draws a page has an `App` |
-| Live streams, feeds and relays, and a handler that takes `Upgrade` or answers a `Switch` | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
+| Live streams, feeds, relays and `CONNECT` tunnels | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
 | A way to clear (`KeptAnswers`) or size (`App::kept_answers`) the kept `Public` answers, and `App::compressed_streams` | An `App` |
 | Tasks (`App::task`) | Spawn the work beside the server, with a stop of its own |
 
 The module's word is checked when the crate compiles. Its handlers take only what a request has without
 an app (`corten::stage::Standalone` lists them: `Params`, `State`, the head, `Signal`, `Caller`,
-`ClientIp`, `ConnectionInfo` and a body's readers), and answer text, JSON, a status or a file. An
-extractor of the app's own says that it needs nothing an app makes with
+`ClientIp`, `ConnectionInfo`, `Upgrade` and a body's readers), and answer text, JSON, a status, a file
+or a protocol switch. An extractor of the app's own says that it needs nothing an app makes with
 `impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
 or stream with `const KEEPS_STAGES: bool = false`. A module that does not say `standalone`, or a
 route added by hand (`Api::route`), is refused by `Router::of(policy).api(..)` for the same reason.
 An `Api::middleware` is not held to that list: it is given the whole request, after the checks.
+
+A [WebSocket](#websockets-and-relays) is a route of the module like any other: its handler takes
+`Upgrade` and answers a `Switch`, or a `SwitchOr<Json<T>>` where the URL answers JSON too. A page of
+another site is refused with a `403` unless the policy or the API allows its origin, and the callback's
+`Signal` aborts at the stop the `Server` was given.
 
 With the `log` feature the server prints the log as `serve` does, unless the program has set a
 `tracing` subscriber. In a test, `Router::of(policy).api(prices::api).router()` is a `Router` that takes

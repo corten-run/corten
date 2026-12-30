@@ -123,8 +123,9 @@ pub trait Answer: IntoResponse + Sized {
     /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
     /// a document (its deadline and its error page), a live stream or a feed (which end with the
     /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
-    /// `error_pages`, or is in a module that says `standalone` ([`crate::Router::of`]), does not
-    /// compile with such an answer. True unless an answer says otherwise:
+    /// `error_pages` does not compile with such an answer, and nor does one in a module that says
+    /// `standalone` ([`crate::Router::of`]), but for a protocol switch, which needs none of what only
+    /// an app makes. True unless an answer says otherwise:
     /// Corten's plain answers (text, a status, JSON, a file) say false, and an answer type of the
     /// app's own keeps the stages unless it says false or forwards the answer it wraps, as it
     /// forwards `PAGE`:
@@ -167,6 +168,11 @@ pub trait Answer: IntoResponse + Sized {
     /// # fn main() { let _ = App::new(url::router()).router(); }
     /// ```
     const KEEPS_STAGES: bool = true;
+    /// A handler of a `standalone` module may answer it: an answer that keeps no stage, and Corten's
+    /// own protocol switch. Not a public API: an answer type of the app's own is one such a handler
+    /// may answer where it says `KEEPS_STAGES = false`.
+    #[doc(hidden)]
+    const STANDALONE: bool = !Self::KEEPS_STAGES;
     /// The answer is one whole body that only the handler's inputs decide (JSON, text, a file): what the
     /// app keeps for a [`Public`] route from 1,024 bytes, as it keeps a page
     /// ([`crate::kept`]). Not a public API:
@@ -1658,6 +1664,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: bool = A::STANDALONE;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1679,6 +1686,7 @@ impl<A: Answer> Answer for Result<A, Error> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: bool = A::STANDALONE;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -2774,6 +2782,7 @@ where
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: bool = A::STANDALONE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     type Kind = <A::Kind as KindOf<A>>::InNoStore;
