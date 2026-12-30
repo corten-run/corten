@@ -937,7 +937,8 @@ impl BesideCoding {
 /// `given` is only supplied for an answer that brought no line but its type and a `Vary`,
 /// neither of which blocks coding, received its scope's default lines, and did not go through
 /// the page tag stage. CORS adds no coding blockers. `repeats` is how many bytes of answers sent
-/// again this thread may hold with their compressed form ([`repeated`]); `0` holds none.
+/// again this thread may hold with their compressed form ([`repeated`]); `0`, which an answer whose
+/// tag is not Corten's is given too, holds none.
 pub(crate) fn finish(
     mut res: Response,
     accepts: Accepts,

@@ -6,14 +6,16 @@
 //! sends the same bytes for the same body (`docs/design.md#choice-repeated-answers`).
 //!
 //! 1. Only an answer Corten gave a tag ([`crate::cache::tag`]) is looked for: its hash is the key,
-//!    so no other is made. An answer that says `no-store` has none, and one with a tag of the
-//!    app's own is looked at for `no-store` here, so neither is ever held.
+//!    so no other is made. An answer that says `no-store`, one with a tag of the app's own and an
+//!    API's have none, so none of them is ever held. The caller knows whose tag it is
+//!    (`Secured::tagged`) and gives a bound of `0` for any other.
 //! 2. The first time an answer is seen only its tag is noted. The second time its body and its
 //!    compressed form are held, so pages that never repeat are not copied.
 //! 3. A held form is sent only where the whole body is the same, byte for byte. A tag that
 //!    collides costs a compression and cannot send another visitor's page.
-//! 4. Each thread holds its own, with no lock and nothing shared, up to the bound the app sets
-//!    ([`crate::App::repeated_answers`]).
+//! 4. Each thread holds its own, with no lock and nothing shared between threads, up to the bound
+//!    the app sets ([`crate::App::repeated_answers`]). Apps answered on one thread share what it
+//!    holds, and each makes room down to its own bound when it adds to it.
 
 use std::cell::RefCell;
 
@@ -66,7 +68,8 @@ enum Seen {
 
 thread_local! { static TABLE: RefCell<Table> = RefCell::default(); }
 
-/// `body` in `coding`: the bytes held from when it was last sent, or what `encode` makes.
+/// `body` in `coding`: the bytes held from when it was last sent, or what `encode` makes. `bound`
+/// is `0` for an answer whose tag is not Corten's.
 pub(super) fn coded(bound: usize, headers: &HeaderMap, body: &Bytes, coding: Coding, encode: impl FnOnce() -> Bytes) -> Bytes {
     if body.len() > bound / SHARE {
         return encode();
@@ -86,13 +89,9 @@ pub(super) fn coded(bound: usize, headers: &HeaderMap, body: &Bytes, coding: Cod
     }
 }
 
-/// The hash in the tag of an answer that may be held: a weak tag of 16 digits, as
-/// [`crate::cache::tag`] writes it. The app may have written one like it on an answer that says
-/// `no-store`, which is looked for here as it is there.
+/// The hash in the tag [`crate::cache::tag`] wrote: a weak one of 16 digits.
 fn tag(headers: &HeaderMap) -> Option<Tag> {
-    let tag = headers.get(header::ETAG)?.as_bytes().strip_prefix(b"W/\"")?.strip_suffix(b"\"")?.try_into().ok()?;
-    let stored = |line: &http::HeaderValue| !crate::cache::mentions_no_store(line.as_bytes());
-    headers.get_all(header::CACHE_CONTROL).iter().all(stored).then_some(tag)
+    headers.get(header::ETAG)?.as_bytes().strip_prefix(b"W/\"")?.strip_suffix(b"\"")?.try_into().ok()
 }
 
 fn slot(tag: Tag) -> usize {
@@ -156,11 +155,8 @@ pub(crate) fn held() -> usize {
 mod tests {
     use super::*;
 
-    fn headers(tag: &str, cache: &'static str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ETAG, tag.parse().unwrap());
-        headers.insert(header::CACHE_CONTROL, http::HeaderValue::from_static(cache));
-        headers
+    fn headers(tag: &str) -> HeaderMap {
+        HeaderMap::from_iter([(header::ETAG, tag.parse().unwrap())])
     }
 
     /// Whether `body` was compressed for this call, and what was sent.
@@ -174,12 +170,11 @@ mod tests {
         (made, coded)
     }
 
-    const PRIVATE: &str = "private, no-cache";
     const TAG: &str = "W/\"0123456789abcdef\"";
 
     #[test]
     fn an_answer_is_held_the_second_time_and_not_compressed_the_third() {
-        let (headers, body) = (headers(TAG, PRIVATE), Bytes::from("a page"));
+        let (headers, body) = (headers(TAG), Bytes::from("a page"));
         assert!(send(BOUND, &headers, &body, Coding::Gzip).0);
         assert_eq!(held(), 0, "a page sent once is not copied");
         assert!(send(BOUND, &headers, &body, Coding::Gzip).0);
@@ -190,7 +185,7 @@ mod tests {
 
     #[test]
     fn another_body_under_the_same_tag_is_never_answered_with_the_held_one() {
-        let headers = headers(TAG, PRIVATE);
+        let headers = headers(TAG);
         for _ in 0..3 {
             send(BOUND, &headers, &Bytes::from("one visitor"), Coding::Gzip);
         }
@@ -202,15 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_says_no_store_or_has_another_tag_is_not_held() {
+    fn an_answer_with_no_tag_or_one_of_another_form_is_not_held() {
         let body = Bytes::from("a page");
-        for headers in [
-            headers(TAG, "no-store"),
-            headers(TAG, "private, No-Store"),
-            headers("\"0123456789abcdef\"", PRIVATE),
-            headers("W/\"v1\"", PRIVATE),
-            HeaderMap::new(),
-        ] {
+        for headers in [headers("\"0123456789abcdef\""), headers("W/\"v1\""), HeaderMap::new()] {
             for _ in 0..3 {
                 assert!(send(BOUND, &headers, &body, Coding::Gzip).0, "{headers:?}");
             }
@@ -222,7 +211,7 @@ mod tests {
     fn a_thread_holds_no_more_than_the_bound() {
         let bound = 4096;
         for n in 0..500u64 {
-            let headers = headers(&format!("W/\"{:016x}\"", n.wrapping_mul(0x9E37_79B9_7F4A_7C15)), PRIVATE);
+            let headers = headers(&format!("W/\"{:016x}\"", n.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
             let body = Bytes::from(vec![b'a'; 50 + n as usize % 200]);
             for _ in 0..2 {
                 send(bound, &headers, &body, Coding::Gzip);
@@ -230,10 +219,21 @@ mod tests {
             }
             assert!(!send(bound, &headers, &body, Coding::Gzip).0, "the last one sent is held");
         }
-        let headers = headers(TAG, PRIVATE);
+        let headers = headers(TAG);
         for _ in 0..3 {
             assert!(send(bound, &headers, &Bytes::from(vec![b'a'; 600]), Coding::Gzip).0, "over its share");
             assert!(send(0, &headers, &Bytes::from("a page"), Coding::Gzip).0, "a bound of 0 holds none");
         }
+    }
+
+    #[test]
+    fn a_smaller_bound_on_the_same_thread_makes_room_down_to_itself() {
+        let tag = |n: u64| headers(&format!("W/\"{n:016x}\""));
+        let twice = |bound, n| (0..2).for_each(|_| _ = send(bound, &tag(n), &Bytes::from(vec![b'a'; 200]), Coding::Gzip));
+        (0..32).for_each(|n| twice(BOUND, n));
+        assert!(held() > 4096, "{}", held());
+        twice(4096, 40);
+        assert!(held() <= 4096, "{}", held());
+        assert!(!send(4096, &tag(40), &Bytes::from(vec![b'a'; 200]), Coding::Gzip).0);
     }
 }

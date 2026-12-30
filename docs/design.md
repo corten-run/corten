@@ -17979,13 +17979,18 @@ rules something out.
      compressed, 64 at most. The second time a tag is seen it holds the body and its compressed
      form, and from then on sends that form where the whole body is the same, byte for byte. It holds
      up to 1 MiB, `App::repeated_answers(bytes)` sets that and `0` holds none, and no answer takes
-     more than an eighth of it. `crates/corten/src/compress/repeated.rs` is all of it.
+     more than an eighth of it. Apps answered on one thread share what it holds, and each makes room
+     down to its own bound when it adds an answer. `crates/corten/src/compress/repeated.rs` is all of
+     it.
 
      What it holds are answers made for one visitor, in memory after they are sent. The handler and
      every stage run for each request as before, and only then is the body they made looked for, so
      what one visitor may see is decided as it was and nobody is sent a body their own request did
-     not make. The tag's hash only picks the place: a collision costs a compression. An answer that
-     says `no-store` is not held, whoever wrote its tag. The compression takes less time for a body
+     not make. The tag's hash only picks the place: a collision costs a compression. Only an answer
+     the tag stage gave its tag is held, so none that says `no-store`, none with a tag of the app's
+     own, and none of an API's, with an `App` or without one (`Router::of`). A line for CDNs alone
+     (`CDN-Cache-Control: no-store`, RFC 9213) does not count: it is not said to the server that
+     wrote it, and the browser may keep that answer too. The compression takes less time for a body
      the thread sent lately, so a client that can have the server make a guess of another visitor's
      whole page for it could time whether the guess was sent; it would have to know every byte of
      that page. An app that wants no answer in memory sets the bound to `0`.
@@ -17999,9 +18004,6 @@ rules something out.
      22% to 27% larger. [Choice 101](#choice-page-tag) keeps no last page to save the tag's hash: it
      would hold a body for each URL and visitor to save a tenth of this, and the hash is what finds
      the answer here.
-
-     A planned answer (JSON or text an API plans at startup) is compressed on a path of its own,
-     with no tag, and is not held.
 
      Stands on: bet (enough requests for pages that are not `Public` get the bytes a thread sent
      lately: reloads, and pages the same for everyone that do not say so); measured (Request Cost's

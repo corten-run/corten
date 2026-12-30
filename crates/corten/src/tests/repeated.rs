@@ -11,6 +11,14 @@ fn routes() -> Table {
     Table::new()
         .route("/same", get(move || async move { page("everyone".into()) }))
         .route("/no-store", get(move || async move { NoStore(page("everyone".into())) }))
+        .route("/own-tag", get(move || async move { ([("etag", "W/\"0123456789abcdef\"")], page("everyone".into())) }))
+        .route(
+            "/own-tag-no-store",
+            get(move || async move {
+                ([("etag", "W/\"0123456789abcdef\""), ("cache-control", "no-store")], page("everyone".into()))
+            }),
+        )
+        .route("/cdn", get(move || async move { ([("cdn-cache-control", "no-store")], page("everyone".into())) }))
         .route("/mine", get(move |headers: http::HeaderMap| async move { page(format!("{:?}", headers.get("cookie"))) }))
 }
 
@@ -60,11 +68,50 @@ async fn each_visitor_is_sent_their_own_page() {
 }
 
 #[tokio::test]
-async fn a_no_store_answer_is_never_held_nor_any_where_the_bound_is_0() {
+async fn only_an_answer_corten_tagged_is_held_and_none_where_the_bound_is_0() {
     let (router, none) = (app().router(), app().repeated_answers(0).router());
     for _ in 0..3 {
-        assert_eq!(ask(&router, "/no-store", "gzip", "").await.0["content-encoding"], "gzip");
+        for uri in ["/no-store", "/own-tag", "/own-tag-no-store"] {
+            assert_eq!(ask(&router, uri, "gzip", "").await.0["content-encoding"], "gzip", "{uri}");
+        }
         assert_eq!(ask(&none, "/same", "gzip", "").await.0["content-encoding"], "gzip");
     }
     assert_eq!(held(), 0);
+}
+
+/// `no-store` a middleware adds is one the tag stage reads, so the page has no tag. What a CDN is
+/// told (RFC 9213) says nothing of this server's memory, or of the browser's: the page has a tag.
+#[tokio::test]
+async fn no_store_counts_whoever_says_it_and_a_cdns_line_does_not() {
+    async fn no_store(req: crate::Request, next: crate::Next) -> crate::Response {
+        let mut res = next.run(req).await;
+        res.headers_mut().insert("cache-control", http::HeaderValue::from_static("private, No-Store"));
+        res
+    }
+    let router = app().middleware(no_store).router();
+    for _ in 0..3 {
+        assert!(!ask(&router, "/same", "gzip", "").await.0.contains_key("etag"));
+    }
+    assert_eq!(held(), 0);
+    let router = app().router();
+    for _ in 0..3 {
+        assert!(ask(&router, "/cdn", "gzip", "").await.0.contains_key("etag"));
+    }
+    assert!(held() > 0);
+}
+
+/// Two apps on one thread: each is sent its own answers, and one set to `0` adds nothing.
+#[tokio::test]
+async fn apps_on_one_thread_share_what_it_holds_and_not_their_bounds() {
+    let (large, small, none) = (app().router(), app().repeated_answers(4096).router(), app().repeated_answers(0).router());
+    for router in [&none, &small, &large] {
+        for _ in 0..3 {
+            assert!(gunzip(&ask(router, "/mine", "gzip", "session=ann").await.1).contains("ann"));
+        }
+        // The page is over the small app's share of one answer.
+        assert_eq!(held() > 0, std::ptr::eq(router, &large));
+    }
+    let all = held();
+    assert!(gunzip(&ask(&none, "/mine", "gzip", "session=ann").await.1).contains("ann"));
+    assert_eq!(held(), all);
 }

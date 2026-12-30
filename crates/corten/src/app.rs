@@ -1957,7 +1957,11 @@ impl<M: Middleware> App<M> {
     /// What is held stays in the server's memory after its answer is sent, one visitor's pages
     /// among them, until another takes its place or the thread ends. It is sent only for a body
     /// that is the same throughout, so nobody gets a page their own request did not make. An answer
-    /// that says [`crate::NoStore`] is never held, nor is one larger than an eighth of the bound.
+    /// that says [`crate::NoStore`] is never held, nor is one with an `ETag` of the app's own, an
+    /// API's ([`App::api`]), or one larger than an eighth of the bound.
+    ///
+    /// Apps answered on the same threads share what each thread holds: one makes room down to its
+    /// own bound when it adds an answer, and one set to `0` adds none.
     #[cfg(feature = "compress-rust")]
     pub fn repeated_answers(mut self, bytes: usize) -> Self {
         self.repeated = bytes;
@@ -6428,6 +6432,8 @@ where
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
+                #[cfg(feature = "compress-rust")]
+                tagged,
             } = self
                 .layer
                 .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
@@ -6437,7 +6443,9 @@ where
                 if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
                     res
                 } else {
-                    crate::compress::finish(res, coding, asset, given, self.layer.shared.repeated)
+                    // Only an answer Corten tagged is held to be sent again.
+                    let repeats = if tagged { self.layer.shared.repeated } else { 0 };
+                    crate::compress::finish(res, coding, asset, given, repeats)
                 }
             };
             #[cfg(not(feature = "compress-rust"))]
@@ -6802,6 +6810,9 @@ struct Secured {
     asset: Option<Box<crate::assets::PendingMatch>>,
     #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
+    /// The tag stage ran for an answer that had no tag of its own, so one it has is Corten's.
+    #[cfg(feature = "compress-rust")]
+    tagged: bool,
 }
 
 impl Secured {
@@ -6814,6 +6825,8 @@ impl Secured {
             asset: None,
             #[cfg(feature = "compress-rust")]
             given: None,
+            #[cfg(feature = "compress-rust")]
+            tagged: false,
         }
     }
 }
@@ -7118,12 +7131,16 @@ impl<S: Steps> Layer<S> {
         // scope's. The tag stage may replace the answer.
         #[cfg(feature = "compress-rust")]
         let mut given = ready.then_some(scope.beside_coding);
+        #[cfg(feature = "compress-rust")]
+        let mut tagged = false;
         // A body with this request's nonce differs every time, so its tag would never match.
         if !nonced {
             if let Some(has) = has {
                 #[cfg(feature = "compress-rust")]
                 {
                     given = None;
+                    // One given its lines in one pass brought no tag.
+                    tagged = ready || !res.headers().contains_key(header::ETAG);
                 }
                 res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
                 // Corten's tag for it names no answer everyone is given.
@@ -7142,6 +7159,8 @@ impl<S: Steps> Layer<S> {
             asset,
             #[cfg(feature = "compress-rust")]
             given,
+            #[cfg(feature = "compress-rust")]
+            tagged,
         }
     }
 

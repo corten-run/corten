@@ -187,7 +187,9 @@ pages that are not `Public`, which are made for every request; a `Public` one is
 [kept whole](#the-pages-the-app-keeps). What is held stays in memory after its answer is sent, one
 visitor's pages among them. It is sent only where the whole body is the same, and an answer that
 says `NoStore` is never held: use it for a page that must not stay in memory, or set the bound to
-`0` ([design Choice 102](../design.md#choice-repeated-answers)).
+`0`. An API's answers and those with an `ETag` of the app's own are not held either. Apps answered on
+the same threads share what each thread holds, and each keeps to its own bound as it adds to it
+([design Choice 102](../design.md#choice-repeated-answers)).
 
 <a id="stream-coders"></a>
 A compressed stream (a live stream, a feed, a streamed `Media`; features `compress` or
