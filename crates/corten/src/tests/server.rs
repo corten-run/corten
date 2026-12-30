@@ -4686,29 +4686,31 @@ async fn handed_off_work_observes_process_drain() {
             }
         }),
     );
-    let app = App::new(Routes::from(routes)).connect(move |mut req: Request<Body>| {
+    let tunnel = move |connect: crate::upgrade::Connect, headers: http::HeaderMap| {
         let (started, ended) = (started.clone(), ended.clone());
         async move {
-            let deny = req.headers().contains_key("x-refuse");
-            let early = req.headers().contains_key("x-return");
-            let mut answer = crate::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
-                // Caller lookups use this same typed slot. Two handoffs must not share it.
-                let value = signal.found::<Lookup>().get_or_init(|| async { Lookup(early) }).await.0;
-                started.send((deny, value, signal.reason(), signal.clone())).unwrap();
-                if early {
-                    return;
-                }
-                let reason = signal.aborted().await;
-                stream.shutdown().await.unwrap();
-                ended.send(reason).unwrap();
-            })
-            .unwrap();
+            let deny = headers.contains_key("x-refuse");
+            let early = headers.contains_key("x-return");
+            let mut answer = connect
+                .tunnel(move |mut stream, signal| async move {
+                    // Caller lookups use this same typed slot. Two handoffs must not share it.
+                    let value = signal.found::<Lookup>().get_or_init(|| async { Lookup(early) }).await.0;
+                    started.send((deny, value, signal.reason(), signal.clone())).unwrap();
+                    if early {
+                        return;
+                    }
+                    let reason = signal.aborted().await;
+                    stream.shutdown().await.unwrap();
+                    ended.send(reason).unwrap();
+                })
+                .into_response();
             if deny {
                 *answer.status_mut() = StatusCode::FORBIDDEN;
             }
             answer
         }
-    });
+    };
+    let app = App::new(Routes::from(routes)).connect(tunnel, ());
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -4868,13 +4870,16 @@ mod own_stop {
                 }
             }),
         );
-        let app = App::new(Routes::from(routes)).shutdown_grace(GRACE).connect(move |mut req: Request<Body>| {
-            let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
-            async move {
-                gate().await;
-                crate::upgrade::tunnel(&mut req, move |stream, signal| work(stream, signal, started, ended)).unwrap()
-            }
-        });
+        let app = App::new(Routes::from(routes)).shutdown_grace(GRACE).connect(
+            move |connect: crate::upgrade::Connect| {
+                let (started, ended, gate) = (started.clone(), ended.clone(), gate.clone());
+                async move {
+                    gate().await;
+                    connect.tunnel(move |stream, signal| work(stream, signal, started, ended))
+                }
+            },
+            (),
+        );
         let app = settings(if per_core { app.per_core() } else { app });
         let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
         let addr = listeners[0].local_addr().unwrap();
@@ -5331,14 +5336,14 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (failed, mut failure) = tokio::sync::mpsc::channel::<std::io::ErrorKind>(1);
-    let tunnel = move |mut req: Request<Body>| {
+    let tunnel = move |connect: crate::upgrade::Connect, headers: http::HeaderMap| {
         let failed = failed.clone();
         async move {
-            if req.headers().contains_key("x-refuse") {
-                return StatusCode::FORBIDDEN.into_response();
+            if headers.contains_key("x-refuse") {
+                return Err(Error::status(StatusCode::FORBIDDEN));
             }
-            let flood = req.headers().contains_key("x-flood");
-            crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
+            let flood = headers.contains_key("x-flood");
+            connect.tunnel(move |mut io, _| async move {
                 if flood {
                     let chunk = vec![b'x'; 64 * 1024];
                     loop {
@@ -5358,7 +5363,6 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
                     }
                 }
             })
-            .unwrap()
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
@@ -5366,7 +5370,7 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let timeout = Duration::from_millis(600);
     let app = App::new(Routes::new())
-        .connect(tunnel)
+        .connect(tunnel, ())
         .header_timeout(timeout)
         .send_timeout(Duration::from_millis(300))
         .max_connections(1);
@@ -5456,10 +5460,10 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let said = name.clone();
-    let tunnel = move |mut req: Request<Body>| {
+    let tunnel = move |connect: crate::upgrade::Connect| {
         let name = said.clone();
         async move {
-            let mut res = crate::upgrade::tunnel(&mut req, |mut io, _| async move {
+            let tunnel = connect.tunnel(|mut io, _| async move {
                 let mut buf = [0u8; 64];
                 loop {
                     match io.read(&mut buf).await {
@@ -5468,16 +5472,14 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
                         Ok(_) => {}
                     }
                 }
-            })
-            .unwrap();
-            res.headers_mut().insert(name, http::HeaderValue::from_static(value));
-            res
+            });
+            tunnel.map(|tunnel| tunnel.header(name, http::HeaderValue::from_static(value)))
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::new()).connect(tunnel);
+    let app = App::new(Routes::new()).connect(tunnel, ());
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
@@ -8414,10 +8416,13 @@ async fn no_layer_gives_a_bare_routers_connect_to_its_endpoint() {
     let app = || {
         let ran = ran.clone();
         App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
-            .connect(move |_| {
-                ran.fetch_add(1, Ordering::SeqCst);
-                async { StatusCode::FORBIDDEN }
-            })
+            .connect(
+                move |_: crate::upgrade::Connect| {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    async { StatusCode::FORBIDDEN }
+                },
+                (),
+            )
             .layer(tower::layer::layer_fn(|inner: crate::Router| {
                 tower::service_fn(move |mut req: Request<Body>| {
                     let inner = inner.clone();

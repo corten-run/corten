@@ -398,6 +398,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),
         Some("switch") => App::new(socket_switch::router()),
+        #[cfg(corten_connect)]
+        Some("tunnel") => App::new(Routes::new()).connect(open_tunnel, ()),
+        #[cfg(not(corten_connect))]
         Some("tunnel") => App::new(Routes::new()).connect(open_tunnel),
         Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(any(feature = "own-http1", feature = "native-http1"))]
@@ -627,6 +630,17 @@ async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Re
 }
 
 /// A tunnel that writes four bytes and drops the stream, as the switch's work does.
+#[cfg(corten_connect)]
+async fn open_tunnel(connect: corten::upgrade::Connect) -> corten::Result<corten::upgrade::Switch> {
+    use tokio::io::AsyncWriteExt;
+
+    connect.tunnel(|mut stream, _signal| async move {
+        let _ = stream.write_all(b"open").await;
+    })
+}
+
+/// The same on a commit whose tunnel handler takes the whole request.
+#[cfg(not(corten_connect))]
 async fn open_tunnel(mut req: corten::http::Request) -> corten::Result<corten::http::Response> {
     use tokio::io::AsyncWriteExt;
 

@@ -927,13 +927,15 @@ async fn a_switched_answer_is_sent_the_same_whoever_writes_its_scopes_lines() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = App::new(switches::router()).api(switches_api::api).dev(false).middleware(Claims);
-        let app = app.connect(|mut req: Request| async move {
-            match req.uri().authority().map(|at| at.host().to_owned()).as_deref() {
-                Some("tunnel.localhost") => corten::upgrade::tunnel(&mut req, |_, _| async {}).unwrap(),
-                Some("text.localhost") => Response::new("text ".repeat(400).into()),
-                _ => corten::http::IntoResponse::into_response(corten::http::StatusCode::FORBIDDEN),
+        let tunnel = |connect: corten::upgrade::Connect| async move {
+            use corten::http::IntoResponse;
+            match connect.authority().host() {
+                "tunnel.localhost" => connect.tunnel(|_, _| async {}).into_response(),
+                "text.localhost" => "text ".repeat(400).into_response(),
+                _ => corten::http::StatusCode::FORBIDDEN.into_response(),
             }
-        });
+        };
+        let app = app.connect(tunnel, ());
         let app = if eager { app.layer(tower::layer::util::Identity::new()) } else { app };
         (addr, tokio::spawn(async move { corten::serve_on(vec![listener], app).await.unwrap() }))
     };

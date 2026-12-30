@@ -266,8 +266,8 @@ workload on the earlier tree with both serving paths.
 
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
-upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
-`corten::upgrade::tunnel` for tunnels. The public body, Tower and relay interfaces are unchanged.
+upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` and its
+handler's `Connect` for tunnels. The public body, Tower and relay interfaces are unchanged.
 Corten does not write response trailers or announce them with `Trailer`. It writes the
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
@@ -4703,9 +4703,16 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+`App::connect(handler, state)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
 authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
 URL in place of the authority, gets `400` before a route handler runs.
+The handler is an async function of the `corten::upgrade::Connect` the endpoint admitted and then
+up to six readers of the request, as a route's handler has (`HeaderMap`, `State<T>`), with the
+state they read, `()` for none. The handler, and what a closure captures, must be `Clone`. A
+`CONNECT` has no content, so a reader of the body does not compile, and no route can ask for a
+`Connect`. A `Caller<T>` that finds nobody answers as a route's does, with a server's `401` or a
+redirect to sign in. A proxy asks with `407` and `Proxy-Authenticate`, so read
+`Option<Caller<T>>` or the headers and answer that yourself, as the example below does.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -4713,27 +4720,27 @@ or in the handler, and authorize the exact destination **and port** before diali
 resolve to a loopback, link-local or metadata service address: check the resolved address you
 actually connect to, not just the authority text. The
 handler runs after the usual app checks and middleware. There is no path, so no area's or API's
-steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; put the
-code that accepts the tunnel in the registered handler. The endpoint refuses a nonzero
+steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; only the
+registered handler can accept the tunnel. The endpoint refuses a nonzero
 `Content-Length` or any `Transfer-Encoding` with `400`, and `Expect: 100-continue` with `417`
-when the framing is otherwise empty.
+when the framing is otherwise empty. It also refuses with `400` a request whose target your
+middleware took off its URI.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
+use corten::{http::{header, HeaderMap, IntoResponse, StatusCode}, prelude::*, time::timeout, upgrade::Connect};
 use std::{net::SocketAddr, time::Duration};
 use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
-    App::new(Routes::new()).connect(move |mut req: Request| async move {
-        use corten::http::IntoResponse;
-        if !authorized(req.headers()) {
+    let relay = move |connect: Connect, headers: HeaderMap| async move {
+        if !authorized(&headers) {
             return (StatusCode::PROXY_AUTHENTICATION_REQUIRED,
                     [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")]).into_response();
         }
-        if req.uri().authority().map(|a| a.as_str()) != Some("peer.example:443") {
+        if connect.authority() != "peer.example:443" {
             return StatusCode::FORBIDDEN.into_response();
         }
         let mut peer = match timeout(Duration::from_secs(3), TcpStream::connect(upstream)).await {
@@ -4741,17 +4748,18 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+        connect.tunnel(move |mut stream, signal| async move {
             tokio::select! {
                 _ = copy_bidirectional(&mut stream, &mut peer) => {},
                 _ = signal.aborted() => {},
             }
         }).into_response()
-    })
+    };
+    App::new(Routes::new()).connect(relay, ())
 }
 ```
 
-Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+Return the `Switch` that `connect.tunnel` answers. The connection starts the callback after it sends
 the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
 its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
 not start the callback. Corten never answers CONNECT in the browser runtime's modes,
@@ -4764,7 +4772,9 @@ without processing further requests on that connection (RFC 9931, section 8). Th
 flushes the refusal before closing. A `2xx` to `CONNECT` tells the client the connection now
 tunnels (RFC 9110, section 9.3.6), so only one carrying this request's acceptance is sent as one.
 A `2xx` without admission or without that acceptance (the handler never called
-`upgrade::tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+`connect.tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+A test that calls `app.router()` with a `CONNECT` reaches the handler and sees its refusals; no
+connection offers a tunnel there, so `connect.tunnel` answers the `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.

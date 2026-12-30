@@ -302,7 +302,7 @@ app's own that forwards `PAGE` alone keeps the stages rather than losing a relay
 | `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | A document: its error page, and a deadline around what it draws |
 | `LiveResponse`, `FeedResponse<T>` | Both | A stream ends with the signal, and a live fragment is drawn into a page |
 | `Relay` | Both | Another app's answer, as long as its upstream takes |
-| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` can answer |
+| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` or the tunnel's handler can answer |
 | An app's own answer type | What it says; its `PAGE` if it says nothing | Sent as made, as on `unstaged` |
 
 The route macro checks the stack against the answer in a `const` item of the routes module
@@ -517,10 +517,10 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
-Like the rest of the page it is a design. Its first two steps, the stop path and switches, are
-built ([Handoff steps](#handoff-steps)), and the standalone `Server`, which is a `Server` given a
-tower service, still refuses `CONNECT`; "today" below is the commit named at the end of this
-paragraph. A `Server` given an `App` or
+Like the rest of the page it is a design. Steps 1, 2 and 5, the stop path, switches and the
+tunnel's handler, are built ([Handoff steps](#handoff-steps)), and the standalone `Server`,
+which is a `Server` given a tower service, still refuses `CONNECT`; "today" below is the commit
+named at the end of this paragraph. A `Server` given an `App` or
 the `Router` taken out of one is not standalone in this page's sense: it serves them on the
 app's connection ([Built beside the steps](#built-beside-the-steps))
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
@@ -924,8 +924,8 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    where the closure borrowed the request's; an app that identifies its client with
    `Caller<T>` pays no copy, and that is the reader the state is for.
 
-   Read from the code, not prototyped: the example was not compiled. The names are this
-   page's.
+   Built as step 5, with these names, and the guide has this example. One thing came out better
+   than this: `upgrade::SwitchOr<A>` holds the tunnel or a refusal `A` of one type.
 
 No header, wire format or file format of Corten's own is added: the `101`, the `2xx` to
 `CONNECT`, `100 Continue`, `417` and `501` are HTTP's, so
@@ -1252,6 +1252,24 @@ to the issue that stays open for them.
    their context, and what the handler adds over the closure is the extraction of its
    arguments, a copy of the headers where it takes `HeaderMap` among them.
 
+   Built, before step 3 and step 4. The handler is any function of a `Connect` and up to six
+   readers of the request's parts (`upgrade::ConnectFn`), a trait of its own: its first argument
+   is not a reader, and no later one may read the body, as a route's `Handler` lets the last do.
+   `Connect` holds the offer itself, so the state between admission and claim is gone from the
+   offer. A `Connect` dropped unclaimed leaves the offer open until the connection drops it with
+   the final answer, as before, so a layer that sends one request to the endpoint twice still
+   gets one claim at most. One refusal is new: a `CONNECT` whose target middleware took off the
+   request is a closing `400`, since a `Connect` always has an authority; before, the handler ran
+   and found none. The `407` is the handler's own, from `Option<Caller<T>>` or the headers: a
+   `Caller<T>` that finds nobody is a server's `401`.
+
+   Reading: counted, `2a4a3940c7` against `ff40655cbd`, instructions a request, medians of 21
+   windows: `tunnel-own` 22,166 to 22,094 (-0.32%), `connect-portless-own` 18,385 to 18,459
+   (+0.40%), `switch-own` 34,351 to 34,347, `close-own` 18,142 to 18,204 (+0.34%), the last three
+   with windows that differ by 600 to 2,000 on one build. Of five windows: `connect-tunnel-own`
+   18,044 to 18,036, and `get`, `post`, `unstaged` and `server-tower-get` unchanged to the
+   instruction. No allocation more or fewer; a tunnel makes 29.
+
 ### Decided in review
 
 The first draft of this section left five questions open. The review of
@@ -1402,7 +1420,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    its `Connect` and a reader of the request's parts do not give it, and a copy of the
    headers where it reads them is a price an app accepts for the guarantee; no app relies
    on a handler's own `101` going out where the client offered no switch. None is measured,
-   and the handler's shape is not prototyped.
+   and the handler's shape is built (step 5) but no app has used it.
 2. Platform: a `101` ends HTTP on the connection and a `100` asked for comes before it
    (RFC 9110 7.8, 10.1.1); a `2xx` to `CONNECT` makes the connection a tunnel and the request
    has no content (RFC 9110 9.3.6); the target is authority form (RFC 9112 3.2.3); a refused
@@ -1571,6 +1589,11 @@ gives the counts and the cycles.
    the idle expiry), and one access event for each `101`. The cycles of a tower service's request,
    plain and with an offer that nothing takes, are on
    [#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821).
+8. 2026-12-29, step 5 as built: the counts of the step's record; and, by test, a handler with its
+   caller and state through `app.router()` and through a connection (its `407`, `403` and `501`),
+   one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
+   panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
+   again. No cycles were read.
 
 ## The order it is built in
 

@@ -302,24 +302,8 @@ impl Upgrade {
         *res.headers_mut() = headers;
         let registered = match on {
             #[cfg(test)]
-            On::Hyper(request, on) => {
-                let start: oracle::StartHyper = Box::new(|on, stop| {
-                    tokio::spawn(async move {
-                        let Ok(upgraded) = on.await else { return };
-                        run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
-                    });
-                });
-                request.0.register((on, start)).then_some(Registered::Hyper(request))
-            }
-            On::Native(native) => native
-                .0
-                .register(Box::new(|mut stream| {
-                    tokio::spawn(async move {
-                        let signal = stream.signal();
-                        run(stream, signal).await
-                    });
-                }))
-                .then_some(Registered::Native(native)),
+            On::Hyper(request, on) => request.0.register((on, oracle::start_hyper(run))).then_some(Registered::Hyper(request)),
+            On::Native(native) => native.0.register(start(run)).then_some(Registered::Native(native)),
         };
         Switch { res, registered, websocket }
     }
@@ -341,7 +325,9 @@ impl On {
     }
 }
 
-/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
+/// Marks a request the router sent to the tunnel endpoint, which no path reaches: the host check
+/// passes its target, and it is always read as a document's request, never as one of the browser
+/// runtime's modes. It takes no part in the claim, which is the [`Connect`]'s alone.
 #[derive(Clone)]
 pub(crate) enum TunnelRoute {
     Selected,
@@ -355,12 +341,15 @@ struct TunnelNative(Native);
 pub(crate) enum TunnelRefusal {
     Content,
     Continue,
+    /// Middleware took the target's authority off the request. Where a tower layer took it, the
+    /// router finds no tunnel in the request and never sends it to the endpoint.
+    Target,
 }
 
 impl TunnelRefusal {
     pub(crate) fn status(self) -> StatusCode {
         match self {
-            Self::Content => StatusCode::BAD_REQUEST,
+            Self::Content | Self::Target => StatusCode::BAD_REQUEST,
             Self::Continue => StatusCode::EXPECTATION_FAILED,
         }
     }
@@ -404,75 +393,189 @@ pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<TunnelRefusal> {
 /// Called at the tunnel endpoint, after policy and middleware, even when the handler does
 /// not take the socket. Check the wire framing as well as the headers a layer passed on;
 /// changing the headers cannot move the reader's HTTP boundary.
-pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), TunnelRefusal> {
-    let native = req.extensions().get::<TunnelNative>();
-    let refusal = native.and_then(|offer| offer.0 .0.tunnel_refusal);
+pub(crate) fn admit_tunnel(parts: &mut Parts) -> Result<Connect, TunnelRefusal> {
+    let native = parts.extensions.remove::<TunnelNative>().map(|TunnelNative(offer)| offer);
+    let refusal = native.as_ref().and_then(|offer| offer.0.tunnel_refusal);
     #[cfg(test)]
-    let hyper = req.extensions().get::<TunnelHyper>();
+    let hyper = parts.extensions.remove::<TunnelHyper>().map(|TunnelHyper(offer)| offer);
     #[cfg(test)]
-    let refusal = refusal.or_else(|| hyper.and_then(|offer| offer.0 .0.tunnel_refusal));
-    let refusal = refusal.or_else(|| tunnel_framing(req.headers()));
-    if let Some(status) = refusal {
-        return Err(status);
+    let refusal = refusal.or_else(|| hyper.as_ref().and_then(|offer| offer.0.tunnel_refusal));
+    if let Some(refusal) = refusal.or_else(|| tunnel_framing(&parts.headers)) {
+        return Err(refusal);
     }
-    if let Some(offer) = native {
-        offer.0 .0.admit();
-    }
+    let authority = parts.uri.authority().cloned().ok_or(TunnelRefusal::Target)?;
+    parts.extensions.insert(TunnelRoute::Admitted);
+    let offer = native.map(Registered::Native);
     #[cfg(test)]
-    if let Some(offer) = hyper.filter(|_| native.is_none()) {
-        offer.0 .0.admit();
-    }
-    req.extensions_mut().insert(TunnelRoute::Admitted);
-    Ok(())
+    let offer = offer.or(hyper.map(Registered::Hyper));
+    Ok(Connect { authority, offer })
 }
 
-/// Accepts an [`App::connect`](crate::App::connect) request. Authorize its destination and port
-/// before calling this, then return the response. The connection starts `run` only if its
-/// final successful answer still carries this request's acceptance, after sending its head.
-/// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
-/// it, including one from a handler that never called this, becomes a closing `501`.
-/// The stream holds the connection permit and includes bytes read ahead. The callback gets
-/// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones: it
-/// aborts at process drain, at the stop of the server that accepted the connection, or when
-/// that server's serving future is dropped.
-pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
+/// A `CONNECT` request that [`App::connect`](crate::App::connect)'s endpoint admitted: the first
+/// argument of the handler given to it, and of no other. It is what a tunnel is claimed with, so
+/// a claim cannot be written anywhere else. The connection checks the final answer again.
+///
+/// ```
+/// use corten::{http::{uri::Authority, HeaderMap, StatusCode}, prelude::*, upgrade::{Connect, Switch}, Error};
+///
+/// /// The app's own check of who is asking, and of the exact destination and port.
+/// type MayOpen = fn(&HeaderMap, &Authority) -> bool;
+///
+/// async fn echo(connect: Connect, headers: HeaderMap, State(may_open): State<MayOpen>) -> corten::Result<Switch> {
+///     if !may_open(&headers, connect.authority()) {
+///         return Err(Error::status(StatusCode::FORBIDDEN));
+///     }
+///     connect.tunnel(|mut stream, _signal| async move {
+///         // Sends the client's bytes back to it. A proxy copies them to its peer instead.
+///         let (mut from, mut to) = tokio::io::split(&mut stream);
+///         let _ = tokio::io::copy(&mut from, &mut to).await;
+///     })
+/// }
+/// # fn app(may_open: MayOpen) -> App {
+/// App::new(Routes::new()).connect(echo, may_open)
+/// # }
+/// ```
+///
+/// No route is given one:
+///
+/// ```compile_fail,E0277
+/// use corten::{prelude::*, upgrade::{Connect, Switch}};
+///
+/// async fn relay(connect: Connect) -> corten::Result<Switch> {
+///     connect.tunnel(|_stream, _signal| async {})
+/// }
+/// let _: Methods = get(relay);
+/// ```
+pub struct Connect {
+    authority: http::uri::Authority,
+    /// What the connection offered; none where no connection parsed the request (a test's call).
+    offer: Option<Registered>,
+}
+
+impl Connect {
+    /// The target the client asks for, `host:port`, as the request has it after the app's
+    /// middleware. It is any syntactically valid one, IP literals, loopback and link-local
+    /// addresses included: authorize the exact host and port before connecting to it.
+    pub fn authority(&self) -> &http::uri::Authority {
+        &self.authority
+    }
+
+    /// Accepts the tunnel, with `run` on the connection once it is open. Authorize the
+    /// destination before calling this, then return the answer. The connection starts `run` only
+    /// if its final successful answer still carries this request's acceptance, after sending its
+    /// head. Middleware can edit the head; replacing the body discards the acceptance. A `2xx`
+    /// without it, including one from a handler that never called this, becomes a closing `501`.
+    /// The stream holds the connection permit and includes bytes read ahead. The callback gets
+    /// the same shutdown [`Signal`] contract as that of [`Upgrade::switch`], including for
+    /// retained clones: it aborts at process drain, at the stop of the server that accepted the
+    /// connection, or when that server's serving future is dropped.
+    ///
+    /// A request that no connection of Corten's offers a tunnel for, such as a test's call of
+    /// the app's router, is answered `501`.
+    pub fn tunnel<F, Fut>(self, run: F) -> crate::Result<Switch>
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let claimed = match self.offer {
+            Some(Registered::Native(offer)) => offer.0.register(start(run)).then_some(Registered::Native(offer)),
+            #[cfg(test)]
+            Some(Registered::Hyper(offer)) => offer.claim(run).then_some(Registered::Hyper(offer)),
+            None => None,
+        };
+        let claimed =
+            claimed.ok_or_else(|| Error::corten("no CONNECT tunnel on this request").with_status(StatusCode::NOT_IMPLEMENTED))?;
+        Ok(Switch { res: Response::new(crate::body::Body::tunnel(TunnelCommit(claimed))), registered: None, websocket: false })
+    }
+}
+
+/// A handler of [`App::connect`](crate::App::connect): an async function of the [`Connect`] and
+/// then up to six readers of the request's parts, as a route's handler has them, with the state
+/// they read (`()` for none). It is `Clone`, as each request runs a copy, and answers anything a
+/// handler does. A reader's rejection is sent in the answer's place and opens no tunnel.
+///
+/// ```
+/// use corten::{http::StatusCode, prelude::*, upgrade::{Connect, Switch}, Error};
+///
+/// #[derive(Clone)]
+/// struct Peers(&'static [&'static str]);
+///
+/// async fn relay(connect: Connect, State(peers): State<Peers>) -> corten::Result<Switch> {
+///     if !peers.0.iter().any(|peer| connect.authority() == *peer) {
+///         return Err(Error::status(StatusCode::FORBIDDEN));
+///     }
+///     connect.tunnel(|_stream, _signal| async {})
+/// }
+/// let _ = App::new(Routes::new()).connect(relay, Peers(&["peer.example:443"]));
+/// ```
+///
+/// A `CONNECT` has no content, so one that reads the body does not compile:
+///
+/// ```compile_fail,E0277
+/// use corten::{http::StatusCode, prelude::*, upgrade::{Connect, Switch}};
+///
+/// async fn relay(connect: Connect, _body: String) -> corten::Result<Switch> {
+///     connect.tunnel(|_stream, _signal| async {})
+/// }
+/// let _ = App::new(Routes::new()).connect(relay, ());
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a tunnel's handler with the state `{S}`",
+    label = "not a handler of App::connect",
+    note = "it is an async function whose first argument is `upgrade::Connect`, and then at most six readers of the request's parts (`HeaderMap`, `Method`, `Caller<T>`, `State<T>`), with the state they read given to `App::connect` (`()` for none)",
+    note = "a CONNECT has no content, so none of them reads the body; the handler and what it captures are `Clone`, and its answer is `IntoResponse`"
+)]
+pub trait ConnectFn<T, S>: Clone + Send + Sync + 'static {
+    #[doc(hidden)]
+    fn answer(self, connect: Connect, parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static;
+}
+
+macro_rules! connect_fn {
+    ($($t:ident),*) => {
+        #[allow(non_snake_case, unused_mut, unused_variables)]
+        impl<F, Fut, R, S, $($t,)*> ConnectFn<($($t,)*), S> for F
+        where
+            F: FnOnce(Connect, $($t,)*) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = R> + Send + 'static,
+            R: IntoResponse,
+            S: Send + Sync + 'static,
+            $($t: FromRequestParts<S> + Send + 'static,)*
+        {
+            fn answer(self, connect: Connect, mut parts: Parts, state: S) -> impl Future<Output = Response> + Send + 'static {
+                async move {
+                $(
+                    let $t = match $t::from_request_parts(&mut parts, &state).await {
+                        Ok(value) => value,
+                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                    };
+                )*
+                self(connect, $($t,)*).await.into_response()
+                }
+            }
+        }
+    };
+}
+connect_fn!();
+connect_fn!(T1);
+connect_fn!(T1, T2);
+connect_fn!(T1, T2, T3);
+connect_fn!(T1, T2, T3, T4);
+connect_fn!(T1, T2, T3, T4, T5);
+connect_fn!(T1, T2, T3, T4, T5, T6);
+
+/// The callback of a switch or a tunnel, as its connection starts it: a task of its own, given
+/// the socket and the signal that hears its server's stop.
+fn start<F, Fut>(run: F) -> Start
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
-        if let Some(TunnelNative(offer)) = req.extensions_mut().remove::<TunnelNative>() {
-            let mut pending = offer.0.pending.lock().expect("never poisoned");
-            if matches!(*pending, Pending::Admitted(())) {
-                *pending = Pending::Work(Box::new(move |mut stream| {
-                    tokio::spawn(async move {
-                        let signal = stream.signal();
-                        run(stream, signal).await
-                    });
-                }));
-                return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
-            }
-        }
-        #[cfg(test)]
-        if let Some(TunnelHyper(offer)) = req.extensions_mut().remove::<TunnelHyper>() {
-            let mut pending = offer.0.pending.lock().expect("never poisoned");
-            if let Pending::Admitted(handle) = &mut *pending {
-                if let Some(on) = handle.take() {
-                    *pending = Pending::Work((
-                        on,
-                        Box::new(move |on, stop| {
-                            tokio::spawn(async move {
-                                let Ok(upgraded) = on.await else { return };
-                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
-                            });
-                        }),
-                    ));
-                    return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Hyper(offer.clone())))));
-                }
-            }
-        }
-    }
-    Err(Error::corten("no CONNECT tunnel on this request").with_status(StatusCode::NOT_IMPLEMENTED))
+    Box::new(move |mut stream| {
+        tokio::spawn(async move {
+            let signal = stream.signal();
+            run(stream, signal).await
+        });
+    })
 }
 
 /// This request's offer on the own connection, which starts its work on the socket.
@@ -603,7 +706,6 @@ impl WebSocketKey {
 type Start = Box<dyn FnOnce(Stream) + Send>;
 enum Pending<W, H> {
     Open(H),
-    Admitted(H),
     Work(W),
     Closed,
 }
@@ -629,8 +731,8 @@ impl Offered {
     }
 
     /// Whether a final `2xx` opens this request's tunnel: only one that still carries the
-    /// acceptance `tunnel` registered for it (RFC 9110 9.3.6: a `2xx` to `CONNECT` means the
-    /// connection now tunnels). An admitted request whose handler never called it opens nothing.
+    /// acceptance [`Connect::tunnel`] registered for it (RFC 9110 9.3.6: a `2xx` to `CONNECT` means
+    /// the connection now tunnels). An admitted request whose handler never called it opens nothing.
     pub(crate) fn selects_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
         match *self.native.0.pending.lock().expect("never poisoned") {
             Pending::Work(_) => {
@@ -681,15 +783,6 @@ impl<W, H: Default> Offer<W, H> {
             websocket_key: None,
             tunnel_refusal,
             pending: Mutex::new(Pending::Open(handle)),
-        }
-    }
-
-    fn admit(&self) {
-        if self.tunnel_refusal.is_none() {
-            let mut pending = self.pending.lock().expect("never poisoned");
-            if let Pending::Open(handle) = &mut *pending {
-                *pending = Pending::Admitted(std::mem::take(handle));
-            }
         }
     }
 
@@ -903,8 +996,9 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
     *state = [a, b, c, d, e];
 }
 
-/// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
-/// [`Upgrade::switch`]. Its work starts only once the request's final
+/// The answer that hands the connection to work of the app's own: a 101, from
+/// [`Upgrade::websocket`] or [`Upgrade::switch`], or a tunnel's 200, from [`Connect::tunnel`],
+/// which says when its work starts. A switch's starts only once the request's final
 /// response, after middleware, is this 101 and still selects what the helper selected:
 /// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
 /// answer has when it is converted to a response (one set with [`Switch::header`] included). A
@@ -1004,7 +1098,7 @@ impl IntoResponse for Switch {
 
 impl crate::Answer for Switch {
     const FORMAT: crate::answer::Format = crate::answer::Format::Html;
-    // A protocol switch, which only a route that took Upgrade can answer.
+    // Only a route that took Upgrade can answer one, and the stages hold its check.
     const KEEPS_STAGES: bool = true;
     type Inputs = crate::answer::AnyInputs;
     type Rows = crate::answer::NotAFeed;
@@ -1012,7 +1106,9 @@ impl crate::Answer for Switch {
 }
 
 /// What a route that takes `Option<Upgrade>` answers: the [`Switch`] a request asked for, or the
-/// route's answer `A` to one that did not. The route's failures are answered as `A`'s are.
+/// route's answer `A` to one that did not. The route's failures are answered as `A`'s are. A
+/// tunnel's handler ([`ConnectFn`]) can answer one too: the tunnel, or its refusal `A`, such as a
+/// `407` with its challenge.
 ///
 /// ```
 /// use corten::{prelude::*, upgrade::{SwitchOr, Upgrade}, HtmlResponse};
@@ -1032,7 +1128,7 @@ impl crate::Answer for Switch {
 pub enum SwitchOr<A> {
     /// The connection switches.
     Switch(Switch),
-    /// The request did not ask to switch.
+    /// The request did not ask to switch, or its tunnel is refused.
     Answer(A),
 }
 
@@ -1069,7 +1165,7 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
-/// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
+/// connection permit is held until it is dropped. Both [`Switch`] and [`Connect::tunnel`] callbacks
 /// receive a [`Signal`] that aborts at process drain, at the stop of the server that accepted
 /// the connection, or when that server's serving future is dropped, even if only a retained
 /// clone remains. Shutdown waits for neither
