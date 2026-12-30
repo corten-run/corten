@@ -116,22 +116,32 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
 /// The handler the router chose for a request, which the stages call last.
 pub(crate) type Route = Arc<dyn Endpoint>;
 
-/// The authority-form endpoint. Unlike a path handler it can receive the connection.
-pub(crate) struct TunnelHandler<H>(pub H);
+/// The authority-form endpoint: the one handler given what claims a tunnel
+/// ([`crate::upgrade::Connect`]).
+struct Tunnel<H, T, S> {
+    handler: H,
+    state: S,
+    types: PhantomData<fn() -> T>,
+}
 
-impl<H, F, R> Endpoint for TunnelHandler<H>
-where
-    H: Fn(Request) -> F + Send + Sync + 'static,
-    F: Future<Output = R> + Send + 'static,
-    R: IntoResponse,
-{
-    fn call(&self, mut req: Request) -> Answering {
-        if let Err(refusal) = crate::upgrade::admit_tunnel(&mut req) {
-            return Box::pin(std::future::ready(refusal.response()));
+impl<H: crate::upgrade::ConnectFn<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint for Tunnel<H, T, S> {
+    fn call(&self, req: Request) -> Answering {
+        // A CONNECT has no content, so nothing reads the body dropped here.
+        let (mut parts, _) = req.into_parts();
+        match crate::upgrade::admit_tunnel(&mut parts) {
+            Ok(connect) => Box::pin(self.handler.clone().answer(connect, parts, self.state.clone())),
+            Err(refusal) => Box::pin(std::future::ready(refusal.response())),
         }
-        let answer = (self.0)(req);
-        Box::pin(async move { answer.await.into_response() })
     }
+}
+
+pub(crate) fn tunnel_handler<H, T, S>(handler: H, state: S) -> Route
+where
+    H: crate::upgrade::ConnectFn<T, S>,
+    T: 'static,
+    S: Clone + Send + Sync + 'static,
+{
+    Arc::new(Tunnel { handler, state, types: PhantomData })
 }
 
 /// A handler with the state it takes.
@@ -2183,8 +2193,10 @@ impl Future for RouterFuture {
 /// 3. A service around a router given to a [`crate::Server`]
 ///    (`server.serve_on(listeners, around(app.router()), stop)`) is no longer taken, as its
 ///    error is the router's: `around(app.router().map_err(Infallible::from))` is a tower
-///    service as before, which switches nothing; or the layer goes on the app
-///    ([`crate::App::layer`]) and the server is given the app.
+///    service as before. Its routes switch protocols ([`crate::upgrade::Upgrade`]), and at the
+///    stop it has the server's grace: no longer deadline of a route, and no wait for the work
+///    its handlers finish. Or the layer goes on the app ([`crate::App::layer`]) and the server
+///    is given the app, which has both.
 ///
 /// ```
 /// use corten::{http::Request, App, RouterError, Routes, Server};

@@ -5,7 +5,8 @@
 Missing stage context fails with its reason, fixed text reads can use a startup plan, an
 `unstaged` answer carries `Strict-Transport-Security` under `hsts`, `App` builds each
 route's stack as one value, a route, a read or a write, names the stages it goes without, of
-four, and a route whose one handler is a `post`, or a relay, may name one check of the floor
+four, a route whose one handler is a `post`, or a relay, may name one check of the floor, and
+an API's module that says `standalone` is served with no `App` by `Router::of(policy)`
 ([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
@@ -20,7 +21,7 @@ does not keep it: [Handoff steps](#handoff-steps)); until then its
 its `without(..)` names, or, with `unstaged`, none.
 
 It answers
-[#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)
+[#3047 Serve a typed router without App: Router::of(policy)](https://github.com/corten-run/corten/issues/3047)
 and steps 2 to 5 of
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
 The goal is that an app composes only what it uses, with `App` the default composition and no
@@ -140,10 +141,11 @@ site ([below](#a-post-from-any-site)).
    with no word is the macro's error, which says to name a word or write `unstaged`.
 5. Settings stay where [design Rule 7](design.md#rule-app-and-areas) puts them, on `App`,
    `Area` and `Api`: a route names stages, never a setting.
-6. `App::new(routes)` is every layer with the app's settings, built through the constructors a
-   router without `App` is given. A test holds the two equal: an API's module answers byte for
-   byte the same mounted in an `App` and served alone with the same stack and `Policy`,
-   `Strict-Transport-Security` included, since the floor sends it in both (step 7).
+6. `App::new(routes)` is every layer with the app's settings, and a router without `App` is
+   built through the same constructor: it is an `App` with nothing in it but its APIs
+   ([step 7](#the-order-it-is-built-in)). A test holds the two equal: an API's module answers byte
+   for byte the same mounted in an `App` and served alone with the same stack and `Policy`,
+   `Strict-Transport-Security` included, since the floor sends it in both.
 
 ### A post from any site
 
@@ -249,7 +251,8 @@ their words did not pass, and every named stack keeps those stages.
 
 A router served alone has a list of its own, `stage::Standalone`, an allow list as well: the
 table's "Served alone" column. An app implements it for an extractor of its own that needs nothing an
-`App` makes (step 7, not built).
+`App` makes. An `unstaged` route's handlers in a `standalone` module are held to it too, beside
+`answer::Unstaged`, whose list is the shorter.
 
 Every reader Corten implements (`FromRequest`, `FromRequestParts` and
 `OptionalFromRequestParts`, and `RelayRequest`, which is none of them), the stages a route that takes it keeps, and whether a
@@ -268,12 +271,12 @@ of a relay that says `unchecked_origin` takes it (`stage::UncheckedOrigin`):
 | `Request` | Both | Yes | No | Yes | The whole request: its body, its headers and every extension a stage put there |
 | `RelayRequest` | Both | Yes | Yes, last | No | The whole request but its extensions, for a handler that answers a `Relay` or a `Result` of one: it reads the body limit and the trusted proxies from the signal, and marks no caller. It implements no reader trait, so a handler that answers anything else, and an extractor of the app's, cannot read it |
 | `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | No | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
-| `ConnectionInfo<T>` | Nothing | Yes | No | No, until step 7 decides it | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
-| `ClientIp` | `deadline` | Yes | No | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
+| `ConnectionInfo<T>` | Nothing | Yes | No | Yes | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, on a `Server` as beside `serve`, so a router served alone reads its connection's; a server that gives none is a `500`, as in an app |
+| `ClientIp` | `deadline` | Yes | No | Yes | The scope's proxies ride on the signal the stage makes. Served alone, the `Server` lends the router the peer as it lends an app's, and the proxies are its `Policy`'s, which reads no `PROXIES` by itself |
 | `ClientZone` (optional only) | `deadline` | Yes | No | No | `App::client_zone`, read from the signal |
 | `Nonce` | `deadline` | No | No | No | The stage that makes the signal makes the nonce's slot |
 | `Req` | Both | No | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
-| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
+| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; it is offered on the standalone `Server` too (handoff step 2) |
 | `LiveSince`, `feed::Since` | Both | Yes | No | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
 | `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | No | As `T` | |
 | An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
@@ -302,7 +305,7 @@ app's own that forwards `PAGE` alone keeps the stages rather than losing a relay
 | `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | A document: its error page, and a deadline around what it draws |
 | `LiveResponse`, `FeedResponse<T>` | Both | A stream ends with the signal, and a live fragment is drawn into a page |
 | `Relay` | Both | Another app's answer, as long as its upstream takes |
-| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` can answer |
+| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` or the tunnel's handler can answer |
 | An app's own answer type | What it says; its `PAGE` if it says nothing | Sent as made, as on `unstaged` |
 
 The route macro checks the stack against the answer in a `const` item of the routes module
@@ -337,8 +340,10 @@ row fails `cargo test`.
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
    was missing. The runtime part is built ([Choice 28](design.md#choice-fixed-stages)); the
-   reader bounds for a named stack came with step 5, and the standalone router's come with
-   step 7.
+   reader bounds for a named stack came with step 5, and the standalone router's with step 7,
+   whose stage makes the `Signal` as an app's does, so `ClientIp` is on its list and the readers
+   of what only an `App` makes (`Req`, `Nonce`, `ClientZone`, `Upgrade`, `LiveSince`, `Since`,
+   `Violations`) are not.
 4. A reader of credentials keeps the cache rule. The cache rule has no word, so every named
    stack keeps it and there is nothing to bound.
 5. A middleware never runs without the deadline. A middleware is given the whole `Request`,
@@ -376,7 +381,9 @@ row fails `cargo test`.
    starts, the layers a route keeps are counted against the words that name one, which `same_origin`
    does not. No list can leave
    a route no stage while three stages have no word. `Router::of` takes the `Policy` that names
-   the hosts and there is no constructor without one (step 7).
+   the hosts and there is no constructor without one. The policy is all it knows of them: a
+   router alone reads no `HOSTS`, so one whose policy names no host answers to `localhost` and IP
+   addresses alone, and `Policy::from_env()` is how it is told to read `HOSTS` and `PROXIES`.
 9. A route that names any word is held to the limits an `unstaged` route has at startup
    ([design Limit 12](design.md#limit-fixed-stages)): it is declared in the module of the
    innermost area or API whose prefix holds it, its parameter or catch-all cannot reach
@@ -391,10 +398,16 @@ row fails `cargo test`.
     assets) requires `stage::Standalone` of every handler's arguments, the table's "Served
     alone" column, and an answer the answer table gives no app-made stage (not a document, a live
     stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
-    (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings).
+    (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings). Where an
+    API is served is in its type, `Api<P, K = App>`: only a `standalone` module's `api` function
+    is generic over `K`, and `Router::of` gives an `Api<P, Alone>`, so a module without the word
+    does not compile there, nor a route added by hand (`Api::route`), which nothing has checked.
+    An API's middleware is not held to the list: it is given the whole request, after the checks.
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
     reads the state, not the app. An `App` mounts a `standalone` module as any other. A
-    router served alone has none of the app's own paths (`/health`, `/corten`). An `Api` that
+    router served alone has none of the app's own paths (`/health`, `/corten`, `/favicon.ico`), and
+    a path no route has is the API's JSON `404` wherever it is. It reads nothing from the
+    environment (`HOSTS`, `PROXIES`, `CORTEN_DEV`). An `Api` that
     sets no deadline or body limit takes the app's, and served alone there is no app to take
     them from, so `Router::of` starts from the defaults `App::new` has (30 seconds and
     2 MiB): no API served alone runs without a deadline it did not ask to remove.
@@ -416,8 +429,11 @@ extractor,
 beside one that compiles. In `corten::stage::UncheckedOrigin`, `unchecked_origin` with a `HeaderMap`, a
 `ClientIp`, an extractor of the app's own, no `RelayRequest`, a `post`, a `without(..)`, and
 `relay = ..`, beside one that compiles.
-Guarantee 10's are
-step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
+In `corten::stage::Standalone`,
+guarantee 10's: each reader off the list, an app's own extractor with and without the trait, and one on
+an `unstaged` route; a document, a live stream, a feed, a relay and a switch, each from a handler that
+takes nothing; a module without the word, a route added by hand and the word without `api =`; beside a
+module that both an `App` and a router alone take. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
 
 ## Typed or boxed
@@ -517,9 +533,10 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
-Like the rest of the page it is a design: only its first step, the stop path, is built
-([Handoff steps](#handoff-steps)), and the standalone `Server`, which is a `Server` given a
-tower service, still refuses `CONNECT` and never sends a `101`. A `Server` given an `App` or
+Like the rest of the page it is a design. Steps 1, 2 and 5, the stop path, switches and the
+tunnel's handler, are built ([Handoff steps](#handoff-steps)), and the standalone `Server`,
+which is a `Server` given a tower service, still refuses `CONNECT`; "today" below is the commit
+named at the end of this paragraph. A `Server` given an `App` or
 the `Router` taken out of one is not standalone in this page's sense: it serves them on the
 app's connection ([Built beside the steps](#built-beside-the-steps))
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
@@ -821,7 +838,7 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    of it, the one for a switch's or a tunnel's callback: that signal aborts when the server
    that accepted its connection stops, or the process drains. The change is in its
    documentation and theirs.
-3. Before step 7 the only router is `app.router()`. Served by a `Server` it has the app's
+3. Before step 7 the only router was `app.router()`. Served by a `Server` it has the app's
    `Policy`, its stages and the endpoint `App::connect` registered (`app.rs:1826`,
    `router.rs:1021`), and none of the app's connection settings, `tunnels` among them
    (`app.rs:731-732`, `app.rs:884`). Today the transport answers its `CONNECT` with `501`
@@ -834,7 +851,8 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    change in the pull request that makes it true, with their doctests. The reader's check
    needs the allowed origins and the HTTPS setting from the deadline stage's context
    (`upgrade.rs:161-168`), the two the floor's check on a write reads from the `Policy`.
-   Whether step 7's router makes that context is step 7's code, which is not written.
+   Step 7's router makes that context: its stages are an `App`'s, with its `Policy`'s origins and
+   HTTPS setting on the signal, so the step is the two rows, their doctests and its tests.
 5. One name, and only when an app needs it: `.connect(handler, state)` on
    `Router::of(policy)`, taking what `App::connect` takes by then (item 6), with
    `App::connect` built through it as [Naming a stack](#naming-a-stack), item 6, has `App`
@@ -923,8 +941,8 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    where the closure borrowed the request's; an app that identifies its client with
    `Caller<T>` pays no copy, and that is the reader the state is for.
 
-   Read from the code, not prototyped: the example was not compiled. The names are this
-   page's.
+   Built as step 5, with these names, and the guide has this example. One thing came out better
+   than this: `upgrade::SwitchOr<A>` holds the tunnel or a refusal `A` of one type.
 
 No header, wire format or file format of Corten's own is added: the `101`, the `2xx` to
 `CONNECT`, `100 Continue`, `417` and `501` are HTTP's, so
@@ -1145,6 +1163,26 @@ to the issue that stays open for them.
    (`docs/guide/app.md:3403-3404`), its access-log paragraph, where "a `101` sent as such"
    is then only a committed switch (`docs/guide/app.md:571-575`), and the comment on the
    commit's arm (`h1.rs:2038-2039`).
+
+   Built. The standalone connection reads a head as `App`'s does, so it keeps the offer while
+   the head waits for the service, and its answer check is gone. A `101` that commits no
+   switch goes through the one commit on both connections. On HTTP/1.0, which has no switch,
+   the encoder puts the empty `500` in its place as before, now on a standalone connection too,
+   so that one answer there has no `Cache-Control` line where it had one. The access event of
+   every `101` travels with the answer to the connection, which writes it with the status it
+   sends, and is written with the router's own status if a service around the router drops it.
+   37 of the switch tests in `tests/h1_switch.rs` run a second time with the app's
+   router a tower service on a `Server` (`behind_a_service`).
+
+   Reading: counted, `3fd35f1782` against `eaa42406a7`, instructions a request, medians of five
+   windows. `server-tower-get` 6,740 to 6,631 (-1.62%), its answer check gone; the 14 other cases
+   read are lower too, by 0.02% to 0.33%, and `get-10-log-own` by 2.78% and two allocations, since
+   an HTTP/1.0 request no longer carries a marker for the access log. The kit has no case for two
+   requests, read with copies of it. A WebSocket switch through a router in a tower service costs
+   34,967 and 29 allocations, where `switch-own` on `App` costs 34,120 and 28; the base refused it.
+   An offer that nothing takes (`Upgrade: websocket` to a service with no Corten router, answered
+   `200`) costs 9,529 where it cost 8,176, 1,353 more (+16.5%), and 7 allocations where it made 3:
+   the connection now makes the offer, as `App`'s does, before it can know that no route takes it.
 3. Tunnels on `Server`, and one rule for the offer. The transport's `CONNECT` branch goes
    (`security.rs:2834-2837`), and the `tunnels` setting with it: every connection makes the
    tunnel offer for every HTTP/1.1 authority-form `CONNECT` (item 1 of
@@ -1231,6 +1269,24 @@ to the issue that stays open for them.
    their context, and what the handler adds over the closure is the extraction of its
    arguments, a copy of the headers where it takes `HeaderMap` among them.
 
+   Built, before step 3 and step 4. The handler is any function of a `Connect` and up to six
+   readers of the request's parts (`upgrade::ConnectFn`), a trait of its own: its first argument
+   is not a reader, and no later one may read the body, as a route's `Handler` lets the last do.
+   `Connect` holds the offer itself, so the state between admission and claim is gone from the
+   offer. A `Connect` dropped unclaimed leaves the offer open until the connection drops it with
+   the final answer, as before, so a layer that sends one request to the endpoint twice still
+   gets one claim at most. One refusal is new: a `CONNECT` whose target middleware took off the
+   request is a closing `400`, since a `Connect` always has an authority; before, the handler ran
+   and found none. The `407` is the handler's own, from `Option<Caller<T>>` or the headers: a
+   `Caller<T>` that finds nobody is a server's `401`.
+
+   Reading: counted, `2a4a3940c7` against `ff40655cbd`, instructions a request, medians of 21
+   windows: `tunnel-own` 22,166 to 22,094 (-0.32%), `connect-portless-own` 18,385 to 18,459
+   (+0.40%), `switch-own` 34,351 to 34,347, `close-own` 18,142 to 18,204 (+0.34%), the last three
+   with windows that differ by 600 to 2,000 on one build. Of five windows: `connect-tunnel-own`
+   18,044 to 18,036, and `get`, `post`, `unstaged` and `server-tower-get` unchanged to the
+   instruction. No allocation more or fewer; a tunnel makes 29.
+
 ### Decided in review
 
 The first draft of this section left five questions open. The review of
@@ -1314,8 +1370,8 @@ Kept, each on its merits and not for an app's sake:
    switch is a route's, so its admission has to be something a route can ask for, which a
    tunnel's need not be; the extractor trait is public so that a handler can name it, and
    the page's guarantee 3 already puts a reader's missing context there.
-8. The page's steps 6 to 9, `Router::of(policy)` and `standalone` are not built, so nothing
-   in them is kept for an app's sake. Handoff changes one thing in them: the answer
+8. When this was decided the page's steps 6 to 9, `Router::of(policy)` and `standalone` were not
+   built, so nothing in them was kept for an app's sake. Handoff changes one thing in them: the answer
    table's `Switch` row, which step 5 rewrites.
 
 ### Not chosen for handoff
@@ -1381,14 +1437,15 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    its `Connect` and a reader of the request's parts do not give it, and a copy of the
    headers where it reads them is a price an app accepts for the guarantee; no app relies
    on a handler's own `101` going out where the client offered no switch. None is measured,
-   and the handler's shape is not prototyped.
+   and the handler's shape is built (step 5) but no app has used it.
 2. Platform: a `101` ends HTTP on the connection and a `100` asked for comes before it
    (RFC 9110 7.8, 10.1.1); a `2xx` to `CONNECT` makes the connection a tunnel and the request
    has no content (RFC 9110 9.3.6); the target is authority form (RFC 9112 3.2.3); a refused
    `CONNECT` closes (RFC 9931 section 8); the WebSocket handshake (RFC 6455 4.2). Each as
    the code and [design Choice 78](design.md#choice-own-http1) cite it; none was read again
-   for this page. That a server does not switch to a protocol the client did not offer
-   (RFC 9110 7.8) is from memory of the text, and step 2 reads it before it relies on it.
+   for this page. That a server does not switch to a protocol the client did not offer is
+   RFC 9110 7.8's MUST NOT, read for step 2 on 2026-12-29. So is what the same section says of
+   HTTP/1.0, whose `Upgrade` line a server MUST ignore.
 3. Reasoned: admission in one place cannot disagree with itself; a tunnel's admission is a
    type a service cannot name, so it cannot forge one; a switch's admission is a check at
    run time, the deadline stage's context (`upgrade.rs:161-164`), which a service with no
@@ -1486,13 +1543,11 @@ Medians of 12 pairs, the three builds in turn on one host of 32 processors, one 
 each build: a diagnostic, not a gate. Instructions are about 1% more in both. The first form of
 the copies (`1f2130967a`), on another such host, read -1.95% to +0.53%.
 
-What it takes from the steps above. Of step 2, one half of the first of its two breaking
-notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
-connection, which makes the offer and commits already, and its callback hears that server's
-stop (step 1). A router inside a service on a `Server` is still a tower service to it: no
-offer is made, and a route that takes `Upgrade` answers `400`. So step 2 keeps all it lists:
-the standalone connection's offer and commit, the one rule for a `101`, and `Server`'s answer
-check going. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
+What it took from the steps above. Of step 2, one half of the first of its two breaking
+notes: a Corten router given to a `Server` switches, since it is served on `App`'s
+connection, which made the offer and committed already, and its callback hears that server's
+stop (step 1). A router inside a service on a `Server` switches since step 2, on the
+standalone connection. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
 
 Reading: measured. A router given to a `Server` changes connection, so its connection's task
 and the service in it are other types (1,232 bytes to 1,024 optimized, in a task cell of 1,408
@@ -1543,6 +1598,19 @@ gives the counts and the cycles.
    `CONNECT` on each, the drain's bound, whether a relay reads the same request through
    each, and clones of one router on two servers: the work, the kept pages and the live
    streams of each at the stop of one, and the router served again.
+7. 2026-12-29, step 2 as built: RFC 9110 7.8, read in the RFC Editor's text; the counts of the
+   step's record; and, by test on a `Server` given a tower service with a Corten router in it,
+   37 of the switch tests of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
+   serving future dropped and during its drain, the socket's close when the callback drops it
+   after the server has returned, an offer that waits for the service (its later bytes, the stop,
+   the idle expiry), and one access event for each `101`. The cycles of a tower service's request,
+   plain and with an offer that nothing takes, are on
+   [#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821).
+8. 2026-12-29, step 5 as built: the counts of the step's record; and, by test, a handler with its
+   caller and state through `app.router()` and through a connection (its `407`, `403` and `501`),
+   one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
+   panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
+   again. No cycles were read.
 
 ## The order it is built in
 
@@ -1828,27 +1896,52 @@ Smallest first, each pull request reviewable and readable alone.
    headers and methods; in `tests::words`, the `Relay` column; the doctests; and the messages in
    `tests/handler_message.rs`.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
-   on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
+   on the standalone `Server` (its pull request merged as `280189fc7d`). Protocol handoff is
    [designed above](#protocol-handoff-without-app) for
    [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048)
-   and lands by [its own steps](#handoff-steps), its step 4 with this one or after.
-   This step also decides `ClientIp` and `ConnectionInfo<T>` served alone, each with its
-   test: whether the `Server` lends the router the peer and a connection's value, and the
-   router its `Policy`'s proxies. Values 6. Tests: the HTTP/1 differential suite through the
-   router on `Server`; the floor (421, 400, a cross-site write, a panic, its lines,
-   `Strict-Transport-Security`); an API that sets no deadline answering the JSON `503` past
-   the default 30 seconds, and refusing a body over the default limit; byte equality with the
-   same module in an `App`; the doctests. Reading: counted: a route served alone costs no
-   more than the same stack in an `App`, within the budget.
+   and lands by [its own steps](#handoff-steps), its step 4 after this one. Values 6.
 
-   What step 4 left for this step to change in `app_stack.rs` and around it:
+   As built (2026-12-30):
 
-   1. `Base` takes only a host check, `hsts`, `corten dev` and how the router is served, which
-      a `Policy` and a `Server` can give. `App::build_router` decides the last from the app's
-      layers and access log, so a router served alone must decide it from its `Server`.
-   2. `Stack::of` reads each layer's startup half from `App`'s `Layer<S>` and `Scope`, and the
-      stage future (`At`) holds them. A router without `App` needs those halves from its
-      `Policy` and its routes' declarations, and a stage future over that.
+   1. `Router::of(policy)` is an `Alone`, which has `.api`, `.deadline`, `.body_limit`, `.layer`
+      and `.router()`, and which a `Server` takes as it takes an `App` (`corten::Serve`). It holds an
+      `App` with no routes, marked as alone. The mark is read while the router is built and at no
+      request: it leaves out Corten's own paths and the environment, and adds an empty API at `/`
+      where the program has none there, whose JSON answers an unknown URL. So the stack, the stage
+      future (`At`, and `Around` where an API's middleware runs first) and the connection are an
+      `App`'s, and neither point step 4 left for this step needed a change: `Base` still takes its
+      parts from the policy and how the router is served, and `Stack::of` its halves from a `Layer`.
+   2. The word is the module's, `#[corten::routes(api = Prices, standalone)]`, and checks each
+      handler at its name. `Api<P, K = App>` carries what serves it (guarantee 10): `K` is
+      `App` or `Alone`, so neither needed a marker type.
+   3. `ClientIp` and `ConnectionInfo<T>` are "Yes": over a socket, `ClientIp` is the peer, and the
+      client a proxy of the policy's names, and never what the header says where the peer is no
+      proxy; and `ConnectionInfo<T>` is the value `serve_wrapped_with` gave that connection.
+   4. `Policy::from_env()` is new, the default policy with `HOSTS` and `PROXIES` as an `App` reads
+      them. Where `PROXIES` is set and the policy names no proxy, the router says so once as it is
+      built, in the log, or on standard error where the program has no subscriber.
+   5. `.layer` is `App::layer`. A `Server` refuses a layer around `.router()`, and serves it with
+      the error mapped as a tower service, which has neither its requests' deadlines nor the wait
+       for their finishing work at the drain.
+      `.task` is left out: nothing above asks for it and no program is known to need it. Work beside
+      the server is spawned beside it with its own stop.
+   6. `Public` answers are kept as in an app, in an app's default of 32 MiB. There is no setting for it
+      and no `KeptAnswers`: a program that needs either has an `App`.
+   7. With the feature `log`, a server given an `Alone` prints the log where the program set no
+      subscriber, as one given an `App` does and one given a bare `Router` does not: the program that
+      wrote `Router::of` has nothing else that would show it a failure.
+
+   Tests: in `tests::alone`, over a socket through `Server`, the floor (421, 400, a cross-site
+   write, a panic, a cookie, `Strict-Transport-Security`), the default deadline and body limit, the
+   two readers above, missing context, the paths it has not, an API's middleware, a tower layer, a
+   kept `Public` answer and a graceful stop; in `tests/alone.rs`, one list of requests answered byte for byte as in an `App`, the
+   router alone in an environment made to open what reads it, and the startup line and its absence;
+   the `Served alone` column in `tests::words`; and the doctests in `corten::stage::Standalone`. The
+   HTTP/1 differential suite is not run again through an `Alone`: a `Server` serves it by the code
+   that serves an `App`. Reading: counted: a route served alone costs no more than the same stack in
+   an `App`, within the budget. Counted at `15114391e6` under callgrind, in process, the same module in
+   both, in instructions a request: a `GET` 9,524 in an `App` and 9,473 alone, a `POST` 13,104 and
+   13,110, an unknown path 9,285 and 9,160.
 8. The guide's section for an API behind a gateway (`docs/guide/app.md`,
    `docs/guide/deploy.md`), HttpArena asked whether the composition is Standard, and the entry
    moved to it only if it is. Tests: HttpArena's validation and the entry's captured answers.
@@ -2032,3 +2125,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     which cuts path parameters, then decodes, then resolves dot segments; and Microsoft's
     [File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#trim-characters),
     by which a segment loses one last dot and a path all the dots and spaces it ends in.
+14. 2026-12-30, step 7, at `409b423f95`: what `App::build_router` takes from the environment and adds
+    beside an app's routes read, and what a router alone does without each tested by `tests::alone`
+    and `tests/alone.rs`; every reader's and answer's row held to the tables by `tests::words`.

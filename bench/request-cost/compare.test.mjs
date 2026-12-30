@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 143 slots \(121 distinct configurations\)/);
+  assert.match(found.markdown, /all 145 slots \(123 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -1129,7 +1129,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   ]);
   const moved = Math.ceil(turnover.length / 2);
   const turnoverPartRuns = turnover.length + Math.floor(turnover.length / 2);
-  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[turnover.length - 2]}.json`);
+  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[2 * moved - 2]}.json`);
   assert.equal(all.at(-(turnoverPartRuns + moved) - 1)?.file, "idle-silent-own-3.json");
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
@@ -1151,9 +1151,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 264 is the current larger part: 249 kept runs of its own plus 15 moved allocations. A larger
+  // 267 is the current larger part: 251 kept runs of its own plus 16 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 264);
+  assert.ok(Math.max(kept.length, turnover.length) <= 267);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);

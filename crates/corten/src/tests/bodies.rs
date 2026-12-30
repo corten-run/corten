@@ -542,9 +542,15 @@ async fn told(request: Request<Body>) -> String {
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
-    async fn refused(request: Request<Body>) -> (StatusCode, String) {
-        (StatusCode::FORBIDDEN, told(request).await)
+    /// Refuses a tunnel to report its request body's properties in HTTP: its handler has no body.
+    struct Refused;
+    impl crate::Middleware for Refused {
+        async fn call(&self, request: Request<Body>, next: impl crate::Next) -> Response {
+            if request.method() == http::Method::CONNECT {
+                return (StatusCode::FORBIDDEN, told(request).await).into_response();
+            }
+            next.run(request).await
+        }
     }
     async fn within_none(request: Request<Body>) -> Result<String, Error> {
         Ok(format!("{:?}", crate::extract::bytes_up_to(request.into_body(), 0).await?.map(|bytes| bytes.len())))
@@ -556,7 +562,9 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::from(routes)).connect(refused);
+    let app = App::new(Routes::from(routes))
+        .connect(|_: crate::upgrade::Connect| async { StatusCode::NOT_FOUND }, ())
+        .middleware(Refused);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));

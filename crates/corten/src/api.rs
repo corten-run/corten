@@ -61,8 +61,11 @@ use crate::{
 };
 
 /// Routes that answer only JSON, with their settings, under the prefix `P`: what
-/// [`crate::App::api`] gives its function to fill in.
-pub struct Api<P> {
+/// [`crate::App::api`] gives its function to fill in. `K` is what serves them: an [`crate::App`],
+/// whose routes may take whatever an app gives a request, or a router with none
+/// ([`crate::Alone`], what [`crate::Router::of`] makes), which takes only modules that say
+/// `standalone` ([`crate::stage::Standalone`]).
+pub struct Api<P, K = crate::App> {
     pub(crate) routes: crate::router::Table,
     /// Its routes' paths as written, for [`crate::route::assert_no_clash`].
     pub(crate) written: Vec<&'static str>,
@@ -88,7 +91,7 @@ pub struct Api<P> {
     /// Its modules that name no document.
     #[cfg(feature = "types")]
     undescribed: Vec<&'static str>,
-    types: PhantomData<fn() -> P>,
+    types: PhantomData<fn() -> (P, K)>,
 }
 
 /// The other sites whose pages may call an API from the browser.
@@ -116,7 +119,7 @@ pub(crate) struct ErrorShape(std::sync::Arc<WriteError>);
 
 type WriteError = dyn Fn(StatusCode, &str) -> Vec<u8> + Send + Sync;
 
-impl<P: Prefix> Api<P> {
+impl<P, K> Api<P, K> {
     pub(crate) fn new() -> Self {
         Api {
             routes: crate::router::Table::new(),
@@ -138,7 +141,9 @@ impl<P: Prefix> Api<P> {
             types: PhantomData,
         }
     }
+}
 
+impl<P: Prefix, K> Api<P, K> {
     /// Used by `#[corten::routes(api = .., openapi = ApiDoc)]`: serves the module's OpenAPI
     /// document at `R`, made into JSON once the router knows the API's settings. Not a public API.
     #[cfg(feature = "types")]
@@ -154,7 +159,7 @@ impl<P: Prefix> Api<P> {
             let json = served.json();
             async move { ([(header::CONTENT_TYPE, HeaderValue::from_static(JSON))], json) }
         });
-        self.route::<R>(crate::Methods::<(), crate::AnyAnswer>(serve, true, None, std::marker::PhantomData))
+        self.__standalone_route::<R>(crate::Methods::<(), crate::AnyAnswer>(serve, true, None, std::marker::PhantomData))
     }
 
     /// Used by `#[corten::routes(api = .., openapi = crate::api::ApiDoc)]`: adds the module's
@@ -192,7 +197,9 @@ impl<P: Prefix> Api<P> {
         self.undescribed.push(module);
         self
     }
+}
 
+impl<P: Prefix> Api<P> {
     /// A route of the API added by hand, at `R::PATH`, for one a routes module cannot name: an
     /// endpoint built from a value, like the MCP endpoint, `.route::<Mcp>(tools.route())`. A
     /// function goes in the API's `#[corten::routes(api = ..)]` module instead. Otherwise
@@ -202,6 +209,8 @@ impl<P: Prefix> Api<P> {
     /// this one does not start, so no route of the API is served outside it (and its settings).
     /// Nor does a parameter or a catch-all (`/api/{id}`, `/api/{*rest}`) answer a path under a
     /// nested API's prefix: that API answers every path under it, with a 404 where it has no route.
+    /// Only an app's API has it: what a route added by hand takes and answers is not held to
+    /// [`crate::stage::Standalone`].
     ///
     /// ```compile_fail,E0080
     /// # use corten::prelude::*;
@@ -332,6 +341,18 @@ impl<P: Prefix> Api<P> {
     /// }
     /// ```
     pub fn route<R: TypedRoute>(
+        self,
+        methods: crate::Methods<(), impl crate::answer::AnswerKind + crate::route::__private::DataMatches<R::Data>>,
+    ) -> Self {
+        self.__standalone_route::<R>(methods)
+    }
+}
+
+impl<P: Prefix, K> Api<P, K> {
+    /// Used by `#[corten::routes(api = .., standalone)]`, whose handlers the module has checked:
+    /// `R`'s handlers at its path, wherever the API is served. Not a public API.
+    #[doc(hidden)]
+    pub fn __standalone_route<R: TypedRoute>(
         mut self,
         methods: crate::Methods<(), impl crate::answer::AnswerKind + crate::route::__private::DataMatches<R::Data>>,
     ) -> Self {
@@ -560,7 +581,7 @@ pub(crate) struct Mount {
 }
 
 impl Mount {
-    pub fn new<P>(prefix: String, api: &Api<P>) -> Self {
+    pub fn new<P, K>(prefix: String, api: &Api<P, K>) -> Self {
         #[cfg(feature = "types")]
         match &api.openapi {
             Some(served) => served.complete(&api.more_operations, &api.undescribed),

@@ -5,6 +5,120 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Rust, FastAPI, Laravel and Gin apps, 2026-12-30
+
+Comparison apps take new releases without the 72-hour wait
+([rule](../../CONTRIBUTING.md#comparison-apps)). These reach a request, by reading each release's
+notes or source:
+
+- **ntex** 4.13.4 to [4.13.5](https://crates.io/crates/ntex/4.13.5) (2026-12-29T07:21Z): HTTP/1
+  error responses, declined upgrades and an empty line after a request are handled as RFC 9112 asks.
+- **Proa** 0.4.5 to [0.4.6](https://crates.io/crates/proa/0.4.6) (2026-12-29T05:00Z), with RSJS
+  0.4.1 (04:59Z). Its new page router is opt-in, and the adapter's source is unchanged. Its client
+  navigation is not: `FrameworkBuilder`, which the adapter uses, now puts that middleware around
+  every route and adds two routes of its own. Each request clones a router, reads one more header and
+  passes a step that finalizes the response's headers. What that costs was not measured.
+- **reqwest** 0.13.5 to [0.13.6](https://github.com/seanmonstar/reqwest/releases/tag/v0.13.6)
+  (2026-12-29T14:49Z), the upstream client in the five Fullstack Rust apps: fewer header copies, and
+  the response URL is parsed again only after a redirect. It now asks for tower-http 0.7, so that
+  is the only copy left in axum + Maud, ntex, Proa and Topcoat, and a second one in Leptos.
+- **hyper-util** 0.1.23 (2026-12-29T13:06Z), in all seven Rust apps, and **serde_json** 1.0.158
+  (2026-12-30T18:25Z), which fixes map keys in `to_value` and the recursion limit after an error.
+- **async-compression** 0.4.57 and compression-codecs 0.4.52 (2026-12-30T09:55Z), in axum + Maud,
+  Leptos and both Topcoat apps: an encoder flushes only when its reader has nothing ready.
+- **FastAPI** 0.170.1 to [0.170.7](https://pypi.org/project/fastapi/0.170.7/) (2026-12-30T16:13Z):
+  fixes for type aliases, streaming return types and OpenAPI callbacks, none of which the app uses.
+- **Laravel** 13.49.0 to [13.50.0](https://github.com/laravel/framework/releases/tag/v13.50.0)
+  (2026-12-29T21:47Z), both apps: it remembers compiled view paths and parses validation rules once
+  per attribute.
+- **Livewire** 4.4.13 to [4.4.14](https://github.com/livewire/livewire/releases/tag/v4.4.14)
+  (2026-12-29T02:38Z), both apps, a security fix: stricter checks of an update's content type and
+  of nested component state. Its browser script is byte-identical, so Fullstack's rebuilt script
+  keeps its checksums and both patches.
+- **Symfony** 8.2.3, sixteen packages in both apps (2026-12-17T20:47Z to 2026-12-30T11:09Z).
+  HttpFoundation looks up a request's format faster. CommonMark 2.13.0 (2026-12-30T12:20Z) also
+  moves; neither app renders Markdown.
+- **Gin**'s modules: validator 10.30.6 (2026-10-29T22:49Z), which is called on the alert form
+  but finds no rule there, and sse 1.2.1 (2026-11-04T14:08Z), which writes the live stream. x/crypto 0.62.0 (2026-12-15T17:53Z) and
+  quic-go 0.67.0 (2026-12-20T03:05Z) are linked but serve no request here. sonic 1.16.0
+  (2026-12-04T05:58Z) and go-json 0.12.0 (2026-10-29T03:09Z) are not compiled in. `go.mod` lists the
+  other thirteen, published from 2026-07-05 to 2026-12-29T03:31Z.
+
+Both Laravel apps move from PHPUnit 12.5.51 to 13.5.7 (2026-12-29T06:18Z), which needs PHP 8.4.1.
+Fullstack now asks for PHP `^8.6`, the version its image runs, instead of `^8.3`. The lock gains
+sebastian/file-filter 1.0.0, sebastian/git-state 1.1.0 and sebastian/version-requirement 1.0.0,
+published between 2026-04-22 and 2026-10-30, and loses theseer/tokenizer; no package adds an install script. The production images install without
+these packages. No test needed a change: both apps' checks are plain PHP scripts that do not use
+PHPUnit. Neither app has a PHPUnit configuration or test, so `php artisan test` stops at the missing
+`phpunit.xml`, as it did on PHPUnit 12.
+
+Live Topcoat's Dockerfile now names its frontend `docker/dockerfile:1`, as every other Dockerfile
+here that names one does, instead of pinning the digest of 1.27.1.
+
+Held by an upstream requirement:
+
+- Fullstack Leptos keeps tower-http 0.6.11 for its own layers while 0.7.1 is out: leptos_axum
+  0.8.10, the newest, asks for `^0.6`.
+- Live Topcoat keeps base64 0.22.1 while 0.23.1 is out: topcoat-core 0.12.1, the newest, asks for
+  `^0.22`.
+- Leptos and Topcoat keep tokio-tungstenite 0.29 while 0.30.0 is out: axum 0.8.9 and topcoat
+  0.12.1, the newest, ask for `^0.29`.
+
+These are inputs to future builds: do not read a change in one of these rows across this date as
+Corten's or the runner's. Saved results keep theirs, and this makes no performance claim.
+
+## TypeScript 7 and the JavaScript apps, 2026-12-30
+
+All six JavaScript apps move to TypeScript
+[7.1.2](https://www.npmjs.com/package/typescript/v/7.1.2) (2026-12-17T21:07Z): Next.js, React Router
+and TanStack Start from 5.9.3, and Astro, Nuxt and SvelteKit from 6.0.3. No app is held back. Only
+Next.js type-checks while it builds. TypeScript 7 no longer has the compiler API that `next build`
+used, and Next.js 16.5.3 runs `tsc` itself instead. The other five builds compile TypeScript with
+their own tools. The compiler brings one new package per platform, `@typescript/typescript-*`, and no
+install script.
+
+Three apps' tests called that API to compile a page. React Router's and TanStack Start's now use
+Vite's transform, and Next.js's use Next's own.
+
+The compiler changes nothing that Nuxt, React Router, TanStack Start or Next.js sends to a browser:
+the built client files are the same as before, apart from the identifiers Next.js makes for each
+build. React Router's image is 11.4 MB larger, since `npm prune --omit=dev` keeps the compiler, an
+optional peer of its server packages. The server does not load it.
+
+These also move:
+
+- **Astro** 7.5.4 to [7.5.5](https://github.com/withastro/astro/releases/tag/astro%407.5.5)
+  (2026-12-29T21:57Z), with `@astrojs/runtime` 0.1.7 (2026-12-29T21:57Z). It now escapes `<` in
+  dynamic attribute values. The client files are unchanged.
+- **SvelteKit**'s Svelte 5.63.0 to
+  [5.64.0](https://github.com/sveltejs/svelte/releases/tag/svelte%405.64.0) (2026-12-30T13:57Z). It
+  writes interpolated attributes straight into the server's template and skips a cleanup walk when a
+  page has nothing to clean up. The client's scripts are 122,021 bytes instead of 121,358. aria-query
+  and axobject-query leave the lock. Client Heavy's Svelte keeps the 72-hour wait.
+- **React Router** and **TanStack Start** take isbot 5.2.11 (2026-12-29T19:08Z), from 5.2.10 and
+  5.2.8: new patterns for the check each page request makes.
+- **Nuxt**'s tracer takes minimatch 11.0.31 (2026-12-29T16:50Z), past
+  [GHSA-p9q2-3w37-w9wr](https://github.com/isaacs/minimatch/security/advisories/GHSA-p9q2-3w37-w9wr),
+  with `@isaacs/nonrecursive-glob-match` 1.1.14 (2026-12-28T22:05Z). It runs only while the app
+  builds.
+
+Do not read a change in Astro's, SvelteKit's, React Router's or TanStack Start's rows across this
+date as Corten's or the runner's.
+
+Still held on 2026-12-30, each by the newest release of the package that asks for it, and each used
+only while the app builds:
+
+- Astro's css-what 7 and domutils 3: svgo 4.1.0 asks for css-what `^7.0.0` and css-select `^6.0.0`.
+  Only css-select 7.0.0 takes the fixed versions.
+- Nuxt's minimatch 10
+  ([#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
+  nitropack 2.14.0 asks for archiver `^8.0.0`, and archiver 8.0.0 for readdir-glob `^3.0.0`.
+- Nuxt's tar 7
+  ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686)):
+  `@vercel/nft` 1.11.23 asks for node-pre-gyp `^2.0.0`, and node-pre-gyp 2.0.3 for tar `^7.4.0`.
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
 ## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
 
 Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
@@ -1194,3 +1308,15 @@ receive request headers. Its Ruby and nio4r requirements are unchanged. The
 Rails app source, server configuration and all other locked gems stay unchanged.
 Future builds use the new Puma; pinned reservations and saved results keep
 their original inputs. No performance effect was measured.
+
+## Matched Django Granian 3 (2026-12-30)
+
+The matched Django images, and the default Mixed ASGI image, take
+[Granian 3.0.0](https://github.com/emmett-framework/granian/releases/tag/v3.0.0),
+published 2026-12-29. The launch command is unchanged, but its `--backpressure 1000`
+now limits requests queued for Python instead of open connections
+([Django production notes](apps/django/production.md#deployment)). The default Mixed
+ASGI image passes no `--backpressure`; its limit is Granian's default, 1024, with the
+same new meaning. The WSGI and ASGI
+apps and the default Gunicorn image are otherwise unchanged. Saved results keep
+Granian 2.8.10. No performance effect was measured.

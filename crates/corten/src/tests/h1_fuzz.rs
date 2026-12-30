@@ -8273,20 +8273,22 @@ async fn both_connections_tunnel_at_the_same_byte_and_close_a_refusal() {
     const EARLY: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n\0";
     let mut runs = Vec::new();
     for (own, strict) in [(false, false), (true, false), (true, true)] {
-        let app = app().strict_pipelining(strict).connect(|mut req| async move {
-            if !req.headers().contains_key("proxy-authorization") {
+        let tunnel = |connect: crate::upgrade::Connect, headers: http::HeaderMap| async move {
+            if !headers.contains_key("proxy-authorization") {
                 return (StatusCode::PROXY_AUTHENTICATION_REQUIRED, "credentials needed").into_response();
             }
-            let mut res = crate::upgrade::tunnel(&mut req, |mut io, _| async move {
-                let mut buf = vec![0; EARLY.len() + 1];
-                io.read_exact(&mut buf).await.unwrap();
-                io.write_all(&buf).await.unwrap();
-            })
-            .unwrap();
+            let mut res = connect
+                .tunnel(|mut io, _| async move {
+                    let mut buf = vec![0; EARLY.len() + 1];
+                    io.read_exact(&mut buf).await.unwrap();
+                    io.write_all(&buf).await.unwrap();
+                })
+                .into_response();
             res.headers_mut().insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("7"));
             res.headers_mut().insert(header::TRANSFER_ENCODING, http::HeaderValue::from_static("chunked"));
             res
-        });
+        };
+        let app = app().strict_pipelining(strict).connect(tunnel, ());
         let server = serve_app(app, own, 32768);
         let (mut io, peer) = tokio::io::duplex(16384);
         server.send(peer).unwrap();

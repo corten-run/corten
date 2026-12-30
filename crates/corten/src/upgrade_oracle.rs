@@ -17,6 +17,35 @@ pub(super) struct HyperCommit(pub(super) HyperRequest, pub(super) Selection, pub
 pub(super) type StartHyper = Box<dyn FnOnce(OnUpgrade, ServerStop) + Send>;
 pub(super) type HyperWork = (OnUpgrade, StartHyper);
 
+/// [`start`] on hyper's upgrade, once hyper has sent the head.
+pub(super) fn start_hyper<F, Fut>(run: F) -> StartHyper
+where
+    F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Box::new(|on, stop| {
+        tokio::spawn(async move {
+            let Ok(upgraded) = on.await else { return };
+            run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
+        });
+    })
+}
+
+impl HyperRequest {
+    /// [`Connect::tunnel`]'s claim: the endpoint admitted this offer, and nothing has claimed it.
+    pub(super) fn claim<F, Fut>(&self, run: F) -> bool
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let mut pending = self.0.pending.lock().expect("never poisoned");
+        let Pending::Open(handle) = &mut *pending else { return false };
+        let Some(on) = handle.take() else { return false };
+        *pending = Pending::Work((on, start_hyper(run)));
+        true
+    }
+}
+
 /// The end of a request's offer on hyper's connection that the future handing hyper its answer
 /// holds, as [`Offered`] is the own connection's. Dropped with that future, it drops the work
 /// and hyper's upgrade handle the request registered unless a final 101 or CONNECT success
@@ -101,6 +130,9 @@ pub(crate) fn finish_hyper<B>(
 {
     let commit = res.extensions_mut().remove::<HyperCommit>();
     if commit.is_none() && res.extensions().get::<Commit>().is_none() {
+        if let Some(access) = res.extensions_mut().remove::<crate::access::Deferred>() {
+            access.write(res.status());
+        }
         return;
     }
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
@@ -131,7 +163,7 @@ pub(crate) fn finish_hyper<B>(
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
 }
 
@@ -169,7 +201,7 @@ pub(crate) fn finish_hyper_connect(
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
     switched
 }

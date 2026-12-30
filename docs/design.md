@@ -1977,8 +1977,9 @@ rules something out.
     calls it so. `Server` opens the other side of that seam: it serves an infallible tower
     `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
     its always-ready, policy-aware router to the same listener and connection code, without
-    the standalone service's transport-only check, and a `Server` given an `App` or its
-    `Router` does the same (`corten::Serve`, sealed, is what a `Server` takes). So that the
+    the standalone service's transport-only check, and a `Server` given an `App`, its
+    `Router` or an API with no `App` (`Router::of`, [Choice 28](#choice-fixed-stages)) does the
+    same (`corten::Serve`, sealed, is what a `Server` takes). So that the
     three cannot be confused, the router's error as a `Service` is a type of its own with no
     value, `RouterError`, not `Infallible`: a router is then never also "an infallible tower
     service", and one inside a service of the app's own is that service. A consumer that asks
@@ -2935,7 +2936,8 @@ rules something out.
     without, or use `unstaged`; one `post` outside an API may also go without the same-origin
     check, and a relay may leave that check to the server behind it.** The stages
     are `corten::middleware`'s and are resolved at compile time. `Server` does not choose or reorder
-    `App` stages ([Choice 25](#choice-axum-router)). The page-tag stage may skip a `GET` hash, but
+    `App` stages ([Choice 25](#choice-axum-router)), and a router served with no `App` has the same
+    ones (`Router::of`, below). The page-tag stage may skip a `GET` hash, but
     not an otherwise taggable `HEAD`, because a same-length older page must not be freshened
     ([Limit 21](#limit-etag)).
 
@@ -3048,6 +3050,24 @@ rules something out.
     the pattern reaches another prefix, which would leave no `/{*rest}` before an old server; holding
     the credentials of reads too, which hides nothing that a read of any other route does not show;
     and comparing a path with some of the app's routes and not all.
+
+    `Router::of(policy)` serves an API with no `App`
+    ([#3047 Serve a typed router without App: Router::of(policy)](https://github.com/corten-run/corten/issues/3047)).
+    It is an `App` that holds nothing but its APIs, marked while its router is built: every route
+    takes the stack, the stage future and the connection it takes in an app, the deadline and the
+    body limit start from an app's defaults, and no request reads the mark. It has none of Corten's own
+    paths, answers an unknown URL as an API does, and reads neither `HOSTS`, `PROXIES` nor
+    `CORTEN_DEV`, so the `Policy` it cannot be made without is all that says which hosts and proxies it
+    knows (`Policy::from_env` reads the two a deploy sets). It takes only modules that say
+    `standalone`, held when the crate compiles: each handler's arguments are on an allow list of what a
+    request has without an app (`stage::Standalone`), its answer is no document, live stream, feed,
+    relay or switch, and the type of the `Api` says where it is served, so neither a module without
+    the word nor a route added by hand fits. An API's middleware is not held to the list: it runs after
+    the checks, as in an app. Not chosen: a second builder with stages of its own, which
+    would be a second path to keep safe; the word on a route, since a router takes a module whole; a
+    router that takes any API and refuses at startup what needs an app, which a type can say
+    earlier; and the environment read as an app reads it, since a library that serves an API inside
+    another program would then answer to hosts its caller never named.
 
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox
@@ -3884,7 +3904,9 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-28, the paths of `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
+    Last checked: 2026-12-30, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
+    `tests::words` and the doctests of `corten::stage`, at `409b423f95`; 2026-12-28, the paths of
+    `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate
     2.5.9, with no browser run;
@@ -8223,6 +8245,8 @@ rules something out.
     value is not required to be hashable or to identify a layout. An app groups several facts
     in one struct and uses `Arc` for a value expensive to clone. The wrapper prevents a value
     of a framework extension's type from replacing that extension.
+    A router served with no `App` ([Choice 28](#choice-fixed-stages)) has it too: `Server` puts the
+    value there, not the app.
     `ClientIp` marks its answer the same way: private, and not in the
     [page's key](#choice-app-owns-document). A write often passes the address on (to an API with a
     limit per client) where the page its form is on never read it. When the address was in the key,
@@ -8382,7 +8406,8 @@ rules something out.
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by; or an
     app's layout has to follow the visitor's address where an element marked `page` cannot.
 
-    Last checked: 2026-12-29, a page's key with and without a read of the address
+    Last checked: 2026-12-30, the value and the address read by a router with no `App`, over a socket,
+    by `tests::alone` at `409b423f95`; 2026-12-29, a page's key with and without a read of the address
     (`tests::caller::the_client_address_is_not_in_the_page_key`, which fails at `83e6b8d5f5`);
     2026-12-28, at `fd811164eb` against `main` at `1970c8c130`, the connection
     service once a `Server` takes an `App` or its `Router` (`corten::Serve`), which changes
@@ -8504,11 +8529,14 @@ rules something out.
     `App::access_log(true)` emits an `INFO` event with target `corten::access`, with method,
     path without the query, the route that answered when one did, final status, final body's known size
     (or `"stream"`) and elapsed time until the response is ready. A final informational status
-    replaced by an empty `500` is logged as `500` with zero bytes. This includes a `101` to an
-    ordinary HTTP/1.0 request on Corten's connection. For a `101` to a switch request or an answer
+    replaced by an empty `500` is logged as `500` with zero bytes. For a `101`, or an answer
     that would open a `CONNECT` tunnel, the own connection can still replace the status. The
-    router defers the event until the connection knows the final status
-    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes. A response
+    router leaves the event in the answer's extensions until the connection knows the final status
+    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes, in the tracing
+    span the router answered in, if there was one. Where no connection of Corten's settles that answer (a tower
+    service around the router replaced it or edited its status, another server has it, or its
+    connection failed before writing the head), the event is written as the answer's last copy
+    drops, with the router's own status, which is what the line of any other answer has there. A response
     future dropped before it is ready writes nothing; a ready response's line is not changed by a later
     disconnect. It sees the host check's
     `421` and `400`, cross-site refusals, error-page replacements, conditional `304`s, compression and
@@ -8517,8 +8545,7 @@ rules something out.
     a `1xx`, a `2xx` to `CONNECT`) counts zero. The existing subscriber still owns formatting,
     escaping and routing, including a filter on the line's fields: the check before a request
     names them. No access-log format or dependency is added. With logging off, the wrapper is
-    absent: it reads no clock and keeps no route. Corten's own HTTP/1.0 requests carry a marker
-    so an enabled wrapper can distinguish their status rule from hyper's.
+    absent: it reads no clock and keeps no route.
     Ordinary enabled requests keep the route beside the answer's future, without a response
     extension, second wrapper or URI clone; the route's name is the router's own `Arc<str>`,
     counted, not copied. Only an app with tower layers
@@ -8604,11 +8631,13 @@ rules something out.
     1.100.0 and Callgrind 3.24.0 (no allocator preload). Three 1,200-minus-200 pairs per route and
     subscriber setting alternated commit order. `0a90cf296` is the request-bodies merge base,
     `3996135e7` is the immediate parent of `c4bc4b1cd`, and `d170f412a` changes the access check.
-    The GET skips the second method comparison, and only native offers and CONNECT requests
-    marked by the own connection need the response-status check for deferral. An ordinary GET
-    still looks for its marker before the extractor could take it. Neither measured route has
-    a native marker. These figures are instructions per request, median [min, max], not socket
-    or output costs, and are compared within this run, not against the older toolchain:
+    At `d170f412a` the GET skipped the second method comparison, and only native offers and
+    CONNECT requests marked by the own connection needed the response-status check for deferral;
+    an ordinary GET looked for its marker before the extractor could take it, and neither measured
+    route had one. Since 2026-12-29 no request is asked for a marker but a `CONNECT`: the event of
+    every `101` waits for the connection. These figures are instructions per request, median
+    [min, max], not socket or output costs, and are compared within this run, not against the
+    older toolchain:
 
     | Route | Access event | `0a90cf296` | `3996135e7` | `c4bc4b1cd` | `d170f412a` |
     | --- | --- | ---: | ---: | ---: | ---: |
@@ -8670,7 +8699,13 @@ rules something out.
     route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
     API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
     `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
-    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again).
+    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again);
+    2026-12-29, one event for each `101` of a router inside a tower service, where the service
+    keeps, replaces, edits or copies the answer, calls the router on another task or rebuilds the
+    request, each in the service's span, by
+    `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
+    at `3fd35f1782` (the costs were not taken again: the event waits for a `101` or a `CONNECT`
+    alone, and any other request does one marker look less).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -10723,8 +10758,13 @@ rules something out.
     both outside the declared 3% margin. After reducing the work per hit, the identity PNG
     against its handler still cost 1.3% more at 8,000 bytes and missed the 3% margin by
     0.02 points at 1,024 (five placements on each of the Xeon 8358 and 8280,
-    `evidence/cheaper-ask-1925`). Shorter bodies, handlers waiting for storage, cookie
-    traffic, and files competing with pages for space could change the tradeoff);
+    `evidence/cheaper-ask-1925`). The tag's hash read every byte then; it takes about half the
+    instructions since [Choice 101](#choice-page-tag), so reusing it saves about half as much, by
+    those counts: these runs were not taken again. The floor stays at 1,024: it was set to keep
+    cheap constants out, not at a crossover, no gain was resolved there before, and what a kept
+    body saves besides, its handler, writing and compression, has not changed. Shorter bodies,
+    handlers waiting for storage, cookie traffic, and files competing with pages for space could
+    change the tradeoff);
     measured (on a hit, reusing the cache mark and writing a small `Age` without allocating
     took the 8,000-byte PNG from 28 allocations to 25 and from 38,736 instructions to 37,412
     on one connection with browser headers, `0a2dc9b32` against `7794749ad`. Placement and
@@ -10778,7 +10818,9 @@ rules something out.
     what its middleware sets outside the request (a task-local), which such a run does not have; an app's handler for bodies under
     1,024 bytes waits on a
     database or another service, so keeping them would save more than asking costs and the
-    rule should be the route's to widen; an app's kept pictures or downloads turn its pages
+    rule should be the route's to widen; a kept body near 1,024 bytes whose handler makes nothing
+    is measured costing more than its handler, now that the hash it spares is halved, so the floor
+    should rise; an app's kept pictures or downloads turn its pages
     out of its store, or hold more memory than its handler's own copy of them is worth, so
     files should have a bound or a rule of their own; most requests for an app's kept files
     name no coding (a CDN or a client that asks for none), and a kept hit still costs more
@@ -12643,6 +12685,28 @@ rules something out.
     +0.82%, so no row tests +2%, as none did at four. More rows of this kind would not either,
     so the count of rows is no longer a reason to come back; a lower bound above zero is.
 
+    The first rise, 2026-12-30. Keep +2%. Read as above, against v0.7.2:
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-12-30 | `plain` | 28 | -0.65% to +0.56% | -0.55% to +0.66% | +0.85% to +1.50% |
+    | 2026-12-30 | `unstaged` | none | no gated part | no gated part | not read |
+
+    The lower bound is just above the largest A/A bound of the nine rows' release comparisons,
+    +0.84%, and below the largest of any pair, +0.94% (`unstaged` against the previous head on
+    2026-12-14). An A/A does not cover the spread between pairs either: on 2026-12-20 two pairs
+    of the same commits read `plain` 1.3 points apart. So the row says that `plain` read slower
+    than in the release, not by how much. In the same turns it ran +0.06% more user instructions
+    a request; what else the cycles hold is not attributed. The upper bound is under +2%, and a
+    rule of +1% would not have flagged the row, so it gives no reason to move the figure. It does
+    show what the rule cannot see: releases that each carry a rise under +2%. The previous-head
+    rule reads single steps, not their sum, so the next reason to come back is two releases in a
+    row with a lower bound above zero on the same workload.
+    `unstaged` went unread against a release for the first time: its pilot's A/A read
+    -0.34% to -0.00% in the middle and sized no K. The release's record keeps
+    [a reading of it with a fixed class](https://github.com/corten-run/corten/pull/3825#issuecomment-8225304637),
+    which is not a pass of the row.
+
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
     The page's `corten-shell` key now includes a hash of the running executable. Even a
     padded relink changes the key, so an unmodified comparison would reject `plain` against
@@ -13041,11 +13105,13 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; a release comparison of the trend first has a
-    lower bound above zero, to reconsider +2% against the A/As and that rise; another row
+    last release counted inside the budget; the same workload has a
+    lower bound above zero in the trend's release comparison for two releases in a row (`plain`
+    had one on 2026-12-30; an unread comparison neither counts nor starts the count again, and
+    one row with such a bound is enough for its release), to reconsider +2% against what they add up to; another row
     leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
-    on 2026-12-14);
+    on 2026-12-14, and `unstaged` against the release on 2026-12-30);
     a release from `main` ships without a candidate trend record that meets the release policy,
     so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
@@ -13094,7 +13160,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-24, the eight-row review against the gated `results/report.json` files at
+    Last checked: 2026-12-30, the first rise against the gated reports of the run at
+    `60b9ea013` (tag `evidence/trend-2026-12-30`);
+    2026-12-24, the eight-row review against the gated `results/report.json` files at
     `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
     2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
@@ -13951,22 +14019,25 @@ rules something out.
     applies, and the ordinary length, date and close rules. A response outside the eligible shape
     uses the ordinary encoder. App and standalone services share framing, request-target and
     transport checks, but standalone has no App host allowlist, same-origin policy, response
-    policy or deadline. Standalone here is a tower service on a `Server`: an `App` or its
-    `Router` given to a `Server` is served as `serve` serves an app, on the app's side of every
-    sentence below. Readiness is required before dispatch. While readiness is pending, a
+    policy or deadline. Standalone here is a tower service on a `Server`: an `App`, its
+    `Router` or an API with no `App` (`Router::of`) given to a `Server` is served as `serve` serves an
+    app, on the app's side of every sentence below. Readiness is required before dispatch. While readiness is pending, a
     finished answer may flush; at shutdown or idle expiry a still-pending readiness sends empty
     503 with private no-store and closes. A complete head that is ready on the boundary may
     dispatch. Corten drops response trailers and uses standard reason phrases. It never changes a
-    raw 101 into a switch without the required acceptance: CONNECT gets 501, an HTTP/1.0 or
-    unmarked HTTP/1.1 switch offer gets an empty 500 and a closing connection, and an App request
-    without an HTTP/1.1 offer sends its head and closes. Standalone ignores unmarked upgrade offers
-    and replaces a service 101 with an empty 500 and a closing connection.
+    raw 101 into a switch without the required acceptance: CONNECT gets 501, and any other
+    request an empty 500 and a closing connection, whether it offered a switch or not. The only
+    101 sent is a committed switch, by one rule for App and standalone: a 101 to a client that
+    asked for no switch names a protocol nobody will speak. Standalone makes the same offer, and
+    a Corten router inside the service is what can take it.
 
     Batching is the default. `App::strict_pipelining(true)` makes each next handler wait for the
     previous final answer to be written and flushed. It does not prove that the client read the
     answer or prevent retries. CONNECT is app-wide opt-in, after normal checks and middleware,
     always in document mode. The target is host and port only. A path, absolute URL or `*`, bad
-    framing, an unadmitted success, a 101 or a 2xx without `upgrade::tunnel` is refused; only an
+    framing, an unadmitted success, a 101 or a 2xx without `Connect::tunnel` is refused. A
+    `Connect` is what the endpoint admitted, given to the handler of `App::connect` and to nothing
+    else, so a claim is written nowhere but there. Only an
     admitted final 2xx hands over the flushed socket and buffered suffix without HTTP content or
     framing headers. Standalone refuses CONNECT. Every refusal closes without another request.
     The gate requires no unadmitted tunnel.
@@ -14167,7 +14238,9 @@ rules something out.
     channel's sender is dropped, where the type of a `corten::live` stream does not say whether
     it ends);
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
-    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 7.8: a server
+    must not switch to a protocol the client did not offer, and ignores `Upgrade` in an HTTP/1.0
+    request); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
     `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
     9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
@@ -14290,7 +14363,9 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-26, the two always-inlined reads at `b955dc5a11`, each attribute alone,
+    Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
+    `733793ce7e`; 2026-12-26, the
+    two always-inlined reads at `b955dc5a11`, each attribute alone,
     the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
     outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at
@@ -17840,6 +17915,90 @@ rules something out.
      beside rustix 1.1.7's use of `prlimit64`; 2026-12-26, in the review of `6a81f4133f`, a C
      program that closes every file number up to its soft limit, one run at each limit.
 
+101. <a id="choice-page-tag"></a>**A long page is folded under a secret key before its tag's hash reads it.**
+     A browser's page is hashed for its `ETag` on every request ([Limit 21](#limit-etag)). A body of
+     1,024 bytes or more (the size Corten compresses from) is read in blocks of 1,024 bytes. Each is
+     folded to 32: NH on 64-bit words, twice, the second time with the key moved on two words, and
+     zeros in place of the bytes missing from its last 16. The keyed hash reads the body's length,
+     then the folds in the body's place, then the headers. The folds' key is 1,040 bytes from the
+     system, not one more `RandomState`: two made on one thread have related keys. It is drawn as the
+     router is built: the start fails where the system has no random source, and on Linux waits where
+     the kernel's is not ready yet. A shorter body, and any body where a word is 32 bits, is hashed as
+     it is. `TagKey` in `crates/corten/src/cache.rs` is all of it.
+
+     For two bodies chosen independently of the key and of any tag, the folds add at most 2^-128 to
+     the chance of a match; bodies of different lengths differ in what the hash reads first. The tag
+     stays 64 bits. Bodies chosen after seeing tags are outside that bound. Section 8.3 of UMAC's
+     paper has one for them, and warns against such a hash with no nonce, which a tag cannot have:
+     the chance that two bodies' folds match grows with the square of the tags seen, and a match then
+     tells something of the key. That is so of two passes as of one. One would take less again, and
+     grow from 2^-64 for each pair in place of 2^-128.
+
+     The paper's attacks apply to this construction's Option-1 shape (`f_k'(g_k(x))`) and to NH:
+     a client that can choose pages and use conditional requests has the verification oracle those
+     attacks require. They do not make this 64-bit implementation practical. Their NH attack needs
+     about 2^w verification requests to recover a key-word relation and about t * 2^w to recover
+     t words; here w is 64 and one block has 128 message words. The type-III symmetry class they
+     describe has about 128 opportunities in the two shifted passes, and the zero-word class has
+     about 130, each over 2^64 possible word values. Thus the attack is a security boundary, not a
+     reason to reject this optimization: a 32-bit NH would not be acceptable, but this 64-bit one
+     is. The tag is not an authentication credential, so recovering the fold key would not grant
+     authorization; it could only make chosen ETag collisions easier. The independent outer
+     `RandomState` key remains the existing assumption for the tag, and the fold key is fresh from
+     the system rather than derived from it.
+
+     The Request Cost probe's page, 12,077 bytes, with a header line:
+
+     | Read by | Instructions | Time |
+     | --- | ---: | ---: |
+     | the keyed hash alone, as before | 30,824 | 1.65 µs |
+     | **two passes over 1,024 bytes** | **15,908** | **0.72 µs** |
+     | one pass over 1,024 bytes | 9,785 | 0.42 µs |
+     | one pass over 256 bytes | 14,861 | 0.56 µs |
+     | one pass over 128 bytes | 20,551 | 0.71 µs |
+     | the standard library's hasher in two lanes, a word to each in turn | 66,758 | 2.06 µs |
+     | the same in four lanes | 88,402 | 2.66 µs |
+     | SipHash 1-3 written out in four lanes | 33,046 | 1.40 µs |
+     | the last page kept and compared | 1,573 | 0.11 µs |
+
+     The lanes are the smaller change, with no arithmetic of Corten's own, and are slower: each word
+     is a call that keeps a count and a tail. The body is one write already, so none wider is left.
+     A checksum compression makes as it reads the page is not keyed. A tag made from the compressed
+     bytes would compress a page to answer it `304`. Keeping the last page to compare with holds a
+     body for each URL and visitor; a `Public` page is kept already
+     ([Choice 70](#choice-kept-pages)) and hashed once.
+
+     Stands on: platform (Rust 1.100.1's `RandomState` keys a SipHash 1-3, and its documentation
+     promises resistance to chosen collisions and not the algorithm; SipHash's paper claims a
+     pseudorandom function from SipHash-2-4 up, and not for related keys); bet (an assumption, which
+     no source here proves: SipHash 1-3 behaves as a random function to those without its key. The
+     tag relied on it before. The key is related to the next `RandomState`s of the thread that builds
+     the router, the same `k1` and `k0` one apart, as before); measured (the table: instructions by
+     `perf stat`, from one log, and the median of 1,000 batches on one pinned thread of a Ryzen 9
+     9955HX that others shared, in three runs. Under 1,024 bytes the time is within 4 ns of before.
+     The probe's page to a browser took 204,072 instructions a request before and 189,069 after, its
+     `304` 70,090 and 55,121, and a two-byte text 19,063 and 19,101, in 24 rounds of 4,000 requests
+     to each build in turn. All of it is x86-64: aarch64 was not run); reasoned (NH's bounds, for one
+     length: Theorems 4.2 and 5.1 of
+     [UMAC's paper](https://web.cs.ucdavis.edu/~rogaway/papers/umac-full.pdf), its Proposition 6.1
+     for blocks, zeros and lengths, and its section 8.3 for a hash with no nonce); reasoned (Handschuh
+     and Preneel's [Key-Recovery Attacks on Universal Hash Function Based MAC Algorithms](https://iacr.org/archive/crypto2008/51570145/51570145.pdf), sections 2.3 and 3.1--3.2:
+     the attacks apply to Option 1 and NH, but their 2^w work is not practical at w = 64, as their
+     section 3.2 says); reasoned (the client can use `If-None-Match` as the equality oracle, but the
+     result is a cache collision rather than authentication, and the 64-bit word size keeps the
+     attack outside a practical budget); value (Value 1, and Value 6: one function, with no
+     dependency and no `unsafe`).
+
+     Revisit when: an analysis finds a practical chosen-page attack within 2^64 conditional requests,
+     or the tag is used as an authentication credential; the standard
+     library's hasher reads a 12 KB page in under one and a half times
+     the fold's instructions (1.9 now), or is no longer keyed; an analysis finds NH's bounds wrong or
+     tells SipHash 1-3 from a random function; the tag grows past 64 bits; or an app runs Corten
+     where a word is 32 bits, or on aarch64, and its pages' tags cost it time.
+
+     Last checked: 2026-12-30, the figures at `670931149a` with rustc 1.100.1, by the bench and logs
+     in `8d943943ca` (the tag `evidence/page-tag-folds-2`), and UMAC's and SipHash's papers.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
@@ -18262,19 +18421,24 @@ by design; where it is known, a limit says what would lift it or why it is so.
     has) or 404 (the API's JSON under an
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
-    This limit is on routes served by `App`.
+    A router served with no `App` (`Router::of`) has the same stages in the same order, and its routes
+    the same words. A tower layer goes around it as around an app (`Alone::layer`).
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
-    `Server` is given as the app or as the router taken out of it (`corten::Serve`). A router
+    relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
+    `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
+    service that holds such a router. In an API served with no app (`Router::of`) no handler can take
+    `Upgrade` or answer a `Switch`, since its module says `standalone`. Its middleware is not held to
+    that, and a handler may take the whole `Request` and answer a type of the app's own: a switch
+    made either way is held to the checks one in an app is. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
-    open its connection to the target before it asks for the tunnel. A `Server` given a tower
-    service refuses protocol switches,
-    also where the service holds a Corten router,
-    and HTTP/2's extended `CONNECT` is not supported. Handing off for such a service is designed
-    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
-    first step, the stop a callback's `Signal` hears of (below), is built, and until another
-    lands the rest of this Limit stands as written. On
+    open its connection to the target before it asks for the tunnel. A tower service with no
+    Corten router switches nothing: the extractor it may call answers `500` for want of the
+    stages that hold a switch to the app's origins. That guards against a mistake, not against a
+    service that puts an `App`'s `Signal` in the request on purpose, which is then held to that
+    app's origins. HTTP/2's extended `CONNECT` is not
+    supported. Tunnels for a `Server`'s service or router are designed
+    ahead of their code in [Router layers](router-layers.md#protocol-handoff-without-app). On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
@@ -18379,14 +18543,21 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `corten-*` headers and whether a shared cache may hold it
     ([Choice 98](#choice-tag-says-who-holds-it)), made with the standard library's `RandomState`, keyed randomly when the
     process starts (SipHash 1-3 today; the standard library promises a keyed hash that resists
-    chosen collisions, not the algorithm), so nobody outside the process can make two bodies share a
-    tag and have a client keep a page that changed. A tag from another process does not match: after
+    chosen collisions, not the algorithm). Two pages chosen independently of the key and of any tag
+    share one, so that a client keeps the one that changed, with a probability of about 2^-64 if
+    SipHash 1-3 behaves as a random function. Among many such pages of one process the chance that
+    some two do grows with the square of their number: about 3 in 10^8 for a million, and 2 in 5 for
+    2^32. A body of 1,024 bytes or more is folded under a second secret key before the hash reads
+    it, which adds at most 2^-128 to the chance for each such pair. For pages chosen after seeing
+    tags, what the folds add grows with the square of the tags seen, and what a client could gain
+    by it has not been analyzed ([Choice 101](#choice-page-tag)). A tag from another process does not
+    match: after
     a restart, or behind a load balancer that sends a client to another instance, the page is sent
     whole, as it was before pages had tags. WebKit 27.2 sends no `If-None-Match` on a reload or a
     `fetch` (probed), so the runtime's navigations there always get the whole page. A `GET` that
     does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag:
-    for a client like `curl` or a benchmark, the hash would cost about a third of the render for
-    nothing. A CDN that fetches pages without asking for a coding gets no tag to revalidate them.
+    for a client like `curl` or a benchmark, the hash would be work for nothing. A CDN that fetches
+    pages without asking for a coding gets no tag to revalidate them.
     What counts is the header as it reaches the app: behind a proxy that takes `Accept-Encoding`
     off, a browser that holds no tag is never sent one (one that still holds a tag names it, and
     is answered when the proxy passes `If-None-Match` on too;
@@ -18484,9 +18655,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `Authorization`. Any other is hashed on each such request (a private file, one over an
     eighth of what the app keeps, one from an unstaged route, a kept one asked for with a
     cookie or by `HEAD`, one whose route left the store out or whose URL is new to a full
-    store), about 2.5 instructions a byte (a 1 MiB PNG
-    `Media` took 2,645,906 instructions a request on `f56bef59` where it took 20,824 on `cdce43c7`,
-    callgrind, release build, five runs, ranges under 0.01%), so a large file whose URL can name its
+    store), about 1.3 instructions a byte of a long one ([Choice 101](#choice-page-tag); 2.5 before it,
+    when a 1 MiB PNG `Media` took 2,645,906 instructions a request on `f56bef59` where it took 20,824
+    on `cdce43c7`, callgrind, release build, five runs, ranges under 0.01%), so a large file whose URL can name its
     content is better sent `Public::immutable`, which is never tagged. Other headers of the app's
     are not in the tag, so one that only some answers at a URL carry (`Content-Disposition`) stays
     on a cache's copy after a `304`. An app value drawn at random for each render (a token in the

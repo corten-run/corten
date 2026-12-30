@@ -266,8 +266,8 @@ workload on the earlier tree with both serving paths.
 
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
-upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
-`corten::upgrade::tunnel` for tunnels. The public body, Tower and relay interfaces are unchanged.
+upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` and its
+handler's `Connect` for tunnels. The public body, Tower and relay interfaces are unchanged.
 Corten does not write response trailers or announce them with `Trailer`. It writes the
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
@@ -554,11 +554,13 @@ response is ready, including the error page's waits, not the time to transmit th
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
-`500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
-ordinary HTTP/1.0 request. For a `101` to a switch request or a would-be `CONNECT` tunnel,
-the connection writes the same
-access event once it knows the wire status, with zero body bytes. A `101` sent as such is
-logged as `101`.
+`500`, with zero bytes: a final `100`, `102`, or `103`. For a `101` and for a would-be `CONNECT`
+tunnel, the connection writes the same access event once it knows the wire status, with zero body
+bytes: a committed switch is logged as `101`, and any other `101` with the status sent in its
+place (`500`, or the `400` or `501` of [a refused switch](#websockets-and-relays)). Where a tower
+service around the router replaces such an answer or changes its status, another server sends it,
+or its connection fails before writing it, the event has the router's own status, as it has for
+every other answer.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -1669,8 +1671,9 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
-What follows, down to [An app or its router on a `Server`](#an-app-or-its-router-on-a-server),
-is about a tower service; a `Server` given an `App` or its router serves them as `serve` does.
+What follows, down to [An API with no app](#an-api-with-no-app), is about a tower service, which
+owns its policy. An API written as a routes module keeps Corten's checks without an app: that
+section has it. A `Server` given an `App` or its router serves them as `serve` does.
 The server checks HTTP framing, request-target and authority syntax, including the
 [Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
 authority wins; the original `Host` value still reaches the service unchanged. An authority-form
@@ -1721,11 +1724,115 @@ On Linux `Server::per_core()` uses the same workers as `App::per_core()`. A towe
 and writes in progress get `shutdown_grace` to finish before the server drops their futures and
 sockets; those of an app or its router get their request's deadline where that is longer (below).
 Passing a custom `stop` future stops this server without starting process-wide drain.
-Give separately spawned work its own cancellation: for a tower service `Server`
-neither signals it nor waits for it. On Linux `Server` raises the process's soft limit on
+Give work spawned apart from the call, other than a switch's callback (below), its own
+cancellation: for a tower service `Server` neither signals it nor waits for it. On Linux
+`Server` raises the process's soft limit on
 [open files](deploy.md#open-files) as it starts, as `serve` does.
-For a tower service `Server` refuses CONNECT and ignores Upgrade offers, including HTTP/1.0 and
-`h2c` offers. If the service answers `101`, the server sends an empty `500` and closes instead.
+For a tower service `Server` refuses CONNECT, before the service is asked. It switches protocols
+as `serve` does, for a Corten router inside the service: a route that takes
+[`Upgrade`](#websockets-and-relays) holds the request to the app's origins, and its callback
+hears this server's stop. The server returns without the callback, whose socket counts against
+this server's `max_connections` until the callback drops it. A service with no Corten router
+switches nothing: an offer, `h2c` too, is an ordinary request, and a `101` the service writes
+itself is an empty `500` and a close. For a listener on which no route may switch, take the
+request's `Upgrade` header off in a layer of the app's: `Upgrade` then refuses the request with a
+`400`.
+
+#### An API with no app
+
+A program that answers JSON and no page needs none of what an `App` adds for pages. Its API is a
+routes module that says `standalone`, and `Router::of(policy)` serves it:
+
+```rust,no_run
+use corten::{http::StatusCode, prelude::*, security::Policy, ClientIp, Router, Server};
+
+#[derive(Clone)]
+struct Shop(std::sync::Arc<Vec<u32>>);
+
+#[corten::routes(api = Prices, standalone, state = Shop)]
+mod prices {
+    #[route("/v1")]
+    pub struct Prices;
+
+    #[route("/v1/prices/{id}", get = price, put = set_price)]
+    pub struct Price {
+        pub id: usize,
+    }
+
+    #[route("/v1/health", get = health, unstaged)]
+    pub struct Health;
+}
+
+async fn price(State(shop): State<Shop>, price: Params<prices::Price>) -> JsonResult<u32> {
+    match shop.0.get(price.id) {
+        Some(cents) => Ok(Json(*cents)),
+        None => Err(corten::Error::new("no such item").with_status(StatusCode::NOT_FOUND).into()),
+    }
+}
+
+async fn set_price(ClientIp(who): ClientIp, price: Params<prices::Price>, Json(cents): Json<u32>) -> String {
+    format!("{who} set {} to {cents}", price.id)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let shop = Shop(vec![50, 1200].into());
+    let router = Router::of(Policy::from_env().hsts())
+        .deadline(std::time::Duration::from_secs(5))
+        .body_limit(64 << 10)
+        .api(|api| prices::api(api, shop).allow_origin("https://partner.example"));
+    Server::default().serve_on(corten::listeners(3000).await?, router, corten::shutdown_signal()).await
+}
+```
+
+A request meets what it meets under [`App::api`](#json-only-routes), and the same module mounted in
+an `App` with the same policy answers the same bytes:
+
+1. The host check: `421` for a name the policy does not list, `400` for a request HTTP does not
+   allow, both plain text.
+2. The same-origin check on writes, but for the API's `allow_origin` sites.
+3. A deadline of 30 seconds and a body limit of 2 MiB unless set, on the router or on an API.
+4. A panic logged and answered `500`, and every failure but the host check's as the API's JSON, an
+   unknown URL's `404` too, wherever it is.
+5. Compression, `private` caching unless the handler says otherwise and always for an answer that
+   sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
+6. `Public` answers kept in 32 MiB and given again in the handler's place, as an app keeps them
+   (`App::kept_answers`). A write to an answer's path drops it.
+
+`.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. It sees
+a request before the host and same-origin checks, and an answer it makes itself has met none of them
+and has none of the security headers. A `Server` does not take a layer put around `.router()`, whose
+error is the router's. With that error mapped it serves a tower service: it does not keep to the
+router's deadlines at the drain, nor wait for the work its handlers finish.
+
+What it has not, and what to do about it:
+
+| Not there | Instead |
+|---|---|
+| `/health/live`, `/health/ready` and everything under `/corten/` | A route of the API's, as `Health` above. A probe that asks a host by its IP address passes the host check |
+| The environment: `HOSTS`, `PROXIES` and `CORTEN_DEV` are not read | `Policy::from_env()` reads the first two; `.host("prices.example")` and `.proxy("10.0.0.0/8")` name them in the program. A policy that names no host answers to `localhost` and IP addresses alone. Where `PROXIES` is set and the policy names no proxy, one line says so as the router is built. `corten::listeners` still reads `HOST` and `PORT` |
+| An access log (`App::access_log`) | An `App`, or an `Api::middleware` that writes a line for each request that reaches the API. It sees no refusal made before it, such as the host check's |
+| Error pages, and pages at all | A failure is JSON, or the host check's plain text. A program that draws a page has an `App` |
+| Live streams, feeds and relays, and a handler that takes `Upgrade` or answers a `Switch` | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
+| A way to clear (`KeptAnswers`) or size (`App::kept_answers`) the kept `Public` answers, and `App::compressed_streams` | An `App` |
+| Tasks (`App::task`) | Spawn the work beside the server, with a stop of its own |
+
+The module's word is checked when the crate compiles. Its handlers take only what a request has without
+an app (`corten::stage::Standalone` lists them: `Params`, `State`, the head, `Signal`, `Caller`,
+`ClientIp`, `ConnectionInfo` and a body's readers), and answer text, JSON, a status or a file. An
+extractor of the app's own says that it needs nothing an app makes with
+`impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
+or stream with `const KEEPS_STAGES: bool = false`. A module that does not say `standalone`, or a
+route added by hand (`Api::route`), is refused by `Router::of(policy).api(..)` for the same reason.
+An `Api::middleware` is not held to that list: it is given the whole request, after the checks.
+
+With the `log` feature the server prints the log as `serve` does, unless the program has set a
+`tracing` subscriber. In a test, `Router::of(policy).api(prices::api).router()` is a `Router` that takes
+a request in process (`tower::ServiceExt::oneshot`).
 
 #### An app or its router on a `Server`
 
@@ -1803,7 +1910,8 @@ As a tower service the router's error is `corten::RouterError`, which has no val
 `Error = Infallible` takes `app.router().map_err(std::convert::Infallible::from)`
 (`tower::ServiceExt`), and `.oneshot(request).await.unwrap()` reads as before. A router inside
 another service is that service: `Server` does not take it with the router's error, and with the
-error mapped it is a tower service like any other, which switches nothing. A tower layer of the
+error mapped it is a tower service like any other, whose routes still switch protocols. A tower
+layer of the
 app's own that asks the service inside it for `Error = Infallible` is given the router the same
 way: `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`.
 
@@ -1811,16 +1919,17 @@ What changed for `app.router()` on a `Server`, all of it to what `serve` does (b
 `Server` served it as a tower service, and `app.router().map_err(Infallible::from)` still
 does):
 
-1. A route that takes `Upgrade` switches, where it answered `400`.
-2. A handler's own `101` with no switch is sent as written, where the server sent an empty
-   `500` and closed.
-3. A request in progress at the stop has its route's deadline, and a live stream or a feed's
+1. A request in progress at the stop has its route's deadline, and a live stream or a feed's
    open stream ends at the stop, where all had the server's grace.
-4. The work its handlers finish is told of the stop and waited for.
-5. A request with a missing or malformed `Host` reaches a tower layer of the app's
+2. The work its handlers finish is told of the stop and waited for.
+3. A request with a missing or malformed `Host` reaches a tower layer of the app's
    (`App::layer`), where the connection refused it before the service was called. The app's
    middleware does not see it. It gets the app's `400` with its headers, where it got an empty
    one.
+
+A route that takes `Upgrade` switches on a `Server` either way, where both answered `400`, so
+`map_err` does not bring that `400` back. The socket counts against the server's
+`max_connections`, of which a `Server` has none unless it is set.
 
 ## One event loop per core
 
@@ -3711,10 +3820,11 @@ cookie, and a cache adds that `304`, its cookie included, to the copy it holds u
 A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
 or a `Cache-Control` it adds to an answer everyone shares.
 
-The tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
-and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
-`If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: on a fresh page the
-hash would cost about a third of the render. A proxy in front of the app must pass the browser's `Accept-Encoding` on
+The tag costs about 1.3 instructions a byte of a page or file of many KiB and 3 of one under 1 KiB,
+and a `304` saves the compression and the body. A `GET` that does not explicitly accept a
+non-identity coding and sends no `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept
+or not: it would pay for a hash it does not use. A proxy in front of the app must pass the browser's
+`Accept-Encoding` on
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
@@ -4621,8 +4731,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
    `Abort::Shutdown` when process drain begins, at the stop of the server that accepted the
-   connection where that is another (a `Server` given the app or its router, at the `stop` it
-   was given), or when that server's serving future is dropped while the process goes on (a
+   connection where that is another (a `Server`, at the `stop` it was given), or when that
+   server's serving future is dropped while the process goes on (a
    `tokio::select!` or a timeout around `corten::serve`), even for a clone kept by a task after
    the callback returns. A callback that
    starts after one of them has begun receives an already-aborted signal. Shutdown does not wait for
@@ -4645,7 +4755,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 5. `upgrade.switch(headers, run)` answers with an upstream's 101 and its headers instead, for a
    tunnel that relays another server's switch and then passes bytes both ways
    (`tokio::io::copy_bidirectional`).
-6. Only HTTP/1.1 connections served by `corten::serve` switch; an HTTP/2 request (no extended
+6. Only HTTP/1.1 connections served by `corten::serve` or a `Server` switch; an HTTP/2 request (no extended
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
 
@@ -4671,9 +4781,9 @@ builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an 
 panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
 that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
 the switch; a 101 that carries another request's `Switch` is a 500. A requested 101 without
-a matching `Switch` is also a 500. On HTTP/1.1 a bare 101 without an offer or `Switch` sends
-only a head and closes; on HTTP/1.0 a final 101 becomes an empty 500. The connection strips
-the body and framing fields, including `Trailer`, and flushes the head and earlier replies
+a matching `Switch` is also a 500, and so is any 101 to a request that asked for no switch: the
+only 101 a connection sends is a committed switch. The connection strips
+its body and framing fields, including `Trailer`, and flushes the head and earlier replies
 before handing over the socket.
 
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
@@ -4691,9 +4801,16 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+`App::connect(handler, state)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
 authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
 URL in place of the authority, gets `400` before a route handler runs.
+The handler is an async function of the `corten::upgrade::Connect` the endpoint admitted and then
+up to six readers of the request, as a route's handler has (`HeaderMap`, `State<T>`), with the
+state they read, `()` for none. The handler, and what a closure captures, must be `Clone`. A
+`CONNECT` has no content, so a reader of the body does not compile, and no route can ask for a
+`Connect`. A `Caller<T>` that finds nobody answers as a route's does, with a server's `401` or a
+redirect to sign in. A proxy asks with `407` and `Proxy-Authenticate`, so read
+`Option<Caller<T>>` or the headers and answer that yourself, as the example below does.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -4701,27 +4818,27 @@ or in the handler, and authorize the exact destination **and port** before diali
 resolve to a loopback, link-local or metadata service address: check the resolved address you
 actually connect to, not just the authority text. The
 handler runs after the usual app checks and middleware. There is no path, so no area's or API's
-steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; put the
-code that accepts the tunnel in the registered handler. The endpoint refuses a nonzero
+steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; only the
+registered handler can accept the tunnel. The endpoint refuses a nonzero
 `Content-Length` or any `Transfer-Encoding` with `400`, and `Expect: 100-continue` with `417`
-when the framing is otherwise empty.
+when the framing is otherwise empty. It also refuses with `400` a request whose target your
+middleware took off its URI.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
+use corten::{http::{header, HeaderMap, IntoResponse, StatusCode}, prelude::*, time::timeout, upgrade::Connect};
 use std::{net::SocketAddr, time::Duration};
 use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
-    App::new(Routes::new()).connect(move |mut req: Request| async move {
-        use corten::http::IntoResponse;
-        if !authorized(req.headers()) {
+    let relay = move |connect: Connect, headers: HeaderMap| async move {
+        if !authorized(&headers) {
             return (StatusCode::PROXY_AUTHENTICATION_REQUIRED,
                     [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")]).into_response();
         }
-        if req.uri().authority().map(|a| a.as_str()) != Some("peer.example:443") {
+        if connect.authority() != "peer.example:443" {
             return StatusCode::FORBIDDEN.into_response();
         }
         let mut peer = match timeout(Duration::from_secs(3), TcpStream::connect(upstream)).await {
@@ -4729,17 +4846,18 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+        connect.tunnel(move |mut stream, signal| async move {
             tokio::select! {
                 _ = copy_bidirectional(&mut stream, &mut peer) => {},
                 _ = signal.aborted() => {},
             }
         }).into_response()
-    })
+    };
+    App::new(Routes::new()).connect(relay, ())
 }
 ```
 
-Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+Return the `Switch` that `connect.tunnel` answers. The connection starts the callback after it sends
 the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
 its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
 not start the callback. Corten never answers CONNECT in the browser runtime's modes,
@@ -4752,7 +4870,9 @@ without processing further requests on that connection (RFC 9931, section 8). Th
 flushes the refusal before closing. A `2xx` to `CONNECT` tells the client the connection now
 tunnels (RFC 9110, section 9.3.6), so only one carrying this request's acceptance is sent as one.
 A `2xx` without admission or without that acceptance (the handler never called
-`upgrade::tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+`connect.tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+A test that calls `app.router()` with a `CONNECT` reaches the handler and sees its refusals; no
+connection offers a tunnel there, so `connect.tunnel` answers the `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.

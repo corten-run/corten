@@ -11,7 +11,7 @@ dependency. The default profile's middleware, hosts and limits are unchanged.
 
 The default build retains the original three synchronous Gunicorn workers and
 does not install Granian. `docker build --build-arg PROFILE=matched` selects a
-separate production stage with `granian==2.8.10`; its default command executes
+separate production stage with `granian==3.0.0`; its default command executes
 `start_matched.py`, which replaces itself with Granian's native WSGI CLI. The
 application, templates, source fetch/parse and CSRF remain Django's normal WSGI
 path, with no ASGI adaptation or shared proxy/renderer/application-level cap.
@@ -22,9 +22,16 @@ partial headers lacked a deadline, and the native ASGI worker did not enforce it
 connection count. The default image now pins Gunicorn 27.0.1; these are findings
 from 26.2.0, not a retest of 27.0.1. The same qualification observed Uvicorn's
 immediate overload 503 rather than the qualifier's queued admission behavior.
-Granian supplies native accept-loop backpressure and a header-read timeout.
+Granian 3 also answers 503, after a second in the queue, so this no longer tells the
+two apart; the header deadline below does.
 See [Gunicorn 26.2.0's worker source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
-and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.10/README.md).
+and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v3.0.0/README.md).
+
+The servers were probed again for Granian 3. Gunicorn 27.0.1's threaded worker
+(three threads) and Uvicorn 0.58.0 can limit connections, but both left an
+unfinished request head open past 40 seconds, and eight such heads, or 950 idle
+connections, kept Gunicorn from answering others. Granian closed the head after 30
+seconds and answered in both cases, so it stays the matched server.
 
 The matched command explicitly selects one worker, one Rust runtime thread,
 one runtime I/O blocking thread, and at most three Python blocking request threads.
@@ -34,10 +41,17 @@ Three request threads preserve the baseline's nominal concurrent-handler count,
 not its process topology or GIL behavior. Actual processes/thread counts are saved
 before/after qualification; native housekeeping threads can also exist.
 
-`MAX_CONNECTIONS` (default 1000) becomes Granian's `--backpressure`. The cap is
-per worker, so exactly one worker is intentional. The native semaphore gates
-acceptance and is held for the connection lifetime; excess connections wait in
-the kernel backlog, which is not itself the accepted-connection cap. HTTP/1 uses
+`MAX_CONNECTIONS` (default 1000) becomes Granian's `--backpressure`, which is per
+worker, so exactly one worker is intentional. Up to 2.8 it capped accepted
+connections. Granian 3 has no connection cap: the setting limits the requests
+queued for Python, a request past it waits up to `--backpressure-timeout`, and one
+still waiting then gets an empty `--backpressure-response`. Both stay at Granian's
+defaults, 1000 ms and 503. Corten, ASP.NET Core, Next.js, Express, Gin and FastAPI
+apply the 1000 limit to connections in this profile; Topcoat, Leptos, Drogon and
+Spring do not apply it, and the bounded qualification does not test it. The marketplace load opens at most 1000
+connections, with one request at a time on each, so only a phase whose requests are
+already timing out could reach the limit. Under ASGI the queue empties into the event
+loop, so the setting does not bound the async views' concurrent requests. HTTP/1 uses
 an 8192-byte buffer and a 30000 ms header-read timeout, not a fabricated application
 timer. These are header limits, not a universal request/body/write deadline.
 The source's existing requests timeout remains 10 seconds (not an absolute total
@@ -79,7 +93,7 @@ is built with `--build-arg PROFILE=matched-asgi`. It inherits the matched image'
 settings (`PROFILE=matched`, including host checks, CSRF, CSP, gzip, WhiteNoise,
 and private/no-store dynamic responses). Its command migrates the same SQLite
 schema and runs `start_mixed_asgi.py`. Granian retains the one worker, native
-HTTP/1 limits, backpressure and runtime-thread settings, but selects ASGI, with
+HTTP/1 limits, `--backpressure` and runtime-thread settings, but selects ASGI, with
 WebSocket handling disabled and one Granian blocking thread rather than the
 WSGI-only pool of three. Django's sync middleware, rendering and ORM may still
 use Python threads; record actual thread/process counts on the pinned image.

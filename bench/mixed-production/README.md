@@ -82,7 +82,8 @@ one HTTP response in the functional capture. The default selection is the full i
 `--profile defaults|matched` explicitly selects the native
 configuration variant: its Docker build argument, actual `PROFILE` environment, image ID and
 runtime budgets are recorded. Matched uses the existing native production connection budget,
-not a replacement server. Neither variant is assumed feature-qualified; failed defaults are
+not a replacement server; Django's Granian 3 limits queued requests in its place
+([Django production notes](../fullstack/apps/django/production.md#deployment)). Neither variant is assumed feature-qualified; failed defaults are
 not relabeled as a passing variant. There is no external positive qualification input.
 
 Every admitted adapter/source first runs the shared `bench/marketplace/qualify.mjs` precheck on

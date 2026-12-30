@@ -13,10 +13,10 @@
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
 // that allocator. PROBE_OWN_HTTP1=1 turns `App::own_http1` on (`own_http1`, below).
 use corten::prelude::*;
-
 mod idle_memory;
 
-#[corten::routes(api = Root)]
+#[cfg_attr(corten_router_of, corten::routes(api = Root, standalone))]
+#[cfg_attr(not(corten_router_of), corten::routes(api = Root))]
 mod url {
     #[route("/")]
     pub struct Root;
@@ -341,7 +341,7 @@ async fn caller_cookie_page(corten::Caller(_visitor): corten::Caller<Visitor>, r
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|api-layer|api-middleware>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|caller-page|cost-patch|cost-layout|relay|error-pages|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-write|words-pages|server-tower|server-router|server-app|server-alone|api-layer|api-middleware|tunnel>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -360,7 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(corten::serve_on(vec![listener], app.middleware(Rebuild)).await?);
     }
     #[cfg(corten_server)]
-    if let Some(name @ ("server-tower" | "server-router" | "server-app")) = args.get(2).map(String::as_str) {
+    if let Some(name @ ("server-tower" | "server-router" | "server-app" | "server-alone")) = args.get(2).map(String::as_str) {
         return server::serve(port, name).await;
     }
     #[cfg(corten_words)]
@@ -398,6 +398,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("prefills") => App::new(prefills_routes::router()),
         Some("check-mode" | "detect-mode") => App::new(mode_check::router()).max_request_head(MODE_HEAD_LIMIT),
         Some("switch") => App::new(socket_switch::router()),
+        #[cfg(corten_connect)]
+        Some("tunnel") => App::new(Routes::new()).connect(open_tunnel, ()),
+        #[cfg(not(corten_connect))]
+        Some("tunnel") => App::new(Routes::new()).connect(open_tunnel),
         Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(any(feature = "own-http1", feature = "native-http1"))]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
@@ -494,6 +498,7 @@ mod error_pages;
 mod relay;
 // server-tower, server-router: a tower service and a bare router on `Server`, with no `App`.
 // server-app: the `api` configuration's app on the server it gives (`App::server`).
+// server-alone: its routes with no app (`Router::of`), or `server-app` on a commit without it.
 #[cfg(corten_server)]
 mod server;
 
@@ -623,6 +628,26 @@ async fn socket_or_text(upgrade: Option<corten::upgrade::Upgrade>) -> corten::Re
             .into()),
         None => Ok(SwitchOr::Answer("ok")),
     }
+}
+
+/// A tunnel that writes four bytes and drops the stream, as the switch's work does.
+#[cfg(corten_connect)]
+async fn open_tunnel(connect: corten::upgrade::Connect) -> corten::Result<corten::upgrade::Switch> {
+    use tokio::io::AsyncWriteExt;
+
+    connect.tunnel(|mut stream, _signal| async move {
+        let _ = stream.write_all(b"open").await;
+    })
+}
+
+/// The same on a commit whose tunnel handler takes the whole request.
+#[cfg(not(corten_connect))]
+async fn open_tunnel(mut req: corten::http::Request) -> corten::Result<corten::http::Response> {
+    use tokio::io::AsyncWriteExt;
+
+    corten::upgrade::tunnel(&mut req, |mut stream, _signal| async move {
+        let _ = stream.write_all(b"open").await;
+    })
 }
 
 #[corten::routes]
