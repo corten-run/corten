@@ -872,10 +872,10 @@ pub trait WithoutSameOrigin {}
 /// (`#[corten::routes(api = ApiRoot, standalone)]`), whose routes a router with no [`crate::App`]
 /// may serve ([`crate::Router::of`]): one that needs nothing an app makes. Corten implements it for
 /// [`crate::Params`], `State`, `Method`, `Uri`, `Version`, `HeaderMap`, the whole `Request`,
-/// [`crate::Signal`], [`crate::Caller`], [`crate::ClientIp`], [`crate::ConnectionInfo`], the readers
-/// of a body (`Bytes`, `String`, `Body`, [`crate::Json`], [`crate::Form`], [`crate::Upload`]), and
-/// `Option` or `Result` of one of them. An app implements it for an extractor of its own that needs
-/// nothing an app makes: no page's context, nonce or time zone.
+/// [`crate::Signal`], [`crate::Caller`], [`crate::ClientIp`], [`crate::ConnectionInfo`],
+/// [`crate::upgrade::Upgrade`], the readers of a body (`Bytes`, `String`, `Body`, [`crate::Json`],
+/// [`crate::Form`], [`crate::Upload`]), and `Option` or `Result` of one of them. An app implements it
+/// for an extractor of its own that needs nothing an app makes: no page's context, nonce or time zone.
 ///
 /// An [`crate::App`] mounts such a module as it does any other:
 ///
@@ -898,9 +898,38 @@ pub trait WithoutSameOrigin {}
 /// # fn main() { let _ = (Router::of(Policy::new()).api(api::api).router(), App::new(Routes::new()).api(api::api).router()); }
 /// ```
 ///
+/// Its routes may switch protocols, and answer a request that asks for no switch as well:
+///
+/// ```
+/// use corten::{prelude::*, upgrade::{Switch, SwitchOr, Upgrade}};
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+///
+///     #[route("/api/figures", get = figures)]
+///     pub struct Figures;
+/// }
+///
+/// async fn figure(upgrade: Upgrade) -> corten::Result<Switch> {
+///     upgrade.websocket(|_stream, _signal| async {})
+/// }
+///
+/// async fn figures(upgrade: Option<Upgrade>) -> corten::Result<SwitchOr<&'static str>> {
+///     let Some(upgrade) = upgrade else { return Ok(SwitchOr::Answer("42")) };
+///     Ok(upgrade.websocket(|_stream, _signal| async {})?.into())
+/// }
+/// # fn main() { let _ = (Router::of(Policy::new()).api(api::api).router(), App::new(Routes::new()).api(api::api).router()); }
+/// ```
+///
 /// A handler that takes anything else does not compile: a page's context, its nonce, the visitor's
-/// time zone, a live stream's or a feed's place, a protocol switch, a page's policy reports, or an
-/// extractor of the app's own that the app does not implement this for.
+/// time zone, a live stream's or a feed's place, a page's policy reports, or an extractor of the app's
+/// own that the app does not implement this for.
 ///
 /// ```compile_fail,E0277
 /// use corten::prelude::*;
@@ -973,25 +1002,6 @@ pub trait WithoutSameOrigin {}
 /// }
 ///
 /// async fn figure(_: corten::LiveSince) -> &'static str {
-///     "42"
-/// }
-/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
-/// ```
-///
-/// ```compile_fail,E0277
-/// use corten::prelude::*;
-/// use corten::{security::Policy, Router};
-///
-/// #[corten::routes(api = ApiRoot, standalone)]
-/// mod api {
-///     #[route("/api")]
-///     pub struct ApiRoot;
-///
-///     #[route("/api/figure", get = figure)]
-///     pub struct Figure;
-/// }
-///
-/// async fn figure(_: corten::upgrade::Upgrade) -> &'static str {
 ///     "42"
 /// }
 /// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
@@ -1100,7 +1110,8 @@ pub trait WithoutSameOrigin {}
 /// ```
 ///
 /// Nor does one that answers what only an app serves ([`crate::Answer::KEEPS_STAGES`]), whatever it
-/// takes: a document, a live stream, a feed, another server's answer or a protocol switch.
+/// takes: a document, a live stream, a feed or another server's answer, or a route's that answers a
+/// protocol switch or one of these.
 ///
 /// ```compile_fail,E0080
 /// use corten::prelude::*;
@@ -1192,7 +1203,7 @@ pub trait WithoutSameOrigin {}
 ///     pub struct Figure;
 /// }
 ///
-/// async fn figure() -> corten::upgrade::Switch {
+/// async fn figure() -> corten::upgrade::SwitchOr<corten::HtmlResponse> {
 ///     unimplemented!()
 /// }
 /// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
@@ -1313,7 +1324,7 @@ pub trait WithoutSameOrigin {}
 #[diagnostic::on_unimplemented(
     message = "a module that says `standalone` may be served without an App, so its handlers cannot take `{Self}`",
     label = "`{Self}` is not known to work without an App",
-    note = "leave `standalone` out of #[corten::routes(..)] and mount the module with App::api, or take what a request has without an app (Params, State, HeaderMap, Caller, ClientIp, Signal, a body); an extractor of the app's own that needs nothing an App makes implements `corten::stage::Standalone`"
+    note = "leave `standalone` out of #[corten::routes(..)] and mount the module with App::api, or take what a request has without an app (Params, State, HeaderMap, Caller, ClientIp, Signal, Upgrade, a body); an extractor of the app's own that needs nothing an App makes implements `corten::stage::Standalone`"
 )]
 pub trait Standalone {}
 
@@ -1523,6 +1534,7 @@ impl<T> Standalone for crate::Upload<T> {}
 impl<T> Standalone for crate::Caller<T> {}
 impl<T> Standalone for crate::ConnectionInfo<T> {}
 impl Standalone for crate::ClientIp {}
+impl Standalone for crate::upgrade::Upgrade {}
 impl<T: Standalone> Standalone for Option<T> {}
 impl<T: Standalone, E> Standalone for Result<T, E> {}
 

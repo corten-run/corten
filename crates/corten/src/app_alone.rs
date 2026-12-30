@@ -52,11 +52,15 @@ use crate::security::Policy;
 ///    answers to and which proxies it trusts, and one that names none answers to `localhost` and IP
 ///    addresses alone. [`Policy::from_env`] reads the first two. Where `PROXIES` is set and the
 ///    policy names no proxy, it says so once, as its router is built.
-/// 3. No page, error page, live stream, feed or relay, no access log and no tasks. A module it takes
-///    says `standalone`, which holds its handlers to [`crate::stage::Standalone`] when the crate
-///    compiles: none can take an [`Upgrade`](crate::upgrade::Upgrade) or answer a
-///    [`Switch`](crate::upgrade::Switch). An API's middleware ([`Api::middleware`]) is not held to
-///    it. A program that needs one of these has an [`App`], and mounts the same module in it.
+/// 3. No page, error page, live stream, feed, relay or `CONNECT` tunnel, no access log and no tasks. A
+///    module it takes says `standalone`, which holds its handlers to [`crate::stage::Standalone`]
+///    when the crate compiles. An API's middleware ([`Api::middleware`]) is not held to it. A program
+///    that needs one of these has an [`App`], and mounts the same module in it.
+///
+/// A route of it may switch protocols, to a WebSocket say, as one in an app does
+/// ([`Upgrade`](crate::upgrade::Upgrade)): another site's page is refused unless the policy or the API
+/// allows its origin, and the switched work's [`Signal`](crate::Signal) aborts at the stop of the
+/// server that accepted its connection.
 ///
 /// Its failures are logged as an app's are: with the feature `log`, a server given it prints them
 /// where the program has set no `tracing` subscriber.

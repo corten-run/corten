@@ -1275,7 +1275,7 @@ pub use corten_macros::UrlValue;
 ///
 /// An API's module whose handlers need no app says `standalone`: a [`crate::Router::of`] serves it with
 /// no [`crate::App`], and an app mounts it as any other. Its handlers take what
-/// [`crate::stage::Standalone`] lists and answer no page, live stream, feed, relay or switch:
+/// [`crate::stage::Standalone`] lists and answer no page, live stream, feed or relay:
 ///
 /// ```
 /// use corten::{prelude::*, security::Policy, Router};
@@ -5573,7 +5573,7 @@ pub mod __private {
 
     /// `standalone`: a handler of the module takes only what a request has without an app
     /// ([`crate::stage::Standalone`]) beside its route's `P`, and answers no document, live stream,
-    /// feed, relay or switch ([`crate::Answer::KEEPS_STAGES`]). Checked as [`without`] is.
+    /// feed or relay ([`crate::Answer::STANDALONE`]). Checked as [`without`] is.
     #[inline]
     pub const fn standalone<H, T, S, P, J>(_: &H)
     where
@@ -5583,8 +5583,8 @@ pub mod __private {
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllStandalone + crate::answer::Holds<P, J>,
     {
         assert!(
-            !<<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES,
-            "corten: the module says standalone, and this handler answers a document, a live stream, a feed, a relay or a switch, which only an App serves (Answer::KEEPS_STAGES): answer text, JSON or a file, or leave standalone out"
+            <<H as crate::answer::Signature<T>>::Out as crate::Answer>::STANDALONE.0,
+            "corten: the module says standalone, and this handler answers a document, a live stream, a feed or a relay, which only an App serves (Answer::KEEPS_STAGES): answer text, JSON, a file or a protocol switch, or leave standalone out"
         );
     }
 

@@ -123,11 +123,13 @@ pub trait Answer: IntoResponse + Sized {
     /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
     /// a document (its deadline and its error page), a live stream or a feed (which end with the
     /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
-    /// `error_pages`, or is in a module that says `standalone` ([`crate::Router::of`]), does not
-    /// compile with such an answer. True unless an answer says otherwise:
+    /// `error_pages` does not compile with such an answer, and nor does one in a module that says
+    /// `standalone` ([`crate::Router::of`]), but for a protocol switch, which needs none of what only
+    /// an app makes. True unless an answer says otherwise:
     /// Corten's plain answers (text, a status, JSON, a file) say false, and an answer type of the
     /// app's own keeps the stages unless it says false or forwards the answer it wraps, as it
-    /// forwards `PAGE`:
+    /// forwards `PAGE`. A `standalone` module takes one that says false alone, so there one that wraps
+    /// a [`Switch`](crate::upgrade::Switch) says false and does not forward the switch's:
     ///
     /// ```
     /// use corten::{answer::Format, http::{IntoResponse, Response}, Answer, AnyAnswer};
@@ -167,6 +169,32 @@ pub trait Answer: IntoResponse + Sized {
     /// # fn main() { let _ = App::new(url::router()).router(); }
     /// ```
     const KEEPS_STAGES: bool = true;
+    /// A handler of a `standalone` module may answer it: an answer that keeps no stage, and Corten's
+    /// own protocol switch. Not a public API: its type is one an app cannot name, so an answer type of
+    /// the app's own is one such a handler may answer where it says `KEEPS_STAGES = false` and nowhere
+    /// else.
+    ///
+    /// ```compile_fail,E0603
+    /// use corten::{answer::{AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}, Answer, AnyAnswer};
+    ///
+    /// struct Mine;
+    ///
+    /// impl IntoResponse for Mine {
+    ///     fn into_response(self) -> Response {
+    ///         "mine".into_response()
+    ///     }
+    /// }
+    ///
+    /// impl Answer for Mine {
+    ///     const FORMAT: Format = Format::Html;
+    ///     const STANDALONE: corten::answer::sealed::Standalone = <corten::upgrade::Switch as Answer>::STANDALONE;
+    ///     type Inputs = AnyInputs;
+    ///     type Rows = NotAFeed;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
+    #[doc(hidden)]
+    const STANDALONE: sealed::Standalone = sealed::Standalone(!Self::KEEPS_STAGES);
     /// The answer is one whole body that only the handler's inputs decide (JSON, text, a file): what the
     /// app keeps for a [`Public`] route from 1,024 bytes, as it keeps a page
     /// ([`crate::kept`]). Not a public API:
@@ -930,6 +958,10 @@ pub(crate) mod sealed {
     /// say yes.
     pub struct Whole(pub(crate) bool);
 
+    /// What [`super::Answer::STANDALONE`] says. Only Corten can name it, so only Corten's own answers
+    /// say other than what they keep.
+    pub struct Standalone(pub(crate) bool);
+
     /// Fixed wire types for a native read. No app can promise this of its own answer.
     #[derive(Clone, Copy)]
     pub enum Read {
@@ -1658,6 +1690,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: sealed::Standalone = A::STANDALONE;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1679,6 +1712,7 @@ impl<A: Answer> Answer for Result<A, Error> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: sealed::Standalone = A::STANDALONE;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -2774,6 +2808,7 @@ where
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    const STANDALONE: sealed::Standalone = A::STANDALONE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     type Kind = <A::Kind as KindOf<A>>::InNoStore;

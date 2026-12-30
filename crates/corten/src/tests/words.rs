@@ -706,7 +706,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         ("ClientZone", (false, true, false, false, false)),
         ("Nonce", (false, true, true, false, false)),
         ("Req", (false, false, true, false, false)),
-        ("Upgrade", (false, false, false, false, false)),
+        ("Upgrade", (false, false, false, false, true)),
         ("LiveSince", (false, false, false, false, false)),
         ("Option", (true, true, true, false, true)),
         ("Result", (false, true, true, false, true)),
@@ -746,63 +746,74 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
 fn every_answer_has_its_row_and_keeps_what_its_row_says() {
     use crate::Answer;
     type Page = crate::HtmlResponse;
-    let mut rows: Vec<(&str, bool)> = vec![
-        ("&'static str", <&'static str as Answer>::KEEPS_STAGES),
-        ("String", <String as Answer>::KEEPS_STAGES),
-        ("StatusCode", <StatusCode as Answer>::KEEPS_STAGES),
-        ("Media", <crate::Media as Answer>::KEEPS_STAGES),
-        ("File", <crate::seo::File as Answer>::KEEPS_STAGES),
-        ("HtmlResponse", <Page as Answer>::KEEPS_STAGES),
-        ("PageOr", <crate::PageOr<crate::Media> as Answer>::KEEPS_STAGES),
-        ("LiveResponse", <crate::LiveResponse as Answer>::KEEPS_STAGES),
-        ("Relay", <crate::Relay as Answer>::KEEPS_STAGES),
-        ("Switch", <crate::upgrade::Switch as Answer>::KEEPS_STAGES),
-        ("SwitchOr", <crate::upgrade::SwitchOr<&'static str> as Answer>::KEEPS_STAGES),
+    /// Whether an answer keeps the stages, and whether a `standalone` module's handler may answer it.
+    macro_rules! kept {
+        ($ty:ty) => {
+            (<$ty as Answer>::KEEPS_STAGES, <$ty as Answer>::STANDALONE.0)
+        };
+    }
+    let mut rows: Vec<(&str, (bool, bool))> = vec![
+        ("&'static str", kept!(&'static str)),
+        ("String", kept!(String)),
+        ("StatusCode", kept!(StatusCode)),
+        ("Media", kept!(crate::Media)),
+        ("File", kept!(crate::seo::File)),
+        ("HtmlResponse", kept!(Page)),
+        ("PageOr", kept!(crate::PageOr<crate::Media>)),
+        ("LiveResponse", kept!(crate::LiveResponse)),
+        ("Relay", kept!(crate::Relay)),
+        ("Switch", kept!(crate::upgrade::Switch)),
+        ("SwitchOr", kept!(crate::upgrade::SwitchOr<&'static str>)),
         // The wrappers keep what they wrap.
-        ("NoStore", <crate::NoStore<&'static str> as Answer>::KEEPS_STAGES),
-        ("Result", <crate::Result<Page> as Answer>::KEEPS_STAGES),
+        ("NoStore", kept!(crate::NoStore<&'static str>)),
+        ("Result", kept!(crate::Result<Page>)),
     ];
     const {
         assert!(<crate::Result<Page> as Answer>::KEEPS_STAGES && !<crate::Result<String> as Answer>::KEEPS_STAGES);
         assert!(<crate::NoStore<Page> as Answer>::KEEPS_STAGES);
         assert!(<crate::Public<String> as Answer>::KEEPS_STAGES == <String as Answer>::KEEPS_STAGES);
         assert!(<crate::Public<crate::HtmlResult> as Answer>::KEEPS_STAGES);
+        // A switch is served alone, and so is one beside an answer that is: not one beside a page or a relay.
+        assert!(<crate::Result<crate::upgrade::Switch> as Answer>::STANDALONE.0);
+        assert!(<crate::NoStore<crate::upgrade::SwitchOr<String>> as Answer>::STANDALONE.0);
+        assert!(!<crate::upgrade::SwitchOr<Page> as Answer>::STANDALONE.0);
+        assert!(!<crate::Result<crate::upgrade::SwitchOr<crate::Relay>> as Answer>::STANDALONE.0);
     }
     #[cfg(feature = "json")]
     {
         rows.extend([
-            ("Json", <crate::Json<u8> as Answer>::KEEPS_STAGES),
-            ("JsonResponse", <crate::JsonResponse as Answer>::KEEPS_STAGES),
-            ("Public", <crate::Public<crate::Json<u8>> as Answer>::KEEPS_STAGES),
+            ("Json", kept!(crate::Json<u8>)),
+            ("JsonResponse", kept!(crate::JsonResponse)),
+            ("Public", kept!(crate::Public<crate::Json<u8>>)),
         ]);
         const { assert!(!<crate::JsonResult<u8> as Answer>::KEEPS_STAGES) };
     }
     #[cfg(not(feature = "json"))]
-    rows.push(("Public", <crate::Public<String> as Answer>::KEEPS_STAGES));
+    rows.push(("Public", kept!(crate::Public<String>)));
     #[cfg(feature = "feed")]
-    rows.push(("FeedResponse", <corten_feed::FeedResponse<u8> as Answer>::KEEPS_STAGES));
+    rows.push(("FeedResponse", kept!(corten_feed::FeedResponse<u8>)));
     let expected = [
-        ("&'static str", false),
-        ("String", false),
-        ("StatusCode", false),
-        ("Media", false),
-        ("File", false),
-        ("Json", false),
-        ("JsonResponse", false),
-        ("HtmlResponse", true),
-        ("PageOr", true),
-        ("LiveResponse", true),
-        ("FeedResponse", true),
-        ("Relay", true),
-        ("Switch", true),
-        ("SwitchOr", true),
-        ("NoStore", false),
-        ("Result", true),
-        ("Public", false),
+        ("&'static str", (false, true)),
+        ("String", (false, true)),
+        ("StatusCode", (false, true)),
+        ("Media", (false, true)),
+        ("File", (false, true)),
+        ("Json", (false, true)),
+        ("JsonResponse", (false, true)),
+        ("HtmlResponse", (true, false)),
+        ("PageOr", (true, false)),
+        ("LiveResponse", (true, false)),
+        ("FeedResponse", (true, false)),
+        ("Relay", (true, false)),
+        ("Switch", (true, true)),
+        ("SwitchOr", (true, true)),
+        ("NoStore", (false, true)),
+        ("Result", (true, false)),
+        ("Public", (false, true)),
     ];
     for (answer, keeps) in &rows {
         let (_, want) = expected.iter().find(|(name, _)| name == answer).expect("every row is in the table");
-        assert_eq!(keeps, want, "{answer} keeps the stages");
+        assert_eq!(keeps, want, "{answer}: (keeps the stages, served alone)");
     }
     let found = impls_of(&["Answer"]);
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
