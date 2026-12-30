@@ -783,7 +783,7 @@ fn a_module_that_cannot_be_served_without_an_app_says_why() {
         ("area = Prices, standalone", "", "String", ["may serve the module's routes", goes_with_api]),
         ("api = Prices, standalone, standalone", "", "String", ["standalone is given twice", "error"]),
         ("api = Prices, standalone = true", "", "String", ["says so: #[corten::routes(api = ApiRoot, standalone)]", "error"]),
-        (word, "req: Req", "String", ["its handlers cannot take `Req`", "leave `standalone` out of #[corten::routes(..)]"]),
+        (word, "req: Req", "String", ["so its handlers cannot take `", "leave `standalone` out of #[corten::routes(..)]"]),
         (word, "", "HtmlResult", ["this handler answers a document", "or leave standalone out"]),
     ] {
         let (ok, stderr) = build_main("standalone-message", &app(module, args, answer));
